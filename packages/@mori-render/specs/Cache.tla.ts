@@ -1,102 +1,54 @@
 /**
- * The render cache in @mori/render's Cache, keyed as Render keys it: renders of the
- * same picture share one computation, a finished picture is kept in memory and on disk
- * under its key, both stores stay within their budgets, and a frame's picture follows
- * its layout.
+ * The render cache in @mori/render's Cache: requests for the same picture share one
+ * computation, which stops when the last of them leaves, a finished picture is kept in
+ * memory and on disk under its key, and both stores stay within their budgets.
  *
  * Each exported action is one indivisible step of `Cache.ts`. A lookup reads memory,
- * then the computation in flight for its key, then the disk, and starts a computation
- * only when all three miss, all in one step under the cache's lock. The computation
- * runs outside the lock and ends in a step of its own, which stores the picture or, on
- * failure, forgets the computation so the next lookup tries again.
+ * then joins the computation in flight for its key, and starts one when both miss. The
+ * computation reads the disk, then draws, and lands in a step of its own, which stores
+ * the picture, hands on a partial one without storing it, or forgets a failure. The code
+ * writes the disk right after that step, before it answers.
  *
- * Requests render a cell or a frame that shows the cell in a tile, and a canvas patch
- * widens the tile once. A lookup keys its picture with the shipped `Key.dependencies`,
- * as `Render.render` does, so the rules hold that code to answering a frame with a
- * picture drawn at the tile's width when the lookup asked.
+ * A request may leave while it waits. The last one to leave takes the computation out of
+ * flight and interrupts it, and the computation lands later, once its page closed. A
+ * request for the same key may have started another by then.
  *
- * @covers packages/@mori-render/src/Cache.ts a57bf907b51cdbba
- * @covers packages/@mori-render/src/Key.ts efbba708ed5780b4
- * @bounds two requests, each asks twice, a cell and a frame, one patch, memory and disk hold one picture
+ * @covers packages/@mori-render/src/Cache.ts 28a5398aad551e53
+ * @bounds two requests, one asks twice, two pictures, memory and disk hold one picture
  * @module
  */
-import * as Key from "../src/Key.ts";
-
 type Request = "q1" | "q2";
-type Target = "cell" | "frame";
-type Width = 400 | 940;
+type Key = "k1" | "k2";
+type Computation = 1 | 2 | 3;
 type Step = "idle" | "waiting" | "done";
+type Got = "none" | "whole" | "partial" | "failed";
 
 const requests: ReadonlyArray<Request> = ["q1", "q2"];
 const memoryLimit = 1;
 const diskLimit = 1;
-const askLimit = 2;
+const askLimit = (request: Request) => (request === "q1" ? 2 : 1);
 
-// The notebook: how wide the frame's tile is, which one canvas patch changes.
-let width: Width = 400;
-let patched = false;
-
-/**
- * The key Render gives `target`'s picture while the tile is `at` wide. It returns a
- * string, so tla-ts doesn't check it as a rule, and the property test keys the real
- * cache with it.
- */
-export const keyOf = (target: Target, at: Width) =>
-  JSON.stringify(
-    Key.dependencies({
-      target: { host: "h", notebook: "n" },
-      canvas: {
-        version: 1,
-        arrangement: "down",
-        positions: {},
-        frames: [
-          {
-            id: "glance",
-            title: "At a glance",
-            layout: { row: [{ cell: "a", width: at }] },
-          },
-        ],
-      },
-      request: target === "frame" ? { frame: "glance" } : { cell: "a" },
-      cells: [],
-    }),
-  );
-
-// Every key, computed once, since the notebook has two targets and two widths.
-const keys = new Map<string, string>([
-  ["cell 400", keyOf("cell", 400)],
-  ["cell 940", keyOf("cell", 940)],
-  ["frame 400", keyOf("frame", 400)],
-  ["frame 940", keyOf("frame", 940)],
-]);
-const keyFor = (target: Target, at: Width) => keys.get(`${target} ${at}`) ?? "none";
-
-// The cache: pictures by key in memory and on disk, oldest first, the computations in
-// flight, and the tile width each picture was drawn at.
+// Pictures by key in memory and on disk, oldest first.
 const memory: Array<string> = [];
 const disk: Array<string> = [];
-const flight = new Set<string>();
-const drawn = new Map<string, Width>();
 
-// Each request's step, what it renders, the key it waits for, the width it asked at,
-// and the width of the picture it got.
+// The computation in flight for each key, the ones that read the disk and missed, and
+// the interrupted ones that did not land yet.
+const flight = new Map<string, number>();
+const drawing = new Set<number>();
+const stopping = new Map<number, string>();
+let started = 0;
+
+// Each request's step, the key it asked for, what it got, and how often it asked.
 const step = new Map<Request, Step>([
   ["q1", "idle"],
   ["q2", "idle"],
-]);
-const rendering = new Map<Request, Target>([
-  ["q1", "cell"],
-  ["q2", "cell"],
 ]);
 const wants = new Map<Request, string>([
   ["q1", "none"],
   ["q2", "none"],
 ]);
-const asked = new Map<Request, Width>([
-  ["q1", 400],
-  ["q2", 400],
-]);
-const got = new Map<Request, Width | "failed" | "none">([
+const got = new Map<Request, Got>([
   ["q1", "none"],
   ["q2", "none"],
 ]);
@@ -106,8 +58,11 @@ const asks = new Map<Request, number>([
 ]);
 
 // Observations for the rules.
-const computing = new Map<string, number>();
 let computes = 0;
+let keptPartial = false;
+
+const waitsFor = (request: Request, key: string) =>
+  step.get(request) === "waiting" && wants.get(request) === key;
 
 const remember = (store: Array<string>, key: string, limit: number) => {
   const at = store.indexOf(key);
@@ -120,79 +75,110 @@ const remember = (store: Array<string>, key: string, limit: number) => {
   }
 };
 
-/** Hands the picture kept under `key`, or its failure, to every request waiting for it. */
-const answer = (key: string, picture: Width | "failed") => {
+// produce(): lands the computation in flight for `key`, stores what may be kept, and
+// answers every request that waits for it.
+const land = (key: Key, picture: Got, keep: boolean) => {
+  drawing.delete(flight.get(key) ?? 0);
+  flight.delete(key);
+  if (keep) {
+    keptPartial = keptPartial || picture === "partial";
+    remember(memory, key, memoryLimit);
+    remember(disk, key, diskLimit);
+  }
   for (const request of requests) {
-    if (step.get(request) === "waiting" && wants.get(request) === key) {
+    if (waitsFor(request, key)) {
       step.set(request, "done");
       got.set(request, picture);
     }
   }
 };
 
-// lookup(): memory, then the flight, then the disk, then a new computation.
-export const lookup = (request: Request, target: Target) => {
-  if (step.get(request) !== "idle" || (asks.get(request) ?? 0) >= askLimit) {
+// lookup(): memory, then the flight, then a new computation.
+export const lookup = (request: Request, key: Key) => {
+  if (step.get(request) !== "idle" || (asks.get(request) ?? 0) >= askLimit(request)) {
     return;
   }
   asks.set(request, (asks.get(request) ?? 0) + 1);
-  rendering.set(request, target);
-  asked.set(request, width);
-  const key = keyFor(target, width);
   if (memory.includes(key)) {
     remember(memory, key, memoryLimit);
     step.set(request, "done");
-    got.set(request, drawn.get(key) ?? "failed");
+    got.set(request, "whole");
     return;
   }
   wants.set(request, key);
   step.set(request, "waiting");
-  if (flight.has(key)) {
+  if (!flight.has(key)) {
+    started += 1;
+    flight.set(key, started);
+  }
+};
+
+// read(): the computation finds its picture on disk.
+export const restored = (key: Key) => {
+  if (!flight.has(key) || drawing.has(flight.get(key) ?? 0) || !disk.includes(key)) {
     return;
   }
-  if (disk.includes(key)) {
-    remember(disk, key, diskLimit);
-    remember(memory, key, memoryLimit);
-    answer(key, drawn.get(key) ?? "failed");
+  land(key, "whole", true);
+};
+
+// read(): the disk holds no picture, so the computation draws one.
+export const missed = (key: Key) => {
+  const computation = flight.get(key) ?? 0;
+  if (computation === 0 || drawing.has(computation) || disk.includes(key)) {
     return;
   }
-  flight.add(key);
-  drawn.set(key, width);
-  computing.set(key, (computing.get(key) ?? 0) + 1);
+  drawing.add(computation);
   computes += 1;
 };
 
-// A canvas patch widens the frame's tile.
-export const configure = () => {
-  if (patched) {
-    return;
+// The drawing ends with a whole picture.
+export const drew = (key: Key) => {
+  if (drawing.has(flight.get(key) ?? 0)) {
+    land(key, "whole", true);
   }
-  patched = true;
-  width = 940;
 };
 
-// The computation ends with a picture: stored, and handed to every request waiting for it.
-export const computed = (target: Target, at: Width) => {
-  const key = keyFor(target, at);
-  if (!flight.has(key)) {
-    return;
+// The drawing ends with a picture whose relayed queries failed in part.
+export const drewPartly = (key: Key) => {
+  if (drawing.has(flight.get(key) ?? 0)) {
+    land(key, "partial", false);
   }
-  flight.delete(key);
-  computing.set(key, (computing.get(key) ?? 0) - 1);
-  remember(memory, key, memoryLimit);
-  remember(disk, key, diskLimit);
-  answer(key, drawn.get(key) ?? "failed");
 };
 
-// The computation fails: nothing is stored, and the requests waiting for it fail.
-export const failed = (target: Target, at: Width) => {
-  const key = keyFor(target, at);
-  if (!flight.has(key)) {
+export const failed = (key: Key) => {
+  if (drawing.has(flight.get(key) ?? 0)) {
+    land(key, "failed", false);
+  }
+};
+
+// leave(): a request gives up. The last one takes the computation out of flight and
+// interrupts it.
+export const leave = (request: Request) => {
+  if (step.get(request) !== "waiting") {
     return;
   }
+  const key = wants.get(request) ?? "none";
+  step.set(request, "idle");
+  wants.set(request, "none");
+  if (requests.some((other) => waitsFor(other, key))) {
+    return;
+  }
+  const computation = flight.get(key) ?? 0;
   flight.delete(key);
-  computing.set(key, (computing.get(key) ?? 0) - 1);
-  answer(key, "failed");
+  drawing.delete(computation);
+  stopping.set(computation, key);
+};
+
+// produce(): an interrupted computation lands. Its key may be in flight again.
+export const stopped = (computation: Computation) => {
+  const key = stopping.get(computation);
+  if (key === undefined) {
+    return;
+  }
+  stopping.delete(computation);
+  if (flight.get(key) === computation) {
+    flight.delete(key);
+  }
 };
 
 // A request that got its answer asks again later.
@@ -208,39 +194,35 @@ export const reset = (request: Request) => {
 /** @terminating */
 export const quiescent = () =>
   flight.size === 0 &&
+  stopping.size === 0 &&
   requests.every(
     (request) =>
-      step.get(request) !== "waiting" && (asks.get(request) ?? 0) >= askLimit,
+      step.get(request) !== "waiting" && (asks.get(request) ?? 0) >= askLimit(request),
   );
 
 // Rules
 
-/** Requests for one picture share one computation. */
-export const oneComputationPerKey = () =>
-  [...computing.values()].every((count) => count <= 1);
-
-/** A request waits only for a picture being computed. */
+/** A request waits only for a picture being computed, whoever left before. */
 export const waitingHasAComputation = () =>
   requests.every(
     (request) =>
       step.get(request) !== "waiting" || flight.has(wants.get(request) ?? "none"),
   );
 
+/** A computation nobody waits for is out of flight and interrupted. */
+export const computationHasAWaiter = () =>
+  [...flight.keys()].every((key) => requests.some((request) => waitsFor(request, key)));
+
+/** Only computations in flight draw, so requests for one picture share one drawing. */
+export const drawingIsInFlight = () =>
+  [...drawing].every((computation) => [...flight.values()].includes(computation));
+
+/** A picture that is missing data never answers a later request. */
+export const partialNeverKept = () => !keptPartial;
+
 /** Memory and disk stay within their budgets. */
 export const storesBounded = () =>
   memory.length <= memoryLimit && disk.length <= diskLimit;
-
-/** A frame's picture shows its tile at the width it had when the request asked. */
-export const frameFollowsItsLayout = () =>
-  requests.every((request) => {
-    const answered = got.get(request);
-    return (
-      rendering.get(request) !== "frame" ||
-      answered === "none" ||
-      answered === "failed" ||
-      answered === asked.get(request)
-    );
-  });
 
 /**
  * The model's observable state, which the property test compares with the real cache.
@@ -250,7 +232,6 @@ export const observe = () => ({
   computes,
   memory: [...memory],
   disk: [...disk],
-  flight: [...flight].toSorted(),
-  waiting: requests.filter((request) => step.get(request) === "waiting"),
+  flight: [...flight.keys()].toSorted(),
   got: requests.map((request) => got.get(request) ?? "none"),
 });

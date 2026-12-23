@@ -32,7 +32,7 @@ The toolkit finds hosts through the private discovery records that `mori serve`,
 
 `mori mcp` uses Effect's `McpServer.visibility` to list operation-backed tools only while a connected host advertises at least one covered operation, polls discovery every two seconds, and sends `notifications/tools/list_changed` when advertised operations change. Alongside the tools, `Mcp.registrations` publishes Markdown and JSON Schema resources (`mori://guide`, `mori://canvas/schema`, and `mori://hosts/{host}/notebooks/{notebook}/guide` with host and notebook completions), workflow prompts (`explore_notebook`, `audit_notebook`, `design_canvas`), and the SEP-2640 `mori-notebooks` skill.
 
-Over MCP, `notebook_render` returns a text block of metadata followed by an image block for PNG or an embedded resource for SVG and HTML. From the shell, `mori agent` writes the bytes into mori's render cache and prints the file's `path` in their place.
+Over MCP, `notebook_render` returns a text block of metadata followed by an image block for PNG or an embedded resource for SVG and HTML. From the shell, `mori agent` writes the bytes into mori's render cache and prints the file's `path` in their place. A render with `partial: true` lacks data that did not load, which its `notes` name, and rendering again reads it again.
 
 A failed tool returns the host's problem, a `next` step, and an `outcome`. An outcome of `unknown` means the request was sent and no answer arrived, so the host may have applied it.
 

@@ -2,8 +2,12 @@ import * as NodeFs from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeZlib from "node:zlib";
 import { describe, expect, it } from "@effect/vitest";
+import * as Relations from "@mori/protocol/Relations";
+import { Schemas } from "@mori/protocol/Schemas";
 import * as Gateway from "@mori/view/Gateway";
-import { Deferred, Effect, Fiber, Layer } from "effect";
+import * as Snapshot from "@mori/view/Snapshot";
+import { Context, Deferred, Effect, Fiber, Layer } from "effect";
+import { TestClock } from "effect/testing";
 import * as Cache from "../src/Cache.ts";
 import * as Png from "../src/Png.ts";
 import * as Raster from "../src/Raster.ts";
@@ -261,16 +265,20 @@ const pages = () => {
         clipped: false,
         next: null,
         total: 1,
+        missing: [],
       };
     });
   return { drawn, page };
 };
 
-/** The renderer over a browser that draws pages with `page`. */
-const drawingIn = (page: Raster.Interface["page"]) =>
+/** The renderer over a browser that draws pages with `page`, from the web build `build`. */
+const drawingIn = (page: Raster.Interface["page"], build = "web") =>
   Render.layer.pipe(
     Layer.provide([
-      Layer.succeed(Raster.Service, Raster.make(page)),
+      Layer.succeed(
+        Raster.Service,
+        Raster.make({ page, build: Effect.succeed(build) }),
+      ),
       Cache.layerMemory,
     ]),
     Layer.provideMerge(Gateway.layer({ origin: "http://127.0.0.1:9" })),
@@ -358,11 +366,13 @@ describe("a frame's picture", () => {
     const browser = pages();
     return Effect.gen(function* () {
       const gate = yield* Deferred.make<void>();
-      const renderer = yield* Effect.provide(
-        Render.Service,
-        drawingIn((shown, options) =>
-          Effect.andThen(Deferred.await(gate), browser.page(shown, options)),
+      const renderer = Context.get(
+        yield* Layer.build(
+          drawingIn((shown, options) =>
+            Effect.andThen(Deferred.await(gate), browser.page(shown, options)),
+          ),
         ),
+        Render.Service,
       );
       const draw = (snapshot: typeof fixture) =>
         renderer.render({
@@ -380,4 +390,266 @@ describe("a frame's picture", () => {
       expect(browser.drawn).toHaveLength(2);
     }).pipe(Effect.provide(Gateway.layer({ origin: "http://127.0.0.1:9" })));
   });
+});
+
+/** A cell whose table a host keeps, as `mori.relation.query` serves it. */
+const table = (operations: ReadonlyArray<string>) => ({
+  ...notebook([
+    {
+      id: "sales",
+      output: {
+        mimetype: "text/plain",
+        data: "",
+        relation: {
+          id: Schemas.ItemId.make("table-1"),
+          execution_id: Schemas.ExecutionId.make("run-sales"),
+          revision: Relations.Revision.make("r1"),
+          columns: [{ name: "cups", type: "INTEGER" }],
+          rows: 3,
+        },
+      },
+    },
+    { id: "chart", output: { mimetype: "image/svg+xml", data: scene } },
+  ]),
+  operations,
+});
+
+/** An HTTP output whose response stays fresh until ten past midnight in 1970. */
+const fetched = {
+  mimetype: "application/json",
+  data: "{}",
+  exchange: {
+    method: "GET",
+    url: "http://shop.test/orders",
+    status: 200,
+    content_type: "application/json",
+    bytes: 2,
+    started_at: Schemas.Timestamp.make("1970-01-01T00:00:00Z"),
+    duration_ms: 3,
+    first_byte_ms: 2,
+    requests: 1,
+    cache: {
+      etag: null,
+      last_modified: null,
+      expires_at: Schemas.Timestamp.make("1970-01-01T00:10:00Z"),
+      revalidated: false,
+    },
+  },
+};
+
+/** The key of a render, and the pages the browser drew for it. */
+const key = (
+  snapshot: typeof fixture,
+  request: Api.Request,
+  browser = pages(),
+  build = "web",
+) =>
+  Effect.gen(function* () {
+    const renderer = yield* Render.Service;
+    const rendered = yield* renderer.render({
+      target: { host: "h", notebook: "n" },
+      snapshot,
+      request,
+    });
+    return { key: rendered.metadata.key, drawn: browser.drawn };
+  }).pipe(Effect.provide(drawingIn(browser.page, build)));
+
+/** `snapshot` with one field changed at a time, and each field of its first cell. */
+const variants = (snapshot: Snapshot.Snapshot) => {
+  const other: Snapshot.Snapshot = {
+    ...Snapshot.empty,
+    phase: "replay",
+    name: "other",
+    path: "other.mori",
+    operations: ["mori.relation.query"],
+    appConfigEtag: "other",
+    guide: "other",
+    composite: !snapshot.composite,
+    language: "other",
+    custom: [{ id: "c1", type: "note", time: 0, data: "{}" }],
+    attachments: [
+      { id: "a1", kind: "agent", name: null, identity: null, createdAt: 0 },
+    ],
+  };
+  const [cell, ...rest] = snapshot.cells;
+  const { cells: _cells, canvas: _canvas, ...plain } = other;
+  const changed: Partial<Snapshot.Cell> = {
+    index: 9,
+    name: "other",
+    code: "other",
+    label: "other",
+    layer: 3,
+    engine: "lua",
+    status: "outdated",
+    reason: "edited",
+    residency: "ended",
+    detail: "Its code changed",
+    execution: "run-other",
+    output: { mimetype: "text/plain", data: "other" },
+    console: [{ id: "l1", seq: 0, stream: "stdout", text: "hi", media: null }],
+    error: { name: null, message: "other" },
+    startedAt: 0,
+    completedAt: 9000,
+  };
+  return [
+    ...Object.entries(plain).map(([field, value]) => ({
+      field,
+      snapshot: { ...snapshot, [field]: value },
+    })),
+    ...Object.entries(changed).map(([field, value]) => ({
+      field: `cell.${field}`,
+      snapshot: {
+        ...snapshot,
+        cells: cell === undefined ? rest : [{ ...cell, [field]: value }, ...rest],
+      },
+    })),
+  ];
+};
+
+describe("a picture's key", () => {
+  const base = {
+    ...framed(400),
+    composite: true,
+    edges: [{ from: "scene", to: "notes", names: ["scene"], cyclic: false }],
+  };
+  it.effect(
+    "follows the edges a canvas draws and the operations its tables read by",
+    () =>
+      Effect.gen(function* () {
+        const canvas = yield* key(base, { canvas: true });
+        const unlinked = yield* key({ ...base, edges: [] }, { canvas: true });
+        expect(unlinked.key).not.toBe(canvas.key);
+        const queried = yield* key(table(["mori.relation.query"]), { canvas: true });
+        const plain = yield* key(table([]), { canvas: true });
+        expect(plain.key).not.toBe(queried.key);
+      }),
+  );
+
+  it.effect("changes with whatever the page is given, and with nothing else", () =>
+    Effect.gen(function* () {
+      const drawable = {
+        ...base,
+        cells: base.cells.filter(({ id }) => id === "notes"),
+      };
+      const requests: ReadonlyArray<Api.Request> = [
+        { cell: "notes" },
+        { frame: "glance" },
+        { canvas: true },
+      ];
+      for (const asked of requests) {
+        const first = yield* key(drawable, asked);
+        for (const { field, snapshot } of variants(drawable)) {
+          const next = yield* key(snapshot, asked);
+          const given = JSON.stringify(next.drawn) !== JSON.stringify(first.drawn);
+          if (given) {
+            expect(next.key, field).not.toBe(first.key);
+          }
+          if (["attachments", "custom", "path", "guide", "phase"].includes(field)) {
+            expect(next.key, field).toBe(first.key);
+          }
+        }
+      }
+    }),
+  );
+
+  it.effect("changes with the web build that draws the page", () =>
+    Effect.gen(function* () {
+      const before = yield* key(base, { frame: "glance" });
+      const after = yield* key(base, { frame: "glance" }, pages(), "newer");
+      expect(after.key).not.toBe(before.key);
+    }),
+  );
+
+  it.effect("changes once an HTTP response outlives its lifetime", () =>
+    Effect.gen(function* () {
+      const snapshot = notebook([{ id: "orders", output: fetched }]);
+      const fresh = yield* key(snapshot, { cell: "orders" });
+      yield* TestClock.adjust("9 minutes");
+      expect((yield* key(snapshot, { cell: "orders" })).key).toBe(fresh.key);
+      yield* TestClock.adjust("2 minutes");
+      expect((yield* key(snapshot, { cell: "orders" })).key).not.toBe(fresh.key);
+    }),
+  );
+});
+
+describe("a picture whose data did not load", () => {
+  it.effect("says what is missing and draws again", () => {
+    const browser = pages();
+    let failing = true;
+    return Effect.gen(function* () {
+      const renderer = yield* Render.Service;
+      const draw = renderer.render({
+        target: { host: "h", notebook: "n" },
+        snapshot: fixture,
+        request: { cell: "notes" },
+      });
+      const partial = yield* draw;
+      expect(partial.metadata).toMatchObject({ partial: true, cached: false });
+      expect(partial.metadata.notes.join(" ")).toContain(
+        "Part of the picture could not load: the host answered 502 to a table's query.",
+      );
+      failing = false;
+      const whole = yield* draw;
+      expect(whole.metadata).toMatchObject({ partial: false, cached: false });
+      expect((yield* draw).metadata.cached).toBe(true);
+      expect(browser.drawn).toHaveLength(2);
+    }).pipe(
+      Effect.provide(
+        drawingIn((page, options) =>
+          Effect.map(browser.page(page, options), (image) => ({
+            ...image,
+            missing: failing ? ["the host answered 502 to a table's query"] : [],
+          })),
+        ),
+      ),
+    );
+  });
+
+  it.effect("is not kept as html when the server could not read a table", () =>
+    Effect.gen(function* () {
+      const renderer = yield* Render.Service;
+      const draw = renderer.render({
+        target: { host: "h", notebook: "n" },
+        snapshot: table(["mori.relation.query"]),
+        request: { cell: "sales", format: "html" },
+      });
+      const partial = yield* draw;
+      expect(partial.metadata).toMatchObject({ partial: true, cached: false });
+      expect((yield* draw).metadata.cached).toBe(false);
+    }).pipe(Effect.provide(RenderLive)),
+  );
+});
+
+describe("a render nobody waits for", () => {
+  it.effect("stops when its last request leaves, and not before", () =>
+    Effect.gen(function* () {
+      const started = yield* Deferred.make<void>();
+      const stopped = yield* Deferred.make<void>();
+      const renderer = Context.get(
+        yield* Layer.build(
+          drawingIn(() =>
+            Effect.andThen(Deferred.succeed(started, undefined), Effect.never).pipe(
+              Effect.onInterrupt(() => Deferred.succeed(stopped, undefined)),
+            ),
+          ),
+        ),
+        Render.Service,
+      );
+      const draw = renderer.render({
+        target: { host: "h", notebook: "n" },
+        snapshot: framed(400),
+        request: { frame: "glance" },
+      });
+      const first = yield* Effect.forkChild(draw);
+      yield* Deferred.await(started);
+      const second = yield* Effect.forkChild(draw);
+      for (let round = 0; round < 50; round++) {
+        yield* Effect.yieldNow;
+      }
+      yield* Fiber.interrupt(first);
+      expect(yield* Deferred.isDone(stopped)).toBe(false);
+      yield* Fiber.interrupt(second);
+      expect(yield* Deferred.isDone(stopped)).toBe(true);
+    }).pipe(Effect.provide(Gateway.layer({ origin: "http://127.0.0.1:9" }))),
+  );
 });

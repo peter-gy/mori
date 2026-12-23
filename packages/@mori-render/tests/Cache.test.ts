@@ -1,9 +1,8 @@
 /**
  * The render cache against its model in `specs/Cache.tla.ts`: lookups of one picture
- * share one computation, a failed one is tried again, memory and disk keep the most
- * recently used pictures, and a frame's picture follows a canvas patch.
+ * share one computation, which stops with the last of them, a failed or partial one is
+ * tried again, and memory and disk keep the most recently used pictures.
  */
-import * as NodeCrypto from "node:crypto";
 import * as NodeFs from "node:fs/promises";
 import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
@@ -19,41 +18,62 @@ const picture = (key: string): Cache.Picture => ({
   data: new TextEncoder().encode(key),
 });
 
-/** A computation per key that waits until the test finishes or fails it. */
+/** Lets the event loop go around once. */
+const turn = Effect.promise(
+  () =>
+    new Promise<void>((resolve) => {
+      setImmediate(resolve);
+    }),
+);
+
+/** Lets every forked fiber run until it waits. */
+const settle = Effect.gen(function* () {
+  for (let round = 0; round < 10; round++) {
+    yield* turn;
+  }
+});
+
+/** How a test ends a computation: with a whole or a partial picture, or a failure. */
+type Ending = "whole" | "partial" | "failed";
+
+/** A computation per key that waits until the test ends it, and counts the stopped ones. */
 const fake = Effect.sync(() => {
-  const pending = new Map<string, Deferred.Deferred<void, string>>();
-  const counts = { computes: 0 };
+  const pending = new Map<string, Deferred.Deferred<Ending>>();
+  const counts = { computes: 0, stopped: 0 };
   return {
     counts,
     pending,
     compute: (key: string) =>
       Effect.gen(function* () {
         counts.computes += 1;
-        const done = yield* Deferred.make<void, string>();
+        const done = yield* Deferred.make<Ending>();
         pending.set(key, done);
-        yield* Deferred.await(done);
-        return picture(key);
+        const ending = yield* Deferred.await(done);
+        return ending === "failed"
+          ? yield* Effect.fail("no picture")
+          : { picture: picture(key), keep: ending === "whole" };
+      }).pipe(
+        Effect.onInterrupt(() =>
+          Effect.sync(() => {
+            counts.stopped += 1;
+          }),
+        ),
+      ),
+    /** Waits until the computation of `key` runs. */
+    drawing: (key: string) =>
+      Effect.gen(function* () {
+        while (!pending.has(key)) {
+          yield* turn;
+        }
       }),
-    settle: (key: string, ok: boolean) =>
+    settle: (key: string, ending: Ending) =>
       Effect.suspend(() => {
         const done = pending.get(key);
         pending.delete(key);
-        return done === undefined
-          ? Effect.void
-          : ok
-            ? Deferred.succeed(done, undefined)
-            : Deferred.fail(done, "no picture");
+        return done === undefined ? Effect.void : Deferred.succeed(done, ending);
       }),
   };
 });
-
-/** Lets every forked fiber run until it waits. */
-const settle = Effect.promise(
-  () =>
-    new Promise<void>((resolve) => {
-      setTimeout(resolve, 5);
-    }),
-);
 
 /** Waits until `check` holds, checking each millisecond for up to five seconds. */
 const until = (check: Effect.Effect<boolean>) =>
@@ -88,12 +108,12 @@ describe("the render cache", () => {
       // The trace tla-ts found when a lookup didn't join the computation in flight.
       const directory = yield* temporary;
       const cache = yield* Cache.make({ directory });
-      const { counts, compute, settle: finish } = yield* fake;
+      const { counts, compute, settle: finish, drawing } = yield* fake;
       const first = yield* Effect.forkChild(cache.lookup("k1", compute("k1")));
-      yield* settle;
+      yield* drawing("k1");
       const second = yield* Effect.forkChild(cache.lookup("k1", compute("k1")));
       yield* settle;
-      yield* finish("k1", true);
+      yield* finish("k1", "whole");
       expect(yield* Fiber.join(first)).toMatchObject({ cached: false });
       expect(yield* Fiber.join(second)).toMatchObject({ cached: true });
       expect(counts.computes).toBe(1);
@@ -104,14 +124,14 @@ describe("the render cache", () => {
   it.live("tries a failed picture again", () =>
     Effect.gen(function* () {
       const cache = yield* Cache.make();
-      const { counts, compute, settle: finish } = yield* fake;
+      const { counts, compute, settle: finish, drawing } = yield* fake;
       const failing = yield* Effect.forkChild(cache.lookup("k1", compute("k1")));
-      yield* settle;
-      yield* finish("k1", false);
+      yield* drawing("k1");
+      yield* finish("k1", "failed");
       expect(yield* Effect.flip(Fiber.join(failing))).toBe("no picture");
       const retry = yield* Effect.forkChild(cache.lookup("k1", compute("k1")));
-      yield* settle;
-      yield* finish("k1", true);
+      yield* drawing("k1");
+      yield* finish("k1", "whole");
       expect(yield* Fiber.join(retry)).toMatchObject({ cached: false });
       expect(counts.computes).toBe(2);
     }),
@@ -120,11 +140,11 @@ describe("the render cache", () => {
   it.live("answers another process's picture from the disk", () =>
     Effect.gen(function* () {
       const directory = yield* temporary;
-      const { compute, settle: finish } = yield* fake;
+      const { compute, settle: finish, drawing } = yield* fake;
       const writer = yield* Cache.make({ directory });
       const drawn = yield* Effect.forkChild(writer.lookup("k1", compute("k1")));
-      yield* settle;
-      yield* finish("k1", true);
+      yield* drawing("k1");
+      yield* finish("k1", "whole");
       yield* Fiber.join(drawn);
       const reader = yield* Cache.make({ directory });
       const kept = yield* reader.lookup("k1", Effect.die("computed again"));
@@ -154,152 +174,184 @@ describe("the render cache", () => {
         mimeType: "image/png",
         data: new TextEncoder().encode("recovered"),
       };
-      const next = yield* cache.lookup("k-int", Effect.succeed(picture));
+      const next = yield* cache.lookup(
+        "k-int",
+        Effect.succeed({ picture, keep: true }),
+      );
       expect(next).toEqual({ picture, cached: false });
     }),
   );
+
+  it.effect("keeps computing for the lookups that stay when one leaves", () =>
+    Effect.gen(function* () {
+      // The trace tla-ts found when every lookup that left stopped the computation.
+      const cache = yield* Cache.make();
+      const { counts, compute, settle: finish, drawing } = yield* fake;
+      const first = yield* Effect.forkChild(cache.lookup("k1", compute("k1")));
+      yield* drawing("k1");
+      const second = yield* Effect.forkChild(cache.lookup("k1", compute("k1")));
+      yield* settle;
+      yield* Fiber.interrupt(first);
+      expect((yield* cache.status).flight).toEqual(["k1"]);
+      yield* finish("k1", "whole");
+      expect((yield* Fiber.join(second)).picture.metadata).toEqual({ key: "k1" });
+      expect(counts).toEqual({ computes: 1, stopped: 0 });
+    }),
+  );
+
+  it.effect("computes again while a stopped computation is still closing", () =>
+    Effect.gen(function* () {
+      // The trace tla-ts found when a stopped computation cleared its key from flight.
+      const cache = yield* Cache.make();
+      const closing = yield* Deferred.make<void>();
+      const started = yield* Deferred.make<void>();
+      const slow = Effect.andThen(
+        Deferred.succeed(started, undefined),
+        Effect.never,
+      ).pipe(Effect.onInterrupt(() => Deferred.await(closing)));
+      const first = yield* Effect.forkChild(cache.lookup("k1", slow));
+      yield* Deferred.await(started);
+      const leaving = yield* Effect.forkChild(Fiber.interrupt(first));
+      while ((yield* cache.status).flight.length > 0) {
+        yield* Effect.yieldNow;
+      }
+      const { counts, compute, settle: finish, drawing } = yield* fake;
+      const second = yield* Effect.forkChild(cache.lookup("k1", compute("k1")));
+      yield* drawing("k1");
+      yield* Deferred.succeed(closing, undefined);
+      yield* Fiber.join(leaving);
+      expect((yield* cache.status).flight).toEqual(["k1"]);
+      const third = yield* Effect.forkChild(cache.lookup("k1", compute("k1")));
+      yield* settle;
+      yield* finish("k1", "whole");
+      yield* Fiber.join(second);
+      expect(yield* Fiber.join(third)).toMatchObject({ cached: true });
+      expect(counts.computes).toBe(1);
+    }),
+  );
+
+  it.live("hands on a partial picture without keeping it", () =>
+    Effect.gen(function* () {
+      const directory = yield* temporary;
+      const cache = yield* Cache.make({ directory });
+      const { compute, settle: finish, drawing } = yield* fake;
+      const partial = yield* Effect.forkChild(cache.lookup("k1", compute("k1")));
+      yield* drawing("k1");
+      yield* finish("k1", "partial");
+      expect((yield* Fiber.join(partial)).picture.metadata).toEqual({ key: "k1" });
+      expect((yield* cache.status).memory).toEqual([]);
+      expect(yield* onDisk(directory)).toEqual([]);
+    }).pipe(Effect.scoped),
+  );
 });
 
-/** The digest Render files a picture under, of the key the model gives it. */
-const digest = (key: string) =>
-  NodeCrypto.createHash("sha256").update(key).digest("hex").slice(0, 32);
+/** Whether a lookup has its answer. */
+const ended = (fiber: Fiber.Fiber<Cache.Answer, string>) =>
+  Fiber.await(fiber).pipe(
+    Effect.timeoutOption("1 millis"),
+    Effect.map((exit) => exit._tag === "Some"),
+  );
 
 describe("the render cache against its model", () => {
-  type Width = 400 | 940;
-  // A lookup may first patch the canvas, which widens the frame's tile once.
   const commands = [
-    ...(["q1", "q2"] as const).flatMap((request) =>
-      (["cell", "frame"] as const).flatMap((target) =>
-        [false, true].map(
-          (patch) => ({ _tag: "Lookup", request, target, patch }) as const,
-        ),
+    ...(["q1", "q2"] as const).flatMap((request) => [
+      { _tag: "Lookup", request, key: "k1" } as const,
+      { _tag: "Lookup", request, key: "k2" } as const,
+      { _tag: "Leave", request } as const,
+    ]),
+    ...(["k1", "k2"] as const).flatMap((key) =>
+      (["whole", "partial", "failed"] as const).map(
+        (ending) => ({ _tag: "Finish", key, ending }) as const,
       ),
-    ),
-    ...(["cell", "frame"] as const).flatMap((target) =>
-      ([400, 940] as const).flatMap((at) => [
-        { _tag: "Finish", target, at, ok: true } as const,
-        { _tag: "Finish", target, at, ok: false } as const,
-      ]),
     ),
   ];
   const command = Arbitrary.map(
     Arbitrary.schema(
       Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: commands.length - 1 })),
     ),
-    (index) =>
-      commands[index] ??
-      ({ _tag: "Finish", target: "cell", at: 400, ok: true } as const),
+    (index) => commands[index] ?? ({ _tag: "Leave", request: "q1" } as const),
   );
 
   it.live.prop(
-    "computes, keeps, and answers pictures as the model does",
+    "computes, stops, keeps, and answers pictures as the model does",
     { steps: Arbitrary.array(command, { minLength: 4, maxLength: 12 }) },
     ({ steps }) =>
       Effect.gen(function* () {
         const model = yield* Effect.promise(fresh);
         const directory = yield* temporary;
         const cache = yield* Cache.make({ directory, entries: 1, diskEntries: 1 });
-        const { counts, pending } = yield* fake;
-        // The tile's width in the notebook the requests render.
-        let width: Width = 400;
-        const fibers = new Map<
-          Request,
-          {
-            readonly target: "cell" | "frame";
-            readonly asked: Width;
-            readonly fiber: Fiber.Fiber<{ readonly picture: Cache.Picture }, string>;
-          }
-        >();
-        const asks = new Map<Request, number>([
-          ["q1", 0],
-          ["q2", 0],
-        ]);
-        /** A computation that draws at the width the notebook has when it starts. */
-        const draw = (key: string) =>
-          Effect.gen(function* () {
-            counts.computes += 1;
-            const at = width;
-            const done = yield* Deferred.make<void, string>();
-            pending.set(key, done);
-            yield* Deferred.await(done);
-            return {
-              metadata: { width: at },
-              mimeType: "image/png",
-              data: new Uint8Array(1),
-            };
-          });
-        /** Checks what each ended lookup got against the model, then resets it. */
-        const collect = Effect.gen(function* () {
-          for (const [request, { target, asked, fiber }] of fibers) {
-            const ended = yield* Fiber.await(fiber).pipe(
-              Effect.timeoutOption("1 millis"),
-            );
-            if (ended._tag === "Some") {
-              fibers.delete(request);
-              const picture = Exit.isSuccess(ended.value)
-                ? ended.value.value.picture.metadata
-                : "failed";
-              const index = request === "q1" ? 0 : 1;
-              const answered = model.observe().got[index];
-              expect(picture).toEqual(
-                answered === "failed" ? "failed" : { width: answered },
-              );
-              // A frame's picture shows the tile as wide as it was when the lookup asked.
-              if (target === "frame" && picture !== "failed") {
-                expect(picture).toEqual({ width: asked });
-              }
-              model.reset(request);
-            }
-          }
-        });
-
+        const { counts, pending, compute, settle: finish } = yield* fake;
+        const fibers = new Map<Request, Fiber.Fiber<Cache.Answer, string>>();
+        const asks = { q1: 0, q2: 0 };
         for (const step of steps) {
-          if (step._tag === "Lookup") {
-            if (step.patch) {
-              width = 940;
-              model.configure();
+          switch (step._tag) {
+            case "Lookup": {
+              const { request, key } = step;
+              if (fibers.has(request) || asks[request] >= (request === "q1" ? 2 : 1)) {
+                continue;
+              }
+              asks[request] += 1;
+              const joins = (yield* cache.status).flight.includes(key);
+              const fiber = yield* Effect.forkChild(cache.lookup(key, compute(key)));
+              fibers.set(request, fiber);
+              // A lookup that joins a computation only waits on it. Any other reads the
+              // disk first, then answers from it or starts drawing.
+              yield* joins
+                ? settle
+                : until(Effect.map(ended(fiber), (done) => done || pending.has(key)));
+              model.lookup(request, key);
+              model.restored(key);
+              model.missed(key);
+              break;
             }
-            if (fibers.has(step.request) || (asks.get(step.request) ?? 0) >= 2) {
+            case "Finish": {
+              const { key, ending } = step;
+              if (!pending.has(key)) {
+                continue;
+              }
+              yield* finish(key, ending);
+              yield* until(
+                Effect.map(cache.status, ({ flight }) => !flight.includes(key)),
+              );
+              const land = {
+                whole: model.drew,
+                partial: model.drewPartly,
+                failed: model.failed,
+              };
+              land[ending](key);
+              break;
+            }
+            case "Leave": {
+              const fiber = fibers.get(step.request);
+              if (fiber === undefined) {
+                continue;
+              }
+              fibers.delete(step.request);
+              yield* Fiber.interrupt(fiber);
+              for (const key of pending.keys()) {
+                if (!(yield* cache.status).flight.includes(key)) {
+                  pending.delete(key);
+                }
+              }
+              model.leave(step.request);
+              for (const computation of [1, 2, 3] as const) {
+                model.stopped(computation);
+              }
+              break;
+            }
+          }
+          // Checks what each ended lookup got against the model, then resets it.
+          for (const [request, fiber] of fibers) {
+            const answered = model.observe().got[request === "q1" ? 0 : 1];
+            if (answered === "none") {
+              expect(yield* ended(fiber)).toBe(false);
               continue;
             }
-            asks.set(step.request, (asks.get(step.request) ?? 0) + 1);
-            const key = digest(model.keyOf(step.target, width));
-            const joins = (yield* cache.status).flight.includes(key);
-            const fiber = yield* Effect.forkChild(cache.lookup(key, draw(key)));
-            fibers.set(step.request, { target: step.target, asked: width, fiber });
-            // A lookup that joins a computation only waits on it. Any other reads the
-            // disk first, then answers from it or starts computing.
-            yield* joins
-              ? settle
-              : until(
-                  Effect.map(
-                    Fiber.await(fiber).pipe(Effect.timeoutOption("1 millis")),
-                    (ended) => ended._tag === "Some" || pending.has(key),
-                  ),
-                );
-            model.lookup(step.request, step.target);
-          } else {
-            const key = digest(model.keyOf(step.target, step.at));
-            const done = pending.get(key);
-            pending.delete(key);
-            if (done !== undefined) {
-              yield* step.ok
-                ? Deferred.succeed(done, undefined)
-                : Deferred.fail(done, "no picture");
-            }
-            // The lookups of the key end once the cache kept the picture on disk.
-            for (const entry of fibers.values()) {
-              if (digest(model.keyOf(entry.target, entry.asked)) === key) {
-                yield* Fiber.await(entry.fiber);
-              }
-            }
-            if (step.ok) {
-              model.computed(step.target, step.at);
-            } else {
-              model.failed(step.target, step.at);
-            }
+            const exit = yield* Fiber.await(fiber);
+            expect(Exit.isSuccess(exit)).toBe(answered !== "failed");
+            fibers.delete(request);
+            model.reset(request);
           }
-          yield* collect;
           const status = yield* cache.status;
           const observed = model.observe();
           expect({
@@ -309,12 +361,12 @@ describe("the render cache against its model", () => {
             flight: [...status.flight].toSorted(),
           }).toEqual({
             computes: observed.computes,
-            memory: observed.memory.map(digest),
-            disk: observed.disk.map(digest).toSorted(),
-            flight: observed.flight.map(digest).toSorted(),
+            memory: observed.memory,
+            disk: observed.disk.toSorted(),
+            flight: observed.flight,
           });
         }
-        for (const { fiber } of fibers.values()) {
+        for (const fiber of fibers.values()) {
           yield* Fiber.interrupt(fiber);
         }
       }).pipe(Effect.scoped),

@@ -103,11 +103,15 @@ export interface RenderAttachment {
   readonly identity?: string | undefined;
 }
 
-/** Renders the request `body` on `host` and answers a status and a JSON body. */
+/**
+ * Renders the request `body` on `host` and answers a status and a JSON body. `signal`
+ * aborts when the caller disconnects or the gateway closes.
+ */
 export type Render = (
   host: RenderHost,
   body: string,
   attachment: RenderAttachment,
+  signal: AbortSignal,
 ) => Promise<{ readonly status: number; readonly body: unknown }>;
 
 /** A running gateway. */
@@ -841,8 +845,11 @@ function createHandler(options: Serving) {
           name: header("marimo-attachment-name") ?? clientName,
           identity: header("marimo-attachment-identity"),
         },
+        signal,
       );
-      answer(response, rendered);
+      if (!signal.aborted) {
+        answer(response, rendered);
+      }
       return;
     }
 

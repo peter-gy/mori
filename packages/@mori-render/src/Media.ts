@@ -455,6 +455,16 @@ const OutputBody = <M>(
   });
 };
 
+/** Finds the tables on a page that show no rows yet or could not read them. */
+export const incomplete = ".relation-table[data-incomplete]";
+
+/**
+ * Whether server markup holds a table {@link incomplete} finds. Output can't write this
+ * tag, because its text escapes `<` and its attributes escape quotes.
+ */
+export const isIncomplete = (html: string) =>
+  html.includes('<section class="relation-table" data-incomplete');
+
 /** One entry an execution wrote: a line of stdout or stderr, or media. */
 export const ConsoleEntryView = <M>(
   h: Html.H<M>,

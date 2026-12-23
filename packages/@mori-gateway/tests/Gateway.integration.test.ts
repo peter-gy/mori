@@ -314,6 +314,33 @@ describe("Gateway.serve", () => {
     expect(missing.status).toBe(404);
   });
 
+  it("aborts a render when its caller disconnects", async () => {
+    const started = Promise.withResolvers<void>();
+    const aborted = Promise.withResolvers<void>();
+    const served = await start({
+      hosts: [
+        { id: "lab", name: "Lab book", url: "http://127.0.0.1:9/api", token: "secret" },
+      ],
+      render: async (_host, _body, _attachment, signal) => {
+        signal.addEventListener("abort", () => aborted.resolve(), { once: true });
+        started.resolve();
+        await aborted.promise;
+        return { status: 500, body: {} };
+      },
+    });
+    const caller = new AbortController();
+    const response = fetch(`${served.origin}/api/hosts/lab/render`, {
+      method: "POST",
+      headers: await session(served),
+      body: "{}",
+      signal: caller.signal,
+    });
+    await started.promise;
+    caller.abort();
+    await expect(response).rejects.toThrow();
+    await aborted.promise;
+  });
+
   it("trades the launch key for a session and keeps host tokens on the server", async () => {
     const host = await upstream();
     const served = await start({

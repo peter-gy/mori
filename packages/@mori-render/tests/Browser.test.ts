@@ -1,7 +1,8 @@
 /**
  * The shared browser's lifecycle against its model in `specs/Browser.tla.ts`: renders
- * share one install and one launch, the idle timer closes only an unused browser, and
- * a browser that exits on its own is launched again.
+ * share one install and one launch, wait in a bounded queue, give up their page when they
+ * leave, the idle timer closes only an unused browser, and a browser that exits on its
+ * own is launched again.
  */
 import { describe, expect, it, vi } from "@effect/vitest";
 import { Arbitrary, Deferred, Effect, Fiber, Schema } from "effect";
@@ -9,7 +10,7 @@ import { TestClock } from "effect/testing";
 import * as Browser from "../src/Browser.ts";
 import type * as Raster from "../src/Raster.ts";
 
-type Render = "r1" | "r2";
+type Render = "r1" | "r2" | "r3";
 
 const image: Raster.Image = {
   png: new Uint8Array(),
@@ -19,6 +20,7 @@ const image: Raster.Image = {
   clipped: false,
   next: null,
   total: 1,
+  missing: [],
 };
 const page: Raster.Page = { html: "", state: {} };
 const options: Raster.Options = { width: 720, scale: 2, theme: "light", offset: 0 };
@@ -28,7 +30,7 @@ const options: Raster.Options = { width: 720, scale: 2, theme: "light", offset: 
  * test lets them finish, and whose browsers the test can make exit.
  */
 const fake = Effect.sync(() => {
-  const counts = { installs: 0, launches: 0, closes: 0 };
+  const counts = { installs: 0, launches: 0, closes: 0, stopped: 0 };
   let installed = false;
   const captures: Array<Deferred.Deferred<void>> = [];
   const exits: Array<Deferred.Deferred<void>> = [];
@@ -49,7 +51,14 @@ const fake = Effect.sync(() => {
           Effect.gen(function* () {
             const done = yield* Deferred.make<void>();
             captures.push(done);
-            yield* Deferred.await(done);
+            yield* Deferred.await(done).pipe(
+              Effect.onInterrupt(() =>
+                Effect.sync(() => {
+                  counts.stopped += 1;
+                  captures.splice(captures.indexOf(done), 1);
+                }),
+              ),
+            );
             return image;
           }),
         close: Effect.sync(() => {
@@ -106,7 +115,7 @@ describe("the shared browser", () => {
         expect(yield* browser.status).toMatchObject({ phase: "open", users: 1 });
         yield* finish;
         expect(yield* Fiber.join(second)).toBe(image);
-        expect(counts).toEqual({ installs: 1, launches: 1, closes: 0 });
+        expect(counts).toMatchObject({ installs: 1, launches: 1, closes: 0 });
         yield* TestClock.adjust("61 seconds");
         yield* settle;
         expect(yield* browser.status).toMatchObject({ phase: "closed", users: 0 });
@@ -132,7 +141,7 @@ describe("the shared browser", () => {
       yield* finish;
       yield* finish;
       yield* Fiber.join(renders);
-      expect(counts).toEqual({ installs: 1, launches: 1, closes: 0 });
+      expect(counts).toMatchObject({ installs: 1, launches: 1, closes: 0 });
     }).pipe(Effect.scoped),
   );
 
@@ -177,6 +186,59 @@ describe("the shared browser", () => {
     }).pipe(Effect.scoped),
   );
 
+  it.effect("stops the capture of a render that leaves and draws the next", () =>
+    Effect.gen(function* () {
+      const { driver, counts, finish } = yield* fake;
+      const browser = yield* Browser.make(driver, { pages: 1 });
+      const first = yield* Effect.forkChild(browser.page(page, options));
+      yield* settle;
+      const waiting = yield* Effect.forkChild(browser.page(page, options));
+      const second = yield* Effect.forkChild(browser.page(page, options));
+      yield* settle;
+      yield* Fiber.interrupt(waiting);
+      expect((yield* browser.status).users).toBe(2);
+      yield* Fiber.interrupt(first);
+      yield* settle;
+      expect(counts.stopped).toBe(1);
+      yield* finish;
+      expect(yield* Fiber.join(second)).toBe(image);
+      expect((yield* browser.status).users).toBe(0);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("refuses a render past the queue, and one that waited too long", () =>
+    Effect.gen(function* () {
+      const { driver, counts, finish } = yield* fake;
+      const browser = yield* Browser.make(driver, {
+        pages: 1,
+        queue: 1,
+        wait: "5 seconds",
+        deadline: "20 seconds",
+      });
+      const drawing = yield* Effect.forkChild(browser.page(page, options));
+      const waiting = yield* Effect.forkChild(Effect.flip(browser.page(page, options)));
+      yield* settle;
+      const refused = yield* Effect.flip(browser.page(page, options));
+      expect(refused).toMatchObject({ title: "The renderer is busy", status: 503 });
+      yield* TestClock.adjust("6 seconds");
+      expect(yield* Fiber.join(waiting)).toMatchObject({
+        title: "The renderer is busy",
+        detail: "No page was free within 5s.",
+      });
+      // Its place is free again, and the capture under way goes on.
+      const next = yield* Effect.forkChild(browser.page(page, options));
+      yield* settle;
+      yield* finish;
+      expect(yield* Fiber.join(drawing)).toBe(image);
+      // A capture that never ends gives its page back at the deadline.
+      const late = yield* Effect.forkChild(Effect.flip(Fiber.join(next)));
+      yield* TestClock.adjust("21 seconds");
+      expect((yield* Fiber.join(late)).title).toBe("The render took too long");
+      expect(counts.stopped).toBe(1);
+      expect((yield* browser.status).users).toBe(0);
+    }).pipe(Effect.scoped),
+  );
+
   it.effect("closes the browser with its scope", () =>
     Effect.gen(function* () {
       const { driver, counts, finish } = yield* fake;
@@ -196,6 +258,9 @@ describe("the shared browser against its model", () => {
   const commands = [
     { _tag: "Start", render: "r1" } as const,
     { _tag: "Start", render: "r2" } as const,
+    { _tag: "Start", render: "r3" } as const,
+    { _tag: "Leave", render: "r1" } as const,
+    { _tag: "Leave", render: "r2" } as const,
     { _tag: "Finish" } as const,
     { _tag: "Tick" } as const,
     { _tag: "Exit" } as const,
@@ -216,6 +281,8 @@ describe("the shared browser against its model", () => {
         const { driver, finish, exit } = yield* fake;
         const browser = yield* Browser.make(driver, {
           pages: 1,
+          queue: 1,
+          wait: "1 hour",
           idle: "60 seconds",
           deadline: "1 hour",
         });
@@ -228,23 +295,53 @@ describe("the shared browser against its model", () => {
         const runs = new Map<Render, number>([
           ["r1", 0],
           ["r2", 0],
+          ["r3", 0],
         ]);
         let exited = false;
+        let refused = 0;
+        /** Moves the model past the end of `render` and lets the next one capture. */
+        const release = (render: Render) => {
+          model.release(render);
+          runs.set(render, (runs.get(render) ?? 0) + 1);
+          for (const waiting of flight) {
+            model.capture(waiting.render);
+          }
+        };
 
         for (const step of steps) {
           switch (step._tag) {
             case "Start": {
               if (
                 flight.some((entry) => entry.render === step.render) ||
-                (runs.get(step.render) ?? 0) >= 2
+                (runs.get(step.render) ?? 0) >= (step.render === "r1" ? 2 : 1)
               ) {
                 break;
               }
               const fiber = yield* Effect.forkChild(browser.page(page, options));
-              flight.push({ render: step.render, fiber });
               yield* settle;
               model.acquire(step.render);
+              if (flight.length === 2) {
+                expect(yield* Effect.flip(Fiber.join(fiber))).toMatchObject({
+                  status: 503,
+                });
+                refused += 1;
+                runs.set(step.render, (runs.get(step.render) ?? 0) + 1);
+                break;
+              }
+              flight.push({ render: step.render, fiber });
               model.capture(step.render);
+              break;
+            }
+            case "Leave": {
+              const at = flight.findIndex((entry) => entry.render === step.render);
+              const [leaving] = at < 0 ? [] : flight.splice(at, 1);
+              if (leaving === undefined) {
+                break;
+              }
+              yield* Fiber.interrupt(leaving.fiber);
+              yield* settle;
+              model.leave(leaving.render);
+              release(leaving.render);
               break;
             }
             case "Finish": {
@@ -256,11 +353,7 @@ describe("the shared browser against its model", () => {
               yield* Fiber.join(oldest.fiber);
               yield* settle;
               model.captured(oldest.render);
-              model.release(oldest.render);
-              runs.set(oldest.render, (runs.get(oldest.render) ?? 0) + 1);
-              for (const waiting of flight) {
-                model.capture(waiting.render);
-              }
+              release(oldest.render);
               break;
             }
             case "Tick":
@@ -285,6 +378,7 @@ describe("the shared browser against its model", () => {
             users: status.users,
             installs: status.installs,
             launches: status.launches,
+            refused,
           }).toEqual(model.observe());
         }
         for (const entry of flight) {

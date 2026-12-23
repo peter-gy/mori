@@ -6,21 +6,27 @@
  * the lifecycle lock, so the install and the launch it may do are one step, and so are
  * `release`, the idle timer's `closeIdle`, and `exited`. A capture waits for a permit
  * of the page semaphore, and the spec allows one page at a time so two renders contend
- * for it. The idle timer is a fiber of its own: `release` arms it for the browser it
- * held, and it fires later, after any number of other steps.
+ * for it. One more may wait, so the third render to arrive is refused. The idle timer is
+ * a fiber of its own: `release` arms it for the browser it held, and it fires later,
+ * after any number of other steps.
  *
- * @covers packages/@mori-render/src/Browser.ts cc1d04a887364c89
- * @bounds two renders, each run twice, one browser exit
+ * A render may leave at any step before it releases, because its request was given up or
+ * because its wait or its capture passed a deadline. `leave` returns the permit it
+ * holds, and `release` follows as after a capture that ended.
+ *
+ * @covers packages/@mori-render/src/Browser.ts a18259558895407b
+ * @bounds three renders, two run once and one twice, one browser exit
  * @module
  */
-type Render = "r1" | "r2";
+type Render = "r1" | "r2" | "r3";
 type Generation = 1 | 2 | 3 | 4;
 type Step = "idle" | "holding" | "capturing" | "captured";
 
-const renders: ReadonlyArray<Render> = ["r1", "r2"];
+const renders: ReadonlyArray<Render> = ["r1", "r2", "r3"];
 const generations = new Set<number>([1, 2, 3, 4]);
 const pageLimit = 1;
-const runLimit = 2;
+const queueLimit = 1;
+const runLimit = (render: Render) => (render === "r1" ? 2 : 1);
 
 // The lifecycle `State` under the lock, and what the driver did.
 let phase: "closed" | "open" = "closed";
@@ -31,6 +37,9 @@ let installs = 0;
 let launches = 0;
 // The page semaphore's permits in use.
 let pages = 0;
+// Renders admit() let in that dismiss() did not count out yet.
+let admitted = 0;
+let refused = 0;
 // Idle timers armed for a generation and not fired yet.
 const armed = new Set<number>();
 let exits = 0;
@@ -39,14 +48,17 @@ let exits = 0;
 const step = new Map<Render, Step>([
   ["r1", "idle"],
   ["r2", "idle"],
+  ["r3", "idle"],
 ]);
 const held = new Map<Render, number>([
   ["r1", 0],
   ["r2", 0],
+  ["r3", 0],
 ]);
 const runs = new Map<Render, number>([
   ["r1", 0],
   ["r2", 0],
+  ["r3", 0],
 ]);
 
 // Observations for the rules.
@@ -54,11 +66,20 @@ let idleClosedAHeldBrowser = false;
 
 const holds = (render: Render) => step.get(render) !== "idle";
 
-// acquire(): an open browser gains a user, a closed one installs if missing and launches.
+const ranOut = (render: Render) => (runs.get(render) ?? 0) >= runLimit(render);
+
+// admit() refuses a render past the queue's bound before it holds anything. acquire():
+// an open browser gains a user, a closed one installs if missing and launches.
 export const acquire = (render: Render) => {
-  if (step.get(render) !== "idle" || (runs.get(render) ?? 0) >= runLimit) {
+  if (step.get(render) !== "idle" || ranOut(render)) {
     return;
   }
+  if (admitted >= pageLimit + queueLimit) {
+    refused += 1;
+    runs.set(render, (runs.get(render) ?? 0) + 1);
+    return;
+  }
+  admitted += 1;
   if (phase === "open") {
     armed.clear();
     users += 1;
@@ -96,8 +117,19 @@ export const captured = (render: Render) => {
   step.set(render, "captured");
 };
 
+// A render gives up while it waits for a page or captures in one.
+export const leave = (render: Render) => {
+  if (step.get(render) !== "holding" && step.get(render) !== "capturing") {
+    return;
+  }
+  if (step.get(render) === "capturing") {
+    pages -= 1;
+  }
+  step.set(render, "captured");
+};
+
 // release(): only the browser the render held loses a user, and the last one out arms
-// the idle timer for it.
+// the idle timer for it. dismiss() then makes room in the queue.
 export const release = (render: Render) => {
   if (step.get(render) !== "captured") {
     return;
@@ -109,6 +141,7 @@ export const release = (render: Render) => {
       armed.add(generationHeld);
     }
   }
+  admitted -= 1;
   held.set(render, 0);
   step.set(render, "idle");
   runs.set(render, (runs.get(render) ?? 0) + 1);
@@ -139,9 +172,8 @@ export const exited = () => {
 
 /** @terminating */
 export const quiescent = () =>
-  renders.every(
-    (render) => step.get(render) === "idle" && (runs.get(render) ?? 0) >= runLimit,
-  ) && armed.size === 0;
+  renders.every((render) => step.get(render) === "idle" && ranOut(render)) &&
+  armed.size === 0;
 
 // Rules
 
@@ -163,6 +195,14 @@ export const idleNeverClosesAHeldBrowser = () => !idleClosedAHeldBrowser;
 /** At most the semaphore's permits capture at once. */
 export const capturesBounded = () => pages >= 0 && pages <= pageLimit;
 
+/** A page is in use exactly while a render captures in it, however renders end. */
+export const pagesCountCaptures = () =>
+  pages === renders.filter((render) => step.get(render) === "capturing").length;
+
+/** At most the pages and the queue's places are taken, one by each render let in. */
+export const queueBounded = () =>
+  admitted === renders.filter(holds).length && admitted <= pageLimit + queueLimit;
+
 /** A browser is launched only once per closed browser. */
 export const oneLaunchPerGeneration = () => launches === generation;
 
@@ -179,4 +219,5 @@ export const observe = () => ({
   users: phase === "open" ? users : 0,
   installs,
   launches,
+  refused,
 });

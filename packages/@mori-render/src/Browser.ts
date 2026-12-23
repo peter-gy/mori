@@ -6,7 +6,10 @@
  * browser, and installs it first when the {@link Driver} reports it missing, so renders
  * that arrive together share one install and one launch. Each render then holds the
  * browser until its capture ends, and at most {@link Options.pages} captures run at
- * once. When the last render lets go, a timer closes the browser after
+ * once. At most {@link Options.queue} more wait, for {@link Options.wait} each, and a
+ * render past either bound fails with a problem that says the renderer is busy. An
+ * interrupted render gives up its place or its page. When the last render lets go, a
+ * timer closes the browser after
  * {@link Options.idle}, unless a render took it again in between. A browser that exits
  * on its own is forgotten, and the next render launches a new one.
  *
@@ -69,6 +72,10 @@ interface Interface {
 export interface Options {
   /** Captures that run at once. Defaults to 2. */
   readonly pages?: number | undefined;
+  /** Renders that wait for a capture to end before more are refused. Defaults to 16. */
+  readonly queue?: number | undefined;
+  /** How long a render waits for a capture to end. Defaults to 60 seconds. */
+  readonly wait?: Duration.Input | undefined;
   /** How long the browser stays open after its last render. Defaults to 60 seconds. */
   readonly idle?: Duration.Input | undefined;
   /** How long one capture may take. Defaults to 20 seconds. */
@@ -84,6 +91,17 @@ type State =
       readonly users: number;
     };
 
+/** A render that found no page to draw in. */
+const busy = (detail: string) =>
+  Effect.fail(
+    new RenderProblem({
+      title: "The renderer is busy",
+      detail,
+      next: "Render again in a moment.",
+      status: 503,
+    }),
+  );
+
 /** Builds the lifecycle over `driver`. Closing the scope closes the browser. */
 export const make = Effect.fnUntraced(function* (
   driver: Driver,
@@ -92,10 +110,27 @@ export const make = Effect.fnUntraced(function* (
   const scope = yield* Effect.scope;
   const idle = Duration.fromInputUnsafe(options.idle ?? "60 seconds");
   const deadline = Duration.fromInputUnsafe(options.deadline ?? "20 seconds");
-  const captures = yield* Semaphore.make(options.pages ?? 2);
+  const wait = Duration.fromInputUnsafe(options.wait ?? "60 seconds");
+  const pages = options.pages ?? 2;
+  const queue = options.queue ?? 16;
+  const captures = yield* Semaphore.make(pages);
+  // Renders between admit() and dismiss(): capturing, waiting, or launching.
+  let admitted = 0;
   const idleTimer = yield* FiberHandle.make<void>();
   const state = yield* SynchronizedRef.make<State>({ phase: "closed", generation: 0 });
   const counts = { launches: 0, installs: 0 };
+
+  // admit(): a render past the queue's bound is refused before it holds anything.
+  const admit = Effect.suspend(() => {
+    if (admitted >= pages + queue) {
+      return busy(`${admitted} renders are drawing or waiting for a page.`);
+    }
+    admitted += 1;
+    return Effect.void;
+  });
+  const dismiss = Effect.sync(() => {
+    admitted -= 1;
+  });
 
   // closeIdle(): only a browser no render holds closes, and only the one the timer was
   // armed for, so a render that took it again keeps it.
@@ -194,26 +229,45 @@ export const make = Effect.fnUntraced(function* (
     ),
   );
 
-  const page: Interface["page"] = (rendered, options) =>
+  // capture(): waits for a page, then draws in it. The scope returns the page however
+  // the capture ends.
+  const capture = (
+    instance: Instance,
+    rendered: Raster.Page,
+    drawing: Raster.Options,
+  ) =>
+    Effect.gen(function* () {
+      yield* Semaphore.takeScoped(captures, 1).pipe(
+        Effect.timeoutOrElse({
+          duration: wait,
+          orElse: () => busy(`No page was free within ${Duration.format(wait)}.`),
+        }),
+      );
+      return yield* instance.capture(rendered, drawing).pipe(
+        Effect.timeoutOrElse({
+          duration: deadline,
+          orElse: () =>
+            Effect.fail(
+              new RenderProblem({
+                title: "The render took too long",
+                detail: `The page did not finish within ${Duration.format(deadline)}.`,
+                next: "Render it with format html, or render a smaller target.",
+              }),
+            ),
+        }),
+      );
+    }).pipe(Effect.scoped);
+
+  const page: Interface["page"] = (rendered, drawing) =>
     Effect.acquireUseRelease(
-      acquire,
-      ({ instance }) =>
-        captures.withPermits(1)(
-          instance.capture(rendered, options).pipe(
-            Effect.timeoutOrElse({
-              duration: deadline,
-              orElse: () =>
-                Effect.fail(
-                  new RenderProblem({
-                    title: "The render took too long",
-                    detail: `The page did not finish within ${Duration.format(deadline)}.`,
-                    next: "Render it with format html, or render a smaller target.",
-                  }),
-                ),
-            }),
-          ),
+      admit,
+      () =>
+        Effect.acquireUseRelease(
+          acquire,
+          ({ instance }) => capture(instance, rendered, drawing),
+          ({ generation }) => release(generation),
         ),
-      ({ generation }) => release(generation),
+      () => dismiss,
     );
 
   const status = Effect.map(SynchronizedRef.get(state), (current) => ({

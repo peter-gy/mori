@@ -48,7 +48,7 @@ export class RenderProblem extends Schema.TaggedError<RenderProblem>()(
     title: Schema.String,
     detail: Schema.String,
     next: Schema.String,
-    status: Schema.optionalKey(Schema.Literals([404, 422])),
+    status: Schema.optionalKey(Schema.Literals([404, 422, 503])),
   },
 ) {}
 
@@ -85,14 +85,20 @@ export interface Image {
   readonly next: number | null;
   /** The content's full height in CSS pixels. */
   readonly total: number;
+  /** Why parts of the page show no data, empty when everything loaded. */
+  readonly missing: ReadonlyArray<string>;
   /** The zoom a whole canvas was drawn at, as its Zoom control reads it. */
   readonly zoom?: number | undefined;
 }
 
-/** A relation query the render page sends, and the host's answer. */
+/**
+ * A relation query the render page sends, and the host's answer. The signal aborts when
+ * the capture ends.
+ */
 export type Relay = (
   path: string,
   body: string,
+  signal: AbortSignal,
 ) => Promise<{ readonly status: number; readonly type: string; readonly body: string }>;
 
 /** A page the server rendered: its markup and the state that hydrates it. */
@@ -118,6 +124,8 @@ export interface Interface {
     options: Options,
   ) => Effect.Effect<Image, RenderProblem | Crashed>;
   readonly page: (page: Page, options: Options) => Effect.Effect<Image, RenderProblem>;
+  /** Names the build that draws pages, and changes with it. */
+  readonly build: Effect.Effect<string>;
 }
 
 export class Service extends Context.Service<Service, Interface>()(
@@ -202,6 +210,7 @@ const drawn = (request: Resvg.Request) =>
           ...image,
           png: new Uint8Array(Buffer.from(png, "base64")),
           scale: request.scale,
+          missing: [],
         }),
       );
     });
@@ -285,8 +294,9 @@ const noBrowser = (): Effect.Effect<Image, RenderProblem> =>
 /** Draws SVG with resvg. Pages fail with a problem that names what to do instead. */
 export const layerSvg: Layer.Layer<Service> = Layer.succeed(
   Service,
-  Service.of({ svg, page: noBrowser }),
+  Service.of({ svg, page: noBrowser, build: Effect.succeed("none") }),
 );
 
-/** Builds a raster service whose pages go to `page`. */
-export const make = (page: Interface["page"]) => Service.of({ svg, page });
+/** Builds a raster service whose pages go to `page`, which draws them with `build`. */
+export const make = (options: Pick<Interface, "page" | "build">) =>
+  Service.of({ svg, ...options });

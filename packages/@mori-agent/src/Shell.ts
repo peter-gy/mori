@@ -75,13 +75,13 @@ const written = (result: unknown) => {
     return Effect.succeed(result);
   }
   const { data, ...metadata } = rendered;
+  // A partial picture gets a name of its own, so it never stands in for a kept one.
   const path = NodePath.join(
     Cache.renders(),
-    `${metadata.key}.${Cache.extension(metadata.mime_type)}`,
+    `${metadata.key}${metadata.partial ? ".partial" : ""}.${Cache.extension(metadata.mime_type)}`,
   );
   return Effect.promise(async () => {
-    await NodeFs.mkdir(NodePath.dirname(path), { recursive: true });
-    await NodeFs.writeFile(path, Buffer.from(data, "base64"));
+    await Cache.replace(path, Buffer.from(data, "base64"));
     return { ...metadata, path };
   });
 };

@@ -33,7 +33,7 @@ import * as Chromium from "@mori/render/Chromium";
 import * as Endpoint from "@mori/render/Endpoint";
 import * as Raster from "@mori/render/Raster";
 import * as Render from "@mori/render/Render";
-import { Context, Effect, Layer, Schema, Scope } from "effect";
+import { Context, Duration, Effect, Exit, Layer, Schema, Scope } from "effect";
 import * as Failure from "./Failure.ts";
 import * as Files from "./Files.ts";
 import * as Hosts from "./Hosts.ts";
@@ -250,8 +250,9 @@ const post = (
   headers: Record<string, string> = {},
 ) =>
   Effect.tryPromise({
-    try: async () => {
+    try: async (signal) => {
       const response = await fetch(`${served.origin}${path}`, {
+        signal,
         method: "POST",
         headers: {
           authorization: `Bearer ${served.session}`,
@@ -323,12 +324,14 @@ const makeRenders = Effect.gen(function* () {
     });
     return { origin: gateway.origin, session, registered: new Map() } satisfies Served;
   });
-  const served = yield* Effect.cached(
+  // A gateway that did not start is started again by the next render.
+  const served = yield* Effect.cachedWithTTL(
     Effect.mapError(start, (error) =>
       "problem" in error
         ? error
         : Failure.local("The renderer did not start", error.message, "Try again."),
     ),
+    (exit) => (Exit.isSuccess(exit) ? Duration.infinity : Duration.zero),
   );
 
   return Renders.Service.of({

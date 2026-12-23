@@ -3,9 +3,9 @@
  * or as markup.
  *
  * {@link Interface.render} takes a notebook's {@link Snapshot.Snapshot} and a
- * {@link Api.Request}, renders the {@link Root.Root} component on the server with
- * `HtmlServer.renderToHtml`, and plans how its pixels come about from the
- * {@link Media.Kinds} in it. A lone PNG or JPEG output passes through, a lone SVG
+ * {@link Api.Request}, resolves them to the {@link Scene.Scene} it draws from, renders the
+ * {@link Root.Root} component on the server with `HtmlServer.renderToHtml`, and plans how
+ * its pixels come about from the {@link Media.Kinds} in it. A lone PNG or JPEG output passes through, a lone SVG
  * draws with resvg, and everything else draws in a browser. Tables read their rows
  * through the `@mori/view/Gateway` service in context, so the caller decides whose
  * connection a render uses.
@@ -13,6 +13,11 @@
  * Images are at most {@link Png.longEdge} device pixels on their long edge. A cell
  * renders at twice its CSS width while that fits, and a taller output comes in bands
  * that say where the next one starts.
+ *
+ * Pictures are kept under a digest of the scene and of the code that draws it, so a kept
+ * picture is the one a fresh render would draw. A picture whose data did not all load
+ * says so and is never kept. Interrupting the last render that waits for a picture stops
+ * drawing it.
  *
  * @module
  */
@@ -23,20 +28,19 @@ import type * as Gateway from "@mori/view/Gateway";
 import type * as Notebook from "@mori/view/Notebook";
 import type * as Snapshot from "@mori/view/Snapshot";
 import * as Table from "@mori/view/Table";
-import { Context, Effect, Layer, Schema } from "effect";
-import * as Canvas from "@mori/protocol/Canvas";
+import { Clock, Context, Effect, Layer, Schema } from "effect";
 import * as Api from "./Api.ts";
-import * as Cards from "./Cards.ts";
 import * as Cache from "./Cache.ts";
-import * as Key from "./Key.ts";
 import * as Media from "./Media.ts";
 import * as Png from "./Png.ts";
 import * as Raster from "./Raster.ts";
 import { RenderProblem } from "./Raster.ts";
 import * as Result from "./Result.ts";
 import * as Root from "./Root.ts";
+import * as Scene from "./Scene.ts";
 import * as Svg from "./Svg.ts";
 import * as Vega from "./Vega.ts";
+import * as Version from "./internal/version.ts";
 
 export { RenderProblem } from "./Raster.ts";
 
@@ -65,43 +69,9 @@ export class Service extends Context.Service<Service, Interface>()(
   "@mori/render/Render",
 ) {}
 
-/** The width a cell lays out at by default, in CSS pixels. */
-export const defaultWidth = 720;
-
 /** Device pixels per CSS pixel: 2 while the image fits the long edge, less for wide ones. */
 export const scaleFor = (width: number) =>
   Math.min(2, Math.floor((Png.longEdge / width) * 100) / 100);
-
-/** The cell a reference names: its id, its name, or the one cell defining that variable. */
-export function cellOf(
-  snapshot: Snapshot.Snapshot,
-  reference: string,
-): Effect.Effect<Snapshot.Cell, RenderProblem> {
-  const exact =
-    snapshot.cells.find((cell) => cell.id === reference) ??
-    snapshot.cells.find((cell) => cell.name === reference);
-  if (exact !== undefined) {
-    return Effect.succeed(exact);
-  }
-  const defining = snapshot.cells.filter((cell) => cell.defs.includes(reference));
-  if (defining.length === 1 && defining[0] !== undefined) {
-    return Effect.succeed(defining[0]);
-  }
-  return Effect.fail(
-    defining.length > 1
-      ? new RenderProblem({
-          title: "Which cell?",
-          detail: `${defining.length} cells define \`${reference}\`.`,
-          next: "Call notebook_read for every cell's id, name and the names it defines.",
-        })
-      : new RenderProblem({
-          title: "Unknown cell",
-          detail: `No cell has the id or name \`${reference}\` or defines it.`,
-          next: "Call notebook_read for every cell's id, name and the names it defines.",
-          status: 404,
-        }),
-  );
-}
 
 /** What a cell's result shows when it is a single image the renderer can draw alone. */
 function leafOf(cell: Snapshot.Cell, operations: ReadonlyArray<string>) {
@@ -225,33 +195,17 @@ const document = (html: string, theme: Api.Theme, title: string, css: string) =>
 
 type Mutable<T> = { -readonly [K in keyof T]: T[K] };
 
-/** What a request shows: the target it names, its cells, and what the server renders. */
-interface Plan {
+/** What a scene's metadata says before it is drawn. */
+interface Caption {
   readonly target: Api.Metadata["target"];
-  readonly cells: ReadonlyArray<Snapshot.Cell>;
-  /** What {@link Root.Root} shows, or undefined for the canvas, which a browser lays out. */
-  readonly shown: Root.Shown | undefined;
   readonly alt: string;
   readonly notes: ReadonlyArray<string>;
 }
 
-/** Resolves the one target a request names. */
-const planOf = Effect.fnUntraced(function* (
-  snapshot: Snapshot.Snapshot,
-  request: Api.Request,
-): Effect.fn.Return<Plan, RenderProblem> {
-  const named = [request.cell, request.frame, request.canvas].filter(
-    (value) => value !== undefined,
-  ).length;
-  if (named !== 1) {
-    return yield* new RenderProblem({
-      title: "Name one target",
-      detail: "A render takes exactly one of `cell`, `frame` and `canvas`.",
-      next: "Pass a cell's id or name, a frame id, or canvas: true.",
-    });
-  }
-  if (request.cell !== undefined) {
-    const cell = yield* cellOf(snapshot, request.cell);
+/** Names what `scene` shows. */
+function captionOf({ operations, shown }: Scene.Scene): Caption {
+  if (shown._tag === "Cell") {
+    const { cell } = shown;
     return {
       target: {
         kind: "cell",
@@ -260,83 +214,65 @@ const planOf = Effect.fnUntraced(function* (
         status: cell.status,
         execution: cell.execution,
       },
-      cells: [cell],
-      shown: { _tag: "Cell", cell },
-      alt: altOf(cell, snapshot.operations),
-      notes: [...notesOf([cell]), ...tableNotes([cell], snapshot.operations)],
+      alt: altOf(cell, operations),
+      notes: [...notesOf([cell]), ...tableNotes([cell], operations)],
     };
   }
-  if (request.frame !== undefined) {
-    const frame = snapshot.canvas.frames.find((entry) => entry.id === request.frame);
-    if (frame === undefined) {
-      const ids = snapshot.canvas.frames.map((entry) => entry.id);
-      return yield* new RenderProblem({
-        title: "Unknown frame",
-        detail:
-          ids.length === 0
-            ? "This notebook's canvas has no frames."
-            : `The canvas has the frames ${ids.join(", ")}.`,
-        next: "Call notebook_read for the canvas and its frames.",
-        status: 404,
-      });
-    }
-    const names = Canvas.cells(frame.layout);
-    const cells = names.flatMap((name) => {
-      const cell = Cards.resolve(snapshot.cells, name);
-      return cell === undefined ? [] : [cell];
-    });
-    const unique = [...new Map(cells.map((cell) => [cell.id, cell])).values()];
+  if (shown._tag === "Frame") {
+    const { frame, cells } = shown;
     return {
-      target: { kind: "frame", id: frame.id, label: frame.title, cells: unique.length },
-      cells: unique,
-      shown: { _tag: "Frame", frame, cells: unique },
-      alt: `${frame.title}: ${unique.map((cell) => cell.label).join(", ")}`,
-      notes: [...notesOf(unique), ...tableNotes(unique, snapshot.operations)],
+      target: { kind: "frame", id: frame.id, label: frame.title, cells: cells.length },
+      alt: `${frame.title}: ${cells.map((cell) => cell.label).join(", ")}`,
+      notes: [...notesOf(cells), ...tableNotes(cells, operations)],
     };
   }
-  const frames = snapshot.canvas.frames.length;
+  const { name, cells, canvas } = shown.snapshot;
+  const frames = canvas.frames.length;
   return {
     target: {
       kind: "canvas",
-      id: snapshot.name ?? "canvas",
-      label: snapshot.name ?? "canvas",
-      cells: snapshot.cells.length,
+      id: name ?? "canvas",
+      label: name ?? "canvas",
+      cells: cells.length,
     },
-    cells: snapshot.cells,
-    shown: undefined,
-    alt: `The canvas of ${snapshot.name ?? "the notebook"}: ${snapshot.cells.length} cells and ${frames} ${frames === 1 ? "frame" : "frames"}, arranged ${snapshot.canvas.arrangement}.`,
-    notes: notesOf(snapshot.cells),
+    alt: `The canvas of ${name ?? "the notebook"}: ${cells.length} cells and ${frames} ${frames === 1 ? "frame" : "frames"}, arranged ${canvas.arrangement}.`,
+    notes: notesOf(cells),
   };
-});
+}
 
 /** The rows a table shows at least, in a cell or in a frame's tile. */
 const shownRows = 8;
 
 /**
- * The snapshot with each Vega and Vega-Lite chart drawn as the SVG a browser would
+ * What a scene shows with each Vega and Vega-Lite chart drawn as the SVG a browser would
  * show, so the server renders and rasterizes it as an image.
  */
-const drawCharts = Effect.fnUntraced(function* (snapshot: Snapshot.Snapshot) {
+const drawCharts = Effect.fnUntraced(function* (shown: Scene.Shown) {
   const notes: Array<string> = [];
-  const cells = yield* Effect.forEach(snapshot.cells, (cell) => {
-    const shown = cell.output === null ? null : Media.pick(cell.output);
-    if (shown === null || !Vega.matches(shown)) {
-      return Effect.succeed(cell);
+  const charts = new Map<string, Snapshot.Media>();
+  yield* Effect.forEach(Scene.cells(shown), (cell) => {
+    const media = cell.output === null ? null : Media.pick(cell.output);
+    if (media === null || !Vega.matches(media)) {
+      return Effect.void;
     }
-    return Effect.tryPromise(() => Vega.svg(shown)).pipe(
-      Effect.map((svg) => ({
-        ...cell,
-        output: { ...shown, mimetype: "image/svg+xml", data: svg },
-      })),
-      Effect.catch((error) =>
-        Effect.sync(() => {
+    return Effect.tryPromise(() => Vega.svg(media)).pipe(
+      Effect.match({
+        onSuccess: (data) => {
+          charts.set(cell.id, { ...media, mimetype: "image/svg+xml", data });
+        },
+        onFailure: (error) => {
           notes.push(`${cell.label}'s chart did not render: ${String(error.cause)}`);
-          return cell;
-        }),
-      ),
+        },
+      }),
     );
   });
-  return { snapshot: { ...snapshot, cells }, notes };
+  return {
+    shown: Scene.mapCells(shown, (cell) => ({
+      ...cell,
+      output: charts.get(cell.id) ?? cell.output,
+    })),
+    notes,
+  };
 });
 
 /** Tables show their first rows, and the rest are a query away. */
@@ -360,7 +296,10 @@ export const maxBytes = 1024 * 1024;
 export const make = Effect.gen(function* () {
   const raster = yield* Raster.Service;
   const cache = yield* Cache.Service;
-  const css = yield* stylesheet;
+  // Read as the renderer starts, while the files on disk are the ones it runs.
+  const [css, sources] = yield* Effect.all([stylesheet, Version.sources], {
+    concurrency: "unbounded",
+  });
 
   /** Draws a band no larger than {@link maxBytes}, smaller when it must be. */
   const fitted = <E>(
@@ -375,31 +314,26 @@ export const make = Effect.gen(function* () {
 
   const shrunkNote = `Drawn at one device pixel per CSS pixel to stay under ${maxBytes / 1024 / 1024} MB.`;
 
-  /** Draws `request` after the cache missed `key`. */
+  /** Draws `scene` after the cache missed `key`, the digest of all it may read. */
   const draw = Effect.fnUntraced(function* (
-    { target, snapshot, request, relay }: Input,
+    scene: Scene.Scene,
+    relay: Raster.Relay | undefined,
     key: string,
   ): Effect.fn.Return<Rendered, RenderProblem, Gateway.Service> {
-    const width = request.width ?? defaultWidth;
-    const theme = request.theme ?? "light";
-    const format = request.format ?? "png";
-    const offset = request.offset ?? 0;
+    const { target, operations, width, theme, format, offset } = scene;
     const scale = scaleFor(width);
 
-    const charted = yield* drawCharts(snapshot);
-    const plan = yield* planOf(charted.snapshot, request);
-    const leaf =
-      plan.shown?._tag === "Cell"
-        ? leafOf(plan.shown.cell, snapshot.operations)
-        : undefined;
+    const { shown, notes } = yield* drawCharts(scene.shown);
+    const caption = captionOf({ ...scene, shown });
+    const leaf = shown._tag === "Cell" ? leafOf(shown.cell, operations) : undefined;
     const base = {
-      target: plan.target,
-      alt: plan.alt,
-      notes: [...charted.notes, ...plan.notes],
+      ...caption,
+      notes: [...notes, ...caption.notes],
       key,
       cached: false,
+      partial: false,
     };
-    const label = plan.target.label;
+    const label = caption.target.label;
 
     if (format === "svg") {
       if (leaf?.raster !== "svg") {
@@ -474,7 +408,7 @@ export const make = Effect.gen(function* () {
       crashed = drawn.crash;
     }
 
-    if (plan.shown === undefined) {
+    if (shown._tag === "Canvas") {
       if (format !== "png") {
         return yield* new RenderProblem({
           title: "The canvas renders as an image only",
@@ -483,7 +417,7 @@ export const make = Effect.gen(function* () {
         });
       }
       const image = yield* raster.page(
-        { html: "", state: {}, relay, canvas: { target, snapshot: charted.snapshot } },
+        { html: "", state: {}, relay, canvas: { target, snapshot: shown.snapshot } },
         { width, scale: 1, theme, offset },
       );
       const zoom = image.zoom ?? 1;
@@ -503,10 +437,10 @@ export const make = Effect.gen(function* () {
     }
     const props = {
       target,
-      operations: snapshot.operations,
+      operations,
       form: format === "html" ? ("static" as const) : ("live" as const),
       width,
-      shown: plan.shown,
+      shown,
     };
     const rendered = yield* HtmlServer.renderToHtml(Root.Root, props, {
       budget: "2 seconds",
@@ -515,9 +449,14 @@ export const make = Effect.gen(function* () {
 
     if (format === "html") {
       const data = new TextEncoder().encode(document(rendered.html, theme, label, css));
+      const partial = Media.isIncomplete(rendered.html);
       return {
         metadata: {
           ...base,
+          notes: partial
+            ? [...base.notes, missingNote(["a table never showed its rows"])]
+            : base.notes,
+          partial,
           format,
           mime_type: "text/html",
           bytes: data.length,
@@ -568,34 +507,22 @@ export const make = Effect.gen(function* () {
 
   const render: Interface["render"] = (input) =>
     Effect.gen(function* () {
-      const plan = yield* planOf(input.snapshot, input.request);
-      const key = digest(
-        Key.dependencies({
-          target: input.target,
-          canvas: input.snapshot.canvas,
-          request: input.request,
-          cells: plan.cells,
-        }),
-      );
+      const now = new Date(yield* Clock.currentTimeMillis);
+      const scene = yield* Scene.of(input, now);
+      const key = digest({ sources, build: yield* raster.build, scene });
       const found = yield* cache.lookup(
         key,
-        Effect.map(draw(input, key), (rendered) => ({
-          metadata: encodeMetadata(rendered.metadata),
-          mimeType: rendered.metadata.mime_type,
-          data: rendered.data,
+        Effect.map(draw(scene, input.relay, key), ({ metadata, data }) => ({
+          picture: {
+            metadata: encodeMetadata(metadata),
+            mimeType: metadata.mime_type,
+            data,
+          },
+          keep: !metadata.partial,
         })),
       );
-      const decoded = decodeMetadataOption(found.picture.metadata);
-      if (decoded._tag === "None") {
-        // Treat a schema-drifted or corrupt disk cache entry as a miss instead of crashing.
-        const fresh = yield* draw(input, key);
-        return {
-          metadata: { ...fresh.metadata, cached: false },
-          data: fresh.data,
-        } satisfies Rendered;
-      }
       return {
-        metadata: { ...decoded.value, cached: found.cached },
+        metadata: { ...decodeMetadata(found.picture.metadata), cached: found.cached },
         data: found.picture.data,
       } satisfies Rendered;
     });
@@ -604,15 +531,24 @@ export const make = Effect.gen(function* () {
 });
 
 const encodeMetadata = Schema.encodeSync(Api.Metadata);
-const decodeMetadataOption = Schema.decodeUnknownOption(Api.Metadata);
+const decodeMetadata = Schema.decodeUnknownSync(Api.Metadata);
+
+/** What a render says when some of its data did not load. */
+const missingNote = (missing: ReadonlyArray<string>) =>
+  `Part of the picture could not load: ${missing.join(", ")}. Render again to read it again.`;
 
 function imageResult(
-  base: Pick<Api.Metadata, "target" | "alt" | "notes" | "key" | "cached">,
+  base: Pick<Api.Metadata, "target" | "alt" | "notes" | "key" | "cached" | "partial">,
   image: Raster.Image,
   renderer: "resvg" | "chromium",
 ): Rendered {
   const metadata: Mutable<Api.Metadata> = {
     ...base,
+    notes:
+      image.missing.length === 0
+        ? base.notes
+        : [...base.notes, missingNote(image.missing)],
+    partial: image.missing.length > 0,
     format: "png",
     mime_type: "image/png",
     width: image.width,

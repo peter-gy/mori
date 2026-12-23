@@ -1855,6 +1855,8 @@ export const RelationTable = RelationTableDef.make({
         return h.section
           .class("relation-table")
           .attrs({
+            // First, where a render finds it in the server's markup.
+            "data-incomplete": failed !== null || waiting ? "" : undefined,
             "aria-label": `Table output for ${props.label}`,
             "data-distributions": view.distributions ? "" : undefined,
             "data-relation-query":

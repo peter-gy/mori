@@ -12,6 +12,7 @@ import * as NodeFs from "node:fs/promises";
 import * as NodeHttp from "node:http";
 import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
+import { discoverHosts } from "@marimo-team/client/node";
 import { PNG } from "pngjs";
 import { Effect, Exit, Schema, Scope } from "effect";
 import { afterAll, beforeAll, describe, expect, inject, it } from "vite-plus/test";
@@ -41,6 +42,7 @@ const Reply = Schema.Struct({
     alt: Schema.String,
     notes: Schema.Array(Schema.String),
     cached: Schema.Boolean,
+    partial: Schema.Boolean,
     clipped: Schema.Boolean,
     next_offset: Schema.optionalKey(Schema.Number),
   }),
@@ -158,6 +160,20 @@ const browsers = () =>
         line.trim().startsWith(`${process.pid} `) && /headless[_-]shell/.test(line),
     ).length;
 
+/** A session on a gateway this process serves. */
+async function sessionOf(served: {
+  readonly origin: string;
+  readonly launchKey: string;
+}) {
+  const key = await fetch(`${served.origin}/api/session`, {
+    method: "POST",
+    headers: { origin: served.origin, authorization: `Bearer ${served.launchKey}` },
+  });
+  return Schema.decodeUnknownSync(Schema.Struct({ token: Schema.String }))(
+    await key.json(),
+  ).token;
+}
+
 /** Renders through the demo gateway's endpoint, as the web app would. */
 async function render(
   engine: string,
@@ -228,6 +244,14 @@ describe("the render endpoint", () => {
     // The rows' ink and the column profiles' green bars.
     expect(share(table.image, "#383840", 60)).toBeGreaterThan(0.002);
     expect(share(table.image, "#98c8c0", 40)).toBeGreaterThan(0.002);
+    // Every row and profile arrived, so the picture answers the next request.
+    expect(table).toMatchObject({ partial: false, cached: false });
+    const again = await render("sql", {
+      notebook: "ecommerce_analytics.duckdb",
+      cell: "monthly",
+      width: 600,
+    });
+    expect(again.cached).toBe(true);
   });
 
   it("draws a Markdown cell's frame, in light and dark", async () => {
@@ -424,6 +448,109 @@ describe("the render endpoint", () => {
     expect(inked(below.image)).toBeGreaterThan(0.005);
   });
 
+  it("says when a table's rows did not load, and stops waiting with its caller", async () => {
+    await agent("notebook_run", {
+      host: "mori-sql",
+      notebook: "ecommerce_analytics.duckdb",
+    });
+    const scope = await Effect.runPromise(Scope.make());
+    // A host whose table queries the test answers, refuses, or leaves open.
+    let tables: "answer" | "refuse" | "hold" = "refuse";
+    const held = Promise.withResolvers<void>();
+    const dropped = Promise.withResolvers<void>();
+    let target = { url: "", token: "" };
+    for await (const found of discoverHosts({
+      stateDir: NodePath.join(directory, "marimo"),
+    })) {
+      if (found.name === "mori-sql") {
+        target = { url: found.url, token: found.token };
+      }
+    }
+    const upstream = new URL(target.url);
+    const proxy = NodeHttp.createServer((request, response) => {
+      const query = /\/extensions\/mori\.relation\/.*\/query$/.test(request.url ?? "");
+      if (query && tables !== "answer") {
+        if (tables === "refuse") {
+          response.writeHead(503).end("{}");
+        } else {
+          response.once("close", () => dropped.resolve());
+          held.resolve();
+        }
+        return;
+      }
+      const forwarded = NodeHttp.request(
+        {
+          host: upstream.hostname,
+          port: upstream.port,
+          path: request.url,
+          method: request.method,
+          headers: { ...request.headers, host: upstream.host },
+        },
+        (answer) => {
+          response.writeHead(answer.statusCode ?? 502, answer.headers);
+          answer.pipe(response);
+        },
+      );
+      response.once("close", () => forwarded.destroy());
+      forwarded.once("error", () => response.destroy());
+      request.pipe(forwarded);
+    });
+    try {
+      await new Promise<void>((resolve) => {
+        proxy.listen(0, "127.0.0.1", resolve);
+      });
+      const address = proxy.address();
+      const port = typeof address === "object" && address !== null ? address.port : 0;
+      const served = await Effect.runPromise(
+        Web.serve({
+          port: 0,
+          web: inject("web"),
+          discover: false,
+          hosts: [
+            {
+              id: "sql",
+              name: "SQL",
+              url: `http://127.0.0.1:${port}${upstream.pathname}`,
+              token: target.token,
+            },
+          ],
+        }).pipe(Scope.provide(scope)),
+      );
+      const token = await sessionOf(served);
+      const draw = (signal: AbortSignal | null = null) =>
+        fetch(`${served.origin}/api/hosts/sql/render`, {
+          method: "POST",
+          headers: { origin: served.origin, authorization: `Bearer ${token}` },
+          body: JSON.stringify({
+            notebook: "ecommerce_analytics.duckdb",
+            cell: "monthly",
+          }),
+          signal,
+        });
+      const decode = Schema.decodeUnknownSync(Schema.fromJsonString(Reply));
+
+      const partial = decode(await (await draw()).text()).render;
+      expect(partial).toMatchObject({ partial: true, cached: false });
+      expect(partial.notes.join(" ")).toContain("the host answered 503");
+
+      tables = "hold";
+      const caller = new AbortController();
+      const leaving = draw(caller.signal);
+      await held.promise;
+      caller.abort();
+      await expect(leaving).rejects.toThrow();
+      await dropped.promise;
+
+      tables = "answer";
+      const whole = decode(await (await draw()).text()).render;
+      expect(whole).toMatchObject({ partial: false, cached: false });
+    } finally {
+      await Effect.runPromise(Scope.close(scope, Exit.void));
+      proxy.closeAllConnections();
+      proxy.close();
+    }
+  });
+
   it("closes the render browser once it sits idle, and with its gateway", async () => {
     // A gateway in this process, on the demo's hosts, whose browser idles a second.
     const scope = await Effect.runPromise(Scope.make());
@@ -438,13 +565,7 @@ describe("the render endpoint", () => {
         }).pipe(Scope.provide(scope)),
       );
       const own = served.origin;
-      const key = await fetch(`${own}/api/session`, {
-        method: "POST",
-        headers: { origin: own, authorization: `Bearer ${served.launchKey}` },
-      });
-      const token = Schema.decodeUnknownSync(Schema.Struct({ token: Schema.String }))(
-        await key.json(),
-      ).token;
+      const token = await sessionOf(served);
       const auth = { origin: own, authorization: `Bearer ${token}` };
       const listed = Schema.decodeUnknownSync(Hosts)(
         await (await fetch(`${own}/api/hosts`, { headers: auth })).json(),

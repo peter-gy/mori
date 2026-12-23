@@ -76,6 +76,11 @@ export const Metadata = Schema.Struct({
   clipped: Schema.Boolean,
   next_offset: Schema.optionalKey(Schema.Number),
   notes: Schema.Array(Schema.String),
+  /**
+   * Whether some of the picture's data could not load, which `notes` explains. Such a
+   * picture is never kept, so rendering again reads the data again.
+   */
+  partial: Schema.Boolean,
   /** A digest of everything the image depends on, the same for the same picture. */
   key: Schema.String,
   /** Whether the picture was drawn before, for an earlier request with the same key. */

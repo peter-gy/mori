@@ -6,7 +6,8 @@
  * notebook's stream on the host with the host's own credentials, renders the state
  * the stream shows, and reads table rows through the same connection, so a render
  * needs nothing from the caller but the request. Streams stay open between renders
- * of the same notebook for {@link idle}, so a run of renders shares one.
+ * of the same notebook for {@link idle}, so a run of renders shares one. A request whose
+ * caller leaves stops waiting, and its render stops with the last request that wants it.
  *
  * @example
  * ```sh
@@ -46,11 +47,15 @@ export interface Answer {
   readonly body: unknown;
 }
 
-/** Answers one render request. */
+/**
+ * Answers one render request. Aborting `signal` gives the request up, which stops the
+ * render unless another request waits for the same picture.
+ */
 export type Handler = (
   host: Host,
   body: string,
   attachment: Attachment,
+  signal: AbortSignal,
 ) => Promise<Answer>;
 
 const decodeBody = Schema.decodeUnknownEffect(Schema.fromJsonString(Api.Body));
@@ -224,7 +229,7 @@ export const make: Effect.Effect<Handler, never, Render.Service | Scope.Scope> =
               },
               snapshot,
               request,
-              relay: async (path, query) => {
+              relay: async (path, query, signal) => {
                 const response = await fetch(`${host.url}${path}`, {
                   method: "POST",
                   headers: {
@@ -232,6 +237,7 @@ export const make: Effect.Effect<Handler, never, Render.Service | Scope.Scope> =
                     "content-type": "application/json",
                   },
                   body: query,
+                  signal,
                 });
                 return {
                   status: response.status,
@@ -252,23 +258,23 @@ export const make: Effect.Effect<Handler, never, Render.Service | Scope.Scope> =
       );
     });
 
-    return (host, body, attachment) =>
-      Effect.runPromiseExitWith(context)(answer(host, body, attachment)).then(
-        (exit) => {
-          if (Exit.isSuccess(exit)) {
-            return exit.value;
-          }
-          const failure = Option.getOrUndefined(Exit.findErrorOption(exit));
-          return failure === undefined
-            ? problem(
-                500,
-                new RenderProblem({
-                  title: "The render failed",
-                  detail: Cause.pretty(exit.cause),
-                  next: "Try again, or read the output with notebook_read (`output`).",
-                }),
-              )
-            : problem(failure.status ?? 422, failure);
-        },
-      );
+    return (host, body, attachment, signal) =>
+      Effect.runPromiseExitWith(context)(answer(host, body, attachment), {
+        signal,
+      }).then((exit) => {
+        if (Exit.isSuccess(exit)) {
+          return exit.value;
+        }
+        const failure = Option.getOrUndefined(Exit.findErrorOption(exit));
+        return failure === undefined
+          ? problem(
+              500,
+              new RenderProblem({
+                title: "The render failed",
+                detail: Cause.pretty(exit.cause),
+                next: "Try again, or read the output with notebook_read (`output`).",
+              }),
+            )
+          : problem(failure.status ?? 422, failure);
+      });
   });

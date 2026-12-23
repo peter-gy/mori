@@ -10,20 +10,27 @@
  * scripts. Chromium keeps its own sandbox on, which on Linux needs unprivileged user
  * namespaces, as Ubuntu allows once `kernel.apparmor_restrict_unprivileged_userns` is 0.
  *
+ * The web build is read whole on the first render and kept, so every page is drawn by
+ * the files whose digest {@link Raster.Interface.build} reports. A table whose rows or
+ * profiles don't arrive still draws, and the image says what is missing from it. An
+ * interrupted capture closes its context and aborts the queries it relayed.
+ *
  * @module
  */
 import * as NodeChild from "node:child_process";
-import * as NodeFs from "node:fs/promises";
 import * as NodeModule from "node:module";
 import * as NodePath from "node:path";
 import { HtmlServer } from "effect/ui/html";
-import { Effect, Layer, Schema } from "effect";
+import { Duration, Effect, Exit, Layer, Schema } from "effect";
+import type { Scope } from "effect";
 import type * as Playwright from "playwright-core";
 import * as Browser from "./Browser.ts";
 import * as Cache from "./Cache.ts";
+import * as Media from "./Media.ts";
 import * as Png from "./Png.ts";
 import * as Raster from "./Raster.ts";
 import { RenderProblem } from "./Raster.ts";
+import * as Version from "./internal/version.ts";
 
 /** Where the driver finds the web build and keeps its browser. */
 export interface Options {
@@ -41,6 +48,9 @@ const origin = "http://render.mori.invalid";
 /** The gateway path of a relation query, with the host path it forwards. */
 const relationQuery =
   /^\/api\/hosts\/[A-Za-z0-9_-]+\/marimo(\/extensions\/mori\.relation\/notebooks\/[^/]+\/executions\/[^/]+\/query)$/;
+
+/** How long Playwright's installer may take, in milliseconds. */
+const installTimeout = 10 * 60_000;
 
 /** How long the page's relation queries stay quiet before a capture. */
 const quiet = 150;
@@ -87,24 +97,21 @@ const problem = (title: string, cause: unknown, next: string) =>
 const missing = (cause: unknown) =>
   cause instanceof Error && /Executable doesn't exist|install/i.test(cause.message);
 
-/**
- * Builds a driver that launches Playwright's headless shell from `browsers`, and
- * installs it there with Playwright's own installer when it is missing.
- */
-export function driver(options: Options): Browser.Driver {
-  const browsers = options.browsers ?? NodePath.join(Cache.root(), "browsers");
-  const web = options.web;
-  const files = new Map<string, Uint8Array>();
-  const read = (file: string) =>
+/** The web build's files, read once they are first needed and again after a failure. */
+const load = (web: string) =>
+  Effect.cachedWithTTL(
     Effect.tryPromise({
       try: async () => {
-        const known = files.get(file);
-        if (known !== undefined) {
-          return known;
+        const files = await Version.read(web);
+        const template = files.get("render.html");
+        if (template === undefined) {
+          throw new Error(`${web} holds no render.html.`);
         }
-        const bytes = new Uint8Array(await NodeFs.readFile(file));
-        files.set(file, bytes);
-        return bytes;
+        return {
+          files,
+          template: new TextDecoder().decode(template),
+          digest: Version.digest(files),
+        };
       },
       catch: (cause) =>
         problem(
@@ -112,7 +119,21 @@ export function driver(options: Options): Browser.Driver {
           cause,
           "Build the web app with `bun run --cwd apps/@mori-web build`, then render again.",
         ),
-    });
+    }),
+    (exit) => (Exit.isSuccess(exit) ? Duration.infinity : Duration.zero),
+  );
+
+type Build = Effect.Success<Effect.Success<ReturnType<typeof load>>>;
+
+/**
+ * Builds a driver that launches Playwright's headless shell from `browsers`, installs it
+ * there with Playwright's own installer when it is missing, and draws with `build`.
+ */
+function driver(
+  options: Options,
+  build: Effect.Effect<Build, RenderProblem>,
+): Browser.Driver {
+  const browsers = options.browsers ?? NodePath.join(Cache.root(), "browsers");
 
   // Playwright reads where browsers live when it loads, so the path is set first.
   const playwright = Effect.promise(() => {
@@ -134,6 +155,7 @@ export function driver(options: Options): Browser.Driver {
           {
             env: { ...process.env, PLAYWRIGHT_BROWSERS_PATH: browsers },
             stdio: ["ignore", "ignore", "pipe"],
+            timeout: installTimeout,
           },
         );
         let errors = "";
@@ -141,8 +163,10 @@ export function driver(options: Options): Browser.Driver {
           errors += chunk;
         });
         child.once("error", reject);
-        child.once("exit", (code) =>
-          code === 0 ? resolve() : reject(new Error(errors || `exit code ${code}`)),
+        child.once("exit", (code, signal) =>
+          code === 0
+            ? resolve()
+            : reject(new Error(errors || `It ended with ${signal ?? `code ${code}`}.`)),
         );
       }),
     catch: (cause) =>
@@ -156,28 +180,21 @@ export function driver(options: Options): Browser.Driver {
   const capture =
     (browser: Playwright.Browser) => (page: Raster.Page, options: Raster.Options) =>
       Effect.gen(function* () {
-        const template = new TextDecoder().decode(
-          yield* read(NodePath.join(web, "render.html")),
-        );
-        const markup = template.replace(
-          '<div id="render"></div>',
+        const { files, template } = yield* build;
+        const markup = template.replace('<div id="render"></div>', () =>
           page.canvas === undefined
             ? `<div id="render">${page.html}</div><script type="application/json" id="state">${HtmlServer.serializeState(page.state)}</script>`
             : `<div id="render"></div><script type="application/json" id="canvas">${JSON.stringify(page.canvas).replaceAll("<", String.raw`\u003c`)}</script>`,
         );
         const attempt = (scale: number) =>
-          Effect.tryPromise({
-            try: (signal) =>
-              shoot(browser, web, markup, page, { ...options, scale }, read, signal),
-            catch: (cause) =>
-              isProblem(cause)
-                ? cause
-                : problem(
-                    "The browser did not render the page",
-                    cause,
-                    "Render it with format html, or read the output with notebook_read (`output`).",
-                  ),
-          });
+          Effect.gen(function* () {
+            const context = yield* opened(browser, page, { ...options, scale });
+            return yield* Effect.tryPromise({
+              try: (signal) =>
+                shoot(context, files, markup, page, { ...options, scale }, signal),
+              catch: failed,
+            });
+          }).pipe(Effect.scoped);
         const first = yield* attempt(options.scale);
         if (!("refit" in first)) {
           return first;
@@ -273,93 +290,134 @@ const fitCanvas = (tab: Playwright.Page) =>
     };
   });
 
-/** Loads `document` in a fresh context, waits for it to settle, and screenshots its band. */
-async function shoot(
+const failed = (cause: unknown) =>
+  isProblem(cause)
+    ? cause
+    : problem(
+        "The browser did not render the page",
+        cause,
+        "Render it with format html, or read the output with notebook_read (`output`).",
+      );
+
+/**
+ * A fresh browser context, closed with its scope. A context that opens after its render
+ * was interrupted closes at once.
+ */
+const opened = (
   browser: Playwright.Browser,
-  web: string,
+  page: Raster.Page,
+  options: Raster.Options,
+): Effect.Effect<Playwright.BrowserContext, RenderProblem, Scope.Scope> =>
+  Effect.acquireRelease(
+    Effect.tryPromise({
+      try: async (signal) => {
+        const context = await browser.newContext({
+          viewport: page.canvas === undefined ? viewport : board,
+          deviceScaleFactor: options.scale,
+          colorScheme: options.theme,
+          reducedMotion: "reduce",
+          serviceWorkers: "block",
+          acceptDownloads: false,
+        });
+        if (signal.aborted) {
+          await context.close();
+        }
+        return context;
+      },
+      catch: failed,
+    }),
+    (context) => Effect.promise(() => context.close().catch(() => undefined)),
+    { interruptible: true },
+  );
+
+/** Answers the queries of a page whose render reaches no host. */
+const unrelayed: Raster.Relay = () =>
+  Promise.reject(new Error("the render reaches no host"));
+
+/** Loads `markup` in `context`, waits for it to settle, and screenshots its band. */
+async function shoot(
+  context: Playwright.BrowserContext,
+  files: Version.Files,
   markup: string,
   page: Raster.Page,
   options: Raster.Options,
-  read: (file: string) => Effect.Effect<Uint8Array, RenderProblem>,
   signal: AbortSignal,
 ): Promise<Raster.Image | { readonly refit: number }> {
-  const context = await browser.newContext({
-    viewport: page.canvas === undefined ? viewport : board,
-    deviceScaleFactor: options.scale,
-    colorScheme: options.theme,
-    reducedMotion: "reduce",
-    serviceWorkers: "block",
-    acceptDownloads: false,
-  });
-  const close = () => context.close().catch(() => undefined);
   // Relation queries in flight and when the last one ended, so the capture waits for
   // the column profiles a table loads once it hydrates.
   const queries = { open: 0, settled: Date.now() };
-  signal.addEventListener("abort", () => void close(), { once: true });
-  try {
-    await context.route("**/*", async (route) => {
-      const url = new URL(route.request().url());
-      if (url.origin !== origin) {
-        await route.abort("blockedbyclient");
-        return;
-      }
-      if (url.pathname === "/") {
-        await route.fulfill({ status: 200, contentType: "text/html", body: markup });
-        return;
-      }
-      // A table's rows and column profiles, which the page reads through the gateway
-      // path the web uses. Nothing else reaches the host.
-      const query = relationQuery.exec(url.pathname)?.[1];
-      if (query !== undefined && route.request().method() === "POST") {
-        if (page.relay === undefined) {
-          await route.abort("blockedbyclient");
-          return;
-        }
-        queries.open += 1;
-        const answer = await page
-          .relay(query, route.request().postData() ?? "")
-          .finally(() => {
-            queries.open -= 1;
-            queries.settled = Date.now();
-          });
-        await route.fulfill({
-          status: answer.status,
-          contentType: answer.type,
-          body: answer.body,
+  // Why relation queries went unanswered, which leaves a hole in the picture.
+  const unanswered: Array<string> = [];
+  const ended = new AbortController();
+  const relayed = AbortSignal.any([signal, ended.signal]);
+  const relay = page.relay ?? unrelayed;
+  const answer = async (route: Playwright.Route) => {
+    const url = new URL(route.request().url());
+    if (url.origin !== origin) {
+      await route.abort("blockedbyclient");
+      return;
+    }
+    if (url.pathname === "/") {
+      await route.fulfill({ status: 200, contentType: "text/html", body: markup });
+      return;
+    }
+    // A table's rows and column profiles, which the page reads through the gateway
+    // path the web uses. Nothing else reaches the host.
+    const query = relationQuery.exec(url.pathname)?.[1];
+    if (query !== undefined && route.request().method() === "POST") {
+      queries.open += 1;
+      const body = route.request().postData() ?? "";
+      const reply = await relay(query, body, relayed)
+        .catch((error: unknown) => {
+          unanswered.push(
+            `a table's query failed with ${error instanceof Error ? error.message : String(error)}`,
+          );
+        })
+        .finally(() => {
+          queries.open -= 1;
+          queries.settled = Date.now();
         });
+      if (reply === undefined) {
+        await route.abort("failed");
         return;
       }
-      const relative = NodePath.normalize(decodeURIComponent(url.pathname)).replace(
-        /^[/\\]+/,
-        "",
-      );
-      if (!relative.startsWith("assets") || relative.includes("..")) {
-        await route.abort("blockedbyclient");
-        return;
-      }
-      const body = await Effect.runPromise(
-        Effect.result(read(NodePath.join(web, relative))),
-      );
-      if (body._tag === "Failure") {
-        await route.abort("blockedbyclient");
-        return;
+      if (reply.status >= 400) {
+        unanswered.push(`the host answered ${reply.status} to a table's query`);
       }
       await route.fulfill({
-        status: 200,
-        contentType:
-          types.get(NodePath.extname(relative)) ?? "application/octet-stream",
-        body: Buffer.from(body.success),
+        status: reply.status,
+        contentType: reply.type,
+        body: reply.body,
       });
+      return;
+    }
+    const name = decodeURIComponent(url.pathname.slice(1));
+    const body = name.startsWith("assets/") ? files.get(name) : undefined;
+    if (body === undefined) {
+      await route.abort("blockedbyclient");
+      return;
+    }
+    await route.fulfill({
+      status: 200,
+      contentType: types.get(NodePath.extname(name)) ?? "application/octet-stream",
+      body: Buffer.from(body),
     });
+  };
+  try {
+    // A page that closed no longer takes its answer.
+    await context.route("**/*", (route) => answer(route).catch(() => undefined));
     const tab = await context.newPage();
     tab.on("popup", (popup) => void popup.close());
     await tab.goto(`${origin}/`, { waitUntil: "load" });
     await tab.waitForFunction(
       () => document.documentElement.dataset.ready !== undefined,
     );
-    while (queries.open > 0 || Date.now() - queries.settled < quiet) {
-      await tab.waitForTimeout(25);
-    }
+    const quieted = async () => {
+      while (queries.open > 0 || Date.now() - queries.settled < quiet) {
+        await tab.waitForTimeout(25);
+      }
+    };
+    await quieted();
     const ready = await tab.evaluate(() => ({
       ready: document.documentElement.dataset.ready,
       cause: document.documentElement.dataset.cause ?? "",
@@ -390,6 +448,7 @@ async function shoot(
         });
         zoom = (await fitCanvas(tab)).zoom;
       }
+      await quieted();
     }
     const root = tab.locator(".render-root").first();
     const box = await root.boundingBox();
@@ -419,6 +478,7 @@ async function shoot(
         },
       }),
     );
+    const incomplete = await tab.locator(Media.incomplete).count();
     const size = Png.size(png) ?? { width: 0, height: 0 };
     return {
       png,
@@ -428,10 +488,14 @@ async function shoot(
       clipped: band.clipped,
       next: band.next,
       total: Math.round(box.height),
+      missing:
+        unanswered.length === 0 && incomplete > 0
+          ? ["a table never showed its rows"]
+          : [...new Set(unanswered)],
       zoom,
     };
   } finally {
-    await close();
+    ended.abort();
   }
 }
 
@@ -445,7 +509,15 @@ export const layer = (
   Layer.effect(
     Raster.Service,
     Effect.gen(function* () {
-      const browser = yield* Browser.make(driver(options), options);
-      return Raster.make(browser.page);
+      const build = yield* load(options.web);
+      const browser = yield* Browser.make(driver(options, build), options);
+      return Raster.make({
+        page: browser.page,
+        // Without a web build every page fails, and a failure is never kept.
+        build: Effect.match(build, {
+          onSuccess: ({ digest }) => digest,
+          onFailure: () => "none",
+        }),
+      });
     }),
   );
