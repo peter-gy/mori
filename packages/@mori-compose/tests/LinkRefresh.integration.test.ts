@@ -3,6 +3,7 @@
  * one state of the source, their readers run once for it, and a link that ends while it
  * resolves lets go of its source.
  */
+import { Clock, Duration, Effect } from "effect";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 import { until } from "@mori/core/testing/Served";
 import { Sources } from "../src/Sources.ts";
@@ -114,6 +115,34 @@ it("never holds one name of a source cell beside an older one of the same cell",
   );
 }, 30_000);
 
+it("holds back a name of a source run while the read of another fails", async () => {
+  const link = await linked({ names, source: pair, readers: ["reader"] });
+  link.admit(true);
+  await link.source.run("growth");
+  let refusals = 0;
+  const send = globalThis.fetch.bind(globalThis);
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    if (refusals > 0 && new Request(input, init).url.includes("name=growth")) {
+      refusals -= 1;
+      return new Response(null, { status: 503 });
+    }
+    return send(input, init);
+  });
+  await link.runLink();
+  refusals = 1;
+
+  await link.source.replace("growth", "const growth = 3;");
+  await link.source.run("growth");
+  await until(async () => link.requests.length > 0, 10_000);
+
+  const { variables } = await link.source.state();
+  expect(link.requests[0]?.held).toEqual(
+    Object.fromEntries(
+      variables.map((variable) => [variable.name, variable.execution_id]),
+    ),
+  );
+}, 30_000);
+
 it("closes a source it resolved after another run of its cell replaced it", async () => {
   const opened: Array<{ closed: boolean }> = [];
   let hold: Promise<void> | undefined;
@@ -163,8 +192,23 @@ it("closes a source it resolved after another run of its cell replaced it", asyn
   expect(opened.map(({ closed }) => closed)).toEqual([true, true, false]);
 }, 30_000);
 
-it("reads a new value again after its source failed the first read of it", async () => {
-  const link = await linked({ readers: ["reader"] });
+/** A clock on which every wait takes a fiftieth of its time. */
+const hurried = (): Clock.Clock => {
+  const clock = Effect.runSync(Clock.Clock);
+
+  return {
+    currentTimeMillisUnsafe: () => clock.currentTimeMillisUnsafe(),
+    currentTimeMillis: clock.currentTimeMillis,
+    currentTimeNanosUnsafe: () => clock.currentTimeNanosUnsafe(),
+    currentTimeNanos: clock.currentTimeNanos,
+    monotonicTimeNanosUnsafe: () => clock.monotonicTimeNanosUnsafe(),
+    monotonicTimeNanos: clock.monotonicTimeNanos,
+    sleep: (duration) => clock.sleep(Duration.divideUnsafe(duration, 50)),
+  };
+};
+
+it("keeps reading a new value until its quiet source answers", async () => {
+  const link = await linked({ readers: ["reader"], clock: hurried() });
   link.admit(true);
   await link.source.run("growth");
   const send = globalThis.fetch.bind(globalThis);
@@ -177,7 +221,7 @@ it("reads a new value again after its source failed the first read of it", async
     return send(input, init);
   });
   await link.runLink();
-  refusals = 1;
+  refusals = 9;
 
   // The source binds the value once and then stays quiet.
   await link.source.replace("growth", "const growth = 3;");
@@ -188,9 +232,23 @@ it("reads a new value again after its source failed the first read of it", async
     names: { rate: { state: "disconnected" } },
   });
 
-  await until(async () => link.requests.length === 1);
+  await until(async () => link.requests.length === 1, 20_000);
+  expect(refusals).toBe(0);
   expect(link.state()).toMatchObject({
     message: null,
     names: { rate: { state: "held" } },
   });
+}, 30_000);
+
+it("asks again for its readers after a request broke while its source is quiet", async () => {
+  const link = await linked({ readers: ["reader"], clock: hurried() });
+  link.admit(true);
+  await link.source.run("growth");
+  await link.runLink();
+
+  link.breakNext();
+  await link.source.replace("growth", "const growth = 3;");
+  await link.source.run("growth");
+
+  await until(async () => link.requests.length === 1, 10_000);
 }, 30_000);

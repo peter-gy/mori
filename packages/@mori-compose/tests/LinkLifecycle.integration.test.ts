@@ -278,16 +278,29 @@ it("ends a link's wait for a busy source at its bound, and follows other links m
   );
 });
 
-it("names what a source never published once the link's bound passes", async () => {
+it("names what a source has yet to publish once the link's bound passes, and fills once it did", async () => {
   const source = await serve({
     "rates.mori": document({ base: "%%js\nconst rate = 3;" }),
   });
-  // A host whose link records never arrive, as one that stopped halfway through.
+  // A host whose link records arrive late, as one that is busy halfway through.
+  const held: Array<() => void> = [];
+  let late = true;
   const proxy = NodeHttp.createServer((request, response) => {
     const forward = async () => {
       const upstream = await fetch(new URL(request.url ?? "/", source.client.url), {
-        headers: { authorization: "Bearer compose", accept: "text/event-stream" },
+        headers: {
+          authorization: "Bearer compose",
+          accept: request.headers.accept ?? "*/*",
+        },
       });
+      if (
+        upstream.headers.get("content-type")?.startsWith("text/event-stream") !== true
+      ) {
+        const body = Buffer.from(await upstream.arrayBuffer());
+        response.writeHead(upstream.status, Object.fromEntries(upstream.headers));
+        response.end(body);
+        return;
+      }
       response.writeHead(upstream.status, {
         "content-type": upstream.headers.get("content-type") ?? "text/plain",
       });
@@ -303,8 +316,11 @@ it("names what a source never published once the link's bound passes", async () 
         const blocks = (rest + part.value).split("\n\n");
         rest = blocks.pop() ?? "";
         for (const block of blocks) {
-          if (!block.includes("event: mori.links")) {
-            response.write(block + "\n\n");
+          const write = () => response.write(block + "\n\n");
+          if (late && block.includes("event: mori.links")) {
+            held.push(write);
+          } else {
+            write();
           }
         }
       }
@@ -349,6 +365,14 @@ it("names what a source never published once the link's bound passes", async () 
   await session.settled((await reader.run("link")).id);
   expect(errorOf(session.state, "link")).toBe(
     "rates.mori did not publish its links, which rate derives from, within 300ms",
+  );
+
+  late = false;
+  for (const write of held.splice(0)) {
+    write();
+  }
+  await session.waitFor(
+    (state) => state.links?.links.link?.names.rate?.state === "held",
   );
 });
 

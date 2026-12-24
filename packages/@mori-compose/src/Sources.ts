@@ -40,10 +40,11 @@ import type * as Spool from "./Spool.ts";
  * Why a link could not read its source.
  *
  * A source that bound the name again while the link read it has `moved`, and the link
- * reads its names again. Every other failure leaves the source `unavailable` to the link.
+ * reads its names again. A value its source can't send, or one over the transfer limit, is
+ * `unreadable` at that revision. Every other failure leaves the source `unavailable` to the link.
  */
 export class SourceError extends Data.TaggedError("@mori/compose/SourceError")<{
-  readonly kind: "moved" | "unavailable";
+  readonly kind: "moved" | "unreadable" | "unavailable";
   readonly message: string;
   /** The revision a `moved` read asked for, when it knew one. */
   readonly tried?: Tried | undefined;
@@ -57,6 +58,9 @@ export interface Tried {
 
 const unavailable = (message: string) =>
   new SourceError({ kind: "unavailable", message });
+
+const unreadable = (message: string) =>
+  new SourceError({ kind: "unreadable", message });
 
 const failed = (cause: unknown) =>
   unavailable(Predicate.isError(cause) ? cause.message : String(cause));
@@ -1024,6 +1028,9 @@ async function fetchValue(binding: Binding, name: string, signal: AbortSignal) {
     if (response.status === 412) {
       throw moved("Source read returned HTTP 412");
     }
+    if (response.status === 406) {
+      throw unreadable("Source read returned HTTP 406");
+    }
     if (!response.ok) {
       throw new Error("Source read returned HTTP " + response.status);
     }
@@ -1056,7 +1063,7 @@ async function fetchValue(binding: Binding, name: string, signal: AbortSignal) {
       }
       bytes += part.value.byteLength;
       if (bytes > limit) {
-        throw new Error("Source value exceeds its transfer limit");
+        throw unreadable("Source value exceeds its transfer limit");
       }
       hash.update(part.value);
       chunks.push(part.value);

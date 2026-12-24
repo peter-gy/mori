@@ -19,13 +19,15 @@
  * @covers packages/@mori-compose/src/internal/rerun.ts#step 1a41af8d9d8e5c4c
  * @covers packages/@mori-compose/src/internal/rerun.ts#merge 1d7081acb6d25068
  * @covers packages/@mori-compose/src/Links.ts#make.ask 36dc20c36d693305
- * @covers packages/@mori-compose/src/Links.ts#refresh b304de70ff3b083b
+ * @covers packages/@mori-compose/src/Links.ts#refresh 2f3698484eb5d485
  * @covers packages/@mori-compose/src/Links.ts#upToDate 4557a22bafd570f9
  * @covers packages/@mori-core/src/Notebook.ts#schedule 31ec4fc05f0ff39a
- * @bounds one link, one name, one reader cell, three source revisions, two edits, one cancellation
+ * @bounds one link, one name, one reader cell, three source revisions, two edits, one cancellation, one failed link run
  * @omits what a read of the source does, which `LinkCommit` checks, and a request that the
  * notebook answers with a run that waits already, which needs a second link: a link asks
  * for its readers again only once their run completed, and either run completes for both
+ * @covers packages/@mori-compose/src/Links.ts#rerunLater e8a75f586ca85729
+ * @mutation forgetsFailedRun failedRunIsMadeUp a run that failed to read its source is not made up
  * @mutation forgetsServed oneRunPerRevision a completed run no longer marks its revision as served
  * @mutation keepsReadersOwed oneReaderRunPerSample a completed reader run leaves the readers owed, whatever they read
  * @mutation ignoresWhatRan readersRunForNews a refresh asks for owed readers that already read the sample
@@ -38,6 +40,7 @@ import * as Rerun from "../src/internal/rerun.ts";
 
 const variant = "none" as
   | "none"
+  | "forgetsFailedRun"
   | "forgetsServed"
   | "keepsReadersOwed"
   | "ignoresWhatRan"
@@ -76,6 +79,13 @@ const admittedFor: Array<number> = [];
 let cancelled = 0;
 let publishedAfterCancel = false;
 let committed = 0;
+// How many link runs failed to read the source, and whether one has yet to be made up.
+let failures = 0;
+let unread = false;
+// Whether the link's last run failed, which keeps a refresh from asking at once.
+let failed = false;
+// Whether a client cancelled a run after the last failure.
+let cancelledSince = false;
 const readersAdmittedFor: Array<number> = [];
 let ranForNothing = false;
 
@@ -146,7 +156,8 @@ export const refreshLink = () => {
   pass = "readers";
   ask(
     "link",
-    (held === 0 && revision > held) || (variant === "wantsHeldRevision" && held > 0)
+    (held === 0 && revision > held && !failed) ||
+      (variant === "wantsHeldRevision" && held > 0)
       ? { key: keyOf(revision), cells: ["link"] }
       : null,
   );
@@ -238,8 +249,35 @@ export const linkRuns = () => {
     return;
   }
   held = revision;
+  failed = false;
   demand = Rerun.initial;
   admitted = "none";
+};
+
+/**
+ * The admitted run fails, because the source does not answer the read. It makes a new link
+ * as any run does, which holds nothing.
+ */
+export const linkRunFails = () => {
+  if (admitted === "none" || failures === 1) {
+    return;
+  }
+  failures += 1;
+  unread = variant !== "forgetsFailedRun" || unread;
+  failed = true;
+  cancelledSince = false;
+  demand = Rerun.initial;
+  admitted = "none";
+};
+
+/** rerunLater(): the wait ends, and the link wants its names again. @fair */
+export const readsAgain = () => {
+  if (!unread) {
+    return;
+  }
+  unread = false;
+  failed = false;
+  woken = true;
 };
 
 // A client cancels the admitted run before it reaches the link. The run completes, and
@@ -255,6 +293,7 @@ export const cancel = () => {
   }
   admitted = "none";
   cancelled += 1;
+  cancelledSince = true;
   woken = true;
 };
 
@@ -262,6 +301,7 @@ const settled = () =>
   revision === 3 &&
   version === 2 &&
   !woken &&
+  !unread &&
   pass === "idle" &&
   asking === "none" &&
   admitted === "none" &&
@@ -269,9 +309,9 @@ const settled = () =>
 
 // Rules
 
-/** The notebook admits at most one run of the link for each source revision. */
+/** The notebook admits one run of the link for each source revision, and one for a failure. */
 export const oneRunPerRevision = () =>
-  admittedFor.every((wanted, index) => admittedFor.indexOf(wanted) === index);
+  admittedFor.length <= new Set(admittedFor).size + failures;
 
 /** The notebook admits at most one run of the reader cells for each sample. */
 export const oneReaderRunPerSample = () =>
@@ -285,13 +325,26 @@ export const asksOnlyForWhatItLacks = () =>
 
 const holdsTheLatest = () => held === revision;
 
+const holdsOrFailed = () => holdsTheLatest() || failed;
+
 /**
  * A revision the source publishes after a cancellation comes to be held, so a cancelled
- * run never leaves the link waiting on its demand.
+ * run never leaves the link waiting on its demand. {@link failedRunIsMadeUp} covers a run
+ * that fails on the way.
  *
- * @leadsTo holdsTheLatest
+ * @leadsTo holdsOrFailed
  */
 export const publishedAfterCancelIsSampled = () => publishedAfterCancel;
+
+const holdsOrWasCancelled = () => holdsTheLatest() || cancelledSince;
+
+/**
+ * A link whose run failed to read a source that then stays quiet comes to hold its value,
+ * unless a client cancels the run that would read it.
+ *
+ * @leadsTo holdsOrWasCancelled
+ */
+export const failedRunIsMadeUp = () => failed;
 
 /** The notebook never runs the readers for a sample they already read. */
 export const readersRunForNews = () => !ranForNothing;

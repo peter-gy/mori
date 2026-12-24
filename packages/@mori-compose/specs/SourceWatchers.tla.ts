@@ -12,11 +12,12 @@
  * @covers packages/@mori-compose/src/Sources.ts#Sources.resolve 88a3f83811e53ede
  * @covers packages/@mori-compose/src/Links.ts#attach 43b5d92ccb913896
  * @covers packages/@mori-compose/src/Links.ts#lost c821d9f0bd6e3a20
- * @covers packages/@mori-compose/src/Links.ts#recover 16605c9b6c6d6dec
+ * @covers packages/@mori-compose/src/Links.ts#recover 7bcd14b626b91852
  * @covers packages/@mori-compose/src/Links.ts#clear 88fa0bbec7c85fc3
  * @bounds two links on one source notebook, one restart of its host
  * @omits the catalog's own stream, whose changes only wake the links, and the wait before
- * a source that did not answer is asked again, which delays `resolves` and no more
+ * a source that did not answer is asked again, which delays `resolves` and no more, and a
+ * notebook that came back with other code, which waits for a person or for that code
  * @mutation reusesEnded noEndedHandout a resolve hands out the cached session although its stream ended
  * @mutation openAnew liveSessionsShared a resolve opens a session although a live one is cached
  * @mutation closesTwice usersCounted a binding closed twice counts twice

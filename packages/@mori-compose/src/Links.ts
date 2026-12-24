@@ -57,6 +57,14 @@ interface Wanted {
   readonly source: string;
   readonly revision?: Sources.Tried["revision"] | undefined;
 }
+/** Whether something waits before it is tried again, and how long the next wait takes. */
+interface Backoff {
+  waiting: boolean;
+  wait: number;
+}
+/** The first wait before another try, and the longest, in milliseconds. */
+const shortest = 1000;
+const longest = 30_000;
 interface Link {
   readonly cell: Document.Cell;
   readonly definition: Grammar.Link;
@@ -67,13 +75,15 @@ interface Link {
   /** Where its refreshes stand. `again` asks the one under way for another. */
   refreshing: "idle" | "busy" | "again";
   /** Whether it waits before it contacts a source again that did not answer, and how long. */
-  readonly retry: { waiting: boolean; wait: number };
-  /** The source revisions a refresh failed to commit, and how often it tried them. */
-  readonly refused: { revisions: string; times: number };
+  readonly retry: Backoff;
+  /** The source revisions a refresh failed to commit, and the wait before it tries again. */
+  readonly refused: Backoff & { revisions: string };
   binding?: Sources.Binding;
   generation?: string | undefined;
   /** The runs the link owes: of its own cell, and of the cells that read its names. */
   readonly owed: { link: Rerun.State; readers: Rerun.State };
+  /** Whether its run failed on a read of a name the source binds, and is to be made up. */
+  unread: boolean;
   /** The source names the link ran without, and runs again for once the source binds them. */
   readonly waiting: Set<string>;
   status: State["status"];
@@ -90,8 +100,10 @@ interface Link {
  * `moved` for a source that bound a name again meanwhile.
  */
 export class LinkError extends Data.TaggedError("@mori/compose/LinkError")<{
-  readonly kind: "link" | "link-cycle" | "moved";
+  readonly kind: "link" | "link-cycle" | "moved" | "unreadable";
   readonly message: string;
+  /** The local name a commit failed for. */
+  readonly local?: string | undefined;
   /** The source revision a `moved` read asked for, when it knew one. */
   readonly tried?: Sources.Tried | undefined;
 }> {}
@@ -180,6 +192,8 @@ export const make = Effect.fnUntraced(function* (options: Options) {
   const past = new Map<string, Map<string, Past>>();
   /** The source notebook each link cell last committed a sample of in this session. */
   const committed = new Map<string, string>();
+  /** The waits before a link cell whose run failed to read its source runs again. */
+  const reruns = new Map<string, Backoff>();
   /**
    * Whether a binding names a notebook other than the one the saved expectation
    * describes. A notebook the link committed from in this session is the same notebook
@@ -344,7 +358,18 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       spool: options.spool,
       owner: Results.owner(link.execution.id),
       reader,
-    }).pipe(Effect.map((sampled) => ({ ...wanted, sampled })));
+    }).pipe(
+      Effect.map((sampled) => ({ ...wanted, sampled })),
+      Effect.mapError(
+        ({ kind, message, tried }) =>
+          new LinkError({
+            kind: kind === "unavailable" ? "link" : kind,
+            message,
+            tried,
+            local: wanted.local,
+          }),
+      ),
+    );
 
   /** Why a sample of `local` with `provenance` would feed this notebook its own output. */
   const refusal = (link: Link, local: string, provenance: Sources.Provenance) => {
@@ -374,10 +399,6 @@ export const make = Effect.fnUntraced(function* (options: Options) {
    */
   const commit = (link: Link, names: ReadonlyArray<Wanted>, binding: Sources.Binding) =>
     Effect.forEach(names, (wanted) => transfer(link, wanted, binding)).pipe(
-      Effect.mapError(
-        ({ kind, message, tried }) =>
-          new LinkError({ kind: kind === "moved" ? "moved" : "link", message, tried }),
-      ),
       Effect.flatMap((values) =>
         permit.withPermits(1)(Effect.uninterruptible(install(link, values))),
       ),
@@ -434,7 +455,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
         link.status = "cyclic";
         link.message = refused;
         yield* options.publish;
-        return yield* problem(refused, "link-cycle");
+        return yield* new LinkError({ kind: "link-cycle", message: refused, local });
       }
       checked.push({ ...value, sourceCell, provenance });
     }
@@ -569,8 +590,9 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       execution,
       running: true,
       refreshing: "idle",
-      retry: { waiting: false, wait: 1000 },
-      refused: { revisions: "", times: 0 },
+      retry: { waiting: false, wait: shortest },
+      refused: { waiting: false, wait: shortest, revisions: "" },
+      unread: false,
       status: "resolving",
       message: null,
       names: new Map(
@@ -630,6 +652,8 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     if (replaced(options.document(), link, binding)) {
       link.status = "replaced";
       link.message = replacedMessage;
+      // The source may yet come to hold the code the link expects, as an undone edit does.
+      awaitNames(link);
       yield* options.publish;
       return yield* problem(link.message);
     }
@@ -659,17 +683,51 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       );
     }
     if (Result.isFailure(result)) {
+      const { kind } = result.failure;
       // A source that kept moving still binds the names, and the link runs again for them.
-      awaitNames(link, result.failure.kind === "moved" ? undefined : binding);
+      awaitNames(link, kind === "moved" ? undefined : binding);
+
+      if (kind === "link" && link.waiting.size === 0) {
+        yield* rerunLater(link);
+      }
 
       return yield* result.failure;
     }
+    reruns.delete(link.cell.id);
   });
 
-  /** Has the link run again for each name, or for those `binding` does not bind now. */
+  /** Has the cell of a link whose run could not read its source run again after a wait. */
+  const rerunLater = (link: Link) => {
+    const { id } = link.cell;
+    const backoff = reruns.get(id) ?? { waiting: false, wait: shortest };
+
+    link.unread = true;
+    reruns.set(id, backoff);
+
+    // The cell may have run again meanwhile, so the wait ends for the link it has then.
+    return later(backoff, () => {
+      const now = links.get(id);
+
+      if (now?.unread === true) {
+        now.unread = false;
+        awaitNames(now);
+      }
+    });
+  };
+
+  /**
+   * Has the link run again for each name, or for those `binding` does not bind now, or
+   * binds before the source published where the value comes from.
+   */
   const awaitNames = (link: Link, binding?: Sources.Binding) => {
     for (const source of link.definition.names.values()) {
-      if (binding === undefined || Sources.variable(binding, source) === undefined) {
+      const bound = binding && Sources.variable(binding, source);
+
+      if (
+        binding === undefined ||
+        bound === undefined ||
+        Sources.provenance(binding, source, bound.revision) === undefined
+      ) {
         link.waiting.add(source);
       }
     }
@@ -774,35 +832,43 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     const result = yield* Effect.result(attach(link));
     if (Result.isSuccess(result)) {
       const resolution = result.success;
-      retry.wait = 1000;
+      retry.wait = shortest;
       link.status = resolution.status;
       link.message = resolution.status === "resolved" ? null : resolution.message;
       return;
     }
     link.status = "disconnected";
     link.message = describe(result.failure);
-    retry.waiting = true;
-    yield* later(retry.wait, () => {
-      retry.waiting = false;
-    });
-    retry.wait = Math.min(retry.wait * 2, 30_000);
+    yield* later(retry);
   });
 
-  /** Does `work` and wakes the links after `wait` milliseconds. */
-  const later = (wait: number, work: () => void = () => {}) =>
-    Effect.sync(() => {
-      work();
-      changed();
-    }).pipe(Effect.delay(wait), Effect.forkIn(scope), Effect.asVoid);
+  /**
+   * Does `work` and wakes the links once `backoff` has waited, and doubles its next wait.
+   * It never gives up, since a source that recovers and stays quiet would not wake the
+   * links itself.
+   */
+  const later = (backoff: Backoff, work: () => void = () => {}) =>
+    Effect.suspend(() => {
+      if (backoff.waiting) {
+        return Effect.void;
+      }
+      const { wait } = backoff;
+
+      backoff.waiting = true;
+      backoff.wait = Math.min(wait * 2, longest);
+
+      return Effect.sync(() => {
+        backoff.waiting = false;
+        work();
+        changed();
+      }).pipe(Effect.delay(wait), Effect.forkIn(scope), Effect.asVoid);
+    });
 
   const refresh = Effect.fnUntraced(function* (link: Link) {
     if (!current(link)) {
       return clear(link);
     }
     yield* trim(link);
-    if (link.status === "replaced") {
-      return;
-    }
     const before = link.binding;
     if (lost(link)) {
       yield* recover(link);
@@ -819,6 +885,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       binding.admitted() && state.status === "connected" && state.phase === "live";
     if (
       binding !== before ||
+      link.status === "replaced" ||
       (connected &&
         link.generation &&
         state.runtime &&
@@ -976,9 +1043,9 @@ export const make = Effect.fnUntraced(function* (options: Options) {
 
   /**
    * Commits the names whose source moved, all at once. When the link can't take one of
-   * them, such as one that would feed the notebook its own output, the others still move.
-   * A commit that failed is tried again a few times, since a source that stays quiet
-   * would not wake the link for it.
+   * them, such as one that would feed the notebook its own output or a value its source
+   * can't send, the others still move together.
+   * A commit that failed is tried again until it succeeds, at growing intervals.
    */
   const advance = Effect.fnUntraced(function* (
     link: Link,
@@ -988,45 +1055,56 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     const revisions = moved
       .map(({ source, revision }) => revision && revisionOf(source, revision))
       .join(" ");
-    const all = yield* Effect.result(commit(link, moved, binding));
-    if (Result.isSuccess(all) || !current(link)) {
-      return;
+    const { refused } = link;
+    if (refused.revisions !== revisions) {
+      refused.revisions = revisions;
+      refused.wait = shortest;
     }
-    let failures: Array<{ readonly local: string; readonly error: LinkError }> = [];
-    if (all.failure.kind === "moved" || moved.length === 1) {
-      failures = moved.map(({ local }) => ({ local, error: all.failure }));
-    } else {
-      for (const name of moved) {
-        const result = yield* Effect.result(commit(link, [name], binding));
-        if (Result.isFailure(result)) {
-          failures.push({ local: name.local, error: result.failure });
-        }
+    const failures: Array<LinkError> = [];
+    let left = moved;
+
+    // A name the link can't take at this revision leaves the others to move without it.
+    // Any other failure holds all of them back, since they belong to one state.
+    while (left.length > 0) {
+      const result = yield* Effect.result(commit(link, left, binding));
+
+      if (!current(link)) {
+        return;
       }
+      if (Result.isSuccess(result)) {
+        break;
+      }
+      const { kind, local } = result.failure;
+
+      failures.push(result.failure);
+      if (kind === "moved" || kind === "link" || local === undefined) {
+        break;
+      }
+      left = left.filter((name) => name.local !== local);
     }
-    if (!current(link)) {
-      return;
-    }
+
     let again = false;
-    for (const { local, error } of failures) {
-      if (error.kind === "link-cycle") {
+    for (const { kind, message, local } of failures) {
+      if (kind === "link-cycle") {
         link.status = "cyclic";
-        link.message = error.message;
+        link.message = message;
         continue;
       }
       again = true;
-      const name = link.names.get(local);
-      if (error.kind === "link" && name !== undefined) {
-        link.names.set(local, { ...name, state: "disconnected", freshness: "unknown" });
-        link.message ??= error.message;
+      const name = local === undefined ? undefined : link.names.get(local);
+      if (kind !== "moved") {
+        link.message ??= message;
+        if (local !== undefined && name !== undefined) {
+          link.names.set(local, {
+            ...name,
+            state: "disconnected",
+            freshness: "unknown",
+          });
+        }
       }
     }
     if (again) {
-      const { refused } = link;
-      refused.times = refused.revisions === revisions ? refused.times + 1 : 1;
-      refused.revisions = revisions;
-      if (refused.times <= 5) {
-        yield* later(1000 * 2 ** (refused.times - 1));
-      }
+      yield* later(refused);
     }
   });
 
@@ -1042,13 +1120,14 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     link.refreshing = "busy";
     yield* refresh(link).pipe(
       Effect.andThen(options.publish),
-      // A refresh that broke leaves the link as it stood, and the next wake tries again.
+      // A refresh that broke leaves the link as it stood, and another one follows.
       Effect.catchDefect((defect) =>
         Effect.logError("mori.link.refresh_failed", Cause.die(defect)).pipe(
           Effect.annotateLogs({
             notebook_id: options.context.notebookId,
             cell_id: link.cell.id,
           }),
+          Effect.andThen(later(link.refused)),
         ),
       ),
       Effect.repeat({
@@ -1067,6 +1146,11 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     for (const id of committed.keys()) {
       if (!cells.has(Protocol.Schemas.CellId.make(id))) {
         committed.delete(id);
+      }
+    }
+    for (const id of reruns.keys()) {
+      if (!cells.has(Protocol.Schemas.CellId.make(id))) {
+        reruns.delete(id);
       }
     }
     for (const id of past.keys()) {

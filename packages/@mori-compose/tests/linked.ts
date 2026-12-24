@@ -9,7 +9,7 @@ import type * as Backend from "@mori/core/Backend";
 import * as Document from "@mori/core/Document";
 import * as Ids from "@mori/core/Ids";
 import { Protocol } from "@mori/core";
-import { Deferred, Duration, Effect, Exit, Scope } from "effect";
+import { Clock, Deferred, Duration, Effect, Exit, Scope, identity } from "effect";
 import { onTestFinished } from "vite-plus/test";
 import { implementation as js } from "@mori/js/host";
 import { cellFile, open as serve } from "@mori/core/testing/Served";
@@ -41,6 +41,8 @@ export async function linked(
     readonly names?: string;
     readonly readers?: ReadonlyArray<string>;
     readonly source?: Readonly<Record<string, string>>;
+    /** Times what the link waits for. Defaults to the system clock. */
+    readonly clock?: Clock.Clock;
     readonly catalog?: (...args: ConstructorParameters<typeof Sources>) => Sources;
   } = {},
 ) {
@@ -81,11 +83,15 @@ export async function linked(
   });
   const requests: Array<Request> = [];
   const runs = new Map<string, Deferred.Deferred<void>>();
-  const state = { admitting: false };
+  const state = { admitting: false, breaking: false };
   const context: Pick<Backend.Context, "notebookId" | "schedule"> = {
     notebookId,
     schedule: (_runtime, _version, cells) =>
       Effect.sync(() => {
+        if (state.breaking) {
+          state.breaking = false;
+          throw new Error("The test broke the request");
+        }
         const run = state.admitting ? Ids.run() : null;
         const names = Object.values(links.state(document).link?.names ?? {});
         requests.push({
@@ -141,7 +147,12 @@ export async function linked(
         patience: Duration.seconds(30),
         autorun: true,
       });
-    }).pipe(Scope.provide(scope)),
+    }).pipe(
+      Scope.provide(scope),
+      options.clock === undefined
+        ? identity
+        : Effect.provideService(Clock.Clock, options.clock),
+    ),
   );
   const cell = document.cells.get(Protocol.Schemas.CellId.make("link"));
   if (cell === undefined) {
@@ -157,6 +168,10 @@ export async function linked(
     requests,
     admit: (admitting: boolean) => {
       state.admitting = admitting;
+    },
+    /** Breaks the next request with a defect. */
+    breakNext: () => {
+      state.breaking = true;
     },
     /** Runs the link cell, as an execution of the composite notebook does. */
     runLink: () =>

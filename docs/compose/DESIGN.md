@@ -306,8 +306,9 @@ runs code on a granted source: it submits scratch code there, visible in the sou
 queue, and is configured as a separate grant for trusted sources.
 
 **Replacement.** A source that a restart finds replaced keeps the link's last sample and
-reports `replaced`. The link binds the new notebook only after a `notebook.edit` rewrites the
-link cell, so a person confirms the new binding with an ordinary edit. The composite keeps
+reports `replaced`. The link binds the new notebook after a `notebook.edit` rewrites the link
+cell, so a person confirms the new binding with an ordinary edit, or once the notebook holds
+the code the link expects. The composite keeps
 each link's expected source, the host record name and the digest of the source's code, in the
 document's `app_config` under `mori.links`, so the expectation survives restarts with the
 document.
@@ -787,8 +788,10 @@ run the cells that bind a name, publish a value's provenance, and answer a read.
 ends with what it waited for, with the source's stream, or after `linkTimeout`, five minutes
 by default, with an error that names the source and what it had not done. The waits hold no
 lock of the notebook, and each link refreshes on a fiber of its own, so the other links keep
-committing updates. An update whose read fails is read again up to five times, after waits
-that double from one second, and `mori.links` carries the failure as the link's message.
+committing updates. An update whose read fails is read again until the source answers, after
+waits that double from one second to 30, and `mori.links` carries the failure as the link's
+message. A link cell whose run could not read a value its source binds runs again under
+`autorun` after the same waits.
 
 **Recovery.** A link resolves its locator again when its source's stream ended for good, as
 it does when the source's host restarts, when the notebook left its path, and when the link
@@ -814,8 +817,8 @@ because its run already retired the previous execution's variables. A source tha
 name again between two reads has the link read every name again, up to twice. Updates move
 together too. A link whose source is still evaluating one of its names waits, then commits
 every name that moved at the revisions it saw them at, so its readers run once for one
-change of the source. A name the link refuses, such as one that feeds back, holds up no
-other. `LinkCommit.tla.ts` checks that a link's samples come from one state of its source.
+change of the source. A failed read holds all of them back. A name the link can't take, such
+as one that feeds back or a value its source can't send, holds up no other. `LinkCommit.tla.ts` checks that a link's samples come from one state of its source.
 A reader run that was queued before a newer sample arrived reads that sample, and the link
 asks for no second run. Under `autorun`, an update asks `@mori/core` for a runtime-origin run through
 `Context.schedule`, which enters the same FIFO as client runs.

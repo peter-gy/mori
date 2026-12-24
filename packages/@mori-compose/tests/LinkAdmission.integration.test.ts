@@ -4,7 +4,7 @@
  * notebook can decline a request or admit a run that a client cancels before it gets
  * there, and the link keeps asking for what it still lacks.
  */
-import { expect, it } from "vite-plus/test";
+import { expect, it, onTestFinished, vi } from "vite-plus/test";
 import { until } from "@mori/core/testing/Served";
 import { linked } from "./linked.ts";
 
@@ -90,4 +90,27 @@ it("waits for an admitted run to complete before asking for a newer revision", a
 
   link.complete(link.requests[0]?.run ?? null);
   await until(async () => link.requests.length === 2);
+}, 30_000);
+
+it("runs a link again after its run failed on a read its quiet source refused", async () => {
+  const link = await linked();
+  link.admit(true);
+  await link.source.run("growth");
+  const send = globalThis.fetch.bind(globalThis);
+  let refusals = 1;
+  const requests = vi
+    .spyOn(globalThis, "fetch")
+    .mockImplementation(async (input, init) => {
+      if (refusals > 0 && new Request(input, init).url.includes("/value")) {
+        refusals -= 1;
+        return new Response(null, { status: 503 });
+      }
+      return send(input, init);
+    });
+  onTestFinished(() => requests.mockRestore());
+  expect((await link.runLink())._tag).toBe("Failure");
+
+  await until(async () => link.requests.length === 1);
+  expect(link.requests[0]?.cells).toEqual(["link"]);
+  expect((await link.runLink())._tag).toBe("Success");
 }, 30_000);
