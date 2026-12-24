@@ -474,37 +474,45 @@ export interface Dependent {
  */
 export function held(cells: Iterable<Dependent>): ReadonlyMap<string, string> {
   const byId = new Map([...cells].map((cell) => [cell.id, cell]));
-  const memo = new Map<string, string | null>();
+  /** Cells no pending manual cell lies above. */
+  const free = new Set<string>();
 
-  const visit = (id: string): string | null => {
-    const known = memo.get(id);
-
-    if (known !== undefined) {
-      return known;
-    }
-    memo.set(id, null);
-    let found: string | null = null;
+  /** The first pending manual cell above `id`, not looking again at the cells `seen`. */
+  const above = (id: string, seen: Set<string>): string | undefined => {
+    seen.add(id);
 
     for (const parentId of byId.get(id)?.parents ?? []) {
       const parent = byId.get(parentId);
 
-      if (parent !== undefined && (parent.needsRun || parent.failed)) {
-        found = parent.manual ? parent.id : visit(parent.id);
+      if (parent === undefined || !(parent.needsRun || parent.failed)) {
+        continue;
       }
-      if (found !== null) {
-        break;
+      if (parent.manual) {
+        return parent.id;
+      }
+      const found =
+        seen.has(parent.id) || free.has(parent.id) ? undefined : above(parent.id, seen);
+
+      if (found !== undefined) {
+        return found;
       }
     }
-    memo.set(id, found);
-    return found;
+    return undefined;
   };
 
   const result = new Map<string, string>();
 
   for (const id of byId.keys()) {
-    const found = visit(id);
+    const seen = new Set<string>();
+    const found = above(id, seen);
 
-    if (found !== null) {
+    if (found === undefined) {
+      // Everything above a free cell is free too, which a cell of a cycle that is held
+      // through another one is not.
+      for (const cell of seen) {
+        free.add(cell);
+      }
+    } else {
       result.set(id, found);
     }
   }

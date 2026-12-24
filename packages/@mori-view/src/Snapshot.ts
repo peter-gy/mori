@@ -533,17 +533,30 @@ export function sqlSpan(
 }
 
 /**
+ * A tenth of an integer, so `customers = 400` moves by 40. Past 1000 the value is more
+ * likely an identity, such as a year, than a quantity, and moves by one.
+ */
+const tenth = (size: number) => (size > 1000 ? 1 : Math.max(1, Math.round(size * 0.1)));
+
+/**
  * The value one step away from a parameter's, for a nudge control.
  *
  * Direction `1` always raises the value and `-1` lowers it, whatever its sign. A
- * float moves by a tenth of its magnitude, and a step back undoes a step forward.
+ * number moves by a tenth of its magnitude, and a float keeps four digits. Below 100,
+ * where rounding a tenth shows, a step back undoes the step that led there.
  */
 export function step(parameter: NumberLiteral, direction: 1 | -1): number {
   if (parameter.integer) {
-    // A tenth of the value, so `customers = 400` moves by 40. Past 1000 the value is
-    // more likely an identity, such as a year, than a quantity, and moves by one.
     const magnitude = Math.abs(parameter.value);
-    const delta = magnitude > 1000 ? 1 : Math.max(1, Math.round(magnitude * 0.1));
+    const around = Math.floor(magnitude / 1.1);
+    // A smaller number's tenth can be smaller, so 14 goes up to 15 and 15 back to 14.
+    const from =
+      parameter.value * direction < 0 && magnitude < 100
+        ? [around + 1, around, around - 1].find(
+            (size) => size >= 0 && size + tenth(size) === magnitude,
+          )
+        : undefined;
+    const delta = from === undefined ? tenth(magnitude) : magnitude - from;
 
     const next = parameter.value + direction * delta;
     return Number.isSafeInteger(next) ? next : parameter.value;

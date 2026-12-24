@@ -87,6 +87,8 @@ const skipped = (id: string) => ({
   ],
 });
 
+const literal = (at: number) => ({ kind: "number", value: at, integer: true }) as const;
+
 describe("Snapshot.fromState", () => {
   it("places cells in document order with their dependencies and current results", () => {
     const snapshot = Snapshot.fromState(settled);
@@ -735,6 +737,20 @@ describe("cell syntax", () => {
     expect(Snapshot.step(rate, 1)).toBeCloseTo(0.088);
     expect(Snapshot.step(limit, -1)).toBe(9);
     expect(Snapshot.step(year, 1)).toBe(2027);
+  });
+
+  it("goes back to an integer it left, on either side of zero", () => {
+    const wrong = Array.from({ length: 179 }, (_, at) => at - 89).filter((value) => {
+      const away = value < 0 ? -1 : 1;
+      const next = Snapshot.step(literal(value), away);
+
+      return (
+        (next - value) * away <= 0 ||
+        Snapshot.step(literal(next), away === 1 ? -1 : 1) !== value
+      );
+    });
+
+    expect(wrong).toEqual([]);
   });
 
   it("raises a negative value on increase and lowers it on decrease", () => {

@@ -363,3 +363,17 @@ describe("stale", () => {
     ).toEqual(["outdated", "reader"]);
   });
 });
+
+it("holds every cell of a cycle below a manual cell, in any order", () => {
+  const cells = [
+    dependent("post", { manual: true, needsRun: true }),
+    dependent("a", { parents: ["b"], needsRun: true }),
+    dependent("b", { parents: ["a", "post"], needsRun: true }),
+    dependent("free", { needsRun: true }),
+  ];
+
+  for (const order of [cells, cells.toReversed()]) {
+    expect(Object.fromEntries(Freshness.held(order))).toEqual({ a: "post", b: "post" });
+    expect(Freshness.stale(order)).toEqual(["free"]);
+  }
+});
