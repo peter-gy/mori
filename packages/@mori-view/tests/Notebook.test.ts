@@ -1,6 +1,6 @@
 import type * as Protocol from "@mori/protocol/Schemas";
-import { assert, describe, it } from "@effect/vitest";
-import { Effect, Fiber, Layer, Redacted, Stream } from "effect";
+import { assert, describe, it, vi } from "@effect/vitest";
+import { Deferred, Effect, Fiber, Layer, Redacted, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { TestQuery } from "effect/ui/testing";
 import * as Gateway from "../src/Gateway.ts";
@@ -86,7 +86,7 @@ const catalog = {
 };
 
 /** A gateway whose host answers each request with the next scripted response. */
-const scripted = (answers: ReadonlyArray<() => Response>) => {
+const scripted = (answers: ReadonlyArray<() => Response | Promise<Response>>) => {
   const requests: Array<{
     readonly method: string;
     readonly path: string;
@@ -117,6 +117,7 @@ const scripted = (answers: ReadonlyArray<() => Response>) => {
     layer: Layer.mergeAll(
       Notebook.Run.layer,
       Notebook.Edit.layer,
+      Notebook.Submit.layer,
       Notebook.Save.layer,
       Notebook.Reply.layer,
       Notebook.ScratchRun.layer,
@@ -566,6 +567,97 @@ describe("Notebook.Edit", () => {
       }).pipe(Effect.provide(host.layer));
     },
   );
+});
+
+/** The host took the code of `growth` as `etag-2`. */
+const taken = () =>
+  json(200, {
+    document: document("doc-2", "doc-1"),
+    cells: { growth: { etag: "etag-2", code_fingerprint: "fp-2", version: 2 } },
+  });
+const stored = () => json(200, { document: document("doc-2", "doc-2"), cells: {} });
+/** The requests of the notebook in order. */
+const sent = (requests: ReturnType<typeof scripted>["requests"]) =>
+  requests.map(({ method, path }) => `${method} ${path.replace("/notebooks/n1", "")}`);
+
+describe("Notebook.Submit", () => {
+  const growth = cell("growth", "growth = 0.08");
+  const shown = Snapshot.fromState(state({ cells: [growth], graph: {} }));
+  const submit = Notebook.Submit.make({
+    target,
+    read: Snapshot.read(shown),
+    cell: "growth",
+    code: "growth = 0.09",
+    base: "etag-growth = 0.08",
+    save: true,
+  }).effect;
+
+  it.effect("runs the revision the edit wrote, then saves that document", () => {
+    const host = scripted([opened([growth]), taken, () => json(202, run), stored]);
+
+    return Effect.gen(function* () {
+      const done = yield* submit;
+      assert.strictEqual(done.accepted.document, "doc-2");
+      assert.isNull(done.run);
+      assert.isNull(done.save);
+      assert.deepStrictEqual(sent(host.requests), [
+        "GET /events",
+        "POST /edits",
+        "POST /runtime/runs",
+        "POST /save",
+      ]);
+      assert.deepStrictEqual(JSON.parse(host.requests[2]?.body ?? "{}").cells, [
+        { id: "growth", etag: "etag-2" },
+      ]);
+      assert.strictEqual(host.requests[3]?.headers.get("if-match"), '"doc-2"');
+    }).pipe(Effect.provide(host.layer));
+  });
+
+  it.effect("leaves the save to whoever changed the cell before its run", () => {
+    const host = scripted([
+      opened([growth]),
+      taken,
+      () =>
+        problem(412, "urn:marimo:problem:precondition-failed", "Precondition failed", {
+          index: 0,
+          cell: cell("growth", "growth = 0.1"),
+          document: document("doc-3", null),
+        }),
+    ]);
+
+    return Effect.gen(function* () {
+      const done = yield* submit;
+      assert.strictEqual(done.run?.status, 412);
+      assert.isNull(done.save);
+      assert.strictEqual(sent(host.requests).at(-1), "POST /runtime/runs");
+    }).pipe(Effect.provide(host.layer));
+  });
+
+  it.live("goes on once nobody waits for it", () => {
+    const left = Deferred.makeUnsafe<void>();
+    const host = scripted([
+      opened([growth]),
+      taken,
+      async () => {
+        await Effect.runPromise(Deferred.await(left));
+        return json(202, run);
+      },
+      stored,
+    ]);
+
+    return Effect.gen(function* () {
+      const waiting = yield* Effect.forkChild(submit);
+      const reached = (count: number) =>
+        Effect.promise(() =>
+          vi.waitFor(() => assert.strictEqual(host.requests.length, count)),
+        );
+      yield* reached(3);
+      yield* Fiber.interrupt(waiting);
+      yield* Deferred.succeed(left, undefined);
+      yield* reached(4);
+      assert.strictEqual(sent(host.requests).at(-1), "POST /save");
+    }).pipe(Effect.provide(host.layer));
+  });
 });
 
 describe("Notebook.Save", () => {

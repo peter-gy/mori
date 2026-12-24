@@ -45,12 +45,11 @@ const Message = UiSchema.TaggedEnum({
   DiscardedText: {},
   SucceededEdit: { accepted: Notebook.Accepted },
   FailedEdit: { error: Notebook.OperationFailed },
-  AdmittedRun: { document: Schema.String },
-  FailedRun: {
+  /** The run and the save of the cell's revision `etag` are through. */
+  Settled: {
     document: Schema.String,
-    /** The cell's etag the run asked for. */
     etag: Schema.String,
-    error: Notebook.OperationFailed,
+    settled: Notebook.Settled,
   },
   FailedSave: { etag: Schema.String, error: Notebook.OperationFailed },
 });
@@ -192,19 +191,19 @@ export const SourceParameter = Html.component({
           return next;
         }
         const step = next.evolve({ submitted: null });
-        // The host admits the run before the save, which can change cell revisions.
         return $.props.run && Snapshot.runsOnEdit(cell)
           ? step.run(
-              Notebook.Run.make({ target, cells: [{ id: cell.id, etag }] }).pipe(
-                Command.match({
-                  onSuccess: () => Message.AdmittedRun({ document }),
-                  onFailure: (error) => Message.FailedRun({ document, etag, error }),
-                }),
+              Notebook.Settle.make({
+                target,
+                cell: { id: cell.id, etag },
+                document,
+                save: $.props.save,
+              }).pipe(
+                Command.map((settled) => Message.Settled({ document, etag, settled })),
               ),
             )
           : step.run(...save(document));
       },
-      AdmittedRun: ({ document }) => $.run(...save(document)),
       FailedEdit: ({ error }) => {
         const stale = error.status === 412;
         const typed = draft !== null || submitted !== null;
@@ -225,12 +224,19 @@ export const SourceParameter = Html.component({
             : (error.detail ?? error.title),
         });
       },
-      FailedRun: ({ document, etag, error }) =>
+      Settled: ({ document, etag, settled: { run, save: stored } }) => {
         // A later value of this control replaced the revision, and runs in its place.
-        error.status === 412 &&
-        (writes.sending !== null || writes.taken?.revision !== etag)
-          ? $.model
-          : $.send(ToastProvider, notice(failure(error))).run(...save(document)),
+        const replaced =
+          run?.status === 412 &&
+          (writes.sending !== null || writes.taken?.revision !== etag);
+        const told =
+          run === null || replaced
+            ? $.evolve({})
+            : $.send(ToastProvider, notice(failure(run)));
+        return stored === null || overtaken(stored)
+          ? told
+          : told.send(SaveDecisionProvider, decide(target, document, stored));
+      },
       FailedSave: ({ etag, error }) =>
         overtaken(error)
           ? $.model

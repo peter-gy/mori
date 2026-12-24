@@ -23,24 +23,19 @@ import { ScratchRequest, isLeft } from "../database/ScratchResult.ts";
 import * as CellOrder from "./CellOrder.ts";
 import { Draft, Drafts } from "./Drafts.ts";
 
-/** The code, and the revision its edit wrote. */
-const wrote = {
-  code: Schema.String,
-  etag: Schema.String,
-  version: Schema.Number,
-};
-
 /**
  * Code this view sent for a cell, from the edit until the stream shows it.
  *
- * `Editing` waits for the host to accept the edit, `Running` for it to admit the run
- * that follows, and `Accepted` for the stream to catch up with the revision the edit
- * wrote.
+ * `Sending` waits for the host to take the code and admit its run, and `Accepted` for
+ * the stream to catch up with the revision the code became.
  */
 export const Submission = Schema.Union([
-  Schema.TaggedStruct("Editing", { code: Schema.String }),
-  Schema.TaggedStruct("Running", wrote),
-  Schema.TaggedStruct("Accepted", wrote),
+  Schema.TaggedStruct("Sending", { code: Schema.String }),
+  Schema.TaggedStruct("Accepted", {
+    code: Schema.String,
+    etag: Schema.String,
+    version: Schema.Number,
+  }),
 ]);
 export type Submission = typeof Submission.Type;
 
@@ -148,19 +143,14 @@ export const NotebookViewMessage = UiSchema.TaggedEnum({
   SucceededCopyCode: { label: Schema.String },
   FailedCopyCode: { message: Schema.String },
   ApproachedCells: { cells: Schema.Array(Schema.String) },
-  SucceededEdit: { cell: Schema.String, accepted: Notebook.Accepted },
+  SucceededSubmit: { cell: Schema.String, submitted: Notebook.Submitted },
   AcceptedStructure: { accepted: Notebook.Accepted },
   SucceededCreate: { cell: Schema.String, accepted: Notebook.Accepted },
   ChangedNotebook,
   TouchedCells,
-  FinishedEditRun: {
-    cell: Schema.String,
-    accepted: Notebook.Accepted,
-    error: Schema.NullOr(Notebook.OperationFailed),
-  },
   SucceededSave: { etag: Schema.String },
   ClickedDownloadOutput: { id: Schema.String, revision: Schema.String },
-  FailedEdit: { cell: Schema.String, error: Notebook.OperationFailed },
+  FailedSubmit: { cell: Schema.String, error: Notebook.OperationFailed },
   FailedSave: { etag: Schema.String, error: Notebook.OperationFailed },
   FailedOperation: { error: Notebook.OperationFailed },
 });
@@ -256,14 +246,14 @@ export const snapshotOf = (
   result: AsyncResult.AsyncResult<Snapshot.Snapshot, Notebook.Disconnected>,
 ) => (AsyncResult.isSuccess(result) ? result.value : Snapshot.empty);
 
-/** Whether the view waits for the host to accept a cell's edit or admit its run. */
+/** Whether the view waits for the host to take a cell's code and admit its run. */
 export const isSending = (submission: Submission | undefined) =>
-  submission !== undefined && submission._tag !== "Accepted";
+  submission !== undefined && submission._tag === "Sending";
 
 /** The etag of the revision an edit wrote, while the stream still shows an earlier one. */
 export const aheadOf = (cell: Snapshot.Cell, submission: Submission | undefined) =>
   submission === undefined ||
-  submission._tag === "Editing" ||
+  submission._tag === "Sending" ||
   cell.version >= submission.version
     ? undefined
     : submission.etag;
@@ -272,7 +262,7 @@ export const aheadOf = (cell: Snapshot.Cell, submission: Submission | undefined)
 export const shownCode = (cell: Snapshot.Cell, { draft, submission }: Held) =>
   draft?.code ??
   (submission !== undefined &&
-  (submission._tag === "Editing" || aheadOf(cell, submission) !== undefined)
+  (submission._tag === "Sending" || aheadOf(cell, submission) !== undefined)
     ? submission.code
     : (cell.code ?? ""));
 

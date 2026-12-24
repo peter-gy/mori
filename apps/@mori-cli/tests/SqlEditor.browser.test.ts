@@ -167,8 +167,11 @@ it.each(engines)(
       );
       expect(scratchRuns).toBe(1);
 
+      const typed = await editor.inputValue();
       await page.reload();
-      expect(await editor.inputValue()).toBe(original);
+      await expect.poll(() => editor.inputValue()).toBe(typed);
+      await editor.press("Escape");
+      await expect.poll(() => editor.inputValue()).toBe(original);
     } finally {
       await page.close();
     }
@@ -255,8 +258,11 @@ it.each(engines)(
       expect(await canCancel.count()).toBe(0);
       await result.getByRole("button", { name: "Dismiss" }).click();
       expect(await result.count()).toBe(0);
+      const typed = await editor.inputValue();
       await page.reload();
-      expect(await editor.inputValue()).toBe(original);
+      await expect.poll(() => editor.inputValue()).toBe(typed);
+      await editor.press("Escape");
+      await expect.poll(() => editor.inputValue()).toBe(original);
     } finally {
       await page.close();
     }
@@ -386,7 +392,9 @@ it("previews the latest opted-in DuckDB draft and keeps edits out of the noteboo
     const count = submitted.length;
     await editor.fill(wrap("SELECT 555 AS amount"));
     await page.reload();
-    expect(await editor.inputValue()).toBe(original);
+    await expect.poll(() => editor.inputValue()).toBe(wrap("SELECT 555 AS amount"));
+    await editor.press("Escape");
+    await expect.poll(() => editor.inputValue()).toBe(original);
     expect(await toggle.getAttribute("aria-pressed")).toBe("false");
     expect(submitted).toHaveLength(count);
     expect(mutations).toBe(0);

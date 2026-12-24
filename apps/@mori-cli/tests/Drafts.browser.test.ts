@@ -29,8 +29,8 @@ beforeAll(async () => {
   directory = await NodeFs.mkdtemp(NodePath.join(NodeOs.tmpdir(), "mori-drafts-"));
   const web = inject("web");
   await Promise.all(
-    ["reset", "deleted", "unanswered", "reloaded", "crashed", "returned"].map((name) =>
-      NodeFs.writeFile(NodePath.join(directory, `${name}.js`), source),
+    ["reset", "deleted", "unanswered", "reloaded", "crashed", "returned", "left"].map(
+      (name) => NodeFs.writeFile(NodePath.join(directory, `${name}.js`), source),
     ),
   );
   const served = await Effect.runPromise(
@@ -272,10 +272,14 @@ it("brings typed code back after a reload, in its own tab only", async () => {
     await other.close();
 
     await beta.press("Shift+Enter");
-    await expect.poll(() => page.locator(".save-state").textContent()).toBe("Saved");
+    await expect
+      .poll(() => NodeFs.readFile(NodePath.join(directory, "reloaded.js"), "utf8"), {
+        timeout: 10_000,
+      })
+      .toContain("const beta = 20;");
     await page.reload();
     await expect.poll(() => beta.inputValue()).toBe("const beta = 20;");
-    expect(await pane.getByText("edited here").count()).toBe(0);
+    await expect.poll(() => pane.getByText("edited here").count()).toBe(0);
   } finally {
     await page.close();
   }
@@ -325,6 +329,40 @@ it("never brings back a draft someone discarded", async () => {
     await page.reload();
     await beta.waitFor();
     expect(await beta.inputValue()).toBe("const beta = 2;");
+  } finally {
+    await page.close();
+  }
+}, 60_000);
+
+it("runs and saves a cell whose pane closes while the runtime starts", async () => {
+  const page = await browser.newPage();
+  try {
+    const pane = await open(page, "left");
+    const beta = pane.getByRole("textbox", { name: "Code of beta" });
+    // The host takes its time to start the runtime that the first run needs.
+    await page.route(/\/runtime$/, async (route) => {
+      await page.waitForTimeout(500);
+      await route.continue();
+    });
+    const starting = page.waitForRequest(/\/runtime$/);
+    await beta.fill("const beta = 20;");
+    await beta.press("Shift+Enter");
+    await starting;
+    await page.getByRole("link", { name: "All hosts" }).click();
+    await page.getByRole("link", { name: /^left\.js/ }).waitFor();
+
+    await expect
+      .poll(() => NodeFs.readFile(NodePath.join(directory, "left.js"), "utf8"), {
+        timeout: 10_000,
+      })
+      .toContain("const beta = 20;");
+    await page.getByRole("link", { name: /^left\.js/ }).click();
+    await expect.poll(() => beta.inputValue()).toBe("const beta = 20;");
+    await expect
+      .poll(() =>
+        pane.getByRole("article", { name: "Cell 2: beta" }).getAttribute("data-status"),
+      )
+      .toBe("current");
   } finally {
     await page.close();
   }

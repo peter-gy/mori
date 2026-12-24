@@ -37,17 +37,36 @@ const accepted = (etag: string): Notebook.Accepted => ({
   cells: [{ id: "growth", etag, version: 2 }],
 });
 
-/** The edit of `growth` to `growth = 0.125`, against `base`. */
-const edit = (base: string) => ({
-  target,
-  changes: [
-    {
-      kind: "replace_cell" as const,
-      cell: { id: "growth", code: "growth = 0.125" },
-      base_etag: base,
-    },
-  ],
+/** What a host did with code it took, whose run and save went through. */
+const submitted = (
+  etag: string,
+  problems: Partial<Pick<Notebook.Submitted, "run" | "save">> = {},
+): Notebook.Submitted => ({
+  accepted: accepted(etag),
+  run: null,
+  save: null,
+  ...problems,
 });
+
+/** The code of `growth` on its way, over the revision `base`. */
+const submission = (code: string, base: string) => ({
+  target,
+  cell: "growth",
+  code,
+  base,
+  save: true,
+});
+/** What the view asked a submission to do, apart from the etags it read. */
+const submitting = (args: unknown) =>
+  Schema.decodeUnknownSync(
+    Schema.Struct({
+      target: Notebook.Target,
+      cell: Schema.String,
+      code: Schema.String,
+      base: Schema.String,
+      save: Schema.Boolean,
+    }),
+  )(args);
 
 const stale = (current: string, operation = "notebook.edit") =>
   new Notebook.OperationFailed({
@@ -158,7 +177,7 @@ describe("NotebookView", () => {
     }),
   );
 
-  it.effect("admits the exact edited revision before a save can format it", () =>
+  it.effect("sends typed code once and shows it until the host's code arrives", () =>
     Effect.gen(function* () {
       const { scene: s, keep } = yield* openNotebook(props);
 
@@ -166,66 +185,28 @@ describe("NotebookView", () => {
         .expectMount(sorting)
         .type(code("growth"), "growth = 0.12");
       keep()
-        .keydown(code("growth"), "Enter", { shift: true })
-        .expectExact(Notebook.Edit);
-      assert.deepStrictEqual(sent(s.pending[0]?.command.args), {
-        target,
-        changes: [
-          {
-            kind: "replace_cell",
-            cell: { id: "growth", code: "growth = 0.12" },
-            base_etag: "etag-growth = 0.08",
-          },
-        ],
-      });
+        .keydown(code("growth"), "Enter", { meta: true })
+        .keepPending(Notebook.Submit)
+        .keydown(code("growth"), "Enter", { meta: true })
+        .childEmit(TipButton, "run-growth", TipButtonEvents.Pressed())
+        .expectExact(Notebook.Submit);
+      assert.deepStrictEqual(
+        submitting(s.pending[0]?.command.args),
+        submission("growth = 0.12", "etag-growth = 0.08"),
+      );
 
-      s.resolve(Notebook.Edit, accepted("etag-2"));
-      keep().expectExact(Notebook.Run);
-      assert.deepStrictEqual(s.pending[0]?.command.args, {
-        target,
-        cells: [{ id: "growth", etag: "etag-2" }],
-      });
-      s.resolve(Notebook.Run, "r1").expectExact(Notebook.Save);
-      assert.deepStrictEqual(s.pending[0]?.command.args, { target, etag: "doc-2" });
-      s.expect(code("growth"))
+      s.resolve(Notebook.Submit, submitted("etag-2"));
+      keep()
+        .expect(code("growth"))
         .toHaveValue("growth = 0.12")
+        // Saving the document formatted the code.
         .loaded(
           "notebook",
           forecast(["outdated", "outdated", "outdated"], "a", "growth = 0.120"),
         )
-        .resolve(Notebook.Save, "doc-3")
         .expectExact()
         .expect(code("growth"))
         .toHaveValue("growth = 0.120");
-    }),
-  );
-
-  it.effect("sends one edit and one run while submission is pending", () =>
-    Effect.gen(function* () {
-      const { scene: s, keep } = yield* openNotebook(props);
-
-      s.loaded("notebook", forecast(["current", "current", "current"]))
-        .expectMount(sorting)
-        .type(code("growth"), "growth = 0.12");
-      keep()
-        .keydown(code("growth"), "Enter", { meta: true })
-        .keepPending(Notebook.Edit)
-        .keydown(code("growth"), "Enter", { meta: true })
-        .childEmit(TipButton, "run-growth", TipButtonEvents.Pressed())
-        .expectExact(Notebook.Edit)
-        .resolve(Notebook.Edit, accepted("etag-2"));
-      keep()
-        .keepPending(Notebook.Run)
-        .loaded(
-          "notebook",
-          forecast(["outdated", "outdated", "outdated"], "a", "growth = 0.12"),
-        )
-        .keydown(code("growth"), "Enter", { meta: true })
-        .childEmit(TipButton, "run-growth", TipButtonEvents.Pressed())
-        .expectExact(Notebook.Run)
-        .resolve(Notebook.Run, "r1")
-        .expectExact(Notebook.Save)
-        .resolve(Notebook.Save, "doc-2");
     }),
   );
 
@@ -247,29 +228,26 @@ describe("NotebookView", () => {
           .type(code("growth"), "growth = 0.125");
         keep()
           .keydown(code("growth"), "Enter", { shift: true })
-          .expectExact(Notebook.Edit);
+          .expectExact(Notebook.Submit);
         assert.deepStrictEqual(
-          sent(s.pending[0]?.command.args),
-          edit("etag-growth = 0.08"),
+          submitting(s.pending[0]?.command.args),
+          submission("growth = 0.125", "etag-growth = 0.08"),
         );
 
-        s.fail(Notebook.Edit, error).sent(ToastProvider, notice(failure(error)));
+        s.fail(Notebook.Submit, error).sent(ToastProvider, notice(failure(error)));
         keep()
           .expect(code("growth"))
           .toHaveValue("growth = 0.125")
           .expect(Locator.text("changed elsewhere"))
           .toExist()
           .childEmit(TipButton, "run-growth", TipButtonEvents.Pressed())
-          .expectExact(Notebook.Edit);
+          .expectExact(Notebook.Submit);
         assert.deepStrictEqual(
-          sent(s.pending[0]?.command.args),
-          edit("etag-growth = 0.1"),
+          submitting(s.pending[0]?.command.args),
+          submission("growth = 0.125", "etag-growth = 0.1"),
         );
-        s.resolve(Notebook.Edit, accepted("etag-3"));
-        keep()
-          .expectExact(Notebook.Run)
-          .resolve(Notebook.Run, "r2")
-          .resolve(Notebook.Save, "doc-2");
+        s.resolve(Notebook.Submit, submitted("etag-3"));
+        keep();
       }),
   );
 
@@ -285,10 +263,13 @@ describe("NotebookView", () => {
         keep()
           .loaded("notebook", named(live))
           .keydown(code("growth"), "Enter", { shift: true })
-          .expectExact(Notebook.Edit);
-        assert.deepStrictEqual(sent(s.pending[0]?.command.args), edit("etag-named"));
-        s.resolve(Notebook.Edit, accepted("etag-3"));
-        keep().resolve(Notebook.Run, "r2").resolve(Notebook.Save, "doc-2");
+          .expectExact(Notebook.Submit);
+        assert.deepStrictEqual(
+          submitting(s.pending[0]?.command.args),
+          submission("growth = 0.125", "etag-named"),
+        );
+        s.resolve(Notebook.Submit, submitted("etag-3"));
+        keep();
       }),
     );
 
@@ -301,7 +282,7 @@ describe("NotebookView", () => {
           .type(code("growth"), "growth = 0.125");
         keep()
           .keydown(code("growth"), "Enter", { shift: true })
-          .fail(Notebook.Edit, error)
+          .fail(Notebook.Submit, error)
           .sent(ToastProvider, notice(failure(error)));
         keep()
           .loaded("notebook", named(live))
@@ -313,7 +294,7 @@ describe("NotebookView", () => {
     );
   });
 
-  it.effect("reports a changed cell before admission and keeps the peer's source", () =>
+  it.effect("reports a run that met a changed cell and keeps the peer's source", () =>
     Effect.gen(function* () {
       const { scene: s, keep } = yield* openNotebook(props);
       const error = stale("etag-growth = 0.1", "runtime.run");
@@ -323,17 +304,15 @@ describe("NotebookView", () => {
         .type(code("growth"), "growth = 0.12");
       keep()
         .keydown(code("growth"), "Enter", { shift: true })
-        .resolve(Notebook.Edit, accepted("etag-2"));
-      keep()
+        .keepPending(Notebook.Submit)
         .loaded(
           "notebook",
           forecast(["outdated", "outdated", "outdated"], "a", "growth = 0.1"),
         )
-        .fail(Notebook.Run, error)
+        .resolve(Notebook.Submit, submitted("etag-2", { run: error }))
         .expectExact()
-        .sent(ToastProvider, notice(failure(error)))
-        .expect(code("growth"))
-        .toHaveValue("growth = 0.1");
+        .sent(ToastProvider, notice(failure(error)));
+      keep().expect(code("growth")).toHaveValue("growth = 0.1");
     }),
   );
 
@@ -347,10 +326,8 @@ describe("NotebookView", () => {
         .type(code("growth"), "growth = 0.12");
       keep()
         .keydown(code("growth"), "Enter", { shift: true })
-        .resolve(Notebook.Edit, accepted("etag-2"));
+        .resolve(Notebook.Submit, submitted("etag-2"));
       keep()
-        .resolve(Notebook.Run, "r1")
-        .resolve(Notebook.Save, "doc-2")
         .expect(code("growth"))
         .toHaveValue("growth = 0.12")
         // Both changes reached the page in one frame, and the cell has its first etag.
@@ -372,18 +349,18 @@ describe("NotebookView", () => {
       s.loaded("notebook", forecast(["current", "current", "current"]))
         .expectMount(sorting)
         .type(code("growth"), "growth = 0.12");
-      keep()
-        .keydown(code("growth"), "Enter", { shift: true })
-        .resolve(Notebook.Edit, accepted("etag-2"));
       // The runtime took a while to start, and someone moved a cell meanwhile.
       keep()
-        .resolve(Notebook.Run, "r1")
-        .fail(Notebook.Save, stale("doc-3", "notebook.save"))
-        .expectExact();
+        .keydown(code("growth"), "Enter", { shift: true })
+        .resolve(
+          Notebook.Submit,
+          submitted("etag-2", { save: stale("doc-3", "notebook.save") }),
+        );
+      keep().expectExact();
     }),
   );
 
-  it.effect("asks for a save decision after the run was admitted", () =>
+  it.effect("asks for the decision a save needs", () =>
     Effect.gen(function* () {
       const { scene: s, keep } = yield* openNotebook(props);
       const error = new Notebook.OperationFailed({
@@ -410,13 +387,10 @@ describe("NotebookView", () => {
         .type(code("growth"), "growth = 0.12");
       keep()
         .keydown(code("growth"), "Enter", { shift: true })
-        .resolve(Notebook.Edit, accepted("etag-2"));
-      keep()
-        .expectExact(Notebook.Run)
-        .resolve(Notebook.Run, "r1")
-        .fail(Notebook.Save, error)
+        .resolve(Notebook.Submit, submitted("etag-2", { save: error }))
         .expectExact()
         .sent(SaveDecisionProvider, decide(target, "doc-2", error));
+      keep();
     }),
   );
 
@@ -824,8 +798,8 @@ describe("NotebookView", () => {
           .loaded("notebook", live)
           .expectMount(sorting)
           .keydown(code("growth"), "Enter", { shift: true })
-          .expectExact(Notebook.Edit)
-          .fail(Notebook.Edit, stale("etag-2"))
+          .expectExact(Notebook.Submit)
+          .fail(Notebook.Submit, stale("etag-2"))
           .sent(ToastProvider, notice(failure(stale("etag-2"))));
         keep();
       }),

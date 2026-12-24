@@ -16,10 +16,9 @@
  * `Drafts.ts`, beside the views. When another client deletes a cell that has one, a
  * notice offers to add it back.
  *
- * An edited cell submits its run with the cell etag the edit returned. The host
- * admits the run before the view requests a save, which can change cell revisions.
- * The sent code stays visible until the stream catches up. While the edit or run request
- * is pending, the view keeps the Run control disabled. A cell whose source sets
+ * An edited cell is written, run and saved by one command, `Notebook.Submit`, which goes on
+ * when the pane closes. The sent code stays visible until the stream catches up. Until the
+ * run is admitted, the view keeps the Run control disabled. A cell whose source sets
  * parameters, as its host declares in `mori.syntax`, has controls that edit each
  * literal and can run the accepted revision. A cell with SQL opens in the SQL editor,
  * which completes, comments, and runs the SQL inside the span the host declared.
@@ -235,18 +234,9 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
   const stoppedPreview = () =>
     $.evolve({ livePreview: null }).run(Command.interrupt(Notebook.PreviewSqlDraft));
 
-  const runCell = (cell: string, etag: string, accepted?: Notebook.Accepted) =>
+  const runCell = (cell: string, etag: string) =>
     Notebook.Run.make({ target, cells: [{ id: cell, etag }] }).pipe(
-      Command.match({
-        onSuccess: () =>
-          accepted === undefined
-            ? Component.noop
-            : NotebookViewMessage.FinishedEditRun({ cell, accepted, error: null }),
-        onFailure: (error) =>
-          accepted === undefined
-            ? failed(error)
-            : NotebookViewMessage.FinishedEditRun({ cell, accepted, error }),
-      }),
+      Command.match({ onSuccess: () => Component.noop, onFailure: failed }),
     );
 
   const save = (accepted: Notebook.Accepted) =>
@@ -291,20 +281,21 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
     return step
       .evolve({
         submissions: (submissions) =>
-          withSubmission(submissions, id, { _tag: "Editing", code }),
+          withSubmission(submissions, id, { _tag: "Sending", code }),
       })
       .run(
-        change([
-          {
-            kind: "replace_cell",
-            cell: { id, code },
-            base_etag: base,
-          },
-        ]).pipe(
+        Notebook.Submit.make({
+          target,
+          read: Snapshot.read(snapshot),
+          cell: id,
+          code,
+          base,
+          save: permits("notebook.save"),
+        }).pipe(
           Command.match({
-            onSuccess: (accepted) =>
-              NotebookViewMessage.SucceededEdit({ cell: id, accepted }),
-            onFailure: (error) => NotebookViewMessage.FailedEdit({ cell: id, error }),
+            onSuccess: (submitted) =>
+              NotebookViewMessage.SucceededSubmit({ cell: id, submitted }),
+            onFailure: (error) => NotebookViewMessage.FailedSubmit({ cell: id, error }),
           }),
         ),
       );
@@ -982,47 +973,43 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
           type: "error",
         }),
       ),
-    SucceededEdit: ({ cell, accepted }) => {
+    SucceededSubmit: ({ cell, submitted: { accepted, run, save } }) => {
       const revision = Notebook.revisionOf(accepted, cell);
       const submission = $.model.submissions.get(cell);
       const draft = drafts.get(cell);
+      const told =
+        run === null ? $.evolve({}) : $.send(ToastProvider, toast(failure(run)));
+      const step =
+        save === null || overtaken(save)
+          ? told
+          : told.send(SaveDecisionProvider, decide(target, accepted.document, save));
 
       if (submission === undefined || revision === undefined) {
-        return $.evolve({
+        return step.evolve({
           submissions: (submissions) => withoutSubmission(submissions, cell),
-        }).run(...saving(accepted));
+        });
       }
       const { code } = submission;
       const { etag, version } = revision;
-      const step = $.evolve({
+      const next = step.evolve({
         submissions: (submissions) =>
-          withSubmission(submissions, cell, { _tag: "Running", code, etag, version }),
-      }).run(runCell(cell, etag, accepted));
+          settled(
+            withSubmission(submissions, cell, {
+              _tag: "Accepted",
+              code,
+              etag,
+              version,
+            }),
+            snapshot,
+          ),
+      });
 
       // Another pane may have typed on while this one sent the code.
       const left =
         draft === undefined ? undefined : DraftEdits.accepted(draft, code, etag);
       return draft === undefined || left === undefined
-        ? step.send(Drafts.Drafts, drop([cell]))
-        : step.send(Drafts.Drafts, keep(cell, { ...draft, ...left }));
-    },
-    FinishedEditRun: ({ cell, accepted, error }) => {
-      const next = $.evolve({
-        submissions: (submissions) => {
-          const submission = submissions.get(cell);
-          return submission?._tag === "Running"
-            ? settled(
-                withSubmission(submissions, cell, { ...submission, _tag: "Accepted" }),
-                snapshot,
-              )
-            : submissions;
-        },
-      });
-      const step =
-        error === null ? next : next.send(ToastProvider, toast(failure(error)));
-      // Runtime startup can reload a saved document. The host captures the source
-      // at run admission, before a save can rewrite it.
-      return error?.status === 412 ? step : step.run(...saving(accepted));
+        ? next.send(Drafts.Drafts, drop([cell]))
+        : next.send(Drafts.Drafts, keep(cell, { ...draft, ...left }));
     },
     AcceptedStructure: ({ accepted }) => $.run(...saving(accepted)),
     SucceededCreate: ({ cell, accepted }) =>
@@ -1085,7 +1072,7 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
           Command.match({ onSuccess: () => Component.noop, onFailure: failed }),
         ),
       ),
-    FailedEdit: ({ cell, error }) => {
+    FailedSubmit: ({ cell, error }) => {
       const draft = drafts.get(cell);
       const step = $.evolve({
         submissions: (submissions) => withoutSubmission(submissions, cell),

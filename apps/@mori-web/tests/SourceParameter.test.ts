@@ -27,6 +27,14 @@ const props = (code: string) => {
 const read = (args: unknown) =>
   Schema.decodeUnknownSync(Schema.Struct({ read: Schema.Json }))(args).read;
 
+/** The run and the save that follow the edit that made the document's `version`. */
+const settling = (version: number) => ({
+  target,
+  cell: { id: "growth", etag: `etag-${version}` },
+  document: `doc-${version}`,
+  save: true,
+});
+
 /** The host's answer to the edit that made the document's `version`. */
 const edited = (version: number): Notebook.Accepted => ({
   cells: [{ id: "growth", etag: `etag-${version}`, version }],
@@ -65,14 +73,9 @@ describe("SourceParameter", () => {
         cells: [{ id: "growth", etag: "etag-2", version: 2 }],
         document: "doc-2",
         version: 2,
-      }).expectExact(Notebook.Run);
-      assert.deepStrictEqual(s.pending[0]?.command.args, {
-        target,
-        cells: [{ id: "growth", etag: "etag-2" }],
-      });
-      s.resolve(Notebook.Run, "r2")
-        .expectExact(Notebook.Save)
-        .resolve(Notebook.Save, "doc-2");
+      }).expectExact(Notebook.Settle);
+      assert.deepStrictEqual(s.pending[0]?.command.args, settling(2));
+      s.resolve(Notebook.Settle, { run: null, save: null }).expectNone();
     }),
   );
 
@@ -153,12 +156,22 @@ describe("SourceParameter", () => {
         changes: [{ kind: "set_parameter", cell: "growth", name: "year", value: 2023 }],
       });
 
-      s.resolve(Notebook.Edit, edited(3)).expectExact(Notebook.Run);
-      assert.deepStrictEqual(s.pending[0]?.command.args, {
-        target,
-        cells: [{ id: "growth", etag: "etag-3" }],
-      });
-      s.resolve(Notebook.Run, "r2").resolve(Notebook.Save, "doc-3").expectNone();
+      s.resolve(Notebook.Edit, edited(3)).expectExact(Notebook.Settle);
+      assert.deepStrictEqual(s.pending[0]?.command.args, settling(3));
+      // The person moves on while the runtime starts, so the run finds a later value.
+      s.keepPending(Notebook.Settle)
+        .click(increase)
+        .keepPending(Notebook.Settle)
+        .resolve(Notebook.Edit, edited(4))
+        .keepPending(Notebook.Settle);
+      const [first] = s.pending;
+      assert.deepStrictEqual(first?.command.args, settling(3));
+      s.resolve(Notebook.Settle, {
+        run: conflict("etag-4"),
+        save: null,
+      })
+        .resolve(Notebook.Settle, { run: null, save: null })
+        .expectNone();
     }),
   );
 

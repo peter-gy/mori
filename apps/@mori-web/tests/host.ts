@@ -124,6 +124,8 @@ export const host = (
         };
       }),
     ),
+    Notebook.Settle.toLayer(() => Effect.die("This test changes no control")),
+    Notebook.Submit.toLayer(() => Effect.die("This test submits no code")),
     // A document whose etag is `doc-disk` has a file that changed on disk, so its save
     // needs a decision.
     Notebook.Save.toLayer(({ etag, decisions }) => {

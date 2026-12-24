@@ -15,7 +15,7 @@
  * @covers apps/@mori-web/src/views/notebook/DraftEdits.ts#landed f2d5c2bac887c008
  * @covers apps/@mori-web/src/views/notebook/Drafts.ts#StoreDrafts 87a94c4ead70ce72
  * @covers apps/@mori-web/src/views/notebook/Drafts.ts#Drafts a7e3338934e5c930
- * @covers apps/@mori-web/src/views/notebook/NotebookView.ts#NotebookViewUpdate.run 1fc550937d460e25
+ * @covers apps/@mori-web/src/views/notebook/NotebookView.ts#NotebookViewUpdate.run 03d3b75ffc4d6777
  * @bounds one tab, one cell, two texts typed, the second while an edit is out, one edit and one change of settings by a peer, one reload
  * @omits A crash between a keystroke and its storage, which run in one task. A host's restart, which gives cells new ids: `Drafts.test.ts` checks which cell each draft finds. Deleting the cell, which keeps the draft and offers it back.
  * @mutation forgetsOnReload typedCodeIsKept the tab's storage, so a reload starts without drafts
@@ -66,8 +66,8 @@ const shownAs = (cell: Cell): DraftEdits.Shown => ({
 
 let host: Cell = { code: "start", hidden: false };
 
-// What the tab shows, the draft in its memory and storage, and the one it had when the
-// router last saved a history entry.
+// What the tab shows, the draft in its memory and storage, and the one the router would
+// save with the page's history entry.
 let shown: Cell = { code: "start", hidden: false };
 let draft: Draft | null = null;
 let history: Draft | null = null;
@@ -105,6 +105,9 @@ export const type = (code: "mine" | "more") => {
   }
   keep(DraftEdits.typed(draft ?? undefined, shownAs(shown), code), code);
   wanted = code;
+  if (variant === "restoresHistory") {
+    history = draft;
+  }
 };
 
 // PressedDiscardShortcut
@@ -185,9 +188,9 @@ export const respond = () => {
   }
 };
 
-// The answer never comes. The page says so and keeps the draft.
+// The host took the edit and its answer never comes. The page says so and keeps the draft.
 export const lose = () => {
-  if (answer !== "none") {
+  if (answer === "ok") {
     sending = null;
     answer = "none";
     answered = "";
@@ -206,6 +209,9 @@ const settle = () => {
 
 // ChangedNotebook: the stream shows the cell as it is, and a draft the host has goes.
 export const observe = () => {
+  if (shown === host) {
+    return;
+  }
   shown = host;
   settle();
 };
@@ -219,14 +225,10 @@ export const peerEdits = () => {
 
 // Someone hides the cell's code, which gives it a new etag.
 export const hide = () => {
-  host = { ...host, hidden: true };
-};
-
-// The router would save the page's state with the history entry it leaves.
-export const leave = () => {
-  if (variant === "restoresHistory" && history === null) {
-    history = draft;
+  if (host.hidden) {
+    return;
   }
+  host = { ...host, hidden: true };
 };
 
 // The browser loads the page again. An edit on its way still arrives.

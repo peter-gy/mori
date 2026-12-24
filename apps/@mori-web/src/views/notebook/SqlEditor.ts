@@ -315,11 +315,9 @@ export const SqlEditor = Html.component({
                   }
                 }
                 return key === "Escape"
-                  ? props.expanded
-                    ? Message.Escaped()
-                    : props.cancellable
-                      ? Message.Cancelled()
-                      : undefined
+                  ? props.cancellable && !props.expanded
+                    ? Message.Cancelled()
+                    : Message.Escaped()
                   : undefined;
               },
               { preventDefault: true },

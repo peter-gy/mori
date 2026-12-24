@@ -676,7 +676,12 @@ export const CellView = NotebookViewDef.fragment((h, props: CellProps) => {
                 cancel === undefined
                   ? undefined
                   : NotebookViewMessage.CancelledRun({ run: cancel }),
-              Escaped: () => NotebookViewMessage.CollapsedCell(),
+              Escaped: () =>
+                expanded
+                  ? NotebookViewMessage.CollapsedCell()
+                  : dirty
+                    ? NotebookViewMessage.PressedDiscardShortcut({ cell: cell.id })
+                    : undefined,
               ToggledLivePreview: () =>
                 NotebookViewMessage.ToggledLivePreview({ cell: cell.id }),
             },
