@@ -7,6 +7,7 @@ import { expect, it, vi } from "@effect/vitest";
 import * as Session from "@mori/clients/Session";
 import * as Host from "@mori/core/Host";
 import * as Http from "@mori/core/Http";
+import * as LocalHosts from "@mori/core/LocalHosts";
 import * as Protocol from "@mori/core/Protocol";
 import * as MockBackend from "@mori/core/testing/MockBackend";
 import { Effect, Layer } from "effect";
@@ -81,7 +82,15 @@ const serve = (token: string, port = 0) =>
     );
     return {
       port: address.port,
-      host: { id: "lab", name: "lab", url, token, sharesDisk: false, catalog },
+      host: {
+        id: "lab",
+        name: "lab",
+        url,
+        process: token,
+        fetch: LocalHosts.bearer(token),
+        sharesDisk: false,
+        catalog,
+      },
     };
   });
 

@@ -67,7 +67,13 @@ export interface Grant {
   /** The source qualifier in a link, such as `js`, `lua`, or `python`. */
   readonly engine: string;
   readonly url: URL | string;
-  readonly token: string;
+  /** The source's token, for one whose address belongs to it as long as the grant lives. */
+  readonly token?: string | undefined;
+  /**
+   * Sends each request to the source, as `@mori/core/LocalHosts` does with a token of its
+   * own for a host that may stop. Defaults to `globalThis.fetch`.
+   */
+  readonly fetch?: typeof globalThis.fetch | undefined;
   readonly paths: ReadonlyArray<string>;
   /**
    * `mori.value.read` reads values a mori host holds. `runtime.execute` lets the
@@ -120,7 +126,6 @@ export interface Reader {
 }
 
 type Source = Grant & {
-  readonly fetch?: typeof globalThis.fetch | undefined;
   /** The waits of the composite host itself, when the source is that host. */
   readonly own?: WaitList | undefined;
   readonly covers: (path: string) => boolean;

@@ -8,7 +8,7 @@
  *
  * @module
  */
-import { discoverHosts } from "@marimo-team/client/node";
+import * as LocalHosts from "@mori/core/LocalHosts";
 import { Schema } from "effect";
 import { CliError } from "effect/cli";
 import { EventUnreadable, StreamRefused } from "@mori/clients/Client";
@@ -17,7 +17,11 @@ import * as Session from "@mori/clients/Session";
 /** A host to connect to. */
 export interface Target {
   readonly url: string;
-  readonly token: string;
+  /**
+   * Sends a request with the host's token. A host found by its record is looked up before
+   * each request, so a program that takes over its address does not receive the token.
+   */
+  readonly fetch: typeof globalThis.fetch;
   /** The program the discovery record names, or `direct` for `--url`. */
   readonly name: string;
   readonly pid: number | null;
@@ -60,25 +64,21 @@ function apiUrl(url: string): string {
 
 /** Every host this machine's discovery records name. */
 export async function discovered(): Promise<ReadonlyArray<Target>> {
-  const hosts: Array<Target> = [];
-
-  for await (const record of discoverHosts()) {
-    hosts.push({
-      url: record.url,
-      token: record.token,
-      name: record.name,
-      pid: record.process.pid,
-    });
-  }
-
-  return hosts;
+  return LocalHosts.make().list();
 }
 
 /** The host `--url` names, or every discovered host without it. */
 export async function targets(flags: Flags): Promise<ReadonlyArray<Target>> {
   return flags.url === undefined
     ? discovered()
-    : [{ url: apiUrl(flags.url), token: flags.token ?? "", name: "direct", pid: null }];
+    : [
+        {
+          url: apiUrl(flags.url),
+          fetch: LocalHosts.bearer(flags.token ?? ""),
+          name: "direct",
+          pid: null,
+        },
+      ];
 }
 
 /** Why a host's catalog could not be read: a short status and what to fix. */
@@ -113,7 +113,7 @@ export async function catalog(
   timeout = 3000,
 ): Promise<Session.CatalogState> {
   const session = new Session.HostSession(
-    Session.connect({ url: target.url, token: target.token }),
+    Session.connect({ url: target.url, fetch: target.fetch }),
   );
 
   try {
@@ -181,7 +181,7 @@ export function attach(target: Target, workspace: string, name: string) {
   return new Session.NotebookSession(
     Session.connect({
       url: target.url,
-      token: target.token,
+      fetch: target.fetch,
       attachment: { kind: "cli", name },
     }).notebook(workspace),
   );

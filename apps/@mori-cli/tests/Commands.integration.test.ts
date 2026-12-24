@@ -1,3 +1,4 @@
+import * as LocalHosts from "@mori/core/LocalHosts";
 import * as NodeFs from "node:fs/promises";
 import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
@@ -321,7 +322,7 @@ describe("inspect", () => {
 
       const target = {
         url: served.api,
-        token: served.token,
+        fetch: LocalHosts.bearer(served.token),
         name: "compose",
         pid: null,
       };
@@ -332,7 +333,7 @@ describe("inspect", () => {
       if (!members) {
         throw new Error("The demo did not publish members.mori");
       }
-      await Commands.inspect(target, members.id);
+      await Commands.inspect({ url: served.api, token: served.token }, members.id);
 
       const lines = output.join("").split("\n");
 

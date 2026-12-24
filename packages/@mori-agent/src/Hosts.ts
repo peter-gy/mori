@@ -6,7 +6,8 @@
  * them. {@link make} takes how hosts are found: `Local.hosts` finds them the way
  * `mori hosts` and `marimo pair` do, through the private discovery records of hosts
  * running on this machine, and `Browser.hosts` through the gateway that serves the
- * page. Tokens stay inside the service and never reach a tool result.
+ * page. No tool sees a token: a host has a `fetch` that adds it, and for a host found on
+ * this machine that `fetch` checks the host's record before each request.
  *
  * @module
  */
@@ -29,10 +30,11 @@ export interface Host {
   readonly name: string;
   readonly url: string;
   /**
-   * The host's bearer token, which a renderer's gateway reaches the host with. Empty
-   * when the host is reached through a gateway that holds it.
+   * Names the serving process, so a host that came back at the same address has another.
    */
-  readonly token: string;
+  readonly process: string;
+  /** Sends a request to the host's API, with the credentials whoever found it holds. */
+  readonly fetch: typeof globalThis.fetch;
   /**
    * Whether the paths the host's catalog names are on this machine's disk, which a
    * host found through its private discovery record vouches for.
@@ -136,10 +138,10 @@ export interface Options {
   readonly follow?: boolean | undefined;
 }
 
-/** A notebook stream, with the token it was opened with and the calls that use it. */
+/** A notebook stream, with the process it was opened on and the calls that use it. */
 interface Stream {
   readonly url: string;
-  readonly token: string;
+  readonly process: string;
   readonly session: Session.NotebookSession;
   users: number;
 }
@@ -150,7 +152,9 @@ export interface Found {
   readonly id?: string | undefined;
   readonly name: string;
   readonly url: string;
-  readonly token: string;
+  /** Names the serving process. See {@link Host.process}. */
+  readonly process: string;
+  readonly fetch: typeof globalThis.fetch;
   /** Whether the host's paths are on this machine's disk. See {@link Host.sharesDisk}. */
   readonly sharesDisk: boolean;
   /** A protocol client for the host that announces `attachment`. */
@@ -268,9 +272,9 @@ export const make = Effect.fnUntraced(function* (
    */
   const read = (found: Known): Effect.Effect<Host | Unreachable> => {
     const last = connected.get(found.url);
-    // A host that came back at the same port has another token.
+    // Another process may serve at the same port by now.
     const known =
-      last?.id === found.id && last.token === found.token ? last : undefined;
+      last?.id === found.id && last.process === found.process ? last : undefined;
     const unreachable = (why: string): Unreachable => {
       forget(found.url, found.id);
       return { id: found.id, url: found.url, reason: why };
@@ -288,7 +292,8 @@ export const make = Effect.fnUntraced(function* (
           id: found.id,
           name: found.name,
           url: found.url,
-          token: found.token,
+          process: found.process,
+          fetch: found.fetch,
           sharesDisk: found.sharesDisk,
           client,
           catalog: new Session.HostSession(client),
@@ -344,7 +349,7 @@ export const make = Effect.fnUntraced(function* (
     const results = yield* Effect.forEach(
       named,
       (found) => {
-        const key = `${found.url} ${found.id} ${found.token}`;
+        const key = `${found.url} ${found.id} ${found.process}`;
         return Effect.suspend(() =>
           Option.match(FiberMap.getUnsafe(reads, key), {
             onSome: Effect.succeed,
@@ -437,12 +442,12 @@ export const make = Effect.fnUntraced(function* (
           const last = sessions.get(key);
           const stream: Stream =
             last !== undefined &&
-            last.token === found.token &&
+            last.process === found.process &&
             last.session.state.status !== "closed"
               ? last
               : {
                   url: found.url,
-                  token: found.token,
+                  process: found.process,
                   session: new Session.NotebookSession(
                     found.client.notebook(record.id),
                   ),

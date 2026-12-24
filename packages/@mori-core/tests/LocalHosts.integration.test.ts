@@ -1,0 +1,230 @@
+/**
+ * Requests to a host found by its discovery record: they carry the token while the record
+ * and its process stand, and never to a program that took over the address.
+ */
+import * as NodeChildProcess from "node:child_process";
+import { once } from "node:events";
+import * as NodeFs from "node:fs/promises";
+import * as NodeHttp from "node:http";
+import * as NodeOs from "node:os";
+import * as NodePath from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
+import * as LocalHosts from "../src/LocalHosts.ts";
+
+let stateDir: string;
+let cleanup: Array<() => Promise<void>>;
+
+beforeEach(async () => {
+  stateDir = await NodeFs.mkdtemp(NodePath.join(NodeOs.tmpdir(), "mori-local-"));
+  cleanup = [() => NodeFs.rm(stateDir, { recursive: true, force: true })];
+});
+
+afterEach(async () => {
+  for (const step of cleanup.reverse()) {
+    await step();
+  }
+});
+
+/** A program that listens and keeps the authorization of each request. */
+async function listen(port = 0) {
+  const received: Array<string | undefined> = [];
+  const server = NodeHttp.createServer((request, response) => {
+    received.push(request.headers.authorization);
+    response.writeHead(200, { "content-type": "application/json" }).end("{}");
+  });
+  await new Promise<void>((resolve) => {
+    server.listen(port, "127.0.0.1", () => resolve());
+  });
+  const stop = () =>
+    new Promise<void>((resolve) => {
+      server.closeAllConnections();
+      server.close(() => resolve());
+    });
+  cleanup.push(stop);
+  const address = server.address();
+  if (address === null || typeof address === "string") {
+    throw new Error("No TCP address");
+  }
+  return {
+    received,
+    stop,
+    port: address.port,
+    url: `http://127.0.0.1:${address.port}/api/marimo/v1`,
+  };
+}
+
+/** A process of its own, which a record can name and a test can end. */
+async function spawn() {
+  const child = NodeChildProcess.spawn(process.execPath, [
+    "-e",
+    "process.stdout.write('up'); setInterval(() => {}, 1000)",
+  ]);
+  await once(child.stdout, "data");
+  const end = async () => {
+    if (child.exitCode === null && child.signalCode === null) {
+      child.kill("SIGKILL");
+      await once(child, "exit");
+    }
+  };
+  cleanup.push(end);
+  if (child.pid === undefined) {
+    throw new Error("No process");
+  }
+  return { pid: child.pid, end };
+}
+
+const startOf = (pid: number) => {
+  const text = NodeChildProcess.execFileSync(
+    "/bin/ps",
+    ["-p", `${pid}`, "-o", "lstart="],
+    {
+      encoding: "utf8",
+      env: { ...process.env, LC_ALL: "C", TZ: "UTC" },
+    },
+  );
+  return new Date(Date.parse(`${text.trim()} UTC`)).toISOString();
+};
+
+let written = 0;
+
+/** Publishes a record and answers how to remove it. */
+async function publish(
+  url: string,
+  token: string,
+  pid = process.pid,
+  at = startOf(pid),
+) {
+  const directory = NodePath.join(stateDir, "hosts-v1");
+  await NodeFs.mkdir(directory, { recursive: true, mode: 0o700 });
+  written += 1;
+  const path = NodePath.join(directory, `${written}.json`);
+  await NodeFs.writeFile(
+    path,
+    JSON.stringify({
+      version: 1,
+      process: { pid, started_at: at },
+      name: "mori-js",
+      url,
+      token,
+    }),
+    { mode: 0o600 },
+  );
+  return () => NodeFs.rm(path);
+}
+
+async function only(hosts: LocalHosts.Interface) {
+  const [host] = await hosts.list();
+  if (host === undefined) {
+    throw new Error("Expected a host");
+  }
+  return host;
+}
+
+const answer = async (host: LocalHosts.LocalHost) => {
+  const response = await host.fetch(`${host.url}/events`);
+  return { status: response.status, body: await response.json() };
+};
+
+const unavailable = { status: 404, body: { code: "host-unavailable" } };
+
+describe("a local host's fetch", () => {
+  it("adds the token, which the host itself does not show", async () => {
+    const server = await listen();
+    await publish(server.url, "secret");
+    const host = await only(LocalHosts.make({ stateDir }));
+    expect((await answer(host)).status).toBe(200);
+    expect(server.received).toEqual(["Bearer secret"]);
+    expect(JSON.stringify(host)).not.toContain("secret");
+  });
+
+  it("sends nothing from the moment the record is gone", async () => {
+    const server = await listen();
+    const remove = await publish(server.url, "secret");
+    const host = await only(LocalHosts.make({ stateDir }));
+    await answer(host);
+    await remove();
+    expect(await answer(host)).toMatchObject(unavailable);
+    expect(server.received).toHaveLength(1);
+  });
+
+  it("sends nothing from the moment the process is gone, though its record stays", async () => {
+    const server = await listen();
+    const other = await spawn();
+    await publish(server.url, "secret", other.pid);
+    const host = await only(LocalHosts.make({ stateDir }));
+    await answer(host);
+    await other.end();
+    expect(await answer(host)).toMatchObject(unavailable);
+    expect(server.received).toHaveLength(1);
+  });
+
+  it("sends nothing on a record that others can read or that was replaced", async () => {
+    const server = await listen();
+    await publish(server.url, "secret");
+    const host = await only(LocalHosts.make({ stateDir }));
+    const path = NodePath.join(stateDir, "hosts-v1", `${written}.json`);
+    await NodeFs.chmod(path, 0o644);
+    expect(await answer(host)).toMatchObject(unavailable);
+    await NodeFs.chmod(path, 0o600);
+    expect((await answer(host)).status).toBe(200);
+    const text = await NodeFs.readFile(path, "utf8");
+    await NodeFs.writeFile(`${path}.tmp`, text.replace("secret", "other"), {
+      mode: 0o600,
+    });
+    await NodeFs.rename(`${path}.tmp`, path);
+    expect(await answer(host)).toMatchObject(unavailable);
+    expect(server.received).toEqual(["Bearer secret"]);
+  });
+
+  it("sends nothing while a second running host claims the address", async () => {
+    const server = await listen();
+    await publish(server.url, "secret");
+    const host = await only(LocalHosts.make({ stateDir }));
+    await answer(host);
+    const remove = await publish(`${server.url}/`, "other");
+    expect(await answer(host)).toMatchObject({
+      status: 409,
+      body: { code: "host-ambiguous" },
+    });
+    await remove();
+    expect((await answer(host)).status).toBe(200);
+    expect(server.received).toHaveLength(2);
+  });
+
+  it("ignores the record a crashed host left for the address", async () => {
+    const server = await listen();
+    // Its process id runs again as this process, with another start time.
+    await publish(server.url, "old", process.pid, "2020-01-01T00:00:00.000Z");
+    await publish(server.url, "secret");
+    const host = await only(LocalHosts.make({ stateDir }));
+    expect((await answer(host)).status).toBe(200);
+    expect(server.received).toEqual(["Bearer secret"]);
+  });
+
+  it("reaches a host again that restarted with the same token", async () => {
+    const server = await listen();
+    const first = await spawn();
+    const remove = await publish(server.url, "secret", first.pid);
+    const hosts = LocalHosts.make({ stateDir });
+    const host = await only(hosts);
+    await remove();
+    await first.end();
+    expect((await answer(host)).status).toBe(404);
+    await publish(server.url, "secret");
+    expect((await answer(host)).status).toBe(200);
+    // The id named the process that ended.
+    await expect(hosts.resolve(host.id)).rejects.toMatchObject({
+      _tag: "@mori/core/HostUnavailable",
+    });
+    expect((await only(hosts)).id).not.toBe(host.id);
+  });
+
+  it("finds a host whose record appeared after the last scan", async () => {
+    const hosts = LocalHosts.make({ stateDir });
+    expect(await hosts.list()).toEqual([]);
+    const server = await listen();
+    await publish(server.url, "secret");
+    const found = await hosts.find(({ url }) => url === server.url);
+    expect((await answer(found)).status).toBe(200);
+  });
+});

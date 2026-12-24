@@ -6,7 +6,6 @@
     "./Gateway": "./src/Gateway.ts"
   },
   "dependencies": {
-    "@marimo-team/client": "file:../../vendor/client",
     "@mori/clients": "workspace:*",
     "@mori/core": "workspace:*",
     "@mori/protocol": "workspace:*",

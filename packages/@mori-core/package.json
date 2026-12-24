@@ -22,6 +22,7 @@
     "./Http": "./src/Http.ts",
     "./Ids": "./src/Ids.ts",
     "./LayoutFile": "./src/LayoutFile.ts",
+    "./LocalHosts": "./src/LocalHosts.ts",
     "./Notebook": "./src/Notebook.ts",
     "./Protocol": "./src/Protocol.ts",
     "./Records": "./src/Records.ts",
@@ -42,14 +43,12 @@
     "./testing/ValueContract": "./tests/ValueContract.ts"
   },
   "dependencies": {
+    "@marimo-team/client": "file:../../vendor/client",
     "@marimo-team/host-protocol": "file:../../vendor/host-protocol",
     "@mori/protocol": "workspace:*",
     "@mori/relations": "workspace:*",
     "apache-arrow": "^21.2.0",
     "effect": "4.2.1",
     "koffi": "3.4.0"
-  },
-  "devDependencies": {
-    "@marimo-team/client": "file:../../vendor/client"
   }
 }

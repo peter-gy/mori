@@ -680,14 +680,13 @@ describe("Gateway.serve", () => {
     expect((await send()).status).toBe(202);
 
     // The host stops and its record goes. A process that takes over its port must not
-    // receive the token once the gateway's last scan is older than a second.
+    // receive the token, in a change or in a read.
     await NodeFs.rm(record);
-    await new Promise((resolve) => {
-      setTimeout(resolve, 1100);
-    });
-    const gone = await send();
-    expect(gone.status).toBe(404);
-    expect(await gone.json()).toMatchObject({ code: "host-unavailable" });
+    const read = `${served.origin}/api/hosts/${listed[0]?.id}/marimo/events`;
+    for (const gone of [await send(), await fetch(read, { headers })]) {
+      expect(gone.status).toBe(404);
+      expect(await gone.json()).toMatchObject({ code: "host-unavailable" });
+    }
     expect(host.seen).toHaveLength(1);
   });
 

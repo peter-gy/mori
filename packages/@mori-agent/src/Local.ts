@@ -26,25 +26,14 @@ import * as NodeFs from "node:fs";
 import * as NodeFsPromises from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as Session from "@mori/clients/Session";
-import * as Gateway from "@mori/gateway/Gateway";
 import * as LayoutFile from "@mori/core/LayoutFile";
-import { discoverHosts } from "@marimo-team/client/node";
+import * as LocalHosts from "@mori/core/LocalHosts";
 import * as Cache from "@mori/render/Cache";
 import * as Chromium from "@mori/render/Chromium";
 import * as Endpoint from "@mori/render/Endpoint";
 import * as Raster from "@mori/render/Raster";
 import * as Render from "@mori/render/Render";
-import {
-  Context,
-  Duration,
-  Effect,
-  Exit,
-  Layer,
-  Predicate,
-  Result,
-  Schema,
-  Scope,
-} from "effect";
+import { Context, Effect, Layer, Predicate, Result, Schema } from "effect";
 import * as Failure from "./Failure.ts";
 import * as Files from "./Files.ts";
 import * as Hosts from "./Hosts.ts";
@@ -70,52 +59,55 @@ export const apiUrl = (url: string) => {
   return parsed.toString().replace(/\/$/, "");
 };
 
-interface Discovered {
-  readonly name: string;
-  readonly url: string;
-  readonly token: string;
-}
-
 /** The hosts running on this machine, or the one host `options.url` names. */
 export const hosts = (options: Options) =>
   Layer.effect(
     Hosts.Service,
-    Hosts.make(
-      options,
-      Effect.tryPromise({
-        try: async (): Promise<ReadonlyArray<Hosts.Found>> => {
-          const records: Array<Discovered> = [];
-          if (options.url !== undefined) {
-            records.push({
-              name: "direct",
-              url: apiUrl(options.url),
-              token: options.token ?? "",
-            });
-          } else {
-            for await (const record of discoverHosts()) {
-              records.push({ name: record.name, url: record.url, token: record.token });
-            }
-          }
-          return records
-            .sort((a, b) => a.name.localeCompare(b.name) || a.url.localeCompare(b.url))
-            .map((host) => ({
-              ...host,
-              // A URL can lead to another machine, whose paths mean nothing here.
-              sharesDisk: options.url === undefined,
-              connect: (attachment) =>
-                Session.connect({ url: host.url, token: host.token, attachment }),
-            }));
-        },
-        catch: (error) =>
-          Failure.local(
-            "Could not look for hosts",
-            error instanceof Error ? error.message : String(error),
-            options.url === undefined
-              ? "Call catalog again. Hosts may be running that this answer leaves out."
-              : "Pass the host's API URL or origin as --url.",
-          ),
-      }),
-    ),
+    Effect.suspend(() => {
+      const local = LocalHosts.make();
+      const { url, token } = options;
+
+      return Hosts.make(
+        options,
+        Effect.tryPromise({
+          try: async (): Promise<ReadonlyArray<Hosts.Found>> => {
+            const found =
+              url === undefined
+                ? (await local.list()).map((host) => ({ ...host, process: host.id }))
+                : [
+                    {
+                      name: "direct",
+                      url: apiUrl(url),
+                      process: "direct",
+                      fetch: LocalHosts.bearer(token ?? ""),
+                    },
+                  ];
+            return found
+              .toSorted(
+                (a, b) => a.name.localeCompare(b.name) || a.url.localeCompare(b.url),
+              )
+              .map((host) => ({
+                name: host.name,
+                url: host.url,
+                process: host.process,
+                fetch: host.fetch,
+                // A URL can lead to another machine, whose paths mean nothing here.
+                sharesDisk: url === undefined,
+                connect: (attachment) =>
+                  Session.connect({ url: host.url, fetch: host.fetch, attachment }),
+              }));
+          },
+          catch: (error) =>
+            Failure.local(
+              "Could not look for hosts",
+              error instanceof Error ? error.message : String(error),
+              url === undefined
+                ? "Call catalog again. Hosts may be running that this answer leaves out."
+                : "Pass the host's API URL or origin as --url.",
+            ),
+        }),
+      );
+    }),
   );
 
 const hasCode = (error: unknown, code: string) =>
@@ -284,154 +276,44 @@ export const Web = Context.Reference<string | undefined>("@mori/agent/Local/Web"
   defaultValue: () => undefined,
 });
 
-const decodeSession = Schema.decodeUnknownSync(Schema.Struct({ token: Schema.String }));
-const decodeSummary = Schema.decodeUnknownOption(Schema.Struct({ id: Schema.String }));
-
-/** The gateway this agent serves, with its session and the hosts registered so far. */
-interface Served {
-  readonly origin: string;
-  readonly session: string;
-  /** The gateway's id for each host by URL, with the token it was registered with. */
-  readonly registered: Map<string, { readonly id: string; readonly token: string }>;
-}
-
 /** The canvas file of a notebook on a host this agent found, for a render to draw. */
-const drawn = (host: Hosts.Watched["host"] | undefined, notebook: string) => {
-  const record = host?.catalog.state.notebooks.get(notebook);
-  const at =
-    host === undefined || record === undefined ? null : located({ host, record });
+const drawn = (host: Hosts.Watched["host"], notebook: string) => {
+  const record = host.catalog.state.notebooks.get(notebook);
+  const at = record === undefined ? null : located({ host, record });
   return at === null
     ? Effect.succeed(null)
     : Effect.map(LayoutFile.read(at.root, at.path), ({ canvas }) => canvas);
 };
 
-const post = (
-  served: Served,
-  path: string,
-  body: unknown,
-  headers: Record<string, string> = {},
-) =>
-  Effect.tryPromise({
-    try: async (signal) => {
-      const response = await fetch(`${served.origin}${path}`, {
-        signal,
-        method: "POST",
-        headers: {
-          authorization: `Bearer ${served.session}`,
-          origin: served.origin,
-          "content-type": "application/json",
-          ...headers,
-        },
-        body: JSON.stringify(body),
-      });
-      return { status: response.status, body: (await response.json()) as unknown };
-    },
-    catch: Failure.unreachable,
-  });
-
 /**
- * The gateway's id for `host`, registering it on first use and again once it restarted
- * at the same address with another token.
+ * Draws through the render endpoint, in this process, on the hosts the agent works with.
+ * The renderer and its browser live here too, so `mori mcp` keeps them warm between calls.
  */
-const registered = (gateway: Served, host: Hosts.Watched["host"]) =>
-  Effect.gen(function* () {
-    const known = gateway.registered.get(host.url);
-    if (known?.token === host.token) {
-      return known.id;
-    }
-    const answer = yield* post(gateway, "/api/hosts", {
-      url: host.url,
-      token: host.token,
-      name: host.id,
-    });
-    const summary = decodeSummary(answer.body);
-    if (answer.status !== 201 || summary._tag === "None") {
-      return yield* Effect.fail(
-        Failure.local(
-          "The renderer could not reach the host",
-          JSON.stringify(answer.body),
-          "Call catalog to check the host is still running, then retry.",
-        ),
-      );
-    }
-    const { id } = summary.value;
-    gateway.registered.set(host.url, { id, token: host.token });
-    return id;
-  });
-
-/**
- * Serves an API-only gateway on a loopback port, started on the first render and
- * closed with the agent, which registers each host the agent works with. The renderer
- * and its browser live in this process, so `mori mcp` keeps them warm between calls.
- */
-const makeRenders = Effect.gen(function* () {
-  const scope = yield* Scope.Scope;
-  const handler = yield* Endpoint.make;
-  /** The hosts rendered on, by URL, which know where their notebooks' files are. */
-  const hosts = new Map<string, Hosts.Watched["host"]>();
-
-  const start = Effect.gen(function* () {
-    const gateway = yield* Gateway.serve({
-      web: null,
-      port: 0,
-      discover: false,
-      // This gateway knows the agent's hosts only by URL, so the agent reads the files.
-      render: (host, body, attachment, signal) =>
-        handler(
-          {
-            ...host,
-            layout: (notebook, stopped) =>
-              Effect.runPromise(drawn(hosts.get(host.url), notebook), {
-                signal: stopped,
-              }),
-          },
-          body,
-          attachment,
-          signal,
-        ),
-    }).pipe(Scope.provide(scope));
-    const session = yield* Effect.tryPromise({
-      try: async () => {
-        const response = await fetch(`${gateway.origin}/api/session`, {
-          method: "POST",
-          headers: {
-            authorization: `Bearer ${gateway.launchKey}`,
-            origin: gateway.origin,
-          },
-        });
-        return decodeSession(await response.json()).token;
-      },
-      catch: Failure.unreachable,
-    });
-    return { origin: gateway.origin, session, registered: new Map() } satisfies Served;
-  });
-  // A gateway that did not start is started again by the next render.
-  const served = yield* Effect.cachedWithTTL(
-    Effect.mapError(start, (error) =>
-      "problem" in error
-        ? error
-        : Failure.local("The renderer did not start", error.message, "Try again."),
-    ),
-    (exit) => (Exit.isSuccess(exit) ? Duration.infinity : Duration.zero),
-  );
-
-  return Renders.Service.of({
+const makeRenders = Effect.map(Endpoint.make, (handler) =>
+  Renders.Service.of({
     render: (host, request, attachment) =>
       Effect.gen(function* () {
-        const gateway = yield* served;
-        hosts.set(host.url, host);
-        const id = yield* registered(gateway, host);
-        const answer = yield* post(
-          gateway,
-          `/api/hosts/${id}/render`,
-          request,
-          Renders.announce(attachment),
-        );
+        const answer = yield* Effect.tryPromise({
+          try: (signal) =>
+            handler(
+              {
+                id: host.id,
+                url: host.url,
+                fetch: host.fetch,
+                layout: (notebook, stopped) =>
+                  Effect.runPromise(drawn(host, notebook), { signal: stopped }),
+              },
+              JSON.stringify(request),
+              { kind: "agent", ...attachment },
+              signal,
+            ),
+          catch: Failure.unreachable,
+        });
         const outcome = Renders.answered(answer.status, answer.body);
         return "reply" in outcome ? outcome.reply : yield* Effect.fail(outcome.failure);
       }),
-  });
-});
+  }),
+);
 
 /** Renders with resvg and, given the {@link Web} build, a headless Chromium. */
 export const renders: Layer.Layer<Renders.Service> = Layer.unwrap(

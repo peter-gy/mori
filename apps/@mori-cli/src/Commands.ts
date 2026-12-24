@@ -354,6 +354,7 @@ export async function watch(flags: Connect.Flags, workspace?: string): Promise<v
   try {
     const stopped = await Promise.race([
       Signals.shutdown(done.signal).then(() => false),
+
       session
         .waitFor((state) => state.status === "closed", 2 ** 31 - 1)
         .then(() => true),
@@ -674,7 +675,7 @@ export async function audit(flags: AuditFlags, workspace?: string): Promise<void
   const report = await Effect.runPromise(
     AuditorAgent.audit({
       url: target.url,
-      token: target.token,
+      fetch: target.fetch,
       notebookId: id,
       run: flags.run,
       start: flags.start,

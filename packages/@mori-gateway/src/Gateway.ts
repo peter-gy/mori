@@ -52,6 +52,7 @@ import type * as Canvas from "@mori/protocol/Canvas";
 import { parquetMediaType } from "@mori/protocol/Relations";
 import * as Access from "@mori/core/Access";
 import { stateDir } from "@mori/core/Discovery";
+import type * as LocalHosts from "@mori/core/LocalHosts";
 import type { Context, Tracer } from "effect";
 import { Cause, Effect, Option, Schema } from "effect";
 import { HttpTraceContext } from "effect/http";
@@ -100,9 +101,9 @@ export interface RenderHost {
   readonly id: string;
   readonly url: string;
   /**
-   * Sends a request to the host's API with the host's token. Each request looks the host
-   * up again, and one to a host that stopped is answered as the proxy answers it, so no
-   * other program at its address receives the token.
+   * Sends a request to the host's API with the host's token. For a host found on this
+   * machine, each request looks at its record first, as `@mori/core/LocalHosts` says, so
+   * another program that listens at its address later does not receive the token.
    */
   readonly fetch: typeof globalThis.fetch;
   /** Reads a notebook's canvas file, null without one, as {@link Layouts.canvas} does. */
@@ -221,7 +222,7 @@ const tooLarge = (
   }
 };
 
-const settled = (effect: Effect.Effect<Connections.Answer, Connections.Refusal>) =>
+const settled = (effect: Effect.Effect<Connections.Answer, LocalHosts.Refusal>) =>
   Effect.catch(effect, (error) => Effect.succeed(Connections.refused(error)));
 
 /** What `POST /api/hosts` takes. */
@@ -350,7 +351,7 @@ function createHandler(options: Serving) {
   /** Resolves a workspace address or a saved locator to a notebook of a current host. */
   const notebookLink = (
     params: URLSearchParams,
-  ): Effect.Effect<Connections.Answer, Connections.Refusal> =>
+  ): Effect.Effect<Connections.Answer, LocalHosts.Refusal> =>
     Effect.gen(function* () {
       const hostId = params.get("host");
       const notebook = params.get("notebook");
@@ -365,7 +366,7 @@ function createHandler(options: Serving) {
       }
 
       const host = yield* locator === undefined
-        ? connections.resolve(hostId ?? "", "write")
+        ? connections.resolve(hostId ?? "")
         : connections.discovered(
             ({ name, url }) => NotebookLinks.hostKey(name, url) === locator.host,
           );
@@ -384,7 +385,7 @@ function createHandler(options: Serving) {
         ),
       );
       // The host can stop while the gateway reads its catalog and files.
-      yield* connections.resolve(host.summary.id, "write");
+      yield* connections.resolve(host.summary.id);
 
       if (result.status === "found") {
         return {
@@ -438,8 +439,8 @@ function createHandler(options: Serving) {
                 "The document's host did not answer with its documents. Try again shortly.",
             },
           }),
-        "@mori/gateway/HostUnavailable": () => Effect.succeed(linkHostUnavailable),
-        "@mori/gateway/HostAmbiguous": () => Effect.succeed(linkAmbiguous),
+        "@mori/core/HostUnavailable": () => Effect.succeed(linkHostUnavailable),
+        "@mori/core/HostAmbiguous": () => Effect.succeed(linkAmbiguous),
       }),
     );
 
@@ -456,36 +457,13 @@ function createHandler(options: Serving) {
   };
 
   /** The host with an id, or the answer that says why no token reaches it. */
-  const resolve = (id: string, use: "read" | "write", signal: AbortSignal) =>
+  const resolve = (id: string, signal: AbortSignal) =>
     run(
       connections
-        .resolve(id, use)
+        .resolve(id)
         .pipe(Effect.catch((error) => Effect.succeed(Connections.refused(error)))),
       { signal },
     );
-
-  /** Sends a render's requests to the host with an id, as {@link RenderHost.fetch} says. */
-  const reach =
-    (id: string): RenderHost["fetch"] =>
-    async (input, init) => {
-      const signal = init?.signal ?? new AbortController().signal;
-      const found = await resolve(id, "read", signal);
-
-      if ("status" in found) {
-        return Response.json(found.body, { status: found.status });
-      }
-      const headers = new Headers(init?.headers);
-      headers.set("authorization", `Bearer ${found.token}`);
-
-      try {
-        return await fetch(input, { ...init, headers, redirect: "error" });
-      } catch (error) {
-        if (!signal.aborted) {
-          connections.doubt();
-        }
-        throw error;
-      }
-    };
 
   async function proxy(
     request: NodeHttp.IncomingMessage,
@@ -505,7 +483,7 @@ function createHandler(options: Serving) {
       return;
     }
 
-    const found = await resolve(id, reads ? "read" : "write", signal);
+    const found = await resolve(id, signal);
 
     if ("status" in found) {
       answer(response, found);
@@ -523,7 +501,6 @@ function createHandler(options: Serving) {
       }
     }
 
-    headers.set("authorization", `Bearer ${host.token}`);
     // The host's spans for the request then belong to the gateway's. A host a person
     // registered may be another machine, which learns nothing of them.
     if (host.summary.source !== "manual") {
@@ -555,7 +532,7 @@ function createHandler(options: Serving) {
     };
 
     try {
-      const upstream = await fetch(`${host.summary.url}${path}${search}`, init);
+      const upstream = await host.fetch(`${host.summary.url}${path}${search}`, init);
 
       if (
         upstream.status !== 204 &&
@@ -617,7 +594,6 @@ function createHandler(options: Serving) {
       if (signal.aborted) {
         return;
       }
-      connections.doubt();
       await run(
         Effect.logWarning("mori.gateway.host_unreachable", Cause.fail(error)).pipe(
           Effect.annotateLogs({ host_id: id }),
@@ -890,7 +866,7 @@ function createHandler(options: Serving) {
         tooLarge(response, ownLimit, false);
         return;
       }
-      const host = await resolve(renderRoute[1], "write", signal);
+      const host = await resolve(renderRoute[1], signal);
       if ("status" in host) {
         answer(response, host);
         return;
@@ -903,7 +879,7 @@ function createHandler(options: Serving) {
         {
           id: host.summary.id,
           url: host.summary.url,
-          fetch: reach(host.summary.id),
+          fetch: host.fetch,
           layout: (notebook, stopped) =>
             run(Layouts.canvas(connections, { host: host.summary.id, notebook }), {
               signal: stopped,

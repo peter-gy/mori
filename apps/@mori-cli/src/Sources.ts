@@ -4,7 +4,7 @@
 import * as Path from "node:path";
 import * as Session from "@mori/clients/Session";
 import type { ComposeHost } from "@mori/compose";
-import { discoverHosts } from "@marimo-team/client/node";
+import * as LocalHosts from "@mori/core/LocalHosts";
 import { UsageError } from "./Connect.ts";
 
 /** Grants reads of individual catalog paths served by named local hosts. */
@@ -27,7 +27,7 @@ export async function granted(
     return [];
   }
 
-  const records = await Array.fromAsync(discoverHosts());
+  const records = await LocalHosts.make().list();
   const grants: Array<ComposeHost.Grant> = [];
   for (const [name, selected] of requested) {
     const engine = name === "marimo" ? "python" : name.replace(/^mori-/, "");
@@ -38,7 +38,7 @@ export async function granted(
       throw new UsageError("Expected one live discovery record named " + name);
     }
     const host = new Session.HostSession(
-      Session.connect({ url: record.url, token: record.token }),
+      Session.connect({ url: record.url, fetch: record.fetch }),
     );
     try {
       const state = await host.waitFor(
@@ -66,7 +66,7 @@ export async function granted(
         name,
         engine,
         url: record.url,
-        token: record.token,
+        fetch: record.fetch,
         operations: [operation],
         paths,
       });

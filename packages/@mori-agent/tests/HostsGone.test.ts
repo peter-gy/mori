@@ -52,7 +52,8 @@ const serve = Effect.fnUntraced(function* (port: number, token = "t") {
   const found: Hosts.Found = {
     name: "mori-js",
     url,
-    token,
+    process: `${port} ${token}`,
+    fetch: globalThis.fetch,
     sharesDisk: true,
     connect: (attachment) =>
       Session.connect({
@@ -136,7 +137,7 @@ it.live("opens a notebook of a host that came back at once with another token", 
     yield* Effect.scoped(hosts.open({ host: "mori-js", notebook: "n1" }));
     yield* look(yield* serve(4000, "new"));
     const { host } = yield* hosts.open({ host: "mori-js", notebook: "n1" });
-    expect(host.token).toBe("new");
+    expect(host.process).toBe("4000 new");
     yield* streaming(old, 0);
   }).pipe(Effect.scoped),
 );

@@ -7,20 +7,17 @@
  * URL, process id, and start time, so its process can stop and another program can take
  * over its port.
  *
- * {@link Interface.resolve} is the only way to a token, for reads and for changes alike.
- * It answers a local host only while a scan finds its record with its process running,
- * and refuses it while two records claim one URL, because one of them would receive the
- * other's token.
+ * No caller sees a token. A {@link Connection} has a `fetch` that adds it, and for a local
+ * host that `fetch` comes from `@mori/core/LocalHosts`, which looks at the record and its
+ * process before every request and refuses a URL that two records claim.
  *
  * @module
  */
 import * as NodeCrypto from "node:crypto";
 import { EventUnreadable, StreamRefused } from "@mori/clients/Client";
 import * as Session from "@mori/clients/Session";
-import type { HostRecordOutput } from "@mori/protocol/Schemas";
-import { discoverHosts } from "@marimo-team/client/node";
+import * as LocalHosts from "@mori/core/LocalHosts";
 import { Cause, Effect, Schema } from "effect";
-import * as Scans from "./internal/scans.ts";
 
 /** Where a host came from. */
 type Source = "managed" | "local" | "manual";
@@ -54,45 +51,21 @@ export interface ManagedHost {
   readonly description?: string | undefined;
 }
 
-/** A host with the token that reaches it. */
+/** A host and the way to reach it. */
 interface Connection {
   readonly summary: HostSummary;
-  readonly token: string;
+  /**
+   * Sends a request to the host with its token. For a local host, each request looks at
+   * the records first, and one that nobody vouches for is answered as {@link refused} says.
+   */
+  readonly fetch: typeof globalThis.fetch;
 }
-
-/** This machine's discovery records could not be scanned. */
-class DiscoveryFailed extends Schema.TaggedError<DiscoveryFailed>()(
-  "@mori/gateway/DiscoveryFailed",
-  {
-    message: Schema.String,
-    cause: Schema.Defect(),
-  },
-) {}
-
-/** No host has the id, or the one that had it stopped. */
-class HostUnavailable extends Schema.TaggedError<HostUnavailable>()(
-  "@mori/gateway/HostUnavailable",
-  {
-    message: Schema.String,
-  },
-) {}
-
-/** Two discovery records claim the host's URL. */
-class HostAmbiguous extends Schema.TaggedError<HostAmbiguous>()(
-  "@mori/gateway/HostAmbiguous",
-  {
-    message: Schema.String,
-  },
-) {}
 
 /** The host did not show its catalog in time, or refused to. */
 export class CatalogUnavailable extends Schema.TaggedError<CatalogUnavailable>()(
   "@mori/gateway/CatalogUnavailable",
   { message: Schema.String },
 ) {}
-
-/** Why no token was sent to a host. */
-export type Refusal = DiscoveryFailed | HostUnavailable | HostAmbiguous;
 
 /** A status and JSON body to answer a request with. */
 export interface Answer {
@@ -101,41 +74,25 @@ export interface Answer {
 }
 
 /** The answer to a request whose host cannot be reached. */
-export function refused(error: Refusal | CatalogUnavailable): Answer {
-  const { message } = error;
-
-  switch (error._tag) {
-    case "@mori/gateway/DiscoveryFailed":
-      return { status: 503, body: { code: "discovery-failed", error: message } };
-    case "@mori/gateway/HostUnavailable":
-      return { status: 404, body: { code: "host-unavailable", error: message } };
-    case "@mori/gateway/HostAmbiguous":
-      return { status: 409, body: { code: "host-ambiguous", error: message } };
-    case "@mori/gateway/CatalogUnavailable":
-      return {
+export function refused(error: LocalHosts.Refusal | CatalogUnavailable): Answer {
+  return LocalHosts.isRefusal(error)
+    ? LocalHosts.refused(error)
+    : {
         status: 503,
-        body: { code: "host-catalog-unavailable", error: message },
+        body: { code: "host-catalog-unavailable", error: error.message },
       };
-  }
 }
 
 /** The hosts of one gateway. */
 export interface Interface {
   /** Every host, managed ones first, after a scan for local ones. */
-  readonly list: Effect.Effect<ReadonlyArray<HostSummary>, DiscoveryFailed>;
-  /**
-   * The host with an id. A `read` accepts a scan up to a second old, so reconnecting
-   * streams share one. A `write` needs a scan that starts after it, so call it once the
-   * request's body arrived.
-   */
-  readonly resolve: (
-    id: string,
-    use: "read" | "write",
-  ) => Effect.Effect<Connection, Refusal>;
-  /** The local host `matches` accepts in a new scan. */
+  readonly list: Effect.Effect<ReadonlyArray<HostSummary>, LocalHosts.Refusal>;
+  /** The host with an id, a local one only while its record and its process stand. */
+  readonly resolve: (id: string) => Effect.Effect<Connection, LocalHosts.Refusal>;
+  /** The local host `matches` accepts, while it stands. */
   readonly discovered: (
-    matches: (summary: HostSummary) => boolean,
-  ) => Effect.Effect<Connection, Refusal>;
+    matches: (host: Pick<HostSummary, "name" | "url">) => boolean,
+  ) => Effect.Effect<Connection, LocalHosts.Refusal>;
   /** The host's projects and notebooks, once its stream has shown them all. */
   readonly catalog: (
     connection: Connection,
@@ -146,12 +103,6 @@ export interface Interface {
     readonly token: string;
     readonly name?: string | undefined;
   }) => Effect.Effect<HostSummary, CatalogUnavailable>;
-  /**
-   * Makes the next request scan again, after a request to the host failed. No scan that
-   * had already started vouches for a host any more. A host that stopped drops out of
-   * the new scan, and one that restarted its listener stays.
-   */
-  readonly doubt: () => void;
 }
 
 /** Where to find hosts. */
@@ -180,13 +131,21 @@ const hashId = (value: string) =>
   NodeCrypto.createHash("sha256").update(value).digest("hex").slice(0, 16);
 
 // `marimo edit` runs Python. mori hosts name themselves `mori-<engine>`.
-const engineOf = (record: HostRecordOutput) =>
-  record.name === "marimo"
-    ? "python"
-    : (/^mori-(.+)$/.exec(record.name)?.[1] ?? "unknown");
+const engineOf = (name: string) =>
+  name === "marimo" ? "python" : (/^mori-(.+)$/.exec(name)?.[1] ?? "unknown");
 
-/** How long a scan vouches for a local host's reads. */
-const scanLifetime = 1000;
+const local = ({ id, name, url, pid, fetch }: LocalHosts.LocalHost): Connection => ({
+  summary: {
+    id,
+    name,
+    url,
+    source: "local",
+    engine: engineOf(name),
+    description: null,
+    pid,
+  },
+  fetch,
+});
 
 /** How long a host may take to show its catalog. */
 const catalogTimeout = 4000;
@@ -212,15 +171,11 @@ const catalogReason = (name: string) => (error: unknown) => {
   });
 };
 
-const catalog = ({ summary, token }: Connection) =>
+const catalog = ({ summary, fetch }: Connection) =>
   Effect.tryPromise({
     try: async (signal) => {
       const session = new Session.HostSession(
-        Session.connect({
-          url: summary.url,
-          token,
-          fetch: (input, init) => fetch(input, { ...init, redirect: "error" }),
-        }),
+        Session.connect({ url: summary.url, fetch }),
       );
       const close = () => session.close();
       signal.addEventListener("abort", close, { once: true });
@@ -244,19 +199,24 @@ const catalog = ({ summary, token }: Connection) =>
     Effect.mapError(catalogReason(summary.name)),
   );
 
-/** One look at the discovery records. */
-interface Scan {
-  readonly at: number;
-  readonly hosts: ReadonlyMap<string, Connection>;
-  /** The URLs more than one record claims. */
-  readonly contested: ReadonlySet<string>;
-}
-
-const nothing: Scan = {
-  at: Number.NEGATIVE_INFINITY,
-  hosts: new Map(),
-  contested: new Set(),
-};
+/** Looks at the discovery records, and logs why when they do not read. */
+const looking = <A>(look: () => Promise<A>) =>
+  Effect.tryPromise({
+    try: look,
+    // Every method of `records` rejects with a refusal.
+    catch: (cause) =>
+      LocalHosts.isRefusal(cause)
+        ? cause
+        : new LocalHosts.LookupFailed({ message: String(cause), cause }),
+  }).pipe(
+    Effect.tapErrorTag("@mori/core/LookupFailed", ({ cause }) =>
+      Effect.logWarning("mori.gateway.discovery_failed", Cause.fail(cause)),
+    ),
+  );
+/** The answer of a gateway that does not look for hosts. */
+const nowhere = Effect.fail(
+  new LocalHosts.HostUnavailable({ message: "This host is no longer available." }),
+);
 
 /** The hosts `options` names and finds. */
 export function make(options: Options): Interface {
@@ -273,139 +233,49 @@ export function make(options: Options): Interface {
           description: host.description ?? null,
           pid: process.pid,
         },
-        token: host.token,
+        fetch: LocalHosts.bearer(host.token),
       },
     ]),
   );
   const managedUrls = new Set([...managed.values()].map(({ summary }) => summary.url));
   const manual = new Map<string, Connection>();
-  let latest = nothing;
-  let scans = Scans.none;
-  let scanning: Promise<unknown> | undefined;
-
-  const look = async () => {
-    scans = Scans.start(scans);
-    const at = Date.now();
-    const hosts = new Map<string, Connection>();
-    const urls = new Set<string>();
-    const contested = new Set<string>();
-
-    for await (const record of discoverHosts({ stateDir: options.stateDir })) {
-      const url = normalizeUrl(record.url);
-
-      if (managedUrls.has(url)) {
-        continue;
-      }
-      if (urls.has(url)) {
-        contested.add(url);
-      }
-      urls.add(url);
-
-      const id = hashId(`${url}:${record.process.pid}:${record.process.started_at}`);
-      hosts.set(id, {
-        summary: {
-          id,
-          name: record.name,
-          url,
-          source: "local",
-          engine: engineOf(record),
-          description: null,
-          pid: record.process.pid,
-        },
-        token: record.token,
-      });
-    }
-
-    latest = { at, hosts, contested };
-    scans = Scans.finish(scans);
-  };
-
-  /**
-   * The first finished scan that vouches for a request that arrives now. One scan runs at
-   * a time, and the requests it is too old for share the next one.
-   */
-  const vouching = async (use: "read" | "write"): Promise<Scan> => {
-    if (!options.discover) {
-      return nothing;
-    }
-    const recent = Date.now() - latest.at < scanLifetime;
-    const needed = Scans.needed(scans, use, recent);
-
-    while (scans.finished < needed) {
-      scanning ??= look().finally(() => {
-        scanning = undefined;
-      });
-      const number = scans.started;
-
-      try {
-        await scanning;
-      } catch (error) {
-        // A scan that was too old to help is no reason to refuse the request.
-        if (number >= needed) {
-          throw error;
-        }
-      }
-    }
-
-    return latest;
-  };
-
-  const scan = (use: "read" | "write") =>
-    Effect.tryPromise({
-      try: () => vouching(use),
-      catch: (cause) =>
-        new DiscoveryFailed({
-          message:
-            "Could not look for hosts on this machine, because its discovery records did not scan.",
-          cause,
-        }),
-    }).pipe(
-      Effect.tapError(({ cause }) =>
-        Effect.logWarning("mori.gateway.discovery_failed", Cause.fail(cause)),
-      ),
-    );
-
-  const trusted = (
-    { contested }: Scan,
-    host: Connection | undefined,
-  ): Effect.Effect<Connection, HostUnavailable | HostAmbiguous> =>
-    host === undefined
-      ? Effect.fail(
-          new HostUnavailable({ message: "This host is no longer available." }),
-        )
-      : contested.has(host.summary.url)
-        ? Effect.fail(
-            new HostAmbiguous({
-              message: `More than one discovery record claims ${host.summary.url}, so the gateway sends it no token. Stop the hosts there and start one again.`,
-            }),
-          )
-        : Effect.succeed(host);
+  const records = LocalHosts.make({ stateDir: options.stateDir });
 
   return {
-    list: Effect.map(scan("write"), ({ hosts }) =>
-      [...managed.values(), ...hosts.values(), ...manual.values()].map(
-        ({ summary }) => summary,
-      ),
+    list: Effect.map(
+      options.discover ? looking(records.list) : Effect.succeed([]),
+      (found) => [
+        ...[...managed.values()].map(({ summary }) => summary),
+        ...found
+          .filter(({ url }) => !managedUrls.has(url))
+          .map((host) => local(host).summary),
+        ...[...manual.values()].map(({ summary }) => summary),
+      ],
     ),
-    resolve: (id, use) =>
-      Effect.suspend((): Effect.Effect<Connection, Refusal> => {
+    resolve: (id) =>
+      Effect.suspend((): Effect.Effect<Connection, LocalHosts.Refusal> => {
         const kept = managed.get(id) ?? manual.get(id);
 
         if (kept !== undefined) {
           return Effect.succeed(kept);
         }
 
-        return Effect.flatMap(scan(use), (found) =>
-          trusted(found, found.hosts.get(id)),
-        );
+        return options.discover
+          ? Effect.map(
+              looking(() => records.resolve(id)),
+              local,
+            )
+          : nowhere;
       }),
     discovered: (matches) =>
-      Effect.flatMap(scan("write"), (found) =>
-        trusted(
-          found,
-          [...found.hosts.values()].find(({ summary }) => matches(summary)),
-        ),
-      ),
+      options.discover
+        ? Effect.map(
+            looking(() =>
+              records.find((host) => !managedUrls.has(host.url) && matches(host)),
+            ),
+            local,
+          )
+        : nowhere,
     catalog,
     register: ({ url: input, token, name }) => {
       const url = normalizeUrl(input);
@@ -419,16 +289,13 @@ export function make(options: Options): Interface {
           description: null,
           pid: null,
         },
-        token,
+        fetch: LocalHosts.bearer(token),
       };
 
       return Effect.map(catalog(host), () => {
         manual.set(host.summary.id, host);
         return host.summary;
       });
-    },
-    doubt: () => {
-      scans = Scans.doubt(scans);
     },
   };
 }

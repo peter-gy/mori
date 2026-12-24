@@ -10,6 +10,7 @@
  * @module
  */
 import * as LayoutFile from "@mori/core/LayoutFile";
+import type * as LocalHosts from "@mori/core/LocalHosts";
 import * as Canvas from "@mori/protocol/Canvas";
 import { Effect, Schema } from "effect";
 import * as Connections from "./Connections.ts";
@@ -38,9 +39,8 @@ const decodeWrite = Schema.decodeUnknownEffect(
 const locate = Effect.fnUntraced(function* (
   connections: Connections.Interface,
   target: Target,
-  use: "read" | "write",
 ) {
-  const host = yield* connections.resolve(target.host, use);
+  const host = yield* connections.resolve(target.host);
   const catalog = yield* connections.catalog(host);
   const record = catalog.notebooks.get(target.notebook);
 
@@ -94,7 +94,7 @@ const locate = Effect.fnUntraced(function* (
 });
 
 type Failure =
-  | Connections.Refusal
+  | LocalHosts.Refusal
   | Connections.CatalogUnavailable
   | LayoutRefused
   | LayoutFile.LayoutUnreadable
@@ -137,7 +137,7 @@ export const read = (
   connections: Connections.Interface,
   target: Target,
 ): Effect.Effect<Connections.Answer> =>
-  locate(connections, target, "read").pipe(
+  locate(connections, target).pipe(
     Effect.flatMap(({ root, path, readOnly }) =>
       Effect.map(LayoutFile.read(root, path), (layout) => answered(layout, readOnly)),
     ),
@@ -152,7 +152,7 @@ export const canvas = (
   connections: Connections.Interface,
   target: Target,
 ): Effect.Effect<Canvas.Canvas | null, Failure> =>
-  locate(connections, target, "read").pipe(
+  locate(connections, target).pipe(
     Effect.flatMap(({ root, path }) => LayoutFile.read(root, path)),
     Effect.map((layout) => layout.canvas),
     Effect.catchTag("@mori/gateway/LayoutRefused", (refusal) =>
@@ -177,7 +177,7 @@ export const write = (
           }),
       ),
     );
-    const { root, path, readOnly } = yield* locate(connections, target, "write");
+    const { root, path, readOnly } = yield* locate(connections, target);
 
     if (readOnly !== null) {
       return yield* new LayoutRefused({

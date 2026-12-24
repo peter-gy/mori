@@ -17,11 +17,9 @@
     "./WebMcp": "./src/WebMcp.ts"
   },
   "dependencies": {
-    "@marimo-team/client": "file:../../vendor/client",
     "@marimo-team/host-protocol": "file:../../vendor/host-protocol",
     "@mori/clients": "workspace:*",
     "@mori/core": "workspace:*",
-    "@mori/gateway": "workspace:*",
     "@mori/protocol": "workspace:*",
     "@mori/relations": "workspace:*",
     "@mori/render": "workspace:*",

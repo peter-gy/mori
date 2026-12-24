@@ -92,7 +92,8 @@ const reading = (url: string) =>
           id: "direct",
           name: "direct",
           url,
-          token,
+          process: "direct",
+          fetch: globalThis.fetch,
           sharesDisk: true,
           connect: (attachment: Session.Attachment) =>
             Session.connect({ url, token, attachment, fetch: counting }),
@@ -153,7 +154,8 @@ it.live("keeps connected hosts through a look that failed, and says that it did"
             id: "direct",
             name: "direct",
             url,
-            token,
+            process: "direct",
+            fetch: globalThis.fetch,
             sharesDisk: true,
             connect: (attachment: Session.Attachment) =>
               Session.connect({ url, token, attachment }),

@@ -97,7 +97,8 @@ export const hosts = (options: Hosts.Options) =>
               id: summary.id,
               name: summary.name,
               url: summary.url,
-              token: "",
+              process: summary.id,
+              fetch: send,
               sharesDisk: false,
               connect: (attachment) =>
                 Session.connect({
