@@ -1,6 +1,6 @@
 /**
  * One value reads the same wherever it is met: every engine binds the same row, and its
- * drawn table, its table's rows, and its variable's value all spell it as
+ * drawn table, its table's rows, its variable's value, and its CSV export all spell it as
  * `@mori/relations/Text` says.
  */
 import * as NodeChild from "node:child_process";
@@ -8,6 +8,7 @@ import * as NodeFs from "node:fs/promises";
 import * as NodeHttp from "node:http";
 import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import * as NodeReadline from "node:readline";
 import type { Readable, Writable } from "node:stream";
 import * as NodeTimers from "node:timers/promises";
@@ -15,7 +16,11 @@ import * as NodeUrl from "node:url";
 import { Format } from "@mori/compose";
 import { Schemas } from "@mori/core/Protocol";
 import * as Text from "@mori/relations/Text";
-import { Schema } from "effect";
+import * as Gateway from "@mori/view/Gateway";
+import * as Table from "@mori/view/Table";
+import { Effect, Layer, Option, Schema } from "effect";
+import { Query, Renderer } from "effect/ui";
+import { Html } from "effect/ui/html";
 import { afterAll, beforeAll, expect, it } from "vite-plus/test";
 
 const main = NodeUrl.fileURLToPath(new URL("../src/main.ts", import.meta.url));
@@ -65,8 +70,8 @@ const engines = {
     has: Object.keys(readings).filter((name) => name !== "instant" && name !== "bytes"),
   },
   js: {
-    code: '%%js\nconst js_row = [{ price: 1234.5678, sum: 0.1 + 0.2, cost: 1999.99, tiny: 0.00001, year: 2024, id: 9007199254740993n, bytes: new Uint8Array([97]), none: null, long: "x".repeat(300) }];\njs_row',
-    has: [...names, "id", "bytes", "none", "long"],
+    code: '%%js\nconst js_row = [{ price: 1234.5678, sum: 0.1 + 0.2, cost: 1999.99, tiny: 0.00001, year: 2024, id: 9007199254740993n, instant: new Date("2026-01-02T03:04:05.678Z"), bytes: new Uint8Array([97]), none: null, long: "x".repeat(300) }];\njs_row',
+    has: [...names, "id", "instant", "bytes", "none", "long"],
   },
   lua: {
     code: '%%lua\nlua_row = { { price = 1234.5678, sum = 0.1 + 0.2, cost = 1999.99, tiny = 0.00001, year = 2024, long = string.rep("x", 300) } }\nreturn lua_row',
@@ -82,7 +87,7 @@ const engines = {
 >;
 
 let state: string;
-let host: NodeChild.ChildProcess;
+let hosts: ReadonlyArray<NodeChild.ChildProcess> = [];
 let session: NodeChild.ChildProcessByStdio<Writable, Readable, null>;
 let api: NodeHttp.Server;
 
@@ -139,7 +144,10 @@ beforeAll(async () => {
     hurl_row: `%%hurl\nGET http://127.0.0.1:${port}/\nHTTP 200`,
     record:
       '%%js\n({ sum: 0.1 + 0.2, id: 9007199254740993n, instant: new Date("2026-01-02T03:04:05.678Z"), bytes: new Uint8Array([97]) })',
-    moments_row: '%%js\n[{ instant: new Date("2026-01-02T03:04:05.678Z") }]',
+    endless_r: "%%r\ndata.frame(n = c(Inf, -Inf, NaN, NA, 2.5))",
+    endless_js: "%%js\n[Infinity, -Infinity, NaN, null, 2.5].map((n) => ({ n }))",
+    endless_sql:
+      "%%sql\nSELECT unnest(['inf', '-inf', 'nan', NULL, '2.5'])::DOUBLE AS n",
   };
   const root = NodePath.join(state, "root");
   await NodeFs.mkdir(root);
@@ -153,12 +161,24 @@ beforeAll(async () => {
       })),
     }),
   );
-  host = NodeChild.spawn("bun", [main, "serve", "compose", root, "--port", "0"], {
-    cwd: state,
-    // A session zone east of UTC, which no reading may show.
-    env: { ...process.env, XDG_STATE_HOME: state, TZ: "Europe/Vienna" },
-    stdio: "ignore",
-  });
+  const file = NodePath.join(state, "readings.db");
+  const db = new DatabaseSync(file);
+  db.exec(
+    `CREATE TABLE reading(price REAL, sum REAL, cost REAL, tiny REAL, year INTEGER, id INTEGER, bytes BLOB, none TEXT, long TEXT);
+     INSERT INTO reading VALUES (1234.5678, 0.1 + 0.2, 1999.99, 0.00001, 2024, 9007199254740993, X'61', NULL, '${readings.long}')`,
+  );
+  db.close();
+  hosts = [
+    ["compose", root],
+    ["sql", file],
+  ].map(([kind = "", path = ""]) =>
+    NodeChild.spawn("bun", [main, "serve", kind, path, "--port", "0"], {
+      cwd: state,
+      // A session zone east of UTC, which no reading may show.
+      env: { ...process.env, XDG_STATE_HOME: state, TZ: "Europe/Vienna" },
+      stdio: "ignore",
+    }),
+  );
   session = NodeChild.spawn("bun", [main, "mcp", "--name", "reader"], {
     cwd: state,
     env: { ...process.env, XDG_STATE_HOME: state, XDG_CACHE_HOME: state },
@@ -180,7 +200,7 @@ beforeAll(async () => {
 }, 60_000);
 
 afterAll(async () => {
-  await Promise.all([stop(host), stop(session)]);
+  await Promise.all([...hosts, session].map(stop));
   api.close();
   await NodeFs.rm(state, { recursive: true, force: true });
 }, 30_000);
@@ -220,100 +240,263 @@ const Page = Schema.Struct({
 const Value = Schema.Struct({
   value: Schema.Array(Schema.Record(Schema.String, Schema.Json)),
 });
+const Hosts = Schema.Struct({
+  hosts: Schema.Array(
+    Schema.Struct({
+      id: Schema.String,
+      notebooks: Schema.Array(
+        Schema.Struct({
+          id: Schema.String,
+          path: Schema.NullOr(Schema.String),
+          /** Listed where it differs from the path. */
+          name: Schema.optionalKey(Schema.String),
+        }),
+      ),
+    }),
+  ),
+});
+const Discovered = Schema.fromJsonString(
+  Schema.Struct({ name: Schema.String, url: Schema.String, token: Schema.String }),
+);
 
-it("reads the same from every engine, in every place", async () => {
-  const target = { host: "mori-compose", notebook: "readings.mori" };
-  const Listed = Schema.Struct({ hosts: Schema.Array(Schema.Json) });
+/** The hosts the web app reaches through its gateway, each with its address and token. */
+async function records() {
+  const directory = NodePath.join(state, "marimo", "hosts-v1");
+  const files = await NodeFs.readdir(directory);
 
-  for (let attempt = 0; attempt < 100; attempt++) {
-    const { hosts } = await call(Listed, "catalog", {});
-    if (hosts.length > 0) {
-      break;
+  return Promise.all(
+    files.map(async (file) =>
+      Schema.decodeUnknownSync(Discovered)(
+        await NodeFs.readFile(NodePath.join(directory, file), "utf8"),
+      ),
+    ),
+  );
+}
+
+/** Answers the page's requests from the hosts, as the gateway does. */
+const gateway: typeof globalThis.fetch = async (input, init) => {
+  const request = new Request(input, init);
+  const { pathname, search } = new URL(request.url);
+  const [, name, rest] = /^\/api\/hosts\/([^/]+)\/marimo(\/.*)$/.exec(pathname) ?? [];
+  const record = (await records()).find((entry) => entry.name === name);
+
+  if (record === undefined || rest === undefined) {
+    return new Response(null, { status: 404 });
+  }
+  const headers = new Headers(request.headers);
+  headers.set("authorization", `Bearer ${record.token}`);
+
+  return fetch(record.url + rest + search, {
+    method: request.method,
+    headers,
+    body: request.method === "GET" ? null : await request.text(),
+  });
+};
+
+const nothing = () => {};
+const page = Layer.mergeAll(
+  Query.layer(),
+  Layer.succeed(Renderer.Refs, { lookup: () => Effect.succeed(Option.none()) }),
+  Layer.succeed(Html.Host, {
+    focus: nothing,
+    blur: nothing,
+    scrollIntoView: nothing,
+    select: nothing,
+    requestSubmit: () => false,
+    showPicker: () => false,
+    measure: () => ({
+      x: 0,
+      y: 0,
+      top: 0,
+      left: 0,
+      right: 0,
+      bottom: 0,
+      width: 0,
+      height: 0,
+    }),
+  }),
+  Table.Deliver.layer.pipe(
+    Layer.provide(Gateway.layer({ origin: "http://gateway.test", fetch: gateway })),
+  ),
+);
+
+/** The rows of the CSV file that the web app's Export menu downloads. */
+async function csv(args: Omit<Parameters<typeof Table.Deliver.make>[0], "format">) {
+  const file = await Effect.runPromise(
+    Effect.flatMap(Table.Deliver, (run) => run({ ...args, format: "csv" })).pipe(
+      Effect.scoped,
+      Effect.provide(page),
+    ),
+  );
+
+  // No value here holds a comma, a quote, or a line break.
+  return ((await file?.text()) ?? "")
+    .trimEnd()
+    .split("\r\n")
+    .map((line) => line.split(","));
+}
+
+/** The hosts once both answer, with the notebook each serves. */
+async function targets() {
+  for (let attempt = 0; attempt < 200; attempt++) {
+    const found = (await call(Hosts, "catalog", {})).hosts.flatMap(
+      ({ id, notebooks }) =>
+        notebooks.flatMap((notebook) =>
+          (notebook.name ?? notebook.path)?.startsWith("readings.")
+            ? [{ host: id, notebook: notebook.id }]
+            : [],
+        ),
+    );
+
+    if (found.length === 2) {
+      return found;
     }
     await NodeTimers.setTimeout(100);
   }
-  const { run } = await call(Ran, "notebook_run", target);
-  const executions = new Map(run.executions.map((entry) => [entry.cell, entry]));
-  const expected = (has: ReadonlyArray<string>) =>
-    Object.fromEntries(Object.entries(readings).filter(([name]) => has.includes(name)));
+  throw new Error("The hosts did not start");
+}
+
+it("reads the same from every engine, in every place", async () => {
   const wrong: Array<unknown> = [];
   const check = (engine: string, place: string, found: unknown, wanted: unknown) => {
     if (JSON.stringify(found) !== JSON.stringify(wanted)) {
       wrong.push({ engine, place, found, wanted });
     }
   };
-  const hurl = [...names, "id", "none", "long"];
+  const has = new Map<string, ReadonlyArray<string>>([
+    ...Object.entries(engines).map(
+      ([engine, { has }]) => [`${engine}_row`, has] as const,
+    ),
+    ["hurl_row", [...names, "id", "none", "long"]],
+    ["reading", [...names, "id", "bytes", "none", "long"]],
+  ]);
+  const seen = new Set<string>();
 
-  for (const [engine, has] of [
-    ...Object.entries(engines).map(([engine, { has }]) => [engine, has] as const),
-    ["hurl", hurl] as const,
-    ["moments", ["instant"]] as const,
-  ]) {
-    const execution = executions.get(`${engine}_row`);
-    const table = execution?.table;
+  for (const target of await targets()) {
+    const { run } = await call(Ran, "notebook_run", target);
 
-    if (table === undefined) {
-      wrong.push({ engine, execution });
-      continue;
+    for (const { cell, output, table } of run.executions) {
+      const engine = [...has.keys()].find((name) => cell.endsWith(name)) ?? cell;
+
+      if (cell.startsWith("endless") && table !== undefined) {
+        const { execution_id: execution, revision } = table;
+        const { rows } = await call(Page, "data_query", {
+          ...target,
+          source: { kind: "table", execution_id: execution, revision },
+        });
+
+        check(cell, "table", rows.flat(), [
+          "Infinity",
+          "-Infinity",
+          "NaN",
+          null,
+          "2.5",
+        ]);
+        check(
+          cell,
+          "drawn table",
+          ["Infinity", "-Infinity", "NaN", "null", "2.5"].filter(
+            (text) => !output?.text.split("\n").some((line) => line.trim() === text),
+          ),
+          [],
+        );
+        check(cell, "type", /number|DOUBLE/.test(table.columns[0] ?? ""), true);
+        seen.add(cell);
+      }
+      if (cell === "record") {
+        expect(JSON.parse(output?.text ?? "null")).toEqual({
+          sum: 0.1 + 0.2,
+          id: readings.id,
+          instant: readings.instant,
+          bytes: readings.bytes,
+        });
+      }
+      const kinds = has.get(engine);
+
+      if (kinds === undefined || table === undefined) {
+        continue;
+      }
+      seen.add(engine);
+      const wanted = Object.fromEntries(
+        Object.entries(readings).filter(([name]) => kinds.includes(name)),
+      );
+      const order = Object.keys(wanted);
+      const columns = table.columns.map((column) => {
+        const [name = "", type = ""] = column.split(": ");
+        return { name, type };
+      });
+      const pick = (cells: ReadonlyArray<string | null | undefined> | undefined) =>
+        Object.fromEntries(
+          order.map((name) => [
+            name,
+            cells?.[columns.findIndex((column) => column.name === name)],
+          ]),
+        );
+      const { execution_id: execution, revision } = table;
+      const { rows } = await call(Page, "data_query", {
+        ...target,
+        source: { kind: "table", execution_id: execution, revision },
+      });
+
+      check(engine, "table", pick(rows[0]), wanted);
+      const drawn = output?.text
+        .split("\n")
+        .map((line) => line.split("\t").map((text) => text.trim()))
+        .find((cells) => cells.includes(readings.price));
+
+      // An agent's text of a drawn table ends before the long value does.
+      check(
+        engine,
+        "drawn table",
+        { ...pick(drawn), long: null },
+        {
+          ...Object.fromEntries(
+            order.map((name) => [name, wanted[name] ?? Text.missing]),
+          ),
+          long: null,
+        },
+      );
+      const [header, ...exported] = await csv({
+        target,
+        source: { kind: "host", execution, revision },
+        columns,
+        query: { kind: "page", offset: 0, limit: 10 },
+        label: engine,
+      });
+
+      check(
+        engine,
+        "CSV header",
+        header,
+        columns.map(({ name }) => name),
+      );
+      // CSV has no missing value, so an empty field stands for it.
+      check(engine, "CSV", exported.map(pick), [
+        Object.fromEntries(order.map((name) => [name, wanted[name] ?? ""])),
+      ]);
+      if (engine === "hurl_row") {
+        continue;
+      }
+      const { value } = await call(Value, "data_query", {
+        ...target,
+        source: { kind: "variable", name: engine },
+      });
+
+      check(
+        engine,
+        "variable",
+        Object.fromEntries(
+          order.map((name) => {
+            const field = value[0]?.[name] ?? null;
+            return [name, typeof field === "number" ? Text.number(field) : field];
+          }),
+        ),
+        wanted,
+      );
     }
-    const wanted = expected(has);
-    const columns = table.columns.map((column) => column.split(":")[0] ?? "");
-    const { rows } = await call(Page, "data_query", {
-      ...target,
-      source: {
-        kind: "table",
-        execution_id: table.execution_id,
-        revision: table.revision,
-      },
-    });
-    const order = Object.keys(wanted);
-
-    check(
-      engine,
-      "table",
-      Object.fromEntries(order.map((name) => [name, rows[0]?.[columns.indexOf(name)]])),
-      wanted,
-    );
-    const drawn = execution?.output?.text
-      .split("\n")
-      .map((line) => line.split("\t"))
-      .find((cells) => cells.includes(wanted["price"] ?? wanted["instant"] ?? ""));
-
-    // An agent's text of a drawn table ends before the long value does.
-    const short = order.filter((name) => name !== "long");
-
-    check(
-      engine,
-      "drawn table",
-      Object.fromEntries(
-        short.map((name) => [name, drawn?.[columns.indexOf(name)]?.trim()]),
-      ),
-      Object.fromEntries(short.map((name) => [name, wanted[name] ?? Text.missing])),
-    );
-    if (engine === "hurl" || engine === "moments") {
-      continue;
-    }
-    const { value } = await call(Value, "data_query", {
-      ...target,
-      source: { kind: "variable", name: `${engine}_row` },
-    });
-    check(
-      engine,
-      "variable",
-      Object.fromEntries(
-        order.map((name) => {
-          const field = value[0]?.[name] ?? null;
-          return [name, typeof field === "number" ? Text.number(field) : field];
-        }),
-      ),
-      wanted,
-    );
   }
   expect(wrong).toEqual([]);
-  expect(JSON.parse(executions.get("record")?.output?.text ?? "null")).toEqual({
-    sum: 0.1 + 0.2,
-    id: readings.id,
-    instant: readings.instant,
-    bytes: readings.bytes,
-  });
+  expect([...seen].toSorted()).toEqual(
+    [...has.keys(), "endless_js", "endless_r", "endless_sql"].toSorted(),
+  );
 }, 120_000);

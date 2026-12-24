@@ -217,6 +217,11 @@ describe("relation filter chips", () => {
 });
 
 describe("values a shorter form would change", () => {
+  it("reads whole in the row's detail where the grid rounds it", () => {
+    expect(display("1234.5678", "float", "price").text).toBe("1,234.57");
+    expect(fullValue("1234.5678")).toBe("1234.5678");
+  });
+
   it("shows a JSON value with the digits it has", () => {
     expect(fullValue('{"id":12345678901234567890,"x":1.10}')).toBe(
       '{\n  "id": 12345678901234567890,\n  "x": 1.10\n}',
