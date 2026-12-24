@@ -358,7 +358,7 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
   /** Picks a cell up, unless nobody may move it now. */
   const pickUp = (cell: string, via: "pointer" | "keyboard") =>
     may("notebook.edit")
-      ? CellOrder.lift(snapshot, $.model.pending, cell, via)
+      ? CellOrder.lift(CellOrder.host(snapshot), $.model.pending, cell, via)
       : undefined;
 
   const moveBy = (cell: string, by: number, refocus?: Refocus) => {

@@ -20,7 +20,7 @@ import {
   resultsOf,
 } from "../../components/Afterglow.ts";
 import { ScratchRequest, isLeft } from "../database/ScratchResult.ts";
-import * as CellOrder from "./CellOrder.ts";
+import type * as CellOrder from "./CellOrder.ts";
 import { Draft, Drafts } from "./Drafts.ts";
 
 /**
@@ -77,6 +77,24 @@ export const Notice = Schema.Union([
   }),
 ]);
 export type Notice = typeof Notice.Type;
+
+const Lift: Schema.Codec<CellOrder.Lift> = Schema.Struct({
+  cell: Schema.String,
+  from: Schema.Number,
+  to: Schema.Number,
+  order: Schema.Array(Schema.String),
+  base: Schema.NullOr(Schema.String),
+  via: Schema.Literals(["pointer", "keyboard"]),
+});
+
+const PendingOrder: Schema.Codec<CellOrder.Pending> = Schema.Struct({
+  cell: Schema.String,
+  order: Schema.Array(Schema.String),
+  accepted: Schema.NullOr(Schema.Number),
+  queue: Schema.Array(
+    Schema.Struct({ cell: Schema.String, after: Schema.NullOr(Schema.String) }),
+  ),
+});
 
 export const NotebookViewMessage = UiSchema.TaggedEnum({
   ClickedCell: { cell: Schema.String },
@@ -189,14 +207,14 @@ export const NotebookViewDef = Html.component({
     /** Cells past the first `eagerCells` that came near enough to edit. */
     near: Schema.ReadonlySet(Schema.String),
     /** The cell a pointer or the keyboard picked up. */
-    lifted: Schema.NullOr(CellOrder.Lift),
+    lifted: Schema.NullOr(Lift),
     /**
      * The document version this view's last edit gave, or null before one. Until the
      * stream shows it, a cell the view just added looks like one that was deleted.
      */
     written: Schema.NullOr(Schema.Number),
     /** The order shown while a move waits for the host. */
-    pending: Schema.NullOr(CellOrder.Pending),
+    pending: Schema.NullOr(PendingOrder),
     /** What the live region last said about a move or a deletion. */
     announcement: Schema.String,
     notice: Schema.NullOr(Notice),

@@ -16,7 +16,7 @@ function permutations(ids: ReadonlyArray<string>): Array<Array<string>> {
 }
 
 const lifted = (cell: string, pending: CellOrder.Pending | null = null) => {
-  const lift = CellOrder.lift(live, pending, cell, "keyboard");
+  const lift = CellOrder.lift(CellOrder.host(live), pending, cell, "keyboard");
   assert.isDefined(lift);
   return lift;
 };
@@ -63,7 +63,9 @@ describe("lift", () => {
     const connecting: Snapshot.Snapshot = { ...live, phase: "snapshot" };
 
     for (const snapshot of [readOnly, arriving, connecting]) {
-      assert.isUndefined(CellOrder.lift(snapshot, null, "growth", "pointer"));
+      assert.isUndefined(
+        CellOrder.lift(CellOrder.host(snapshot), null, "growth", "pointer"),
+      );
     }
   });
 });

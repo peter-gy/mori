@@ -11,50 +11,49 @@
  * as "place this cell after that one", and is replayed on the host's next order, so a
  * peer's reorder that lands in between is kept.
  *
+ * Every function is pure. `CellOrder.tla.ts` checks them against a peer who reorders the
+ * cells too.
+ *
  * @module
  */
 import type * as EditPlan from "@mori/clients/Edit";
 import type * as Snapshot from "@mori/view/Snapshot";
-import { Schema } from "effect";
 
 type SetOrder = Extract<EditPlan.Change, { kind: "set_order" }> & {
   readonly base_etag: string;
 };
 
 /** A cell picked up by a pointer or the keyboard, and the slot it would land in. */
-export const Lift = Schema.Struct({
-  cell: Schema.String,
-  from: Schema.Number,
-  to: Schema.Number,
+export interface Lift {
+  readonly cell: string;
+  readonly from: number;
+  readonly to: number;
   /** The order on screen when the cell was picked up. */
-  order: Schema.Array(Schema.String),
+  readonly order: ReadonlyArray<string>;
   /** The order etag that order was read at, or null while another move is pending. */
-  base: Schema.NullOr(Schema.String),
-  via: Schema.Literals(["pointer", "keyboard"]),
-});
-export type Lift = typeof Lift.Type;
+  readonly base: string | null;
+  readonly via: "pointer" | "keyboard";
+}
 
 /** One queued move: place `cell` right after `after`, or first when it is null. */
-const Placement = Schema.Struct({
-  cell: Schema.String,
-  after: Schema.NullOr(Schema.String),
-});
-type Placement = typeof Placement.Type;
+interface Placement {
+  readonly cell: string;
+  readonly after: string | null;
+}
 
 /** The order the view shows while a move waits for the host. */
-export const Pending = Schema.Struct({
+export interface Pending {
   /** The cell moved last, which a failure names. */
-  cell: Schema.String,
-  order: Schema.Array(Schema.String),
+  readonly cell: string;
+  readonly order: ReadonlyArray<string>;
   /**
    * The document version the host gave the move, or null until it answers. An order etag
    * would not do, since a peer who moves the cell back brings the earlier one back.
    */
-  accepted: Schema.NullOr(Schema.Number),
+  readonly accepted: number | null;
   /** Moves made while the edit was in flight. */
-  queue: Schema.Array(Placement),
-});
-export type Pending = typeof Pending.Type;
+  readonly queue: ReadonlyArray<Placement>;
+}
 
 /** What the host has, when the notebook can be reordered. */
 export interface Host {
@@ -137,12 +136,11 @@ export function shown(
  * reordered, as when it is read-only, not live yet, or still arriving.
  */
 export function lift(
-  snapshot: Snapshot.Snapshot,
+  known: Host | undefined,
   pending: Pending | null,
   cell: string,
   via: Lift["via"],
 ): Lift | undefined {
-  const known = host(snapshot);
   if (known === undefined) {
     return undefined;
   }
