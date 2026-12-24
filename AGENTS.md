@@ -210,8 +210,8 @@ own root directory, notebook, and runtime, and stop what it started in a finaliz
 that also runs when an assertion fails. Assert on the output the contract names,
 such as a table's cells or a run's outcome, rather than on text anywhere on the page.
 
-CI runs Check, the pure tests, host conformance, three integration shards and two
-browser shards on separate runners, and the `CI passed` job, which needs every other
+CI runs Check, two shards of the models, the pure tests, host conformance, three
+integration shards and two browser shards on separate runners, and the `CI passed` job, which needs every other
 job, is the one status to require. It also checks across the integration shards that
 the live Python suite ran. `--shard` splits a project by the per-file durations in
 [durations.json](scripts/durations.json), so each shard gets about the same work.
@@ -249,55 +249,98 @@ its usage, or a behavior change easier to understand.
 ## Verifying state machines
 
 Lifecycles that cross an `await`, a timer, a retry, or another owner have specs at
-`packages/<package>/specs/<Machine>.tla.ts`, such as
-[RunDispatch.tla.ts](packages/@mori-core/specs/RunDispatch.tla.ts). A spec is a
-TypeScript program that [tla-ts](https://github.com/aidenybai/tla-ts) compiles to
-TLA+ and model-checks. tla-ts is the `tla` package pinned in
-[scripts/package.json](scripts/package.json), and it runs on Node, not Bun. Each
-exported function of a spec is one action, every exported function that returns a
-boolean is a rule checked in every reachable state, an action that calls
-`process.exit()` says where stopping is correct, and `@fair` with `@leadsTo` states
-liveness.
+`packages/<package>/specs/<Machine>.tla.ts`. A spec is a TypeScript program that
+[tla-ts](https://github.com/aidenybai/tla-ts) turns into TLA+ and runs through every
+order its steps can take. [Cache.tla.ts](packages/@mori-render/specs/Cache.tla.ts) is a
+complete example, with the property test that holds it to the code in
+[Cache.test.ts](packages/@mori-render/tests/Cache.test.ts). tla-ts is pinned in
+[scripts/package.json](scripts/package.json) and runs on Node only.
 
-```sh
-pixi run verify                                           # every spec
-pixi run verify packages/@mori-core/specs/RunDispatch.tla.ts
-pixi run verify-drift                                     # covered files changed since each check
+- An exported function that changes the spec's variables is an action, one indivisible
+  step of the code. tla-ts calls it with every value of its parameters' types.
+- An exported function without parameters that returns a boolean is a rule, checked in
+  every state. `@always`, `@eventually` and `@leadsTo` state rules about steps and
+  progress, and `@fair` marks an action that is sure to run once it can.
+- An action that calls `process.exit()` marks the states where stopping is right. Any
+  other state that no action changes is a deadlock.
+
+The module comment says what the spec stands for, and
+[verify.ts](scripts/verify.ts) holds it to that:
+
+```ts
+/**
+ * The render cache in @mori/render's Cache: requests for the same picture share one
+ * computation.
+ *
+ * @covers packages/@mori-render/src/Cache.ts#make.leave 8f0c2a417be95d36
+ * @bounds two requests, two pictures, memory and disk hold one picture
+ * @omits budgets in bytes, which trim as the count does
+ * @mutation stopsForOthers waitingHasAComputation a request that leaves stops nothing
+ *   others wait for
+ * @module
+ */
+const variant = "none" as "none" | "stopsForOthers";
 ```
 
-Work on a machine in this order:
+| Tag                             | Meaning                                                                                                                                                                                               |
+| ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `@covers <file>#<symbol>`       | A declaration the spec describes, with the fingerprint `--sync` records. Name the declarations around it where its name is not unique, as in `make.leave`. Without a symbol it covers the whole file. |
+| `@bounds`, `@omits`             | How far the check looks, and what the model leaves out and why that is safe.                                                                                                                          |
+| `@mutation <name> <rule> <why>` | A guard of the code. With `variant` set to the name, the spec drops the guard and has to break that rule, or `deadlock`. `<why>` says what the code does thanks to the guard. Every rule needs one.   |
+| `@finding <name> <rule> <why>`  | A limit of the code that we keep. The variant shows it by breaking the rule, and `<why>` says why the limit is acceptable.                                                                            |
+| `@tier full`                    | The spec runs only with `--full`, as CI does on `main`. To widen single bounds there, put them behind `const tier = "quick" as "quick" \| "full"`.                                                    |
 
-1. Find the state. Look for values that must change together, status checks repeated
-   across closures, a flag set before an `await` and read after it, and a queue entry
-   or cache that outlives what it was made for. Name the actors that race over it.
-2. Write the spec. Start with the module comment that `verify:drift` reads: what the
-   machine is, `@covers` for each file it describes, and `@bounds`. Once the spec
-   describes the code, record the fingerprints of its covered files with
-   `node scripts/verify.ts --sync <spec>`. Give one action per indivisible step of the
-   code, copy each guard from the code with the function it comes from, and name
-   rules for what they promise, such as `cancelledRunNeverReachesBackend`. Keep a
-   spec under about 10,000 distinct states by using two actors and small bounds.
-3. Make it fail once. Remove the guard a rule depends on, in the spec or in the code
-   it imports, run `pixi run verify` on it, read the counterexample, and restore the
-   guard. A rule that never failed proves nothing.
-4. Replay every counterexample as a test through the boundary a consumer uses: Host
-   operations and the event stream, HTTP, real files, or the calls a backend
-   receives. A trace that does not reproduce is a model bug until shown otherwise.
-5. Add a model-based property with `it.effect.prop` from `@effect/vitest` and
-   `effect/Arbitrary`. Generate commands, drive the real module and the spec with
-   them, and compare what both show after each step. Import the spec after
-   `vi.resetModules()` for fresh module state, as
-   [RunDispatch.test.ts](packages/@mori-core/tests/RunDispatch.test.ts) does. Break
-   the code once and check that the property shrinks to a short sequence.
-6. Fix the bug where the state is owned, then run the spec, the replay, and the
-   property again.
-7. When `pixi run verify-drift` warns that a covered file changed, read the change
-   against the spec, update the spec where the code changed, and record the new
-   fingerprints with `node scripts/verify.ts --sync <spec>`.
+```sh
+pixi run verify                                   # every spec, its variants, and drift
+pixi run verify packages/@mori-render/specs/Cache.tla.ts
+pixi run verify --variant stopsForOthers packages/@mori-render/specs/Cache.tla.ts
+pixi run verify-drift                             # only compares covered code, in a second
+```
 
-A spec can import a module of the code instead of copying its transitions, so tla-ts
-checks the shipped code. That module must have only type imports from `effect`,
-because a runtime import of Effect makes the generated TLA+ too large to check.
+The exit status is 1 when a spec, a variant or a fingerprint failed, and 2 when
+something could not run, such as a spec that does not compile. CI requires 0.
+
+### Write a spec
+
+1. Find the state: values that must change together, a check before an `await` and an
+   act after it, a queue entry or cache that outlives what it was made for. Name the
+   actors that race over it, and the faults: a lost reply, a crash, an interrupt.
+2. State each rule as a promise to whoever relies on it, such as
+   `cancelledRunNeverReachesBackend`. Then write one action per indivisible step, with
+   each guard copied from the code and the name of the function it comes from.
+3. Return early from an action that has nothing to do.
+4. Stay under about 10,000 states and 10 seconds with two actors and small bounds. A
+   variable that no rule and no action reads can be left out of a `@view`.
+5. Give every guard a mutation. A mutation that breaks nothing means that the guard is
+   redundant or that the spec cannot see what it is for. Find out which.
+6. Read the spec against the code once more and record the fingerprints with
+   `node scripts/verify.ts --sync <spec>`.
+7. Drive the real module and the spec with the same generated commands, using
+   `it.effect.prop` from `@effect/vitest`, and compare what both show after each step.
+   Import the spec after `vi.resetModules()` so that each run starts afresh.
+
+A spec can import a module of the code, so that tla-ts checks the shipped transitions.
+Keep Effect out of what it imports, apart from types. Each check compiles the import
+again, the variants included, which adds about 2 seconds for `effect/Option`, 12 for
+`effect/Effect` and 45 for the `effect` barrel.
+
+### Read a failure
+
+A broken rule comes with the calls that lead to it and the variables each one changed.
+Replay them against the real code as a test, through the boundary a consumer uses: Host
+operations and the event stream, HTTP, real files, or the calls a backend receives. If
+the test fails, fix the code where the state is owned and keep the test. If it passes,
+the spec is wrong about the code, so correct the spec.
+
+Do not weaken a rule, narrow a type, or shrink a bound to get a pass.
+
+| Failure                                  | What to do                                                                                            |
+| ---------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `changed since the spec was checked`     | Read the declaration against the spec, update the spec where the code changed, then run `--sync`.     |
+| A mutation breaks nothing, or other rule | Restore what the spec saw before. Pick another rule only if that rule is what the guard is for.       |
+| `no longer reproduces the limit`         | The code improved. Let the spec take that path without the variant, and drop the `@finding`.          |
+| An action `never changes anything`       | Widen the bounds or fix its guard, since nothing after it was checked.                                |
+| `then only ... can run`                  | A deadlock that repeated writes hide. Return early from those actions, then treat it as any deadlock. |
 
 ## Checks
 
