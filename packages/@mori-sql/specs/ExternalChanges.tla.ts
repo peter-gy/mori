@@ -1,152 +1,262 @@
 /**
  * How a SQLite document learns what another program commits to its database file, while
- * its own cells read and write the same table.
+ * its own cells read and write the same file.
  *
- * SQLite counts the commits of other connections and says nothing about what they
- * changed. The driver compares the count, hashes the tables in a process of its own, and
- * reports the tables whose hash changed since the last look. The runtime looks once a
- * second and after each cell that changes the database.
+ * SQLite counts commits and says nothing about what they changed. The analysis
+ * connection counts everyone's, and the session's connection counts those of others
+ * alone. A check that finds new commits hashes the tables its own cells wrote and then
+ * borrows the session for a moment. If the session saw no commit of others, the cells
+ * have told of their changes already. Otherwise the check compares the hash of every
+ * table, and a table too large to hash counts as changed.
  *
- * Each exported action is one step that another program, the poll, or a cell can come
- * between. The session holds one cell at a time, and `watcher` one look at a time.
+ * Each exported action is one step that another program, a check, or a cell can come
+ * between. The session holds one cell at a time, and `sampling` one check at a time.
  *
- * @covers packages/@mori-sql/src/SqliteBackend.ts#open b6c3439becc30e7d
- * @covers packages/@mori-sql/src/internal/runtime.ts#makeRuntime.readChanges c3d410eb94d91af1
- * @covers packages/@mori-sql/src/internal/runtime.ts#makeRuntime.account 919d6b1893dc9e85
- * @bounds the table a reader shows, two commits of another program, one writing cell, two reads
- * @omits rows past the hash budget, which count as changed at each look, and what a
- *   writing cell read, which another program can change between its commit and the look
- * @mutation samplesLate settledReaderSawTheFile a look counts the commits before it hashes
+ * @covers packages/@mori-sql/src/SqliteBackend.ts#watchCommits 9d6e1c01d98a7a9f
+ * @covers packages/@mori-sql/src/SqliteBackend.ts#open bdc2f47f7ca8d33a
+ * @covers packages/@mori-sql/src/internal/runtime.ts#makeRuntime.readChanges aa898269aa71e85f
+ * @covers packages/@mori-sql/src/internal/runtime.ts#makeRuntime.account 280dee73db70c98d
+ * @bounds the table a reader shows and another one, two commits of another program, one of the
+ *   notebook or two with `--full`, a standing result and one more read
+ * @omits what a writing cell read, which another program can change between its commit
+ *   and the check, and a session that ends, after which nobody knows whose commits it saw
+ * @mutation samplesLate settledReaderSawTheFile a check counts the commits before it hashes
  * @mutation dependsLate settledReaderSawTheFile a reader depends on the revision it began with
- * @mutation skipsCommitted settledReaderSawTheFile a look skips the names its cell published alone
+ * @mutation asksFirst settledReaderSawTheFile the session is asked after the tables were hashed
+ * @mutation trustsLateBaseline settledReaderSawTheFile the session's count is compared only from a moment without unseen commits
+ * @mutation ignoresSession ownCommitsOutdateNothing the notebook's commits are told from others'
+ * @mutation forgetsBeside othersOutdateWhatTheyChanged a cell's commit beside a check is left to the next one
+ * @mutation hashesNothing othersOutdateWhatTheyChanged a small table counts as changed only when its hash did
+ * @finding largeTable othersOutdateWhatTheyChanged a table past 4,096 rows is not hashed, so any commit of another program outdates its readers
  * @module
  */
-const variant = "none" as "none" | "samplesLate" | "dependsLate" | "skipsCommitted";
+const variant = "none" as
+  | "none"
+  | "samplesLate"
+  | "dependsLate"
+  | "asksFirst"
+  | "trustsLateBaseline"
+  | "ignoresSession"
+  | "forgetsBeside"
+  | "hashesNothing"
+  | "largeTable";
 
-// The table's rows in the file, each change's being new, and SQLite's count of commits.
-let file = 0;
+const tier = "quick" as "quick" | "full";
+const mostOurs = tier === "full" ? 2 : 1;
+
+type Table = "read" | "other";
+
+// The table's rows in the file, each change's being new, and the commits so far: all of
+// them, as the analysis connection counts, and those of others, as the session does.
+let rows = 0;
 let commits = 0;
 let others = 0;
-// The rows inside the notebook's open transaction, or null without one.
-let inside: number | null = null;
-let wrote = false;
+let ours = 0;
+// Whether the table is too large to hash, and what other programs committed since the
+// last check: anything, and a change of the table that is read.
+let size: "unknown" | "small" | "large" = "unknown";
+let committedElsewhere = false;
+let changedElsewhere = false;
 
-// `sampled` and `hashes` in SqliteBackend.ts, and the look in progress.
+// `watchCommits`, and the hash of the table at the last check.
 let sampled = 0;
+let baseline: number | null = 0;
+let own = false;
 let hash = 0;
-let look: "idle" | "counted" | "hashed" = "idle";
-let counted = 0;
-let hashed = 0;
-let skips = false;
 
-// The name's revision, and the reader's result with the revision it depends on.
-let revision = 0;
-let reader: "idle" | "began" | "read" | "done" = "idle";
-let began = 0;
-let depends = 0;
+// The check in progress.
+let check: "idle" | "counted" | "hashed" | "compared" = "idle";
+let counted = 0;
+let since = 0;
+let hashed = 0;
+let asked: number | null = null;
+
+// Who holds the session, and whether its cell changed the table.
+let session: "free" | "writer" | "reader" = "free";
+let unpublished = false;
+
+// The reader's result, which a new revision of the table outdates, also one that comes
+// while the reader still runs.
+let reader: "done" | "began" | "read" = "done";
+let current = true;
+let outdatedMeanwhile = false;
 let saw = 0;
 let reads = 0;
 
-// Another program waits while the notebook's transaction holds the write lock.
-export const commitElsewhere = (table: "read" | "other") => {
-  if (others === 2 || inside !== null) {
+const revise = () => {
+  current = false;
+  outdatedMeanwhile = reader !== "done";
+};
+
+let blamedOurselves = false;
+let blamedForNothing = false;
+
+export const open = (table: "small" | "large") => {
+  if (size === "unknown") {
+    size = table;
+  }
+};
+
+export const commitElsewhere = (table: Table) => {
+  if (others === 2 || size === "unknown") {
     return;
   }
   others += 1;
   commits += 1;
+  committedElsewhere = true;
   if (table === "read") {
-    file += 1;
+    rows += 1;
+    changedElsewhere = true;
   }
 };
 
-const count = () => {
-  look = "counted";
-  counted = commits;
-};
-
-export const poll = () => {
-  if (look !== "idle" || sampled === commits) {
+export const commitOwn = (table: Table) => {
+  if (session === "reader" || ours === mostOurs || size === "unknown") {
     return;
   }
-  skips = false;
-  count();
-};
-
-export const hashTable = () => {
-  if (look === "counted") {
-    look = "hashed";
-    hashed = file;
-  }
-};
-
-export const report = () => {
-  if (look !== "hashed") {
-    return;
-  }
-  if (hashed !== hash && !skips) {
-    revision += 1;
-  }
-  hash = hashed;
-  sampled = variant === "samplesLate" ? commits : counted;
-  look = "idle";
-  skips = false;
-};
-
-// A cell opens a transaction and writes the table, and its end publishes the change.
-export const write = () => {
-  if (wrote || (reader !== "idle" && reader !== "done")) {
-    return;
-  }
-  wrote = true;
-  inside = file + 1;
-  revision += 1;
-};
-
-// A later cell commits, and `account` looks before anything else runs in the session.
-export const commit = () => {
-  if (inside === null || look !== "idle" || (reader !== "idle" && reader !== "done")) {
-    return;
-  }
-  file = inside;
+  session = "writer";
+  ours += 1;
   commits += 1;
-  inside = null;
-  skips = variant === "skipsCommitted";
-  count();
+  own = true;
+  if (table === "read") {
+    rows += 1;
+    unpublished = true;
+  }
+};
+
+export const endWriter = () => {
+  if (session !== "writer") {
+    return;
+  }
+  session = "free";
+  if (unpublished) {
+    revise();
+    unpublished = false;
+  }
+};
+
+export const count = () => {
+  if (check !== "idle" || sampled === commits) {
+    return;
+  }
+  check = "counted";
+  counted = commits;
+  since = ours;
+  asked = variant === "asksFirst" && session === "free" ? others : null;
+};
+
+export const hashTables = () => {
+  if (check === "counted") {
+    check = "hashed";
+    hashed = rows;
+  }
+};
+
+const finishCheck = () => {
+  check = "idle";
+  counted = 0;
+  since = 0;
+  hashed = 0;
+  asked = null;
+};
+
+const sample = () => {
+  sampled = variant === "samplesLate" ? commits : counted;
+  hash = hashed;
+  if (ours === since || variant === "forgetsBeside") {
+    own = false;
+  }
+};
+
+export const compare = () => {
+  if (check !== "hashed") {
+    return;
+  }
+  if (own) {
+    if (session !== "free") {
+      // The commits wait for a check that can ask.
+      finishCheck();
+      return;
+    }
+    const seen = asked ?? others;
+    if (baseline !== null && seen === baseline && variant !== "ignoresSession") {
+      sample();
+      finishCheck();
+      return;
+    }
+  }
+  const counts = size === "large" || variant === "hashesNothing";
+  if (hashed !== hash || counts) {
+    revise();
+    blamedOurselves = blamedOurselves || (baseline !== null && !committedElsewhere);
+    const excused = size === "large" && variant !== "largeTable";
+    blamedForNothing = blamedForNothing || (!changedElsewhere && !own && !excused);
+  }
+  if (commits === counted) {
+    committedElsewhere = false;
+    changedElsewhere = false;
+  }
+  sample();
+  check = "compared";
+};
+
+// The check asks the session once more, for the next one to compare with.
+export const rebase = () => {
+  if (check !== "compared") {
+    return;
+  }
+  const quiet = commits === sampled || variant === "trustsLateBaseline";
+  baseline = session === "free" && quiet ? others : null;
+  finishCheck();
 };
 
 export const beginReader = () => {
-  if ((reader !== "idle" && reader !== "done") || skips || reads === 2) {
+  if (session !== "free" || reads === 1 || size === "unknown") {
     return;
   }
   reads += 1;
+  session = "reader";
   reader = "began";
-  began = revision;
+  current = false;
 };
 
 export const readRows = () => {
   if (reader === "began") {
     reader = "read";
-    saw = inside ?? file;
+    saw = rows;
   }
 };
 
 export const finishReader = () => {
   if (reader === "read") {
     reader = "done";
-    depends = variant === "dependsLate" ? revision : began;
+    session = "free";
+    current = !outdatedMeanwhile || variant === "dependsLate";
+    outdatedMeanwhile = false;
   }
 };
 
-// Once a look has seen every commit, a reader that is current shows what is stored.
+// Once a check has seen every commit, a reader that is current shows what is stored.
 export const settledReaderSawTheFile = () =>
-  look !== "idle" ||
+  check !== "idle" ||
   sampled !== commits ||
-  reader !== "done" ||
-  depends !== revision ||
-  saw === (inside ?? file);
+  session !== "free" ||
+  !current ||
+  saw === rows;
+
+// A check never outdates the readers of a table for the notebook's own commits, which
+// told of what they changed.
+export const ownCommitsOutdateNothing = () => !blamedOurselves;
+
+export const othersOutdateWhatTheyChanged = () => !blamedForNothing;
 
 export const rest = () => {
-  if (look === "idle" && sampled === commits && reader === "done") {
+  if (
+    check === "idle" &&
+    sampled === commits &&
+    session === "free" &&
+    size !== "unknown"
+  ) {
     process.exit();
   }
 };

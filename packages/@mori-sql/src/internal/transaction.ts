@@ -16,7 +16,7 @@ export type Control =
   | { readonly kind: "begin" | "commit" | "rollback" }
   | { readonly kind: "savepoint" | "release" | "rollback-to"; readonly name: string };
 
-export type State = "none" | "open" | "aborted";
+type State = "none" | "open" | "aborted";
 
 /** A statement once the engine is done with it, whatever became of its caller. */
 export interface Settled {

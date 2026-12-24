@@ -10,7 +10,7 @@ import { Data, Effect } from "effect";
 import * as Analysis from "../SqlAnalysis.ts";
 import * as Cell from "../SqlCell.ts";
 import * as Render from "../Render.ts";
-import { quote } from "@mori/sql-language/Lexer";
+import { keyword, quote } from "@mori/sql-language/Lexer";
 
 export interface Options {
   /** Permit persistent changes in file-backed databases. Defaults to false. */
@@ -48,6 +48,8 @@ export interface Evaluated {
   readonly count: number;
   readonly truncated?: boolean | undefined;
   readonly relation?: Descriptor | undefined;
+  /** Whether the rows are those of a table or a stored view the cell defines. */
+  readonly table?: boolean | undefined;
   /** The live source of the retained rows, when replaying it reads the same relation. */
   readonly source?: { source: Selection.Source; identity: string } | undefined;
   /** The scalar the cell bound, which other cells read by value. */
@@ -152,6 +154,7 @@ export const evaluate = (
     const views = new Set<string>();
     let result: Render.Result = { columns: [], rows: [], count: 0 };
     let source: Selection.Source | undefined;
+    let shows = false;
 
     // A transaction open before the cell belongs to an earlier cell, so the cell runs
     // inside it and its failure leaves it to that cell's author. A cell that ends that
@@ -188,10 +191,15 @@ export const evaluate = (
         } else {
           result = yield* driver.execute(statement, part.target ? undefined : retain);
 
-          query = part.statementKind === "select" ? statement : undefined;
+          // No view can hold a plan.
+          query =
+            part.statementKind === "select" && keyword(stmt.tokens[0]) !== "EXPLAIN"
+              ? statement
+              : undefined;
 
           if (part.target && last) {
             query = "SELECT * FROM " + part.target;
+            shows = true;
             result = yield* driver.execute(query, retain);
           }
         }
@@ -247,6 +255,7 @@ export const evaluate = (
       relation: result.relation,
       source: source && replay ? { source, identity: replay.identity } : undefined,
       count: result.count,
+      table: parsed.output && (relation !== undefined || shows),
     };
   });
 

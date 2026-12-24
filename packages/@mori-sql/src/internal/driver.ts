@@ -4,7 +4,7 @@ import type * as Protocol from "@mori/core/Protocol";
 import type { Capture } from "@mori/core/Value";
 import type * as Relations from "@mori/protocol/Relations";
 import { Effect } from "effect";
-import type { Scope } from "effect";
+import type { Option, Scope } from "effect";
 import type * as Render from "../Render.ts";
 import type * as Cell from "../SqlCell.ts";
 import type { Settled } from "./transaction.ts";
@@ -31,6 +31,11 @@ export const settled = <A>(work: (signal: AbortSignal) => Promise<A>) =>
     );
     return Effect.promise(() => running);
   });
+
+/** Runs a session call while nothing else uses the session, or answers none. */
+export type Borrow = <A, E>(
+  call: Effect.Effect<A, E>,
+) => Effect.Effect<Option.Option<A>, E>;
 
 /** A relation of the session's catalog, with the statement that defines it. */
 export interface Definition {
@@ -145,7 +150,12 @@ export interface Driver {
   readonly external?: {
     /** Captures a change-detection baseline when a table is first evaluated. */
     readonly observe: (table: string) => Reply<void>;
-    /** Answers the tables that changed since the previous successful check. */
-    readonly changes: Reply<ReadonlyArray<string>>;
+    /**
+     * Answers the tables that other programs may have changed since the previous check.
+     * The session tells its own commits from theirs, so the check borrows it for a
+     * moment. When `borrow` answers nothing, a check that has to know leaves the commits
+     * to the next one.
+     */
+    readonly changes: (borrow: Borrow) => Reply<ReadonlyArray<string>>;
   };
 }

@@ -13,12 +13,13 @@ let db: DatabaseSync;
 let schemas = ["main", "temp"];
 /** The call whose caller went away. */
 let abandoned = 0;
-/** What the current call changed: the session's temporary relations, or possibly anything. */
-let changed: "nothing" | "bindings" | "database" = "nothing";
+/** Whether the current call may have changed the session or the database. */
+let changed = false;
 /** The relations the current call may write, by what it changes of them. */
 const writes = { rows: new Set<string>(), definition: new Set<string>() };
-/** The rows this connection had changed when the current statement began. */
+/** The rows and definitions this connection had changed as the statement began. */
 let rowsBefore = 0;
+let definitionsBefore = "";
 
 function forgetWrites() {
   writes.rows.clear();
@@ -29,56 +30,65 @@ function rowsChanged() {
   return Number(db.prepare("SELECT total_changes() AS n").get()?.n);
 }
 
+/** The counters of the schemas a statement can define a relation in. */
+function definitions() {
+  return ["main", "temp"]
+    .map((schema) =>
+      String(db.prepare(`PRAGMA ${schema}.schema_version`).get()?.schema_version),
+    )
+    .join();
+}
+
 function settled(failed: boolean): Session["settled"] {
   // A statement that fails keeps rows under `OR FAIL` alone, and never a definition.
   const rows = writes.rows.size > 0 && rowsChanged() !== rowsBefore ? writes.rows : [];
   return {
     outcome: failed ? "failed" : "succeeded",
     state: db.isTransaction ? "open" : "none",
-    wrote: [...rows, ...(failed ? [] : writes.definition)],
+    // `CREATE TABLE IF NOT EXISTS` asks to define a table that is there already.
+    wrote: [
+      ...rows,
+      ...(writes.definition.size > 0 && definitions() !== definitionsBefore
+        ? writes.definition
+        : []),
+    ],
   };
 }
 
-interface Told {
-  readonly session: Session;
-  readonly error?: string;
-}
+/** The version of the temporary schema at which the caller heard of its contents. */
+const told = { temporary: -1, views: -1 };
 
-/**
- * What the session holds after the call. The image of a database can grow too large to
- * send, and the call then fails, while what it did to the database stands and is told.
- */
-function session(failed: boolean): Told {
-  const objects = db
-    .prepare(
-      "SELECT name, type, sql FROM sqlite_temp_schema WHERE type IN ('table', 'view') AND name NOT GLOB 'sqlite_*' ORDER BY name",
-    )
-    .all();
+function session(failed: boolean): Session {
+  const version = Number(
+    db.prepare("PRAGMA temp.schema_version").get()?.schema_version,
+  );
+  const temporary = version !== told.temporary;
+  const views = version !== told.views && !db.isTransaction;
+  const objects =
+    temporary || views
+      ? db
+          .prepare(
+            "SELECT name, type, sql FROM sqlite_temp_schema WHERE type IN ('table', 'view') AND name NOT GLOB 'sqlite_*' ORDER BY name",
+          )
+          .all()
+      : [];
 
-  const held = {
+  told.temporary = version;
+  if (views) {
+    told.views = version;
+  }
+  return {
     settled: settled(failed),
-    temporary: objects.map(({ name }) => String(name)),
+    temporary: temporary ? objects.map(({ name }) => String(name)) : undefined,
+    views: views
+      ? objects
+          .filter(({ type }) => type === "view")
+          .map(({ name, sql }) => ({
+            name: String(name),
+            sql: String(sql).replace(/^CREATE VIEW /i, "CREATE TEMP VIEW "),
+          }))
+      : undefined,
   };
-  if (db.isTransaction) {
-    return { session: held };
-  }
-  try {
-    const committed = {
-      views: objects
-        .filter(({ type }) => type === "view")
-        .map(({ name, sql }) => ({
-          name: String(name),
-          sql: String(sql).replace(/^CREATE VIEW /i, "CREATE TEMP VIEW "),
-        })),
-      image:
-        changed === "database" && db.location() === null
-          ? Buffer.from(db.serialize()).toString("base64")
-          : undefined,
-    };
-    return { session: { ...held, committed } };
-  } catch (error) {
-    return { session: held, ...failure(error) };
-  }
 }
 
 function hash(names: ReadonlyArray<string>) {
@@ -195,6 +205,8 @@ function dropBrokenViews() {
   }
 }
 
+const dataVersion = () => Number(db.prepare("PRAGMA data_version").get()?.data_version);
+
 type Handlers = {
   readonly [K in Op]: (
     request: Calls[K]["request"],
@@ -203,11 +215,11 @@ type Handlers = {
 };
 
 const handlers: Handlers = {
-  async open({ path, readWrite, attachments, views, image }) {
+  async open({ path, readWrite, disposable, attachments, views }) {
     db = new DatabaseSync(path, { readOnly: path !== ":memory:" && !readWrite });
 
-    if (image !== undefined) {
-      db.deserialize(Buffer.from(image, "base64"));
+    if (disposable) {
+      db.exec("PRAGMA synchronous = OFF");
     }
     const sources = attachments.map(decodeAttachment);
     await attach(db, sources);
@@ -225,8 +237,9 @@ const handlers: Handlers = {
       db.exec(sql);
     }
 
-    return null;
+    return dataVersion();
   },
+  "data-version": dataVersion,
   "temporary-catalog": () => inspect(db, "temp"),
   "selection-sources": () =>
     schemas.flatMap((schema) =>
@@ -258,14 +271,15 @@ const handlers: Handlers = {
     };
   },
   discard({ name }) {
-    changed = "bindings";
+    changed = true;
     db.exec("DROP VIEW IF EXISTS temp." + quote(name));
     // The caller drops a name it already forgot.
     forgetWrites();
     return null;
   },
   bind({ name, sql }) {
-    changed = "bindings";
+    changed = true;
+    definitionsBefore = "";
     db.exec("SAVEPOINT mori_binding");
 
     try {
@@ -285,10 +299,11 @@ const handlers: Handlers = {
       forgetWrites();
     }
     rowsBefore = rowsChanged();
+    definitionsBefore = definitions();
     const statement = db.prepare(sql);
     // Set first, since a statement such as `INSERT OR FAIL` keeps the rows it changed
     // before it failed.
-    changed = reads ? "nothing" : "database";
+    changed = !reads;
     return Snapshots.consume(statement, destination);
   },
   async "catalog-query"({ relation, query }) {
@@ -312,12 +327,14 @@ const failure = (error: unknown) => ({
   error: error instanceof Error ? error.message : String(error),
 });
 
+const mayHaveChanged = () => changed;
+
 async function answer<K extends Op>(
   id: number,
   op: K,
   request: Calls[K]["request"],
 ): Promise<Answer<K>> {
-  changed = "nothing";
+  changed = false;
   forgetWrites();
   const outcome = await Promise.resolve()
     .then(() => handlers[op](request, id))
@@ -326,7 +343,7 @@ async function answer<K extends Op>(
     return {
       id,
       ...outcome,
-      ...(changed !== "nothing" && session("error" in outcome)),
+      session: mayHaveChanged() ? session("error" in outcome) : undefined,
     };
   } catch (error) {
     return { id, ...failure(error) };

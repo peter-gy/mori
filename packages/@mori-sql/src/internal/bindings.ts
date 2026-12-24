@@ -18,15 +18,29 @@ const partsOf = (name: string) =>
     part.toLowerCase(),
   );
 
+type Parts = ReadonlyArray<string>;
+
+const endsWith = (long: Parts, short: Parts) =>
+  short.every((part, i) => part === long[long.length - short.length + i]);
+
+/** `shop.main.t` without the schema that `shop.t` leaves out. */
+const brief = (parts: Parts) =>
+  parts.length === 3 && parts[1] === "main" ? [parts[0], parts[2]] : parts;
+
 /**
  * Whether two spellings can name one relation. A name without its schema or database
  * reads as any relation of that name, since a session decides which one it finds first.
+ * A last part `*` stands for everything in its schema or database.
  */
-const sameRelation = (a: string, b: string) => {
-  const [long, short] = [partsOf(a), partsOf(b)].toSorted(
-    (x, y) => y.length - x.length,
+const sameRelation = (written: Parts, held: Parts) => {
+  if (written.at(-1) === "*") {
+    return held.slice(0, -1).includes(written.at(-2) ?? "");
+  }
+  return (
+    endsWith(written, held) ||
+    endsWith(held, written) ||
+    endsWith(brief(written), brief(held))
   );
-  return short.every((part, i) => part === long[long.length - short.length + i]);
 };
 
 /** What the cells and scratch code of a run did to names that others bound. */
@@ -44,13 +58,15 @@ export const make = () => {
     {
       readonly cell: Protocol.CellId;
       readonly created: number;
+      /** The name's parts, which every statement that writes compares with its own. */
+      readonly parts: ReadonlyArray<string>;
       readonly revision: Protocol.Revision;
     }
   >();
   /** The literals parameter cells last bound, which SQL reads by value. */
   const parameters = new Map<string, Cell.Literal>();
   /** The session views to drop, each with the cell that bound it. */
-  const views = new Map<string, Protocol.CellId>();
+  let views: ReadonlyMap<string, Protocol.CellId> = new Map();
   /** The last successful result of each cell. */
   const results = new Map<
     string,
@@ -74,9 +90,13 @@ export const make = () => {
 
   /** The bound names of every cell that bound one of `relations`. */
   const holders = (relations: ReadonlyArray<string>) => {
+    if (relations.length === 0) {
+      return [];
+    }
+    const written = relations.map(partsOf);
     const cells = new Set(
-      [...names].flatMap(([name, { cell }]) =>
-        relations.some((relation) => sameRelation(relation, name)) ? [cell] : [],
+      [...names].flatMap(([, { cell, parts }]) =>
+        written.some((relation) => sameRelation(relation, parts)) ? [cell] : [],
       ),
     );
     return [...names].flatMap(([name, { cell }]) => (cells.has(cell) ? [name] : []));
@@ -116,10 +136,7 @@ export const make = () => {
       changed.add(name);
     }
     if (undone !== null) {
-      views.clear();
-      for (const [name, cell] of undone.views.flatMap((held) => [...held])) {
-        views.set(name, cell);
-      }
+      views = new Map(undone.views.flatMap((held) => [...held]));
       forget(new Set(undone.cells));
       for (const name of undone.published) {
         changed.add(name);
@@ -129,10 +146,12 @@ export const make = () => {
 
   return {
     parameters: parameters as ReadonlyMap<string, Cell.Literal>,
-    views: views as ReadonlyMap<string, Protocol.CellId>,
+    /** The views at this moment. A change makes another map, so a frame can keep one. */
+    views: () => views,
     /** The revision a reader of `name` depends on now, or null while it is unbound. */
     revision,
-    names: () => names.keys(),
+    /** The cell that bound `name`. */
+    owner: (name: string) => names.get(name)?.cell,
     /** The revisions a reader of `refs` depends on now. */
     inputs: (refs: ReadonlyArray<string>): Inputs =>
       Object.fromEntries(refs.map((name) => [name, revision(name)])),
@@ -168,11 +187,11 @@ export const make = () => {
     /** Forgets a view the session no longer holds. */
     drop(name: string) {
       parameters.delete(name);
-      views.delete(name);
+      views = new Map([...views].filter(([held]) => held !== name));
       names.delete(name);
     },
     bindView: (name: string, cell: Protocol.CellId) => {
-      views.set(name, cell);
+      views = new Map([...views, [name, cell]]);
     },
     bindLiteral: (name: string, literal: Cell.Literal) => {
       parameters.set(name, literal);
@@ -182,7 +201,12 @@ export const make = () => {
       { id, created }: Document.Cell,
       execution_id: Protocol.ExecutionId,
     ) => {
-      names.set(name, { cell: id, created, revision: { execution_id, update: 0 } });
+      names.set(name, {
+        cell: id,
+        created,
+        parts: partsOf(name),
+        revision: { execution_id, update: 0 },
+      });
     },
     /** Records a cell's success against the revisions it read. */
     succeed: (cell: Document.Cell, inputs: Inputs) => {
@@ -227,13 +251,12 @@ export const make = () => {
     },
     /** Follows what the session did, whoever asked for it. */
     follow(event: SessionEvent) {
-      const held = new Map(views);
       if (event.kind === "settled") {
         apply(
           Transaction.settle(
             transaction,
             { ...event, wrote: holders(event.wrote) },
-            held,
+            views,
           ),
         );
         return;
@@ -243,7 +266,7 @@ export const make = () => {
         Transaction.lose(
           transaction,
           unsettled && { ...unsettled, wrote: holders(unsettled.wrote) },
-          held,
+          views,
         ),
       );
       const gone = new Set(
@@ -278,9 +301,10 @@ export const make = () => {
       return told;
     },
     clear() {
-      for (const held of [names, parameters, views, results, changed, unbound]) {
+      for (const held of [names, parameters, results, changed, unbound]) {
         held.clear();
       }
+      views = new Map();
       transaction = [];
     },
   };

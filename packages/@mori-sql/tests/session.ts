@@ -170,7 +170,8 @@ export const start = Effect.fnUntraced(function* (
 
   /**
    * Whether a client reads a cell's result as current, as the protocol defines it: its
-   * last execution succeeded, and every name it depends on holds the revision it read.
+   * last execution succeeded, every name it depends on holds the revision it read, and
+   * the results that bound those names are current themselves.
    */
   const current = (id: string) => {
     const revisions = new Map<string, Protocol.Revision>();
@@ -221,13 +222,24 @@ export const start = Effect.fnUntraced(function* (
         default:
       }
     }
-    const read = depends.get(cells.get(id) ?? "");
-    return (
-      read !== undefined &&
-      Object.entries(read).every(([name, revision]) =>
-        same(revisions.get(name) ?? null, revision),
-      )
-    );
+    const owners = new Map([...cells].map(([cell, execution]) => [execution, cell]));
+    const seen = new Set<string>();
+    const holds = (cell: string): boolean => {
+      if (seen.has(cell)) {
+        return true;
+      }
+      seen.add(cell);
+      const read = depends.get(cells.get(cell) ?? "");
+      return (
+        read !== undefined &&
+        Object.entries(read).every(
+          ([name, revision]) =>
+            same(revisions.get(name) ?? null, revision) &&
+            (revision === null || holds(owners.get(revision.execution_id) ?? "")),
+        )
+      );
+    };
+    return holds(id);
   };
   /** Replaces the document's cells, as an edit does, without running any. */
   const edit = (next: Codes) => {

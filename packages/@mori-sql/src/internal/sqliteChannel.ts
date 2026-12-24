@@ -14,6 +14,7 @@ import type {
   Answer,
   Calls,
   Database,
+  DataVersion,
   Message,
   Op,
   Session,
@@ -31,8 +32,8 @@ export interface Options {
    * the call ends, which an abandoned `read` does within a few thousand rows.
    */
   readonly abandoned: "stop" | "finish";
-  /** Identifies the contents a process opened. One that opened others is replaced. */
-  readonly version?: () => string | undefined;
+  /** Receives a new process's data version before its first call. */
+  readonly onOpen?: (version: DataVersion) => void;
   /** Receives the session's state from every call that changed it, abandoned or not. */
   readonly onSession?: (session: Session) => void;
   /** Runs once a process has closed, before the call it was answering fails. */
@@ -41,7 +42,6 @@ export interface Options {
 
 interface Running {
   readonly child: Child.ChildProcess;
-  readonly version: string | undefined;
   readonly closed: Promise<void>;
 }
 
@@ -75,7 +75,7 @@ export const make = (options: Options) => {
         resolve();
       });
     });
-    return { child, version: options.version?.(), closed };
+    return { child, closed };
   };
 
   const send = async <K extends Op>(
@@ -136,10 +136,8 @@ export const make = (options: Options) => {
 
   const ready = async (signal: AbortSignal) => {
     if (running !== undefined) {
-      const { child, version, closed } = running;
-      if (version !== options.version?.()) {
-        await close();
-      } else if (child.killed || !child.connected) {
+      const { child, closed } = running;
+      if (child.killed || !child.connected) {
         // A stopped process stays connected until it closes, and drops what it receives.
         await closed;
       } else {
@@ -154,7 +152,8 @@ export const make = (options: Options) => {
     const started = spawn();
     running = started;
     try {
-      await send(started, "open", options.database());
+      const version = await send(started, "open", options.database());
+      options.onOpen?.(version);
       return started;
     } catch (error) {
       await close();

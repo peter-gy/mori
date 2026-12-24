@@ -11,7 +11,17 @@ import * as Relations from "@mori/protocol/Relations";
 import type * as Sql from "@mori/protocol/Sql";
 import * as SelectionSource from "./selectionSource.ts";
 import { selectionSql } from "./relationQuery.ts";
-import { Cause, Context, Effect, Exit, Fiber, Result, Scope, Semaphore } from "effect";
+import {
+  Cause,
+  Context,
+  Effect,
+  Exit,
+  Fiber,
+  Option,
+  Result,
+  Scope,
+  Semaphore,
+} from "effect";
 import * as Analysis from "../SqlAnalysis.ts";
 import * as Cell from "../SqlCell.ts";
 import * as Text from "@mori/relations/Text";
@@ -21,7 +31,7 @@ import { qualified, quote } from "@mori/sql-language/Lexer";
 import * as Bindings from "./bindings.ts";
 import * as Catalog from "./catalog.ts";
 import { backendError } from "./driver.ts";
-import type { Driver } from "./driver.ts";
+import type { Borrow, Driver } from "./driver.ts";
 import * as Retained from "./retained.ts";
 import { evaluate, SqlFailure } from "./session.ts";
 import type { Evaluated, Options, Session, Source } from "./session.ts";
@@ -154,6 +164,10 @@ const abortable = <A, E>(signal: AbortSignal, step: Effect.Effect<A, E>) =>
         ),
   );
 
+/** What a cell says of the table it defines and shows, once something changed it. */
+const agedTable =
+  "The table has changed since this run. The rows shown are those of the run.\n";
+
 export const makeRuntime = Effect.fnUntraced(function* (
   driver: Driver,
   ctx: Backend.Context,
@@ -195,6 +209,29 @@ export const makeRuntime = Effect.fnUntraced(function* (
    * Tells clients which names hold other values than their readers saw. `cell` made the
    * changes, so its result stays current. Answers the names it changed.
    */
+  /**
+   * The executions that show the rows of a table their cell defines. Such a result reads
+   * as current whatever other cells do to the table, as the protocol has it, so the rows
+   * get a word beside them once they are old.
+   */
+  const shownTables = new Map<Protocol.CellId, Protocol.ExecutionId>();
+  const agedTables = (updated: ReadonlySet<string>) => {
+    const owners = new Set([...updated].map(bindings.owner));
+
+    return [...shownTables].flatMap(([owner, executionId]) => {
+      if (!owners.has(owner)) {
+        return [];
+      }
+      shownTables.delete(owner);
+      return [
+        Backend.Event.ConsoleAppended({
+          executionId,
+          content: { kind: "text", stream: "stdout", text: agedTable },
+        }),
+      ];
+    });
+  };
+
   const publish = (cell?: Protocol.CellId) =>
     Effect.suspend(() => {
       const { updated, unbound } = bindings.publish();
@@ -208,6 +245,7 @@ export const makeRuntime = Effect.fnUntraced(function* (
           ...[...updated].map((name) =>
             Backend.Event.VariableUpdated({ runtimeId, name, exemptCell: cell }),
           ),
+          ...agedTables(updated),
         ],
         report,
         { discard: true },
@@ -265,12 +303,12 @@ export const makeRuntime = Effect.fnUntraced(function* (
     }
   });
 
-  const readChanges = Effect.fnUntraced(function* (own: ReadonlySet<string>) {
+  const readChanges = Effect.fnUntraced(function* (borrow: Borrow) {
     if (!driver.external || !live) {
       return;
     }
     const sampled = generation;
-    const changed = yield* driver.external.changes;
+    const changed = yield* driver.external.changes(borrow);
 
     for (const name of bindings.holders(
       changed.map((table) => qualified(["main", table])),
@@ -278,23 +316,21 @@ export const makeRuntime = Effect.fnUntraced(function* (
       if (generation !== sampled) {
         return;
       }
-      // The cell that just ran published these a moment ago, and nobody read them since.
-      if (!own.has(name)) {
-        yield* update(name);
-      }
+      yield* update(name);
+      yield* Effect.forEach(agedTables(new Set([name])), report, { discard: true });
     }
   });
 
-  const refresh = (own: ReadonlySet<string> = new Set()) =>
-    watcher.withPermits(1)(readChanges(own));
-  const checkExternalChanges = () => refresh();
+  const refresh = (borrow: Borrow) => watcher.withPermits(1)(readChanges(borrow));
+  const checkExternalChanges = () =>
+    refresh((call) => permit.withPermitsIfAvailable(1)(call));
   let unread = false;
   /**
    * Looks for what another program changed. A look that fails leaves results current that
    * may not be, so it is logged, once until a look succeeds again.
    */
-  const look = (own?: ReadonlySet<string>) =>
-    refresh(own).pipe(
+  const look = (check: Effect.Effect<void, Backend.BackendError>) =>
+    check.pipe(
       Effect.tap(() =>
         Effect.sync(() => {
           unread = false;
@@ -314,7 +350,7 @@ export const makeRuntime = Effect.fnUntraced(function* (
 
   if (driver.external && (options.pollIntervalMs ?? 1000) > 0) {
     yield* Effect.sleep(options.pollIntervalMs ?? 1000).pipe(
-      Effect.andThen(look()),
+      Effect.andThen(look(checkExternalChanges())),
       Effect.forever,
       Effect.forkIn(scope),
     );
@@ -367,7 +403,8 @@ export const makeRuntime = Effect.fnUntraced(function* (
   ) {
     const own = yield* publish(cell);
     if (mutating && driver.external) {
-      yield* look(own);
+      // The run holds the session.
+      yield* look(refresh(Effect.map(Option.some)));
     }
     return own;
   });
@@ -466,7 +503,7 @@ export const makeRuntime = Effect.fnUntraced(function* (
         return { media, count: 0 };
       }
       return yield* fail(
-        bindings.views.has(name)
+        bindings.views().has(name)
           ? name + " is a relation, and only scalar parameters cross engines"
           : name + " is not bound in sql",
       );
@@ -612,30 +649,20 @@ export const makeRuntime = Effect.fnUntraced(function* (
    * evaluate, of a cell that failed or was rolled back, and of code the document gave up.
    *
    * An aborted transaction refuses to drop anything until it is rolled back, and refuses
-   * every read as well. Such views stay listed, and the next cell's turn drops them.
+   * every read as well. A name that now holds a table someone made refuses too. Such
+   * names stay listed, and the next cell's turn tries again.
    */
   const discard = Effect.fnUntraced(function* (
     graph: ReturnType<typeof plan>["graph"],
-    signal: AbortSignal,
   ) {
-    for (const [name, owner] of bindings.views) {
+    for (const [name, owner] of bindings.views()) {
       if (
         bindings.has(owner) &&
         graph[owner]?.defs.some((n) => n === name || n === qualified([name]))
       ) {
         continue;
       }
-      const dropped = yield* Effect.result(driver.discard(name));
-
-      if (Result.isFailure(dropped)) {
-        if (signal.aborted) {
-          // The cancellation stopped the drop, and the run ends before its next cell.
-          return;
-        }
-        if (bindings.transaction() === null) {
-          // Without its old names gone, the session would answer with stale values.
-          return yield* Effect.die(dropped.failure);
-        }
+      if (Result.isFailure(yield* Effect.result(driver.discard(name)))) {
         continue;
       }
       const bound = bindings.revision(name) !== null;
@@ -654,7 +681,7 @@ export const makeRuntime = Effect.fnUntraced(function* (
     bindings.keep(run.document);
     const { graph, cells } = plan(run);
     bindings.replace(new Set(cells.map((c) => c.id)));
-    yield* discard(graph, signal);
+    yield* discard(graph);
 
     const executions = cells.map((c) => ({
       id: Ids.execution(),
@@ -670,7 +697,7 @@ export const makeRuntime = Effect.fnUntraced(function* (
     for (const [index, cell] of cells.entries()) {
       const executionId = executions[index].id;
       // A rollback brings names back that this run or an earlier one had dropped.
-      yield* discard(graph, signal);
+      yield* discard(graph);
 
       const blocked = (graph[cell.id].parents ?? []).filter(
         (p) => skipped.has(p) || run.document.cells.get(p)?.config.disabled,
@@ -779,6 +806,12 @@ export const makeRuntime = Effect.fnUntraced(function* (
         id: cell.id,
         fingerprint: cell.code_fingerprint,
       });
+
+      if (done.table) {
+        shownTables.set(cell.id, executionId);
+      } else {
+        shownTables.delete(cell.id);
+      }
 
       if (literal !== undefined && binding) {
         bindings.bindLiteral(binding, literal);
@@ -988,7 +1021,7 @@ export const makeRuntime = Effect.fnUntraced(function* (
             source.kind === "select" &&
             source.binding !== undefined &&
             (!cell ||
-              bindings.views.get(source.binding) !== cell.id ||
+              bindings.views().get(source.binding) !== cell.id ||
               !bindings.ran(cell.id, cell.fingerprint) ||
               document.cells.get(cell.id)?.code_fingerprint !== cell.fingerprint)
           ) {

@@ -11,7 +11,8 @@ import { Effect, Predicate, Schema } from "effect";
 import * as Results from "./DuckDbResults.ts";
 import type { CatalogRelation, Column } from "./Render.ts";
 import { analyzeCell, splitStatements, transactionControl } from "./SqlAnalysis.ts";
-import { qualified, quote } from "@mori/sql-language/Lexer";
+import type { Statement } from "./SqlAnalysis.ts";
+import { keyword, qualified, quote } from "@mori/sql-language/Lexer";
 import { attachmentPath } from "./internal/attachment.ts";
 import type { Attachment } from "./internal/attachment.ts";
 import { attempt, settled } from "./internal/driver.ts";
@@ -272,6 +273,31 @@ export const open = Effect.fnUntraced(function* (
    */
   let settling = false;
 
+  /** What each prepared statement changes once it is executed. */
+  const prepared = new Map<string, ReadonlyArray<string>>();
+
+  /** The relations a statement changes when it succeeds, by the names it spells. */
+  const changesOf = ({ sql, tokens }: Statement): ReadonlyArray<string> => {
+    const [first, second] = tokens;
+    const name = second?.value.toLowerCase() ?? "";
+    const { writes, creates } = analyzeCell(sql, "duckdb");
+    const changes = [...writes, ...creates];
+
+    switch (keyword(first)) {
+      case "PREPARE":
+        prepared.set(name, changes);
+        return [];
+      case "EXECUTE":
+        return prepared.get(name) ?? [];
+      case "EXPLAIN":
+        return tokens.slice(1, 8).some((token) => keyword(token) === "ANALYZE")
+          ? changes
+          : [];
+      default:
+        return changes;
+    }
+  };
+
   /** Asks for the transaction's state, which no interrupt may stop. */
   const refresh = async () => {
     settling = true;
@@ -336,6 +362,7 @@ export const open = Effect.fnUntraced(function* (
   ) => {
     const [parsed] = splitStatements(sql, "duckdb");
     const control = parsed ? transactionControl(parsed) : null;
+    const changes = parsed ? changesOf(parsed) : [];
     let outcome: Settled["outcome"] = "failed";
     let started = false;
     try {
@@ -370,7 +397,7 @@ export const open = Effect.fnUntraced(function* (
       tell({
         control,
         outcome,
-        wrote: outcome === "failed" ? [] : analyzeCell(sql, "duckdb").writes,
+        wrote: outcome === "failed" ? [] : changes,
       });
     }
   };
@@ -506,6 +533,7 @@ export const open = Effect.fnUntraced(function* (
       execution = next;
       state = "none";
       materialized.clear();
+      prepared.clear();
     }),
     // An interrupt stops the statement alone, so the connection never loses a session.
     watchSession: (listen) =>

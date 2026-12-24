@@ -8,7 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 import * as Backend from "@mori/core/Backend";
 import * as Document from "@mori/core/Document";
 import * as Protocol from "@mori/core/Protocol";
-import { Effect, Exit, Fiber, Scope } from "effect";
+import { Effect, Exit, Fiber, Option, Scope } from "effect";
 import { describe, expect, it, vi } from "@effect/vitest";
 import type * as Relations from "@mori/protocol/Relations";
 import * as DuckDb from "../src/DuckDbBackend.ts";
@@ -315,11 +315,13 @@ it("invalidates a large SQLite table after an update beyond the sample budget", 
             if (!external) {
               throw new Error("Expected change detection for a database file");
             }
-            expect(await run(external.changes)).toEqual([]);
+            expect(await run(external.changes(Effect.map(Option.some)))).toEqual([]);
             await run(external.observe("readings"));
             writer.exec("UPDATE readings SET n=-1 WHERE rowid=10000");
-            expect(await run(external.changes)).toEqual(["readings"]);
-            expect(await run(external.changes)).toEqual([]);
+            expect(await run(external.changes(Effect.map(Option.some)))).toEqual([
+              "readings",
+            ]);
+            expect(await run(external.changes(Effect.map(Option.some)))).toEqual([]);
           });
         }),
       ),
@@ -472,14 +474,15 @@ it.live(
         ...driver,
         external: {
           ...external,
-          changes: Effect.suspend(() => {
-            const waiting = held;
+          changes: (borrow) =>
+            Effect.suspend(() => {
+              const waiting = held;
 
-            held = null;
-            return Effect.promise(async () => waiting).pipe(
-              Effect.andThen(external.changes),
-            );
-          }),
+              held = null;
+              return Effect.promise(async () => waiting).pipe(
+                Effect.andThen(external.changes(borrow)),
+              );
+            }),
         },
       };
       const { cells, relations } = seed(driver.catalog);

@@ -10,10 +10,10 @@ import type { Settled } from "./transaction.ts";
 export interface Database {
   readonly path: string;
   readonly readWrite: boolean;
+  /** Whether nothing reads the database after a crash of the machine. */
+  readonly disposable: boolean;
   readonly attachments: ReadonlyArray<EncodedAttachment>;
   readonly views: ReadonlyArray<View>;
-  /** The committed contents of an in-memory database, in base64. */
-  readonly image?: string | undefined;
 }
 
 interface View {
@@ -21,21 +21,26 @@ interface View {
   readonly sql: string;
 }
 
+/**
+ * A number that another connection's commit changes and the session's own commits leave
+ * alone, by which the session tells whose commit changed the file.
+ */
+export type DataVersion = number;
+
 /** What a session holds after a call changed it. */
 export interface Session {
   /** What the call did to the database, and whether it left a transaction open. */
   readonly settled: Omit<Settled, "control">;
-  /** Every temporary table and view, committed or not. */
-  readonly temporary: ReadonlyArray<string>;
-  /**
-   * The committed state a fresh worker can restore, absent inside a transaction. It
-   * carries an image when the call could have changed an in-memory database.
-   */
-  readonly committed?: Pick<Database, "views" | "image"> | undefined;
+  /** Every temporary table and view, committed or not, unless they are as last told. */
+  readonly temporary?: ReadonlyArray<string> | undefined;
+  /** The committed views a fresh worker can restore, unless they are as last told. */
+  readonly views?: ReadonlyArray<View> | undefined;
 }
 
 export interface Calls {
-  open: { request: Database; reply: null };
+  open: { request: Database; reply: DataVersion };
+  /** Reads the {@link DataVersion} of a session outside a transaction. */
+  "data-version": { request: null; reply: DataVersion };
   read: { request: { name: string }; reply: { chunks: Array<string>; at: string } };
   "selection-sources": { request: null; reply: ReadonlyArray<Definition> };
   "stable-functions": {

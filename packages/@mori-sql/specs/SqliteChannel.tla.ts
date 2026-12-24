@@ -10,7 +10,7 @@
  * Each exported action is one step of `sqliteChannel.ts` or of the process. An answer
  * waits in the pipe until the channel reads it, also after the process was killed.
  *
- * @covers packages/@mori-sql/src/internal/sqliteChannel.ts#make 0933398605dd27da
+ * @covers packages/@mori-sql/src/internal/sqliteChannel.ts#make eb3f18048a33d9e1
  * @bounds two calls, one interrupt, one process at a time
  * @omits the ids of the calls, a second guard behind the turn. Channels that stop their
  *   process with an abandoned call, whose processes hold nothing.

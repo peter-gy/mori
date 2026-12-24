@@ -12,23 +12,23 @@
  * writes the table over several statements, and the reader is another cell that runs
  * between them.
  *
- * @covers packages/@mori-sql/src/internal/bindings.ts#make.apply ac9490a3df7e6a2f
+ * @covers packages/@mori-sql/src/internal/bindings.ts#make.apply 0d048346709e9a47
  * @covers packages/@mori-sql/src/internal/bindings.ts#make.publish e709276b3ba9dda3
- * @covers packages/@mori-sql/src/internal/transaction.ts c9060c99ba805013
- * @covers packages/@mori-sql/src/internal/runtime.ts#makeRuntime.publish dc49f2f54f17b45a
- * @covers packages/@mori-sql/src/internal/runtime.ts#makeRuntime.account 919d6b1893dc9e85
- * @covers packages/@mori-sql/src/internal/runtime.ts#makeRuntime.discard 8ba77298f77a9c09
- * @covers packages/@mori-sql/src/DuckDbBackend.ts#open.statement 328943e1e2ea4b12
+ * @covers packages/@mori-sql/src/internal/transaction.ts 68b71377d876c10d
+ * @covers packages/@mori-sql/src/internal/runtime.ts#makeRuntime.publish 5c981ea49b83bbb5
+ * @covers packages/@mori-sql/src/internal/runtime.ts#makeRuntime.account 280dee73db70c98d
+ * @covers packages/@mori-sql/src/internal/runtime.ts#makeRuntime.discard ae146222d935aa7e
+ * @covers packages/@mori-sql/src/DuckDbBackend.ts#open.statement 97135ee220a9b7bf
  * @covers packages/@mori-sql/src/DuckDbBackend.ts#open.guarded c447b60898f8b0f1
  * @covers packages/@mori-sql/src/DuckDbBackend.ts#open.reading 55a8c4527005a003
- * @covers packages/@mori-sql/src/internal/session.ts#evaluate e8a991ee298c745a
+ * @covers packages/@mori-sql/src/internal/session.ts#evaluate b48a2eb367e0bbc6
  * @bounds one table and one reader, one change of its rows, or two with `--full`, and one savepoint at a time
  *   in any number of transactions
- * @omits changes by other programs, which arrive as updates of the same names. Reads of
- *   other tables, which no statement here touches.
- * @mutation ignoresFailures currentReaderSawTheRows a statement that fails and keeps rows goes untold
- * @mutation trustsInterrupts currentReaderSawTheRows an interrupted statement counts as undone
- * @mutation forgetsCancelled currentReaderSawTheRows a cancelled cell publishes nothing
+ * @omits changes by other programs, which `ExternalChanges.tla.ts` describes. How the
+ *   drivers know what a statement wrote, which tests check against the engines.
+ * @mutation ignoresFailures oldRowsSaySo a statement that fails and keeps rows goes untold
+ * @mutation trustsInterrupts oldRowsSaySo an interrupted statement counts as undone
+ * @mutation forgetsCancelled oldRowsSaySo a cancelled cell publishes nothing
  * @mutation trustsCommit successMeansKept a COMMIT asks whether the transaction was aborted
  * @mutation readsUntold heldResultHasItsView a client's read that aborts the transaction is told
  * @mutation rollbackYields failedCellLeavesNoTransaction no interrupt stops a ROLLBACK
@@ -39,6 +39,8 @@
  * @mutation bindsUntracked everyViewIsKnown a cell that fails leaks the view it bound
  * @mutation publishesAtOnce undoneScriptOutdatesNothing each statement publishes its changes
  * @mutation leavesOpen failedCellLeavesNoTransaction a cell that fails keeps the transaction it opened
+ * @mutation agesSilently oldRowsSaySo a cell that shows the table it defines says that its rows are old
+ * @finding definerStaysCurrent oldRowsSaySo a cell that defines a table reads as current with the rows of its run, since the protocol judges a result by what it read. Only the word beside the rows tells
  * @module
  */
 import * as Transaction from "../src/internal/transaction.ts";
@@ -57,7 +59,9 @@ const variant = "none" as
   | "losesSilently"
   | "bindsUntracked"
   | "publishesAtOnce"
-  | "leavesOpen";
+  | "leavesOpen"
+  | "agesSilently"
+  | "definerStaysCurrent";
 
 const tier = "quick" as "quick" | "full";
 const mostChanges = tier === "full" ? 2 : 1;
@@ -93,6 +97,9 @@ let changed = false;
 let result: "none" | "current" | "outdated" = "none";
 let held = false;
 let saw: Rows = 0;
+// Whether the cell that defines the table, and shows it as it was at first, says that
+// the table changed since.
+let aged = false;
 
 // The cell that writes, and whether it opened the transaction that is open.
 let cell: "idle" | "running" = "idle";
@@ -110,10 +117,13 @@ const readerIsCurrent = () => result === "current";
 const publish = () => {
   const told = Transaction.publish(transaction);
   transaction = told.transaction;
-  if (result === "current" && (changed || told.names.length > 0)) {
+  const updated = changed || told.names.length > 0;
+  if (result === "current" && updated) {
     result = "outdated";
     saw = 0;
   }
+  const says = variant !== "agesSilently" && variant !== "definerStaysCurrent";
+  aged = aged || (updated && says);
   changed = false;
 };
 
@@ -366,8 +376,8 @@ export const endCell = (
   }
 };
 
-// Interrupting SQLite kills the session's process. A database file may hold a commit
-// whose answer never came. An in-memory database restarts from its committed image.
+// Interrupting SQLite kills the session's process. The database may hold a commit whose
+// answer never came, also a scratch database, which is a file of its own.
 export const kill = (committed: boolean) => {
   if (cell === "idle" || engine === "duckdb") {
     return;
@@ -414,6 +424,8 @@ export const read = (succeeds: boolean) => {
 
 export const currentReaderSawTheRows = () =>
   cell === "running" || !readerIsCurrent() || saw === rows;
+
+export const oldRowsSaySo = () => cell === "running" || aged || rows === 0;
 
 // The runtime reruns no cell whose result it holds, so what the cell bound has to exist.
 export const heldResultHasItsView = () =>

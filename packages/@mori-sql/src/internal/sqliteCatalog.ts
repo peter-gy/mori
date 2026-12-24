@@ -43,10 +43,12 @@ const rowActions = new Set([
 const definitionActions = new Set([
   constants.SQLITE_CREATE_TABLE,
   constants.SQLITE_CREATE_TEMP_TABLE,
+  constants.SQLITE_CREATE_VTABLE,
   constants.SQLITE_CREATE_VIEW,
   constants.SQLITE_CREATE_TEMP_VIEW,
   constants.SQLITE_DROP_TABLE,
   constants.SQLITE_DROP_TEMP_TABLE,
+  constants.SQLITE_DROP_VTABLE,
   constants.SQLITE_DROP_VIEW,
   constants.SQLITE_DROP_TEMP_VIEW,
 ]);

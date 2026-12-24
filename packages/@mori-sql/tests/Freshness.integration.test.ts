@@ -130,6 +130,60 @@ describe.each(["sqlite", "duckdb"] as const)("a %s reader", (engine) => {
     }).pipe(Effect.scoped),
   );
 
+  it.live("tells of the rows a cell shows of its table once they are old", () =>
+    Effect.gen(function* () {
+      const s = yield* start(engine, cells);
+      yield* s.run("made");
+      const told = () =>
+        s.events.flatMap((event) =>
+          event._tag === "ConsoleAppended" && event.content.kind === "text"
+            ? [event.executionId, event.content.text]
+            : [],
+        );
+      const made = s.events.find((event) => event._tag === "Planned");
+      expect(told()).toEqual([]);
+      yield* runs(s, "writer", "INSERT INTO t VALUES (1)");
+      yield* runs(s, "writer", "INSERT INTO t VALUES (2)");
+
+      expect(told()).toEqual([
+        made?._tag === "Planned" && made.executions[0]?.id,
+        expect.stringContaining("The table has changed since this run."),
+      ]);
+      // The cell that defines the table is not wrong, so its readers can be current.
+      expect(yield* count(s)).toBe("2");
+      expect(s.current("made")).toBe(true);
+      expect(s.current("reader")).toBe(true);
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("never answers a run from a query its own ROLLBACK brought back", () =>
+    Effect.gen(function* () {
+      const s = yield* start(engine, { query: "SELECT 1 AS x" });
+      yield* s.run("query");
+      s.edit({ query: "SELECT 2 AS x", open: "BEGIN" });
+      yield* s.run("open");
+      yield* s.run("query");
+      s.edit({ undo: "ROLLBACK", late: "SELECT x FROM query" });
+      yield* s.run("undo", "late");
+
+      const late = s.events.findLast((event) => event._tag === "Completed");
+      expect(late).toMatchObject({ outcome: { kind: "failed" } });
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("runs beside a table that scratch code made under an old name", () =>
+    Effect.gen(function* () {
+      const s = yield* start(engine, { query: "SELECT 1 AS x" });
+      yield* s.run("query");
+      yield* s.execute("DROP VIEW query");
+      yield* s.execute("CREATE TEMP TABLE query AS SELECT 5 AS x");
+      s.edit({ late: "SELECT x FROM query" });
+
+      expect((yield* s.run("late")).outcome).toBe("succeeded");
+      expect((yield* s.read("late"))?.first).toBe("5");
+    }).pipe(Effect.scoped),
+  );
+
   it.live("never reads a view of a failed cell that left the document", () =>
     Effect.gen(function* () {
       const reader = "SELECT x FROM leaked";
@@ -246,7 +300,12 @@ const below = (count: number) =>
  * Cells of `specs/SessionFreshness.tla.ts` against the engines themselves: what a client
  * reads as current is what the session answers.
  */
-describe.each(["sqlite", "duckdb"] as const)("any %s cells", (engine) => {
+describe.each([
+  ["sqlite", "memory"],
+  ["sqlite", "file"],
+  ["duckdb", "memory"],
+  ["duckdb", "file"],
+] as const)("any %s cells over a %s", (engine, storage) => {
   const choices = statements[engine];
   const cell = Arbitrary.all({
     code: Arbitrary.array(below(choices.length), { minLength: 1, maxLength: 4 }),
@@ -262,7 +321,11 @@ describe.each(["sqlite", "duckdb"] as const)("any %s cells", (engine) => {
       Effect.promise(() =>
         Effect.runPromise(
           Effect.gen(function* () {
-            const s = yield* start(engine, cells);
+            const path = Path.join(yield* directory, "cells.db");
+            if (engine === "sqlite") {
+              new DatabaseSync(path).close();
+            }
+            const s = yield* start(engine, cells, storage === "file" ? { path } : {});
             yield* s.run("made");
             // An aborted transaction answers nothing, and no result can be compared.
             const rows = Effect.map(
@@ -300,11 +363,185 @@ describe.each(["sqlite", "duckdb"] as const)("any %s cells", (engine) => {
           }).pipe(Effect.scoped),
         ),
       ),
-    { timeout: 120_000, arbitrary: { runs: 15, seed: 5, maxShrinks: 30 } },
+    { timeout: 120_000, arbitrary: { runs: 10, seed: 5, maxShrinks: 30 } },
+  );
+});
+
+/** Cells to run first, and one more statement, as a cell or as scratch code. */
+interface Change {
+  readonly codes?: Readonly<Record<string, string>>;
+  readonly reader?: string;
+  readonly cell?: string;
+  readonly scratch?: string;
+}
+const table = { made: "CREATE TABLE t(x INTEGER)" };
+const counted = "SELECT count(*) AS n FROM t";
+const everywhere = {
+  "names its CTE like the table it fills": {
+    cell: "WITH t AS (SELECT 7 AS x) INSERT INTO t SELECT x FROM t",
+  },
+  "hides the table behind a temporary one": {
+    scratch: "CREATE TEMP TABLE t AS SELECT 99 AS x",
+  },
+  "fills a table read inside a join in parentheses": {
+    reader: "SELECT count(*) AS n FROM (t CROSS JOIN (SELECT 1 AS one))",
+    cell: "INSERT INTO t VALUES (1)",
+  },
+  "fills a table read last inside a join in parentheses": {
+    reader: "SELECT count(*) AS n FROM ((SELECT 1 AS one) AS a CROSS JOIN t)",
+    cell: "INSERT INTO t VALUES (1)",
+  },
+} satisfies Readonly<Record<string, Change>>;
+const shop = {
+  schema: "CREATE SCHEMA shop",
+  made: "CREATE TABLE shop.t AS SELECT 1 AS x",
+};
+const changing: Readonly<
+  Record<"sqlite" | "duckdb", Readonly<Record<string, Change>>>
+> = {
+  duckdb: {
+    ...everywhere,
+    "drops the schema around the table": {
+      codes: shop,
+      reader: "SELECT count(*) AS n FROM shop.t",
+      cell: "DROP SCHEMA shop CASCADE",
+    },
+    "fills a table through its search path": {
+      codes: shop,
+      reader: "SELECT count(*) AS n FROM shop.t",
+      cell: "USE shop; INSERT INTO t VALUES (1)",
+    },
+    "fills a table of an attached database": {
+      codes: {
+        attached: "ATTACH ':memory:' AS other",
+        made: "CREATE TABLE other.t(x INTEGER)",
+      },
+      reader: "SELECT count(*) AS n FROM other.t",
+      cell: "INSERT INTO other.main.t VALUES (1)",
+    },
+    "detaches the database of the table": {
+      codes: {
+        attached: "ATTACH ':memory:' AS other",
+        made: "CREATE TABLE other.main.t(x INTEGER)",
+      },
+      reader: "SELECT count(*) AS n FROM other.t",
+      cell: "DETACH other",
+    },
+    "replaces a stored view": {
+      codes: { view: "CREATE VIEW v AS SELECT 1 AS x" },
+      reader: "SELECT x FROM v",
+      scratch: "CREATE OR REPLACE VIEW v AS SELECT 2 AS x",
+    },
+    "executes a prepared statement": {
+      cell: "PREPARE p AS INSERT INTO t VALUES (1); EXECUTE p",
+    },
+    "fills a table read through macros": {
+      codes: {
+        ...table,
+        inner: "CREATE MACRO held() AS TABLE SELECT * FROM t",
+        outer: "CREATE MACRO total() AS (SELECT count(*) FROM held())",
+      },
+      reader: "SELECT total() AS n",
+      cell: "INSERT INTO t VALUES (1)",
+    },
+  },
+  sqlite: {
+    ...everywhere,
+    "fills a full-text table": {
+      codes: { made: "CREATE VIRTUAL TABLE t USING fts5(x)" },
+      cell: "INSERT INTO t VALUES ('a')",
+    },
+    "fills a table behind a view": {
+      codes: {
+        ...table,
+        view: "CREATE VIEW v AS SELECT 1 AS x",
+        into: "CREATE TRIGGER into_t INSTEAD OF INSERT ON v BEGIN INSERT INTO t VALUES (new.x); END",
+      },
+      cell: "INSERT INTO v VALUES (4)",
+    },
+    "turns on the cascade it uses": {
+      codes: {
+        parent: "CREATE TABLE p(x INTEGER PRIMARY KEY); INSERT INTO p VALUES (1)",
+        made: "CREATE TABLE t(x REFERENCES p(x) ON DELETE CASCADE); INSERT INTO t VALUES (1)",
+      },
+      cell: "PRAGMA foreign_keys = ON; DELETE FROM p",
+    },
+  },
+};
+const harmless = {
+  "asks for a table that is there": {
+    scratch: "CREATE TABLE IF NOT EXISTS t(x INTEGER)",
+  },
+  "fills another table": {
+    codes: { ...table, other: "CREATE TABLE o(x INTEGER)" },
+    cell: "INSERT INTO o VALUES (1)",
+  },
+} satisfies Readonly<Record<string, Change>>;
+
+/** Runs the cells and the change, and answers what the reader would show before and after. */
+const applied = Effect.fnUntraced(function* (
+  engine: "sqlite" | "duckdb",
+  { codes = table, reader = counted, cell, scratch }: Change,
+) {
+  const s = yield* start(engine, codes);
+  // One at a time, since a cell that makes a table takes its readers along.
+  for (const id of Object.keys(codes)) {
+    s.edit(
+      Object.fromEntries(
+        Object.entries(codes).slice(0, Object.keys(codes).indexOf(id) + 1),
+      ),
+    );
+    expect((yield* s.run(id)).outcome, id).toBe("succeeded");
+  }
+  s.edit({ ...codes, reader });
+  expect((yield* s.run("reader")).outcome).toBe("succeeded");
+  expect(s.current("reader")).toBe(true);
+  const shows = Effect.map(Effect.result(s.driver.execute(reader)), (result) =>
+    result._tag === "Success" ? result.success.rows : null,
+  );
+  const before = yield* shows;
+  if (cell === undefined) {
+    expect((yield* s.execute(scratch ?? "")).outcome).toBe("succeeded");
+  } else {
+    s.edit({ ...codes, reader, writer: cell });
+    expect((yield* s.run("writer")).outcome).toBe("succeeded");
+  }
+  return { before, after: yield* shows, current: s.current("reader") };
+});
+
+describe.each(["sqlite", "duckdb"] as const)("a %s statement", (engine) => {
+  it.live.each(Object.entries(changing[engine]))(
+    "outdates a reader when it %s",
+    ([, change]) =>
+      Effect.gen(function* () {
+        const { before, after, current } = yield* applied(engine, change);
+        expect(after).not.toEqual(before);
+        expect(current).toBe(false);
+      }).pipe(Effect.scoped),
+  );
+
+  it.live.each(Object.entries(harmless))(
+    "leaves a reader current when it %s",
+    ([, change]) =>
+      Effect.gen(function* () {
+        const { before, after, current } = yield* applied(engine, change);
+        expect(after).toEqual(before);
+        expect(current).toBe(true);
+      }).pipe(Effect.scoped),
   );
 });
 
 describe("a SQLite reader", () => {
+  it.live("stays current when a statement matches none of its rows", () =>
+    Effect.gen(function* () {
+      const s = yield* start("sqlite", cells);
+      yield* s.run("made");
+      yield* runs(s, "writer", "DELETE FROM t WHERE x = 55");
+
+      expect(s.current("reader")).toBe(true);
+    }).pipe(Effect.scoped),
+  );
+
   const partial = "INSERT OR FAIL INTO t VALUES (1), (2), (2)";
 
   it.live("is outdated by the rows a failed statement kept", () =>
@@ -414,6 +651,55 @@ describe("a SQLite reader", () => {
       yield* s.checkExternalChanges();
       expect(s.current("reader")).toBe(false);
       expect(yield* count(s)).toBe("2");
+    }).pipe(Effect.scoped),
+  );
+
+  it.live(
+    "stays current while its notebook commits to other tables of a large file",
+    () =>
+      Effect.gen(function* () {
+        const path = Path.join(yield* directory, "notes.db");
+        using other = new DatabaseSync(path);
+        other.exec(
+          "CREATE TABLE t(x); CREATE TABLE small(x); INSERT INTO t WITH RECURSIVE r(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM r WHERE i < 5000) SELECT i FROM r",
+        );
+        const codes = {
+          "rel-main.t": "CREATE TABLE t(x)",
+          "rel-main.small": "CREATE TABLE small(x)",
+          reader: cells.reader,
+        };
+        const s = yield* start("sqlite", codes, { path });
+        yield* s.run("rel-main.t", "rel-main.small");
+        const writes = Effect.fnUntraced(function* (code: string) {
+          s.edit({ ...codes, writer: code });
+          expect((yield* s.run("writer")).outcome).toBe("succeeded");
+        });
+        yield* writes("INSERT INTO small VALUES (1)");
+        yield* writes("BEGIN; INSERT INTO small VALUES (2)");
+        yield* writes("COMMIT");
+        yield* s.checkExternalChanges();
+        expect(s.current("reader")).toBe(true);
+
+        yield* writes("INSERT INTO t VALUES (1)");
+        expect(s.current("reader")).toBe(false);
+        yield* s.run("reader");
+        other.exec("INSERT INTO t VALUES (2)");
+        yield* s.checkExternalChanges();
+        expect(s.current("reader")).toBe(false);
+      }).pipe(Effect.scoped),
+  );
+
+  it.live("stays current when the transaction it read inside commits to a file", () =>
+    Effect.gen(function* () {
+      const path = Path.join(yield* directory, "notes.db");
+      new DatabaseSync(path).close();
+      const s = yield* start("sqlite", cells, { path });
+      yield* s.run("made");
+      yield* runs(s, "opening", "BEGIN; INSERT INTO t VALUES (1)");
+      expect(yield* count(s)).toBe("1");
+      expect(yield* runs(s, "commit", "COMMIT")).toBe("succeeded");
+
+      expect(s.current("reader")).toBe(true);
     }).pipe(Effect.scoped),
   );
 

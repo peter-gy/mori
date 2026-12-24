@@ -169,12 +169,20 @@ function inspect(
   const reads = new Set<string>();
   const writes = new Set<string>();
   const definitions = new Set<string>();
+  /** The definitions a statement makes or replaces, unless it leaves an existing one. */
+  const creates = new Set<string>();
+  /** The functions a statement calls, which can be another cell's macros. */
+  const calls = new Set<string>();
+  let macro: string | undefined;
   const ends = new Map<number, number>();
   const stack: Array<number> = [];
 
   for (const [i, t] of tokens.entries()) {
     if (symbol(t, "(")) {
       stack.push(i);
+      if (identifier(tokens[i - 1])) {
+        calls.add(tokens[i - 1].value.toLowerCase());
+      }
     }
 
     if (symbol(t, ")")) {
@@ -198,8 +206,9 @@ function inspect(
     start: number,
     end: number,
     inherited: ReadonlySet<string>,
-    expression = false,
+    content: "query" | "expression" | "relations" = "query",
   ): number {
+    const expression = content === "expression";
     const local = new Set(inherited);
     let i = start;
 
@@ -266,7 +275,8 @@ function inspect(
       }
     }
 
-    let inFrom = false;
+    // Parentheses after FROM or JOIN hold a query, or relations joined among themselves.
+    let inFrom = content === "relations";
 
     for (; i < end; i++) {
       const t = tokens[i];
@@ -281,11 +291,18 @@ function inspect(
         const close = ends.get(i);
 
         if (close !== undefined) {
+          const query = ["SELECT", "WITH", "FROM", "VALUES", "TABLE"].includes(
+            head(i + 1),
+          );
+          const relations =
+            ["FROM", "JOIN", "LATERAL"].includes(head(i - 1)) ||
+            (inFrom && (i === start || symbol(tokens[i - 1], ",")));
+
           scope(
             i + 1,
             close,
             local,
-            !["SELECT", "WITH", "FROM", "VALUES", "TABLE"].includes(head(i + 1)),
+            query ? "query" : relations && !expression ? "relations" : "expression",
           );
           i = close;
         }
@@ -313,7 +330,8 @@ function inspect(
 
       const source =
         ["FROM", "JOIN", "INTO", "UPDATE", "REFERENCES", "USING"].includes(k) ||
-        (inFrom && symbol(t, ","));
+        (inFrom && symbol(t, ",")) ||
+        (content === "relations" && i === start);
 
       if (k === "FROM" || k === "JOIN") {
         inFrom = true;
@@ -324,7 +342,7 @@ function inspect(
       if (!source) {
         continue;
       }
-      let at = i + 1;
+      let at = content === "relations" && i === start ? i : i + 1;
 
       if (head(at) === "LATERAL" || head(at) === "ONLY") {
         at++;
@@ -346,7 +364,12 @@ function inspect(
         continue;
       }
 
-      if (relation.parts.length === 1 && local.has(relation.parts[0].toLowerCase())) {
+      // A statement writes the table itself, whatever its WITH clause names.
+      if (
+        !target &&
+        relation.parts.length === 1 &&
+        local.has(relation.parts[0].toLowerCase())
+      ) {
         continue;
       }
       reads.add(relation.name);
@@ -390,6 +413,16 @@ function inspect(
       i++;
     }
 
+    if (head(i) === "VIRTUAL") {
+      i++;
+    }
+
+    if (["MACRO", "FUNCTION"].includes(head(i))) {
+      macro = readName(tokens, i + 1)
+        ?.parts.at(-1)
+        ?.toLowerCase();
+    }
+
     if (["TABLE", "VIEW"].includes(head(i))) {
       kind = head(i++) === "TABLE" ? "table" : "view";
 
@@ -403,6 +436,9 @@ function inspect(
 
       if (relation) {
         definitions.add(relation.name);
+        if (!ifAbsent || temp) {
+          creates.add(relation.name);
+        }
 
         if (replace && !temp && kind === "table") {
           replacement = relation.name;
@@ -436,13 +472,35 @@ function inspect(
     }
     const relation = readName(tokens, i);
 
-    if (relation) {
+    if (relation && op === "DROP" && ["SCHEMA", "DATABASE"].includes(head(main + 1))) {
+      writes.add(qualified([...relation.parts, "*"]));
+    } else if (relation) {
       reads.add(relation.name);
       writes.add(relation.name);
     }
   }
 
-  return { reads, writes, definitions, kind, temp, tempView, replacement };
+  if (op === "DETACH") {
+    const at = head(main + 1) === "DATABASE" ? main + 2 : main + 1;
+    const database = readName(tokens, head(at) === "IF" ? at + 2 : at);
+
+    if (database) {
+      writes.add(qualified([...database.parts, "*"]));
+    }
+  }
+
+  return {
+    reads,
+    writes,
+    definitions,
+    creates,
+    calls,
+    macro,
+    kind,
+    temp,
+    tempView,
+    replacement,
+  };
 }
 
 /** Public variable shared by other cells, including a named raw SQL cell. */
@@ -468,6 +526,10 @@ export function analyzeCell(code: string, dialect?: Dialect) {
   let target: string | undefined;
   let tempView: { name: string; sql: string; offset: number } | undefined;
   const local = new Set<string>();
+  const creates = new Set<string>();
+  const calls = new Set<string>();
+  /** What each macro of the cell reads, which its callers read through it. */
+  const macros = new Map<string, ReadonlyArray<string>>();
   /** The temporary relations earlier statements of this cell made. */
   const temporary = new Set<string>();
   const binding = bindingName(parsed);
@@ -542,6 +604,16 @@ export function analyzeCell(code: string, dialect?: Dialect) {
         }
       }
 
+      for (const n of info.creates) {
+        creates.add(n);
+      }
+      for (const n of info.calls) {
+        calls.add(n);
+      }
+      if (info.macro !== undefined) {
+        macros.set(info.macro, [...info.reads, ...info.calls]);
+      }
+
       target = [...info.definitions][0];
       tempView = info.tempView && {
         name: info.tempView.name,
@@ -568,7 +640,11 @@ export function analyzeCell(code: string, dialect?: Dialect) {
     defs: [...defs],
     refs: [...refs],
     parsed,
+    /** The relations it changes. `shop.*` is everything in a schema it drops. */
     writes: [...writes],
+    creates: [...creates],
+    calls: [...calls],
+    macros,
     statementKind,
     replacements,
     target,
@@ -599,6 +675,9 @@ export function catalogSource<T extends Relation>(
     ? source
     : undefined;
 }
+
+/** `shop.main.t` as `shop.t`, which reads the same relation. */
+const withoutMain = (name: string) => name.replace(/^([^.]+)\.main\./i, "$1.");
 
 const lastPart = (name: string, dialect: Dialect) =>
   readName(tokenize(name, dialect).tokens, 0)?.parts.at(-1)?.toLowerCase();
@@ -696,6 +775,7 @@ export function analyzeDocument(
 
       if (parts?.length) {
         register(short, qualified(parts.slice(-1)), cell.id);
+        register(short, withoutMain(name), cell.id);
       }
     }
 
@@ -728,6 +808,30 @@ export function analyzeDocument(
     );
   };
 
+  const macros = new Map([...source.values()].flatMap(({ info }) => [...info.macros]));
+  /** What the macros among `calls` read, also through each other. */
+  const through = (calls: ReadonlyArray<string>) => {
+    const seen = new Set(calls);
+    const found = new Set<string>();
+
+    for (const name of seen) {
+      for (const read of macros.get(name) ?? []) {
+        (macros.has(read) ? seen : found).add(read);
+      }
+    }
+    return [...found].filter((name) => candidatesOf(name) !== undefined);
+  };
+  const candidatesOf = (name: string) => {
+    const key = name.toLowerCase();
+    return (
+      owners.get(key) ??
+      short.get(key) ??
+      short.get(withoutMain(key)) ??
+      // A cell that leaves the schema out makes its relation in one of these.
+      owners.get(key.replace(/^(?:main|temp)\./, ""))
+    );
+  };
+
   for (const { cell, info } of source.values()) {
     const refs = new Set<string>(),
       parents = new Set<Protocol.CellId>();
@@ -750,17 +854,17 @@ export function analyzeDocument(
       }
     }
 
-    for (const name of info.refs) {
+    // The cell that makes a macro reads nothing itself.
+    const reads = [...info.refs, ...through(info.macros.size > 0 ? [] : info.calls)];
+
+    for (const name of reads) {
       const key = name.toLowerCase(),
         relation = relations.get(cell.id);
 
       const candidates =
         (relation &&
           owners.get(qualified([relation.schema]).toLowerCase() + "." + key)) ||
-        owners.get(key) ||
-        short.get(key) ||
-        // A cell that leaves the schema out makes its relation in one of these.
-        owners.get(key.replace(/^(?:main|temp)\./, ""));
+        candidatesOf(name);
 
       if (candidates && candidates.size > 1) {
         for (const id of candidates) {

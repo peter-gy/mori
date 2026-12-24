@@ -1,9 +1,9 @@
 /** Opens SQLite notebooks with interruptible execution and table-level change detection. @module */
 import * as Child from "node:child_process";
 import { DatabaseSync, backup } from "node:sqlite";
-import { Effect, Semaphore } from "effect";
+import { Effect, Option, Semaphore } from "effect";
 import { analyzeCell, splitStatements, transactionControl } from "./SqlAnalysis.ts";
-import { tokenize } from "@mori/sql-language/Lexer";
+import { qualified, tokenize } from "@mori/sql-language/Lexer";
 import { encodeAttachment } from "./internal/attachment.ts";
 import type { Attachment } from "./internal/attachment.ts";
 import { attempt, backendError, settled } from "./internal/driver.ts";
@@ -11,11 +11,11 @@ import type { Driver, Issue, SessionEvent } from "./internal/driver.ts";
 import * as RelationFiles from "./internal/relationFiles.ts";
 import { attach, authorize, inspect } from "./internal/sqliteCatalog.ts";
 import * as Channel from "./internal/sqliteChannel.ts";
-import type { Calls, Database } from "./internal/sqliteProtocol.ts";
+import type { Calls, Database, DataVersion } from "./internal/sqliteProtocol.ts";
 import { registerSearch } from "./internal/sqliteRelations.ts";
 import type { Settled } from "./internal/transaction.ts";
 
-/** Checks that the SQLite worker's Node.js supports database serialization. */
+/** Checks that the SQLite workers run on a Node.js whose `node:sqlite` Mori supports. */
 export function checkSqliteNode(): void {
   const required = "SQLite requires Node.js 24.16+ on the 24.x line or Node.js 26+.";
   let version: string;
@@ -62,6 +62,7 @@ function issueOf(sql: string, message: string): Issue {
 const scratch = (): Database => ({
   path: ":memory:",
   readWrite: false,
+  disposable: false,
   attachments: [],
   views: [],
 });
@@ -92,9 +93,19 @@ export const open = Effect.fnUntraced(function* (
 ) {
   yield* sync(checkSqliteNode);
   const memory = path === ":memory:";
+  const files = yield* RelationFiles.open();
+  // Several processes read a scratch database, and it outlives the one that runs its
+  // cells, so it is a private file. Its write-ahead log lets them read during a write.
+  const stored = memory ? files.scratch : path;
+  if (memory) {
+    yield* sync(() => {
+      using made = new DatabaseSync(stored);
+      made.exec("PRAGMA journal_mode = WAL");
+    });
+  }
 
   const db = yield* Effect.acquireRelease(
-    sync(() => new DatabaseSync(path, { readOnly: !memory })),
+    sync(() => new DatabaseSync(stored, { readOnly: true })),
     (db) => Effect.sync(() => db.close()),
   );
 
@@ -108,72 +119,60 @@ export const open = Effect.fnUntraced(function* (
   }
   const version = String(row.version);
 
-  const files = yield* RelationFiles.open();
   const sources = attachments.map(encodeAttachment);
 
   /** What a fresh session process restores, and the temporary relations it would miss. */
-  let committed: Pick<Database, "views" | "image"> = { views: [] };
+  let views: Database["views"] = [];
   let temporary: ReadonlyArray<string> = [];
   let listener: ((event: SessionEvent) => void) | undefined;
   /** The statement the session is running, unless it only reads. */
   let running: Pick<Settled, "control" | "wrote"> | null = null;
 
+  const commits = memory ? undefined : watchCommits(db);
+
   const session = yield* start({
-    database: () => ({ path, readWrite, attachments: sources, ...committed }),
+    database: () => ({
+      path: stored,
+      readWrite: readWrite || memory,
+      disposable: memory,
+      attachments: sources,
+      views,
+    }),
     abandoned: "finish",
+    onOpen: (version) => commits?.opened(version),
     onSession: (held) => {
       const { control = null } = running ?? {};
+      if (running !== null) {
+        commits?.settled(held.settled);
+      }
       // Its answer is here, so a process that closes now takes nothing uncertain along.
       running = null;
       listener?.({ kind: "settled", control, ...held.settled });
-      temporary = held.temporary;
-      if (held.committed) {
-        const { views, image = committed.image } = held.committed;
-        committed = { views, image };
-        if (held.committed.image !== undefined) {
-          show(held.committed.image);
-        }
-      }
+      temporary = held.temporary ?? temporary;
+      views = held.views ?? views;
     },
     onClose: () => {
-      const restored = new Set(committed.views.map(({ name }) => name));
+      const restored = new Set(views.map(({ name }) => name));
       const lost = temporary.filter((name) => !restored.has(name));
       temporary = [...restored];
-      // An in-memory database restarts from its last image. A file may hold a commit
-      // whose answer never came.
-      listener?.({
-        kind: "lost",
-        temporary: lost,
-        unsettled: memory ? null : running,
-      });
+      // The database may hold a commit whose answer never came.
+      listener?.({ kind: "lost", temporary: lost, unsettled: running });
+      commits?.closed();
       running = null;
     },
   });
-  // The catalog reader of an in-memory database opens the session's last committed image.
   const catalogReader = yield* start({
     database: () => ({
-      path,
+      path: stored,
       readWrite: false,
+      disposable: false,
       attachments: sources,
       views: [],
-      image: committed.image,
     }),
     abandoned: "stop",
-    version: () => committed.image,
   });
   const reader = yield* start({ database: scratch, abandoned: "stop" });
   const exporter = yield* start({ database: scratch, abandoned: "stop" });
-
-  /** Shows the analysis connection an in-memory database's committed contents. */
-  const show = (image: string) => {
-    // SQLite implements deserialization by attaching the supplied in-memory image.
-    db.setAuthorizer(null);
-    try {
-      db.deserialize(Buffer.from(image, "base64"));
-    } finally {
-      db.setAuthorizer(authorize);
-    }
-  };
 
   db.setAuthorizer(authorize);
   registerSearch(db);
@@ -270,7 +269,7 @@ export const open = Effect.fnUntraced(function* (
     interrupt: session.interrupt,
     reset: Effect.suspend(() => {
       temporary = [];
-      committed = { views: [], image: committed.image };
+      views = [];
       return session.stop;
     }),
     watchSession: (listen) =>
@@ -295,12 +294,12 @@ export const open = Effect.fnUntraced(function* (
     copy: (target) => settled(() => backup(db, target)).pipe(Effect.asVoid),
   };
 
-  if (memory) {
+  if (commits === undefined) {
     return driver;
   }
 
   const watcher = yield* start({
-    database: () => ({ path, readWrite: false, attachments: [], views: [] }),
+    database: () => ({ ...scratch(), path }),
     abandoned: "stop",
   });
   /** Every table of the file, with those the session's cells made. */
@@ -311,16 +310,19 @@ export const open = Effect.fnUntraced(function* (
       )
       .all()
       .map((row) => String(row.name));
-  const versionOfData = () => {
-    const row = db.prepare("PRAGMA data_version").get();
-    if (!row) {
-      throw new Error("SQLite did not report its data version");
-    }
-    return Number(row.data_version);
-  };
   const sampling = yield* Semaphore.make(1);
   const hashes = new Map<string, string>();
-  let sampled = versionOfData();
+  const hash = (names: ReadonlyArray<string>) =>
+    Effect.map(
+      watcher.call("hash", { names }),
+      (taken) => new Map(Object.entries(taken)),
+    );
+  /** The session's data version, or undefined when it cannot tell whose commits it saw. */
+  const seen = Effect.suspend(() =>
+    session.active() && !commits.inTransaction()
+      ? session.call("data-version", null)
+      : Effect.succeed(undefined),
+  );
 
   return {
     ...driver,
@@ -328,30 +330,117 @@ export const open = Effect.fnUntraced(function* (
       observe: (name) =>
         Effect.gen(function* () {
           if (!hashes.has(name)) {
-            const taken = yield* watcher.call("hash", { names: [name] });
-            for (const [table, hash] of Object.entries(taken)) {
-              hashes.set(table, hash);
+            for (const [table, value] of yield* hash([name])) {
+              hashes.set(table, value);
             }
           }
         }).pipe(sampling.withPermits(1)),
-      changes: Effect.gen(function* () {
-        const version = yield* sync(versionOfData);
-        if (version === sampled) {
-          return [];
-        }
-        const names = yield* sync(tables);
-        const taken = new Map(Object.entries(yield* watcher.call("hash", { names })));
-        const changed = [...new Set([...names, ...hashes.keys()])].filter((name) => {
-          const hash = taken.get(name);
-          return hash === "over-budget" || hash !== hashes.get(name);
-        });
-        hashes.clear();
-        for (const [table, hash] of taken) {
-          hashes.set(table, hash);
-        }
-        sampled = version;
-        return changed;
-      }).pipe(sampling.withPermits(1)),
+      changes: (borrow) =>
+        Effect.gen(function* () {
+          const since = commits.count();
+          const version = yield* sync(commits.version);
+          if (version === commits.sampled()) {
+            commits.sample(version, since);
+            return [];
+          }
+          const own = commits.own();
+          if (own !== undefined || running !== null) {
+            const names = yield* sync(() =>
+              tables().filter((name) => own?.has(qualified(["main", name]))),
+            );
+            const taken = yield* hash(names);
+            // Asked last, so no commit of another program is in the hashes unnoticed.
+            const session = yield* borrow(seen);
+            if (Option.isNone(session)) {
+              return [];
+            }
+            if (commits.alone(session.value)) {
+              for (const name of names) {
+                hashes.delete(name);
+              }
+              for (const [table, value] of taken) {
+                hashes.set(table, value);
+              }
+              commits.sample(version, since);
+              return [];
+            }
+          }
+          const names = yield* sync(tables);
+          const taken = yield* hash(names);
+          const changed = [...new Set([...names, ...hashes.keys()])].filter((name) => {
+            const value = taken.get(name);
+            return value === "over-budget" || value !== hashes.get(name);
+          });
+          hashes.clear();
+          for (const [table, value] of taken) {
+            hashes.set(table, value);
+          }
+          commits.sample(version, since);
+          commits.compare(Option.getOrUndefined(yield* borrow(seen)));
+          return changed;
+        }).pipe(sampling.withPermits(1)),
     },
   };
 });
+
+/**
+ * Tells the session's commits to a database file from those of other programs.
+ *
+ * `PRAGMA data_version` on a connection changes with every commit but its own. The
+ * analysis connection never commits, so its version changes with all of them, and the
+ * session's with the others' alone. The two are comparable from a moment when the
+ * analysis connection had sampled every commit.
+ */
+function watchCommits(db: DatabaseSync) {
+  const version = () => {
+    const row = db.prepare("PRAGMA data_version").get();
+    if (!row) {
+      throw new Error("SQLite did not report its data version");
+    }
+    return Number(row.data_version);
+  };
+  let sampled = version();
+  /** The session's version as of `sampled`, or undefined while nobody knows. */
+  let baseline: DataVersion | undefined;
+  /** What the session wrote since `sampled`, or undefined when it committed nothing. */
+  let own: ReadonlySet<string> | undefined;
+  let count = 0;
+  let open: Array<string> | null = null;
+
+  const compare = (session: DataVersion | undefined) => {
+    baseline = version() === sampled ? session : undefined;
+  };
+
+  return {
+    version,
+    sampled: () => sampled,
+    own: () => own,
+    /** How often the session committed, so a check notices a commit beside it. */
+    count: () => count,
+    inTransaction: () => open !== null,
+    /** Whether the session saw no commit of another program since `sampled`. */
+    alone: (session: DataVersion | undefined) =>
+      baseline !== undefined && session === baseline,
+    compare,
+    opened: compare,
+    closed: () => {
+      baseline = undefined;
+      open = null;
+    },
+    settled: ({ state, wrote }: Omit<Settled, "control">) => {
+      if (state !== "none") {
+        open = [...(open ?? []), ...wrote];
+        return;
+      }
+      own = new Set([...(own ?? []), ...(open ?? []), ...wrote]);
+      open = null;
+      count += 1;
+    },
+    sample: (at: number, since: number) => {
+      sampled = at;
+      if (count === since) {
+        own = undefined;
+      }
+    },
+  };
+}
