@@ -7,14 +7,16 @@
 import * as NodeFs from "node:fs/promises";
 import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import * as Files from "../src/Files.ts";
 import type * as Names from "../src/internal/names.ts";
 
-/** Work the barrier runs once, before or after the first rename. */
+/** Work the barrier runs once, before or after the first rename or unlink. */
 const barrier = vi.hoisted(() => {
-  const steps = new Map<"before" | "after", () => Promise<void>>();
-  const at = async (step: "before" | "after") => {
+  type Step = "before" | "after" | "unlink" | "unlinked";
+  const steps = new Map<Step, () => Promise<void>>();
+  const at = async (step: Step) => {
     const work = steps.get(step);
     steps.delete(step);
     await work?.();
@@ -48,6 +50,17 @@ beforeEach(async () => {
 afterEach(async () => {
   barrier.steps.clear();
   await NodeFs.rm(root, { recursive: true, force: true });
+});
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof NodeFs>();
+  const unlink = async (path: string) => {
+    await barrier.at("unlink");
+    await actual.unlink(path);
+    await barrier.at("unlinked");
+  };
+
+  return { ...actual, unlink, default: { ...actual, unlink } };
 });
 
 /** The editor saves by renaming its own file with `text` over `a.js`. */
@@ -266,6 +279,8 @@ describe("a removal while another editor replaces the file", () => {
     ["before the removal looks", undefined],
     ["just before it takes the file", "before"],
     ["just after it took the file", "after"],
+    ["between its last look and the unlink", "unlink"],
+    ["just after the unlink", "unlinked"],
   ] as const)("gives back what an editor wrote in place %s", async (_, step) => {
     const file = await Files.create(root, "a.js", "a");
     const editor = await NodeFs.open(at("a.js"), "r+");
@@ -279,6 +294,43 @@ describe("a removal while another editor replaces the file", () => {
       await editor.close();
     }
   });
+});
+
+it("gives back the whole of a late write that takes the editor a moment", async () => {
+  const file = await Files.create(root, "a.js", "a");
+  const editor = await NodeFs.open(at("a.js"), "r+");
+  let writing: Promise<void> | undefined;
+  barrier.steps.set("unlink", async () => {
+    await editor.truncate(0);
+    writing = delay(5).then(async () => void (await editor.write("theirs", 0)));
+  });
+
+  try {
+    expect(await Files.remove(root, "a.js", { file, text: "a" })).toEqual(conflict);
+    expect(await files()).toEqual({ "a.js": "theirs" });
+  } finally {
+    await writing;
+    await editor.close();
+  }
+});
+
+it("keeps a late write beside a file that took the path since", async () => {
+  const file = await Files.create(root, "a.js", "a");
+  const editor = await NodeFs.open(at("a.js"), "r+");
+  barrier.steps.set("unlink", async () => {
+    await editor.write("theirs", 0);
+    await NodeFs.writeFile(at("a.js"), "newer");
+  });
+
+  try {
+    expect(await Files.remove(root, "a.js", { file, text: "a" })).toEqual({
+      ...conflict,
+      copies: [expect.stringMatching(/^a\.js\.[0-9a-f]{16}\.conflict$/)],
+    });
+    expect(await files()).toEqual({ "a.js": "newer", "a.js.*.conflict": "theirs" });
+  } finally {
+    await editor.close();
+  }
 });
 
 describe("a create that stops halfway", () => {

@@ -128,6 +128,8 @@ const beforeLookingAtPath = (call: Call) =>
   !call.done &&
   call.file === barrier.path &&
   barrier.exchanges === 1;
+/** Before the save removes a file it looked at for the last time. */
+const beforeRemoval = (call: Call) => call.operation === "unlink" && !call.done;
 /** Before the save exchanges the two files back, once it saw its own file at the path. */
 const beforeExchangeBack = (call: Call) =>
   call.operation === "exchange" && !call.done && barrier.exchanges === 2;
@@ -200,6 +202,59 @@ describe("a save while another program writes the file in place", () => {
 
     expect(result).toMatchObject({ kind: "conflict", gone: false });
     expect(await versions()).toEqual(["peer"]);
+  });
+
+  it("puts back their write when it lands between the last look and the removal", async () => {
+    const base = await readBase();
+    const editor = await NodeFs.open(at("a.py"), "r+");
+    when(beforeRemoval, async () => void (await editor.write("peer", 0)));
+
+    try {
+      const result = await Files.save(root, "a.py", "host", base, undefined);
+
+      expect(result).toEqual({ kind: "conflict", gone: false, copies: [] });
+      expect(await contents()).toBe("peer");
+      expect(await versions()).toEqual(["peer"]);
+    } finally {
+      await editor.close();
+    }
+  });
+
+  it("keeps such a write as a conflict copy when their newer file took the path", async () => {
+    const base = await readBase();
+    const editor = await NodeFs.open(at("a.py"), "r+");
+    when(beforeRemoval, async () => {
+      await editor.write("peer", 0);
+      await editorRenames("newer")();
+    });
+
+    try {
+      const result = await Files.save(root, "a.py", "host", base, undefined);
+
+      expect(await reported(result)).toEqual(["peer"]);
+      expect(await contents()).toBe("newer");
+    } finally {
+      await editor.close();
+    }
+  });
+
+  it("keeps a write into its own file that lands as the save removes it", async () => {
+    const base = await readBase();
+    let editor: NodeFs.FileHandle | undefined;
+    when(beforeLookingAtPath, async () => {
+      editor = await NodeFs.open(at("a.py"), "r+");
+    });
+    when(beforeExchange, peerWrites("theirs"));
+    when(beforeRemoval, async () => void (await editor?.write("peer", 0)));
+
+    try {
+      const result = await Files.save(root, "a.py", "host", base, undefined);
+
+      expect(await reported(result)).toEqual(["peer"]);
+      expect(await contents()).toBe("theirs");
+    } finally {
+      await editor?.close();
+    }
   });
 
   it("keeps the file's identity when it puts back their write, so bookmarks still find it", async () => {

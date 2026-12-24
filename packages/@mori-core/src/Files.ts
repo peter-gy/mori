@@ -29,6 +29,7 @@
 import * as NodeCrypto from "node:crypto";
 import * as NodeFs from "node:fs/promises";
 import * as NodePath from "node:path";
+import * as NodeTimers from "node:timers/promises";
 import * as Names from "./internal/names.ts";
 import * as SaveReceipts from "./SaveReceipts.ts";
 import { Predicate, Schema } from "effect";
@@ -328,6 +329,8 @@ interface Prepared {
   readonly name: string;
   readonly file: Identity;
   readonly text: string;
+  /** The text the file holds now, which another program may have written into it. */
+  readonly read: () => Promise<string>;
   /** Gives the file the permissions of the one it replaces. */
   readonly permit: (mode: number) => Promise<void>;
 }
@@ -351,7 +354,13 @@ async function writeReplacement(
     await overwrite(handle, text);
     await handle.sync();
     file = await identity(handle);
-    await commit({ name, file, text, permit: (mode) => handle.chmod(mode) });
+    await commit({
+      name,
+      file,
+      text,
+      read: () => contents(handle),
+      permit: (mode) => handle.chmod(mode),
+    });
     return file;
   } finally {
     await handle.close();
@@ -395,6 +404,30 @@ async function contents(handle: NodeFs.FileHandle) {
     chunks.push(chunk.subarray(0, bytesRead));
     position += bytesRead;
   }
+}
+
+/**
+ * The text another program wrote into a removed file since it held `known`, or null when
+ * it wrote none. An editor may be in the middle of its write, so the answer waits until two
+ * reads 20 ms apart agree, a second at most.
+ */
+async function lateText(read: () => Promise<string>, known: string) {
+  let text = await read();
+
+  if (text === known) {
+    return null;
+  }
+  for (let attempt = 0; attempt < 50; attempt++) {
+    await NodeTimers.setTimeout(20);
+    const next = await read();
+
+    if (next === text) {
+      break;
+    }
+    text = next;
+  }
+
+  return text;
 }
 
 /** Whether `name` names the prepared file, still holding the text the save wrote. */
@@ -457,13 +490,16 @@ const giveBack = (name: string, full: string): Promise<ReadonlyArray<string>> =>
  *    prepared file, and the private name holds whatever the path held, which is the
  *    checked file unless another program renamed its own over the path since the check.
  * 3. When the private name holds the checked file and its text is still the base, the
- *    commit removes it and the save is done.
+ *    commit removes it, reads it once more through the handle it kept, and the save is
+ *    done. A write that landed just before the removal goes back to the path in a file of
+ *    its own, or stays as a conflict copy once the path holds something else.
  * 4. Otherwise it gives the path back. When the path no longer holds the prepared file,
  *    because another program renamed a file of its own over it or removed it since the
  *    exchange, the commit leaves the path alone and keeps the version it took as a
  *    conflict copy. Otherwise it exchanges the two entries back, so the path holds their
  *    version again with its identity, and inspects what came back to the private name.
- *    When that is its own file, still holding its text, it removes it. Anything else, a
+ *    When that is its own file, still holding its text, it removes it, and keeps a write
+ *    that landed just before the removal as a conflict copy. Anything else, a
  *    write into the prepared file or a file another program renamed over the path just
  *    before the exchange back, stays as a conflict copy.
  *
@@ -475,9 +511,9 @@ const giveBack = (name: string, full: string): Promise<ReadonlyArray<string>> =>
  * while it saves. The commit never renames over an entry, and removes only a file whose
  * text it just read as the base or as its own.
  *
- * One limit remains. A program that holds a descriptor to a file and writes through it
- * after the commit last read that file, as the commit removes it, writes to a file that
- * no longer has a name. Every save that replaces a file shares that limit.
+ * One limit remains. A program that holds a descriptor to the file and writes through it
+ * after the save is done writes to a file that no longer has a name. Every save that
+ * replaces a file shares that limit.
  *
  * Without a `base`, the prepared file is renamed to `full` unless an entry is already
  * there.
@@ -520,12 +556,58 @@ async function commitOver(
 
     if (same(swapped, found) && (await contents(held)) === base.text) {
       await NodeFs.unlink(prepared.name);
+      const theirs = await lateText(() => contents(held), base.text);
+
+      if (theirs !== null) {
+        throw await restore(full, theirs, prepared);
+      }
       return;
     }
     throw await yieldPath(full, prepared);
   } finally {
     await held.close();
   }
+}
+
+/**
+ * Writes `text`, which another program wrote into a file as it was removed, to a new file
+ * at `full`, and answers the conflict. The new file takes the place of `installed` when
+ * that is still there as the save wrote it, or an empty path. When the path holds anything
+ * else, the text stays beside it as a conflict copy.
+ */
+async function restore(
+  full: string,
+  text: string,
+  installed: Pick<Prepared, "file" | "text"> | null,
+): Promise<FileChanged> {
+  const placed = await writeReplacement(full, text, (prepared) =>
+    commitOver(full, prepared, installed),
+  ).then(
+    () => new FileChanged(false),
+    (error: unknown) => {
+      if (isFileChanged(error)) {
+        return error;
+      }
+      throw error;
+    },
+  );
+
+  if ((await NodeFs.readFile(full, "utf8").catch(absent)) === text) {
+    return placed;
+  }
+
+  return new FileChanged(placed.gone, [...placed.copies, await writeCopy(full, text)]);
+}
+
+/** Writes `text` to a conflict copy beside `full` and answers the copy's path. */
+async function writeCopy(full: string, text: string) {
+  let copy = "";
+
+  await writeReplacement(full, text, async (prepared) => {
+    copy = await keepCopy(prepared.name, full);
+  });
+
+  return copy;
 }
 
 /**
@@ -559,7 +641,12 @@ async function yieldPath(full: string, prepared: Prepared) {
   }
   if (await holds(prepared.name, prepared)) {
     await NodeFs.unlink(prepared.name);
-    return new FileChanged(false);
+    const theirs = await lateText(prepared.read, prepared.text);
+
+    return new FileChanged(
+      false,
+      theirs === null ? [] : [await writeCopy(full, theirs)],
+    );
   }
   return new FileChanged(false, [await keepCopy(prepared.name, full)]);
 }
@@ -744,9 +831,11 @@ export async function move(
  * what it took once more and only then unlinks it. Anything else it took goes back to the
  * path. When another entry took the path meanwhile, the one it took stays beside it as a
  * conflict copy. A file the disk refuses to unlink goes back too, and the removal fails.
+ * A text another program wrote just before the unlink, which the handle the removal kept
+ * still shows, goes back to the path in a new file.
  *
  * One limit remains, which every removal shares. A program that opened the file before and
- * writes into it after the last check writes to a file that no longer has a name.
+ * writes into it after the removal is done writes to a file that no longer has a name.
  */
 export async function remove(
   root: string,
@@ -800,6 +889,13 @@ export async function remove(
       } catch (error) {
         await giveBack(name, full);
         throw error;
+      }
+      if (held !== undefined && base.text !== undefined) {
+        const theirs = await lateText(() => contents(held), base.text);
+
+        if (theirs !== null) {
+          return conflict((await restore(full, theirs, null)).copies);
+        }
       }
       return null;
     } finally {

@@ -7,7 +7,10 @@
  * checked file holding the base, `yieldPath` looks at the path. While the path still
  * holds the prepared file, it exchanges the two back and inspects what came back.
  * Otherwise, and for whatever came back that is not its own unchanged file, it keeps a
- * conflict copy, and it never changes the path again. Each of those calls is one action
+ * conflict copy, and it never changes the path again. The save keeps a handle on each file
+ * it removes and reads it once more afterwards. A write that landed in between goes to a
+ * new file, at the path while the save's own file is there and unchanged, and beside it as
+ * a conflict copy otherwise. Each of those calls is one action
  * here, so the other actors can act between any two of them.
  *
  * mori's own saves and moves of files in one directory hold its lock, so this spec has
@@ -21,19 +24,24 @@
  * the exchange, so that file comes back to the private name and stays as a conflict
  * copy. Every other file the other program renamed last stays at the path.
  *
- * One limit of the protocol is stated by the rules rather than excluded. A write into a
- * file after the save read it for the last time and before the save removes it is lost
- * with the file, and so is a write into a file that no longer has a name. Both need a
- * descriptor opened before the save let go of the file.
+ * One limit of the protocol is stated by the rules rather than excluded. A program that
+ * opened a file before the save let go of it, and writes into it once the save is done with
+ * it, writes into a file that no longer has a name.
  *
- * @covers packages/@mori-core/src/Files.ts#commitOver 8c5d35010dda8a86
- * @covers packages/@mori-core/src/Files.ts#yieldPath dd549f239fb3ba7b
- * @covers packages/@mori-core/src/Files.ts#writeReplacement b1ea266576465a44
+ * @covers packages/@mori-core/src/Files.ts#commitOver a448f1d959d01620
+ * @covers packages/@mori-core/src/Files.ts#yieldPath bba9bb80b91c5553
+ * @covers packages/@mori-core/src/Files.ts#writeReplacement dc49dad17997bdaf
  * @covers packages/@mori-core/src/internal/names.ts#exchange 898885be69f6f1ed
+ * @covers packages/@mori-core/src/Files.ts#holds 3305c078c61f8a0f
+ * @covers packages/@mori-core/src/Files.ts#restore fc45db550c27ce3c
+ * @covers packages/@mori-core/src/Files.ts#writeCopy cc807a4cf559ed94
+ * @covers packages/@mori-core/src/Files.ts#keepCopy 114ff5864c4291ee
+ * @covers packages/@mori-core/src/Files.ts#lateText 32843acf62af2b39
  * @bounds one save, one program that opens the path twice, writes twice, and renames over or removes the path twice
- * @omits creating a file without a base, one exclusive rename that tests/FileSave.test.ts covers
+ * @omits the steps that put a late write into its new file, which are the commit's own over again, and creating a file without a base, one exclusive rename that tests/FileSave.test.ts covers
  * @mutation renamesAside pathAlwaysNamesAFile the save exchanges its file with the old one in one step
  * @mutation skipsInspection noLostWrites the save looks at what it took before it removes it
+ * @mutation neverLooksBack noLostWrites the save reads a file once more after it removed it
  * @mutation keepsItsVersion conflictLeavesTheirVersion a save that answers conflict gives the path back
  * @mutation keepsEveryCopy yieldingLeavesNoTraceOfTheSave a save that gave way removes its own unchanged file
  * @mutation copiesInsteadOfExchanging inPlaceWriteKeepsIdentity their file goes back itself, so a bookmark still finds it
@@ -47,6 +55,7 @@ const variant = "none" as
   | "none"
   | "renamesAside"
   | "skipsInspection"
+  | "neverLooksBack"
   | "keepsItsVersion"
   | "keepsEveryCopy"
   | "copiesInsteadOfExchanging"
@@ -55,7 +64,7 @@ const variant = "none" as
   | "answersGone"
   | "skipsLook";
 
-type File = "original" | "prepared" | "first" | "second";
+type File = "original" | "prepared" | "first" | "second" | "restored";
 type Name = "path" | "private";
 type Text = "base" | "host" | "peer" | "editor";
 type Phase =
@@ -63,6 +72,8 @@ type Phase =
   | "checked"
   | "exchanged"
   | "dropping"
+  | "lookingBack"
+  | "lookingBackAtOwn"
   | "yielding"
   | "returning"
   | "returned"
@@ -72,7 +83,13 @@ type Phase =
   | "conflict"
   | "gone";
 
-const files: ReadonlyArray<File> = ["original", "prepared", "first", "second"];
+const files: ReadonlyArray<File> = [
+  "original",
+  "prepared",
+  "first",
+  "second",
+  "restored",
+];
 
 // The text each file holds. The original holds what the store last read.
 const text = new Map<File, Text>([
@@ -80,6 +97,7 @@ const text = new Map<File, Text>([
   ["prepared", "host"],
   ["first", "editor"],
   ["second", "editor"],
+  ["restored", "peer"],
 ]);
 // The entry each name holds: the notebook's path and the save's private name.
 const names = new Map<Name, File | "none">([
@@ -110,12 +128,11 @@ let unseen = false;
 // Only the variant that renames the file aside uses this name.
 let aside: File | "none" = "none";
 
-// Observations for the rules: files the other program wrote or made, files the save read
-// for the last time and is about to remove, files the other program wrote after that
-// read, files it wrote with no name left, and files it replaced or removed itself.
+// Observations for the rules: files the other program wrote or made, files the save looks
+// at once more after it removed them, files it wrote with no name left that nobody looks
+// at any more, and files it replaced or removed itself.
 const theirs = new Set<File>();
-const doomed = new Set<File>();
-const late = new Set<File>();
+const watched = new Set<File>();
 const orphaned = new Set<File>();
 const discarded = new Set<File>();
 
@@ -124,6 +141,8 @@ const named = (file: File) =>
   names.get("private") === file ||
   aside === file ||
   copies.has(file);
+
+const settled = () => phase === "saved" || phase === "conflict" || phase === "gone";
 
 // Names.exchange(): swaps the entries of the two names in one step.
 const exchangeNames = () => {
@@ -186,7 +205,7 @@ export const inspect = () => {
     variant === "skipsInspection" ||
     (names.get("private") === held && text.get(held) === "base")
   ) {
-    doomed.add(held);
+    watched.add(held);
     phase = "dropping";
     return;
   }
@@ -199,7 +218,32 @@ export const drop = () => {
     return;
   }
   names.set("private", "none");
-  phase = "saved";
+  phase = variant === "neverLooksBack" ? "saved" : "lookingBack";
+};
+
+// commitOver(): read the removed file through the handle the save kept. A write that
+// landed since the last read goes to the path, or beside it once the path holds something
+// else than the save's file.
+export const lookBack = () => {
+  if (phase !== "lookingBack") {
+    return;
+  }
+  watched.delete("original");
+
+  if (text.get("original") === "base") {
+    phase = "saved";
+    return;
+  }
+  const found = names.get("path") ?? "none";
+  theirs.add("restored");
+  theirs.delete("original");
+
+  if (found === "prepared" && text.get(found) === "host") {
+    names.set("path", "restored");
+  } else {
+    copies.add("restored");
+  }
+  phase = found === "none" ? "gone" : "conflict";
 };
 
 // yieldPath(): lstat the path. Unless it still holds the prepared file, the path stays
@@ -253,7 +297,7 @@ export const inspectReturned = () => {
     found === "prepared" &&
     text.get(found) === "host"
   ) {
-    doomed.add(found);
+    watched.add(found);
     phase = "droppingOwn";
     return;
   }
@@ -266,7 +310,28 @@ export const dropOwn = () => {
     return;
   }
   names.set("private", "none");
-  phase = variant === "answersSaved" ? "saved" : answer;
+  // Only a file that was at the path can hold another program's write.
+  phase =
+    variant === "answersSaved"
+      ? "saved"
+      : watched.has("prepared")
+        ? "lookingBackAtOwn"
+        : answer;
+};
+
+// yieldPath(): read the save's own removed file, and keep a write into it as a copy.
+export const lookBackAtOwn = () => {
+  if (phase !== "lookingBackAtOwn") {
+    return;
+  }
+  watched.delete("prepared");
+
+  if (text.get("prepared") !== "host") {
+    theirs.add("restored");
+    theirs.delete("prepared");
+    copies.add("restored");
+  }
+  phase = answer;
 };
 
 // yieldPath(): keepCopy() of whatever the private name holds.
@@ -300,10 +365,7 @@ export const peerWrites = () => {
   theirs.add(opened);
   writes += 1;
 
-  if (doomed.has(opened)) {
-    late.add(opened);
-  }
-  if (!named(opened)) {
+  if (!named(opened) && (settled() || !watched.has(opened))) {
     orphaned.add(opened);
   }
 };
@@ -342,8 +404,6 @@ export const editorRemoves = () => {
   newest = "none";
 };
 
-const settled = () => phase === "saved" || phase === "conflict" || phase === "gone";
-
 // Rules
 
 /**
@@ -353,15 +413,16 @@ const settled = () => phase === "saved" || phase === "conflict" || phase === "go
 export const pathAlwaysNamesAFile = () => names.get("path") !== "none" || removed;
 
 /**
- * Every file the other program wrote keeps a name, unless it wrote after the save last
- * read the file, wrote a file that had no name, or replaced or removed the file itself.
+ * Every file the other program wrote keeps a name, or its text gets a file of its own,
+ * unless it wrote a file without a name that the save was done with, or replaced or
+ * removed the file itself.
  */
 export const noLostWrites = () =>
   files.every(
     (file) =>
       !theirs.has(file) ||
       named(file) ||
-      late.has(file) ||
+      (!settled() && watched.has(file)) ||
       orphaned.has(file) ||
       discarded.has(file),
   );
@@ -378,12 +439,16 @@ export const yieldingLeavesNoTraceOfTheSave = () =>
   (phase !== "conflict" && phase !== "gone") ||
   files.every((file) => !named(file) || text.get(file) !== "host");
 
-/** A write in place that makes the save answer conflict keeps the file's identity. */
+/**
+ * A write in place that makes the save answer conflict keeps the file's identity, unless it
+ * landed in the instant between the save's last look and the removal.
+ */
 export const inPlaceWriteKeepsIdentity = () =>
   phase !== "conflict" ||
   renames > 0 ||
   removed ||
   theirs.has("prepared") ||
+  theirs.has("restored") ||
   names.get("path") === "original";
 
 /** A save that answers saved removed only the base. */
@@ -391,7 +456,7 @@ export const savedRemovedOnlyTheBase = () =>
   phase !== "saved" ||
   !theirs.has("original") ||
   named("original") ||
-  late.has("original");
+  orphaned.has("original");
 
 /** A settled save leaves nothing under its private name. */
 export const settledLeavesNoPrivateFile = () =>
