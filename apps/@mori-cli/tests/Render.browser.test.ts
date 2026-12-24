@@ -666,9 +666,12 @@ describe("the render endpoint", () => {
       });
       expect(browsers()).toBe(1);
     } finally {
+      const from = performance.now();
       await Effect.runPromise(Scope.close(scope, Exit.void));
+      // Chromium left to itself can take ten seconds, which whoever ends mori waits for.
+      expect(performance.now() - from).toBeLessThan(5000);
     }
-    await expect.poll(browsers, { timeout: 10_000, interval: 250 }).toBe(0);
+    expect(browsers()).toBe(0);
   });
 
   it("renders output that reaches for the network without letting it", async () => {

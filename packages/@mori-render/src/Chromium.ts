@@ -213,7 +213,7 @@ function driver(
 
   const launch = Effect.gen(function* () {
     const { chromium } = yield* playwright;
-    const browser = yield* Effect.tryPromise({
+    const { browser, close } = yield* Effect.tryPromise({
       try: async (signal) => {
         const launched = await chromium.launch({
           headless: true,
@@ -226,10 +226,13 @@ function driver(
           handleSIGTERM: false,
           handleSIGHUP: false,
         });
+        // Without the id the browser closes as it would on its own.
+        const leader = await processOf(launched).catch(() => undefined);
+        const close = closing(launched, leader);
         if (signal.aborted) {
-          await launched.close();
+          await close();
         }
-        return launched;
+        return { browser: launched, close };
       },
       catch: (cause) =>
         missing(cause)
@@ -242,7 +245,7 @@ function driver(
     });
     return {
       capture: capture(browser),
-      close: Effect.promise(() => browser.close().catch(() => undefined)),
+      close: Effect.promise(close),
       exited: Effect.callback<void>((resume) => {
         browser.once("disconnected", () => resume(Effect.void));
         // One that exited right after its launch sends no event any more.
@@ -255,6 +258,40 @@ function driver(
 
   return { launch, install };
 }
+
+/** The id of the browser's main process, which leads a process group of its own. */
+async function processOf(browser: Playwright.Browser): Promise<number | undefined> {
+  const devtools = await browser.newBrowserCDPSession();
+  const { processInfo } = await devtools.send("SystemInfo.getProcessInfo");
+  await devtools.detach();
+
+  return processInfo.find(({ type }) => type === "browser")?.id;
+}
+
+/**
+ * Closes `browser` by ending its processes.
+ *
+ * Chromium asks its network service to exit and waits up to ten seconds for it. On macOS
+ * the service can ignore that, and then whoever ends `mori` waits as long. A capture has
+ * its pixels by now and the profile is thrown away, so nothing is lost. Playwright, told
+ * first that the browser closes, removes the profile once the processes are gone.
+ */
+const closing =
+  (browser: Playwright.Browser, leader: number | undefined) =>
+  async (): Promise<void> => {
+    // The id of a browser that already exited may belong to another program by now.
+    const runs = browser.isConnected();
+    const closed = browser.close().catch(() => undefined);
+
+    if (runs && leader !== undefined) {
+      try {
+        process.kill(-leader, "SIGKILL");
+      } catch {
+        // It ended already, or leads no group here, and closes as it would on its own.
+      }
+    }
+    await closed;
+  };
 
 /** The margin the Canvas view keeps around the nodes when it fits them, in CSS pixels. */
 const fitMargin = 56;
