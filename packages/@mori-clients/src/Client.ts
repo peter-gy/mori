@@ -167,6 +167,12 @@ const patience = 3;
 /** How long a connection lasts before a new one starts over at the shortest wait. */
 const steady = 10_000;
 
+/**
+ * How long a host may stay silent before the stream connects again, from the request on.
+ * A host writes a ping when it has had nothing to say for 15 seconds.
+ */
+const silence = "45 seconds";
+
 /** Doubles the wait from 250 milliseconds up to 5 seconds, or waits as the host asks. */
 const backoff = Schedule.min([
   Schedule.exponential("250 millis"),
@@ -277,6 +283,10 @@ function follow<A, E>(
     Effect.gen(function* () {
       const response = yield* request(cursor).pipe(
         Effect.mapError(() => new Dropped()),
+        Effect.timeoutOrElse({
+          duration: silence,
+          orElse: () => Effect.fail(new Dropped()),
+        }),
       );
       const accepted =
         response.headers["content-type"]?.startsWith("text/event-stream");
@@ -284,7 +294,10 @@ function follow<A, E>(
         const body =
           response.status === 200
             ? ""
-            : yield* Effect.orElseSucceed(response.text, () => "");
+            : yield* response.text.pipe(
+                Effect.timeout(silence),
+                Effect.orElseSucceed(() => ""),
+              );
         const { type, code } = Option.getOrElse(decodeRefusal(body), () => ({
           type: undefined,
           code: undefined,
@@ -305,7 +318,7 @@ function follow<A, E>(
       options.onStatus?.("connected");
       const opened = yield* Clock.currentTimeMillis;
       const end = yield* response.stream.pipe(
-        Stream.timeout("45 seconds"),
+        Stream.timeout(silence),
         Stream.decodeText(),
         Stream.pipeThroughChannel(Sse.decode()),
         Stream.runForEach((frame) =>

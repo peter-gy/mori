@@ -109,6 +109,37 @@ describe("lost connections", () => {
     }),
   );
 
+  it.effect.each([
+    ["accepts a connection and never answers", undefined],
+    ["refuses it and never ends the refusal", 503],
+  ] as const)("connects again when a host %s", ([, status]) =>
+    Effect.gen(function* () {
+      let tries = 0;
+      const client = yield* clientOf((_input, init) => {
+        tries += 1;
+        if (tries > 1) {
+          return Promise.resolve(
+            new Response([...documentOf("a"), ready("1")].join(""), {
+              headers: { "content-type": "text/event-stream" },
+            }),
+          );
+        }
+        return status === undefined
+          ? new Promise((_resolve, reject) => {
+              init?.signal?.addEventListener("abort", () => reject(new Error("gone")));
+            })
+          : Promise.resolve(new Response(new ReadableStream(), { status }));
+      });
+      const session = new Session.NotebookSession(client.notebook("n1"));
+      yield* flush;
+      yield* pass(50, 1);
+
+      assert.isAtLeast(tries, 2);
+      assert.deepStrictEqual(cells(session), ["a"]);
+      session.close();
+    }),
+  );
+
   it.effect.each([502, 503, 504])("waits for a host behind a %i", (status) =>
     Effect.gen(function* () {
       let tries = 0;
