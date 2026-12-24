@@ -459,10 +459,11 @@ const main = async (args: Array<string>) => {
   if (summary !== undefined) {
     NodeFs.appendFileSync(summary, table(results));
   }
+  const time = `${Math.round((performance.now() - started) / 1000)} s`;
   process.stdout.write(
     problems.length === 0
-      ? `${results.length} specs passed in ${Math.round((performance.now() - started) / 1000)} s\n`
-      : `${problems.length} problems in ${results.filter((result) => result.problems.length > 0).length} of ${results.length} specs\n`,
+      ? `${results.length} specs passed in ${time}\n`
+      : `${problems.length} problems in ${results.filter((result) => result.problems.length > 0).length} of ${results.length} specs, in ${time}\n`,
   );
   return status(problems);
 };
