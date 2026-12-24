@@ -474,10 +474,15 @@ export const register = Effect.fnUntraced(function* <
     const host = Option.getOrElse(decodeString(params.host), () => "");
     const notebook = Option.getOrElse(decodeString(params.notebook), () => "");
     if (name === Tools.NotebookDelete.name) {
-      const answer = yield* ask({ _tag: "Delete", host, notebook });
-      return answer._tag === "Declined"
-        ? declined(`The person kept ${notebook}.`)
-        : yield* handle(name, params);
+      // The handler asks once it knows that the notebook is as the agent read it.
+      return yield* handle(name, params).pipe(
+        Effect.provideService(Tools.Approval, (target) =>
+          Effect.map(
+            ask({ _tag: "Delete", ...target }),
+            (answer) => answer._tag !== "Declined",
+          ),
+        ),
+      );
     }
     const cells = Option.getOrElse(decodeStrings(params.cells), () => []);
     if (

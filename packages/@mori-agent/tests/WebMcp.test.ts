@@ -4,6 +4,7 @@ import type { Schema } from "effect";
 import { Toolkit } from "effect/ai";
 import { vi } from "vite-plus/test";
 import * as Calls from "../src/Calls.ts";
+import * as Failure from "../src/Failure.ts";
 import * as Tools from "../src/Tools.ts";
 import * as WebMcp from "../src/WebMcp.ts";
 
@@ -96,8 +97,12 @@ const handlers = (calls: Array<string>, run: Effect.Effect<void> = Effect.void) 
       Effect.succeed({ host, notebook, executed: code }),
     notebook_save: ({ decisions }) =>
       decisions === undefined ? Effect.fail(decision) : Effect.succeed({ saved: true }),
-    notebook_delete: ({ notebook }) =>
-      Effect.sync(() => {
+    notebook_delete: ({ host, notebook }) =>
+      Effect.gen(function* () {
+        const approve = yield* Tools.Approval;
+        if (!(yield* approve({ host, notebook }))) {
+          return yield* Effect.fail(Failure.declined(`The person kept ${notebook}.`));
+        }
         calls.push(`delete ${notebook}`);
         return { deleted: notebook };
       }),

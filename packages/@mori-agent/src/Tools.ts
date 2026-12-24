@@ -155,7 +155,7 @@ const table = {
 const query = optional(Inputs.Query);
 const decisions = optional(
   Schema.Record(Schema.String, Schema.String).annotate({
-    description: "Option ids by decision id, after a decision-required problem.",
+    description: "Option ids by decision id.",
   }),
 );
 
@@ -313,8 +313,9 @@ export const NotebookRender = defineTool(
 );
 
 /**
- * What an `undo` expects to replace. It is refused once that changed, and it needs no
- * read, since the call it undoes put it there. The tool's description says so once.
+ * What an edit expects to replace: an etag notebook_read shows, or what an `undo` holds.
+ * The edit is refused once that changed, and it needs no recorded read. The tool's
+ * description says so once.
  */
 const base = optional(Schema.String);
 
@@ -396,7 +397,7 @@ export const Edit = Schema.Union([
 /** Edits cells, the canvas, or configuration. */
 export const NotebookEdit = defineTool(
   "notebook_edit",
-  "Makes one edit. The reply's `undo` puts back what it replaced, unless someone changed it since. Only an `undo` has a `base`.",
+  "Makes one edit. Its `undo` puts back what it replaced, unless that changed since. `base` is the etag of what to replace.",
   { ...target, edit: Edit.annotateKey(missing(Edit.members)) },
   Edit.members,
   { title: "Edit notebook", openWorld: true },
@@ -528,7 +529,7 @@ export const Origin = Schema.Union([
   variant(
     "blank",
     "An empty notebook.",
-    { path: text("Its path in the project, or its name in a project without files.") },
+    { path: text("Its path, or its name in a project without files.") },
     access(["notebook.create"]),
   ),
   variant(
@@ -610,8 +611,12 @@ export const DataExport = defineTool(
 /** Deletes a notebook. */
 export const NotebookDelete = defineTool(
   "notebook_delete",
-  "Deletes a notebook and its file for good. Stop its runtime first.",
-  target,
+  "Deletes a notebook you have read, and its file, for good. Stop its runtime first.",
+  {
+    host,
+    notebook: text("Its id, not a path."),
+    base_etag: optional(Schema.String),
+  },
   [deleting],
   { title: "Delete notebook", destructive: true, idempotent: true },
 );
@@ -678,6 +683,19 @@ export const settle = <T extends Tool.Any, E extends { readonly message: string 
     Effect.catch((error) => Effect.succeed(mismatch(error.message))),
   );
 };
+
+/**
+ * Asks whoever watches before a notebook is deleted, once the delete could go ahead. A
+ * page asks the person. Without one, the agent's client asks before it calls the tool.
+ */
+export const Approval = Context.Reference<
+  (target: {
+    readonly host: string;
+    readonly notebook: string;
+  }) => Effect.Effect<boolean>
+>("@mori/agent/Tools/Approval", {
+  defaultValue: () => () => Effect.succeed(true),
+});
 
 /** What a tool takes, as the JSON Schema every client lists. */
 export const inputSchema = (tool: Tool.Any): JsonSchema.JsonSchema => {

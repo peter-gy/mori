@@ -36,6 +36,11 @@ export const Read = Schema.Struct({
    * that shows an earlier one trails what the agent knows.
    */
   version: Schema.Number,
+  /**
+   * The etag of the whole document the agent last read, moved on by its own edits, or null
+   * before it did. Deleting the notebook depends on it.
+   */
+  document: Schema.NullOr(Schema.String),
   /** A digest of each part of the canvas, or null before the canvas was read. */
   canvas: Schema.NullOr(Schema.Record(Schema.String, Schema.String)),
   /** A digest of the breakpoints, or null before they were read. */
@@ -49,6 +54,7 @@ const empty: Read = {
   order: null,
   appConfig: null,
   version: 0,
+  document: null,
   canvas: null,
   breakpoints: null,
 };
@@ -67,6 +73,10 @@ export interface Interface {
   readonly seen: Effect.Effect<ReadonlySet<string>>;
   /** Records guide sections as given. */
   readonly see: (sections: Iterable<string>) => Effect.Effect<void>;
+  /** The project directories of the host the agent met as `id`, or null before that. */
+  readonly met: (id: string) => Effect.Effect<ReadonlyArray<string> | null>;
+  /** Records the project directories of the host the agent was shown or used as `id`. */
+  readonly meet: (id: string, roots: ReadonlyArray<string>) => Effect.Effect<void>;
   /**
    * What to do when nothing the agent reads is recorded, or null while it is. A read
    * that was not recorded only makes a later edit ask for it again, so
@@ -84,6 +94,8 @@ export class Service extends Context.Service<Service, Interface>()(
 export const Stored = Schema.Struct({
   notebooks: Schema.Record(Schema.String, Read),
   guides: Schema.Array(Schema.String),
+  /** The project directories of each host, by the id the agent met it under. */
+  hosts: Schema.Record(Schema.String, Schema.Array(Schema.String)),
 });
 export type Stored = typeof Stored.Type;
 
@@ -97,7 +109,8 @@ export const sectionKey = (section: {
     .toString(16)
     .padStart(8, "0");
 
-const isObject = (value: Schema.Json): value is Schema.JsonObject =>
+/** Whether a JSON value is an object. */
+export const isObject = (value: Schema.Json): value is Schema.JsonObject =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
 /** A digest of `value`, the same whatever order its keys come in. */
@@ -204,7 +217,7 @@ export const canvasParts = (
 };
 
 /** Nothing read yet. */
-export const nothing: Stored = { notebooks: {}, guides: [] };
+export const nothing: Stored = { notebooks: {}, guides: [], hosts: {} };
 
 /** Where reads are kept. */
 interface Store {
@@ -258,6 +271,12 @@ export const make = ({ load, change, explain }: Store) => {
         ...all,
         guides: [...new Set([...all.guides, ...sections])],
       })),
+    met: (id) =>
+      Effect.map(kept, ({ hosts }) =>
+        Object.hasOwn(hosts, id) ? (hosts[id] ?? null) : null,
+      ),
+    meet: (id, roots) =>
+      record((all) => ({ ...all, hosts: { ...all.hosts, [id]: [...roots] } })),
     unkept: Effect.match(
       attempt((all) => all),
       { onSuccess: () => null, onFailure: explain },
@@ -288,6 +307,8 @@ export const unrecorded = (why: string): Interface =>
     forget: () => Effect.void,
     seen: Effect.succeed(new Set<string>()),
     see: () => Effect.void,
+    met: () => Effect.succeed(null),
+    meet: () => Effect.void,
     unkept: Effect.succeed(why),
   });
 

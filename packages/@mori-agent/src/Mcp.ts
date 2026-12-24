@@ -414,6 +414,8 @@ const sessionReads = Layer.sync(Reads.Service, () => {
       ),
     seen: Effect.flatMap(mine, (reads) => reads.seen),
     see: (sections) => Effect.flatMap(mine, (reads) => reads.see(sections)),
+    met: (id) => Effect.flatMap(mine, (reads) => reads.met(id)),
+    meet: (id, roots) => Effect.flatMap(mine, (reads) => reads.meet(id, roots)),
     unkept: Effect.flatMap(mine, (reads) => reads.unkept),
   });
 });

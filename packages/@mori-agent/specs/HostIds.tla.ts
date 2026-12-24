@@ -1,66 +1,115 @@
 /**
  * The ids an agent names hosts by, while hosts that share a name start and stop between
- * its calls.
+ * its calls, and what a call by such an id reaches.
  *
- * The agent learns ids from a look, and uses them in later calls, after any number of
- * other looks. A look sees the hosts running at that moment, and gives a host the id it
- * had at the last one. A host that starts again after it stopped is a new one, since it
- * listens on another port.
+ * `mori mcp` is one process that keeps the ids of its last look. Every `mori agent` call
+ * is a new one, which names the hosts it finds afresh. What an agent met under an id is
+ * recorded either way, for its session or its `--name`. A host that starts at the port of
+ * one that stopped looks the same but for its project.
  *
- * `assign` and `addressed` are the shipped functions.
+ * `assign`, `addressed` and `isStranger` are the shipped functions.
  *
- * @covers packages/@mori-agent/src/internal/names.ts abc30f822e60cd68
+ * @covers packages/@mori-agent/src/internal/names.ts 2b5d2464c3cbee66
  * @covers packages/@mori-agent/src/Hosts.ts#make.identified 6d74d2bb87d22090
  * @covers packages/@mori-agent/src/Hosts.ts#make.host 8b3d7bc04a5b497d
- * @bounds three hosts of one name, each of which runs once
- * @omits hosts with other names, which never share an id, and a host that takes the place
- *   of the only one while no look sees either, which nobody could tell from a restart
- * @mutation numbersByUrl idStaysWithItsHost A host keeps the id of the last look, whatever starts beside it.
- * @mutation takesTheFreeName idStaysWithItsHost A host keeps its longer id when the one it was told apart from stops.
- * @mutation ignoresOthers idsAreUnique Hosts that share a name are told apart.
- * @mutation dropsAddress hostAnswersToItsAddress A host is found by its name and port, however this process names it.
+ * @covers packages/@mori-agent/src/Hosts.ts#hostNamed 62ff7f72fa3be9c3
+ * @covers packages/@mori-agent/src/Handlers.ts#recognized f369180c32d1c0d7
+ * @bounds two projects, each served once at either of two ports, and one agent that
+ *   calls a host by its plain name or by one of the ports
+ * @omits hosts with other names, which never share an id, and hosts without a project
+ *   directory, which nothing tells apart
+ * @mutation numbersByUrl idStaysWithItsHost a process that goes on keeps the ids of its last look, whatever starts beside a host
+ * @mutation takesTheFreeName idStaysWithItsHost a host keeps its longer id when the one it was told apart from stops
+ * @mutation ignoresOthers idsAreUnique hosts that share a name are told apart
+ * @mutation dropsAddress hostAnswersToItsAddress a host is found by its name and port, however this process names it
+ * @mutation trustsTheName reachesTheProjectItMet a call refuses a host of another project than the one the agent met under the id
+ * @finding recordsNothing reachesTheProjectItMet a mori agent call without a name, and a client without a session, leave nothing to compare with, so their reply says which host and path they reached
  * @module
  */
-import { addressed, assign } from "../src/internal/names.ts";
+import { addressed, assign, isStranger } from "../src/internal/names.ts";
 
 const variant = "none" as
   | "none"
   | "numbersByUrl"
   | "takesTheFreeName"
   | "ignoresOthers"
-  | "dropsAddress";
+  | "dropsAddress"
+  | "trustsTheName"
+  | "recordsNothing";
 
-type Port = "4000" | "5000" | "6000";
-const ports: ReadonlyArray<Port> = ["4000", "5000", "6000"];
+type Port = "4000" | "5000";
+type Root = "a" | "b";
+/** A host as `<project>:<port>`. */
+type Host = "a:4000" | "a:5000" | "b:4000" | "b:5000";
+type Id = "mori-js" | "mori-js-4000";
+
 const name = "mori-js";
+const portOf = (host: string) => host.split(":")[1] ?? "";
+const rootOf = (host: string) => host.split(":")[0] ?? "";
+const running = (host: string) => ({ name, url: portOf(host), port: portOf(host) });
 
-let up: ReadonlyArray<Port> = [];
-let stopped: ReadonlyArray<Port> = [];
-/** The hosts and ids of the last look, in URL order. */
-let looked: ReadonlyArray<Port> = [];
+/** Whether one process makes every call, or a new one each. */
+let clients: "undecided" | "lasting" | "fresh" = "undecided";
+
+/** The hosts running now, in URL order, and the ones that ran. */
+let up: ReadonlyArray<string> = [];
+let served: ReadonlyArray<string> = [];
+/** The hosts and ids of the last look. */
+let looked: ReadonlyArray<string> = [];
 let ids: ReadonlyArray<string> = [];
-let hasMoved = false;
+/** The project recorded for each id, and the one the agent was really shown. */
+interface Met {
+  readonly plain: string;
+  readonly low: string;
+}
+let recorded: Met = { plain: "", low: "" };
+let shown: Met = { plain: "", low: "" };
 
-export const starts = (port: Port) => {
-  if (up.includes(port) || stopped.includes(port)) {
+let hasMoved = false;
+let reachedAnother = false;
+
+const isLasting = () => clients === "lasting";
+
+/** What is kept under each id the agent calls a host by. */
+const metAs = (met: Met, id: string) => (id === "mori-js" ? met.plain : met.low);
+const put = (met: Met, id: string, root: string): Met =>
+  id === "mori-js"
+    ? { ...met, plain: root }
+    : id === "mori-js-4000"
+      ? { ...met, low: root }
+      : met;
+
+export const begins = (kind: "lasting" | "fresh") => {
+  if (clients === "undecided") {
+    clients = kind;
+  }
+};
+
+export const starts = (host: Host) => {
+  if (
+    clients === "undecided" ||
+    served.includes(host) ||
+    up.some((each) => portOf(each) === portOf(host))
+  ) {
     return;
   }
-  up = ports.filter((each) => each === port || up.includes(each));
+  // A project is served by one host at a time.
+  if (up.some((each) => rootOf(each) === rootOf(host))) {
+    return;
+  }
+  served = [...served, host].sort();
+  up = [...up, host].sort((one, other) => (portOf(one) < portOf(other) ? -1 : 1));
 };
 
 export const stopsRunning = (port: Port) => {
-  if (!up.includes(port)) {
-    return;
+  if (up.some((host) => portOf(host) === port)) {
+    up = up.filter((host) => portOf(host) !== port);
   }
-  up = up.filter((each) => each !== port);
-  stopped = ports.filter((each) => each === port || stopped.includes(each));
 };
-
-const running = (port: Port) => ({ name, url: port, port });
 
 const named = (): ReadonlyArray<string> => {
   if (variant === "numbersByUrl") {
-    return up.map((port, index) => (index === 0 ? name : addressed(running(port))));
+    return up.map((host, index) => (index === 0 ? name : addressed(running(host))));
   }
   if (variant === "ignoresOthers") {
     return up.map(() => name);
@@ -68,39 +117,81 @@ const named = (): ReadonlyArray<string> => {
   const isAlone = variant === "takesTheFreeName" && up.length === 1;
   return assign(
     up.map(running),
-    new Map(isAlone ? [] : looked.map((port, index) => [port, ids[index] ?? ""])),
+    new Map(
+      isAlone || !isLasting()
+        ? []
+        : looked.map((host, index) => [portOf(host), ids[index] ?? ""]),
+    ),
   );
 };
 
-// hosts: `find`, then `identified`.
-export const looks = () => {
+/** hosts: `find`, then `identified`. */
+const look = () => {
   const next = named();
-  const changed = up.join() !== looked.join() || next.join() !== ids.join();
-  if (!changed) {
-    return;
-  }
   hasMoved =
     hasMoved ||
-    up.some((port, index) => {
-      const before = looked.indexOf(port);
-      return before >= 0 && ids[before] !== next[index];
-    });
+    (isLasting() &&
+      up.some((host, index) => {
+        const before = looked.indexOf(host);
+        return before >= 0 && ids[before] !== next[index];
+      }));
   looked = up;
   ids = next;
 };
 
-/** The host that `reference` means after the last look, as `host` finds it. */
-const found = (reference: string) =>
-  looked.find((_, index) => ids[index] === reference) ??
+/** hostNamed: the host that `id` means after the last look. */
+const found = (id: string) =>
+  looked.find((_, index) => ids[index] === id) ??
   (variant === "dropsAddress"
     ? undefined
-    : looked.find((port) => addressed(running(port)) === reference));
+    : looked.find((host) => addressed(running(host)) === id));
+
+// The look every two seconds of `mori mcp`.
+export const looks = () => {
+  if (isLasting() && up.join() !== looked.join()) {
+    look();
+  }
+};
+
+// catalog: the agent sees every host with its project.
+export const showsCatalog = () => {
+  look();
+  for (const [index, host] of looked.entries()) {
+    const id = ids[index] ?? "";
+    shown = put(shown, id, rootOf(host));
+    if (variant !== "recordsNothing") {
+      recorded = put(recorded, id, rootOf(host));
+    }
+  }
+};
+
+// Any other call: `host`, then `recognized`, then a request to the host.
+export const calls = (id: Id) => {
+  if (!isLasting() || found(id) === undefined) {
+    look();
+  }
+  const host = found(id);
+  if (host === undefined || !up.includes(host)) {
+    return;
+  }
+  const root = rootOf(host);
+  const met = metAs(recorded, id);
+  if (met !== "" && isStranger([met], [root]) && variant !== "trustsTheName") {
+    return;
+  }
+  const meant = metAs(shown, id);
+  reachedAnother = reachedAnother || (meant !== "" && meant !== root);
+  shown = put(shown, id, root);
+  if (variant !== "recordsNothing") {
+    recorded = put(recorded, id, root);
+  }
+};
 
 // Rules
 
 /**
- * A host has one id for as long as it runs. An id therefore never passes to a host that
- * ran beside the one it named, since that one had an id of its own.
+ * A process that goes on gives a host one id for as long as it runs. The id therefore
+ * never passes to a host that ran beside the one it named.
  */
 export const idStaysWithItsHost = () => !hasMoved;
 
@@ -109,10 +200,13 @@ export const idsAreUnique = () => new Set(ids).size === ids.length;
 
 /** A host answers to its name and port, by which another process may know it. */
 export const hostAnswersToItsAddress = () =>
-  looked.every((port) => found(addressed(running(port))) === port);
+  looked.every((host) => found(addressed(running(host))) === host);
+
+/** A call reaches a host of the project that the agent was last shown under the id. */
+export const reachesTheProjectItMet = () => !reachedAnother;
 
 export const stops = () => {
-  if (up.length === 0 && stopped.length === ports.length && looked.length === 0) {
+  if (clients !== "undecided" && up.length === 0) {
     process.exit();
   }
 };

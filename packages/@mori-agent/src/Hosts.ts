@@ -414,6 +414,16 @@ export const make = Effect.fnUntraced(function* (
   const open = (target: { readonly host: string; readonly notebook: string }) =>
     Effect.gen(function* () {
       let found = yield* host(target.host);
+      if (follow) {
+        // A catalog that is connecting again may still show the host that ran before.
+        yield* Effect.mapError(live(found.catalog), (why) =>
+          Failure.local(
+            "The host did not answer",
+            why,
+            "Call catalog to list the hosts that run now.",
+          ),
+        );
+      }
       let record = Session.notebookNamed(
         found.catalog.state.notebooks.values(),
         target.notebook,

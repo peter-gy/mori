@@ -19,7 +19,7 @@ import * as Guide from "@mori/protocol/Guide";
 import type { NotebookOutput } from "@mori/protocol/Schemas";
 import type * as Sql from "@mori/protocol/Sql";
 import * as Values from "@mori/protocol/Values";
-import { Cause, Effect, Result, Schema } from "effect";
+import { Cause, Context, Effect, Option, Result, Schema } from "effect";
 import * as Digest from "./Digest.ts";
 import * as Failure from "./Failure.ts";
 import * as Files from "./Files.ts";
@@ -32,6 +32,7 @@ import * as Renders from "./Renders.ts";
 import * as Runs from "./Runs.ts";
 import * as Tools from "./Tools.ts";
 import * as Undo from "./Undo.ts";
+import * as Names from "./internal/names.ts";
 import * as Revisions from "./internal/revisions.ts";
 
 /** A tool result, checked to be JSON. */
@@ -478,6 +479,10 @@ const alreadyThere =
 const heldIn = ({ document }: Session.NotebookState, keys: ReadonlyArray<string>) =>
   Undo.held(document?.app_config ?? {}, keys);
 
+const isPartial = Schema.is(
+  Schema.Struct({ outcome: Schema.Literal("partial"), applied: Schema.Json }),
+);
+
 const isPlacement = Schema.is(Schema.Struct({ index: Schema.Number }));
 
 /** Refuses a change to `what`, which holds `current` and not what the agent last saw. */
@@ -725,6 +730,10 @@ const advising = (kind: string, next: string) =>
     failure.problem.type.endsWith(`:${kind}`) ? { ...failure, next } : failure,
   );
 
+/** What to do when a file holds something that its notebook never read. */
+const settleFile =
+  "When the file changed outside the notebook, nobody here has seen what it holds now, so tell the person. notebook_save asks whether to reload the file or to write over it.";
+
 /** The one host that lists the notebook `reference` names. */
 const hostOf = (listed: ReadonlyArray<Hosts.Host>, reference: string) => {
   const found = listed.filter(
@@ -861,6 +870,47 @@ const called =
   <A, E, R>(call: Effect.Effect<A, E, R>) =>
     Effect.scoped(Runs.within(call, more)).pipe(Trace.span(tool));
 
+/** The project directories of a host, which tell it from another one of its name. */
+const rootsOf = (host: Pick<Hosts.Host, "catalog">): ReadonlyArray<string> =>
+  [...host.catalog.state.projects.values()].flatMap(({ root }) => root ?? []);
+
+/** Where a notebook is, as a reply names what the call acted on. */
+const placeOf = (
+  host: Pick<Hosts.Host, "id" | "catalog">,
+  { project_id, path, name, id }: NotebookOutput,
+) => {
+  const root = host.catalog.state.projects.get(project_id)?.root;
+  const place = path ?? name ?? id;
+  return `${host.id}: ${root === undefined || root === null ? place : `${root}/${place}`}`;
+};
+
+interface Target {
+  on: string | null;
+}
+
+/** What the running call acts on, once it is known. */
+class Acting extends Context.Service<Acting, Target>()("@mori/agent/Handlers/Acting") {}
+
+/** {@link called} for a tool that changes something, whose reply says `on` what. */
+const acting =
+  (tool: string, more = 0) =>
+  <E, R>(call: Effect.Effect<Schema.Json, E, R>) =>
+    Effect.suspend(() => {
+      const target: Target = { on: null };
+      const naming = (value: Schema.Json): Schema.Json =>
+        Reads.isObject(value) && target.on !== null
+          ? Object.assign({ on: target.on }, value)
+          : value;
+      return call.pipe(
+        Effect.provideService(Acting, target),
+        Effect.map(naming),
+        Effect.mapError((error) =>
+          isPartial(error) ? { ...error, applied: naming(error.applied) } : error,
+        ),
+        called(tool, more),
+      );
+    });
+
 /**
  * What a call may take beyond its budget when it moves a whole file or installs a browser,
  * in milliseconds.
@@ -903,12 +953,39 @@ export const layer = Tools.toolkit.toLayer(
       );
 
     /**
+     * Refuses a host that took the id of the one the agent met. Hosts of one kind share a
+     * name, and often a port and a notebook's path too, but not the project.
+     */
+    const recognized = (reference: string, host: Pick<Hosts.Host, "id" | "catalog">) =>
+      Effect.gen(function* () {
+        const met = yield* reads.met(reference);
+        const now = rootsOf(host);
+        if (met !== null && Names.isStranger(met, now)) {
+          return yield* Effect.fail(
+            Failure.local(
+              "Another host has this name now",
+              `${reference} was the host of ${met.join(" and ")}. That one is gone, and ${reference} is now the host of ${now.join(" and ")}.`,
+              "Nothing was sent. Call catalog, which shows what runs now, and go on only if this is the notebook you mean.",
+            ),
+          );
+        }
+        if (met === null || met.join("\n") !== now.join("\n")) {
+          yield* reads.meet(reference, now);
+        }
+      });
+
+    /**
      * Opens a notebook for one call, which reaches its host through `permit`. What the
      * call sees includes every edit of the agent that a reply told it of.
      */
     const open = (target: { readonly host: string; readonly notebook: string }) =>
       Effect.gen(function* () {
         const notebook = yield* hosts.open(target);
+        yield* recognized(target.host, notebook.host);
+        const acts = Option.getOrUndefined(yield* Effect.serviceOption(Acting));
+        if (acts !== undefined) {
+          acts.on = placeOf(notebook.host, notebook.record);
+        }
         yield* Effect.annotateCurrentSpan("notebook_id", notebook.record.id);
         const { session } = notebook;
         const opened: Hosts.Watched = notebook;
@@ -959,6 +1036,7 @@ export const layer = Tools.toolkit.toLayer(
       change: Config.Change,
     ) =>
       Effect.gen(function* () {
+        const replaced = opened.session.state.document;
         const { document } = yield* operations["mori.notebook.configure"]({
           base_etag: base,
           ...change,
@@ -968,6 +1046,7 @@ export const layer = Tools.toolkit.toLayer(
           appConfig:
             read.appConfig === base ? document.app_config_etag : read.appConfig,
           version: Math.max(read.version, document.version),
+          document: Revisions.documentAfter(read.document, replaced, document),
         }));
         yield* shown(opened, document);
         return { document, saved: isSaved(opened, document) };
@@ -1386,6 +1465,94 @@ export const layer = Tools.toolkit.toLayer(
         };
       });
 
+    /**
+     * Deletes the notebook an id names, while it is as the agent last read it.
+     *
+     * A path or a name can mean another project's notebook once hosts came and went. The
+     * host takes no condition, so the notebook is compared right before the request.
+     */
+    const deleteNotebook = ({
+      host,
+      notebook: id,
+      base_etag: named,
+    }: {
+      readonly host: string;
+      readonly notebook: string;
+      readonly base_etag?: string;
+    }) =>
+      Effect.gen(function* () {
+        const { opened, key, permit } = yield* open({ host, notebook: id });
+        const { record, session } = opened;
+        if (record.id !== id) {
+          return yield* Effect.fail(
+            Failure.local(
+              "Name the notebook by its id",
+              `${id} is a path or a name, which another project's notebook can have too. Here it means ${record.id}, ${placeOf(opened.host, record)}.`,
+              "Call notebook_read, make sure that it is the notebook you mean, and pass its id.",
+            ),
+          );
+        }
+        const operations = yield* permit(Tools.single.deleting);
+        const base = named ?? (yield* reads.get(key)).document;
+        if (base === null) {
+          return yield* Effect.fail(
+            unread(
+              "all",
+              (yield* reads.unkept) ??
+                "Call notebook_read, and delete the notebook if it is the one you mean.",
+            ),
+          );
+        }
+        const current = Effect.suspend(() =>
+          session.state.document?.etag === base
+            ? Effect.void
+            : Effect.fail(
+                outdated("The notebook", {
+                  etag: session.state.document?.etag ?? null,
+                }),
+              ),
+        );
+        yield* current;
+        const approve = yield* Tools.Approval;
+        if (!(yield* approve({ host: opened.host.id, notebook: id }))) {
+          return yield* Effect.fail(Failure.declined(`The person kept ${id}.`));
+        }
+        // The person may have taken a while to answer.
+        yield* current;
+        yield* operations["notebook.delete"]().pipe(
+          advising(
+            "conflict",
+            live(opened)
+              ? "Nothing was deleted. Stop the notebook's runtime with runtime_control (`stop`), then delete it."
+              : `Nothing was deleted. ${settleFile} Then read the notebook again, and delete it only if the person still wants that.`,
+          ),
+        );
+        return json({ deleted: id });
+      });
+
+    /**
+     * Writes the notebook to its file. A save can take the file's text into the notebook
+     * instead, which the agent has not read, so it moves none of the agent's reads on.
+     */
+    const saveNotebook = ({
+      host,
+      notebook: name,
+      decisions,
+    }: {
+      readonly host: string;
+      readonly notebook: string;
+      readonly decisions?: Readonly<Record<string, string>>;
+    }) =>
+      Effect.gen(function* () {
+        const { opened, permit } = yield* open({ host, notebook: name });
+        const operations = yield* permit(Tools.single.saving);
+        const { document } = yield* operations["notebook.save"](
+          opened.session.state.document?.etag ?? "*",
+          decisions,
+        );
+        return json({ saved: document.saved_etag === document.etag });
+      });
+
     return Tools.toolkit.of({
       catalog: ({ host: only, show = { kind: "hosts" } }) =>
         Effect.gen(function* () {
@@ -1417,6 +1584,12 @@ export const layer = Tools.toolkit.toLayer(
               show.include_sources === true
                 ? withSources(entry)
                 : Effect.succeed(catalog(entry)),
+          );
+          // The agent sees what runs under each name now, so it means these from here on.
+          yield* Effect.forEach(
+            found.hosts.filter((entry) => only === undefined || entry.id === only),
+            (entry) => reads.meet(entry.id, rootsOf(entry)),
+            { discard: true },
           );
           return json({
             hosts: entries,
@@ -1508,6 +1681,11 @@ export const layer = Tools.toolkit.toLayer(
                 return {
                   ...read,
                   version: state.document?.version ?? 0,
+                  // Only a read of every cell shows the whole document.
+                  document:
+                    view.cells === undefined && full.size === state.cells.size
+                      ? (state.document?.etag ?? null)
+                      : read.document,
                   cells: { ...read.cells, ...Object.fromEntries(etags) },
                   parameters: Object.fromEntries(
                     Object.entries(read.parameters).filter(([id]) => !full.has(id)),
@@ -1548,6 +1726,7 @@ export const layer = Tools.toolkit.toLayer(
                 ),
                 order: state.document?.order_etag ?? null,
                 version: state.document?.version ?? 0,
+                document: state.document?.etag ?? null,
                 appConfig: state.document?.app_config_etag ?? null,
                 canvas: shownCanvas === null ? null : Reads.canvasSeen(shownCanvas),
                 breakpoints: Reads.digest(json(state.breakpoints?.cells ?? {})),
@@ -1745,7 +1924,7 @@ export const layer = Tools.toolkit.toLayer(
               });
             }
           }
-        }).pipe(called("notebook_edit")),
+        }).pipe(acting("notebook_edit")),
 
       notebook_interact: ({ host, notebook: name, action }) =>
         Effect.gen(function* () {
@@ -1873,7 +2052,7 @@ export const layer = Tools.toolkit.toLayer(
               return json({ sent: true });
             }
           }
-        }).pipe(called("notebook_interact")),
+        }).pipe(acting("notebook_interact")),
 
       notebook_run: ({ host, notebook: name, cells }) =>
         Effect.gen(function* () {
@@ -1897,7 +2076,7 @@ export const layer = Tools.toolkit.toLayer(
           yield* ready(opened, operations);
           const { id } = yield* operations["runtime.run"](requested);
           return json(yield* Runs.finished(opened, id));
-        }).pipe(called("notebook_run")),
+        }).pipe(acting("notebook_run")),
 
       notebook_execute: ({ host, notebook: name, code }) =>
         Effect.gen(function* () {
@@ -1906,7 +2085,7 @@ export const layer = Tools.toolkit.toLayer(
           yield* ready(opened, operations);
           const { id } = yield* operations["runtime.execute"](code);
           return json(yield* Runs.finished(opened, id));
-        }).pipe(called("notebook_execute")),
+        }).pipe(acting("notebook_execute")),
 
       runtime_control: ({ host, notebook: name, action }) =>
         Effect.gen(function* () {
@@ -1963,22 +2142,14 @@ export const layer = Tools.toolkit.toLayer(
               });
             }
           }
-        }).pipe(called("runtime_control")),
+        }).pipe(acting("runtime_control")),
 
-      notebook_save: ({ host, notebook: name, decisions }) =>
-        Effect.gen(function* () {
-          const { opened, permit } = yield* open({ host, notebook: name });
-          const operations = yield* permit(Tools.single.saving);
-          const { document } = yield* operations["notebook.save"](
-            opened.session.state.document?.etag ?? "*",
-            decisions,
-          );
-          return json({ saved: document.saved_etag === document.etag });
-        }).pipe(called("notebook_save")),
+      notebook_save: (target) => saveNotebook(target).pipe(acting("notebook_save")),
 
       notebook_create: ({ host: id, project: reference, from }) =>
         Effect.gen(function* () {
           const host = yield* hosts.host(id);
+          yield* recognized(id, host);
           const project = yield* projectOf(host, reference);
           const operations = Operations.onHost(host.client);
           const sources =
@@ -2020,7 +2191,13 @@ export const layer = Tools.toolkit.toLayer(
                     "The host made it and does not list it yet. Call catalog until it does, then notebook_read with its id.",
                   ),
               }),
-              Effect.map((next) => json({ notebook: brief(notebook), next })),
+              Effect.map((next) =>
+                json({
+                  on: placeOf(host, notebook),
+                  notebook: brief(notebook),
+                  next,
+                }),
+              ),
             );
           switch (from.kind) {
             case "blank": {
@@ -2065,7 +2242,7 @@ export const layer = Tools.toolkit.toLayer(
               return yield* listed(notebook);
             }
           }
-        }).pipe(called("notebook_create", from.kind === "file" ? transfer : 0)),
+        }).pipe(acting("notebook_create", from.kind === "file" ? transfer : 0)),
 
       notebook_manage: ({ host, notebook: name, action }) =>
         Effect.gen(function* () {
@@ -2095,6 +2272,11 @@ export const layer = Tools.toolkit.toLayer(
               );
               const made = yield* operations["notebook.update"](
                 field === "name" ? { name: value } : { path: value },
+              ).pipe(
+                advising(
+                  "conflict",
+                  `Nothing changed. When the path is taken, pass another one. ${settleFile} Then move it again.`,
+                ),
               );
               // The next change's undo puts back what the stream shows by then.
               yield* Runs.until(opened, () => now()[field] === made[field], catchUp);
@@ -2122,7 +2304,7 @@ export const layer = Tools.toolkit.toLayer(
               return json(yield* operations["notebook.open"]());
             }
           }
-        }).pipe(called("notebook_manage")),
+        }).pipe(acting("notebook_manage")),
 
       data_export: ({ host, notebook: name, path, overwrite = false, ...table }) =>
         Effect.gen(function* () {
@@ -2143,13 +2325,8 @@ export const layer = Tools.toolkit.toLayer(
           });
         }).pipe(called("data_export", transfer)),
 
-      notebook_delete: ({ host, notebook: name }) =>
-        Effect.gen(function* () {
-          const { opened, permit } = yield* open({ host, notebook: name });
-          const operations = yield* permit(Tools.single.deleting);
-          yield* operations["notebook.delete"]();
-          return json({ deleted: opened.record.id });
-        }).pipe(called("notebook_delete")),
+      notebook_delete: (target) =>
+        deleteNotebook(target).pipe(acting("notebook_delete")),
     });
   }),
 );

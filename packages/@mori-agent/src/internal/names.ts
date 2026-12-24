@@ -41,3 +41,14 @@ export const assign = (
         : addressed(host)),
   );
 };
+
+/**
+ * Whether a host works on other projects than the one an agent met under the same id.
+ * `met` and `now` are the project directories. A host without any says nothing, and one
+ * that has a project in common is the same one, which started again.
+ */
+export const isStranger = (
+  met: ReadonlyArray<string>,
+  now: ReadonlyArray<string>,
+): boolean =>
+  met.length > 0 && now.length > 0 && !met.some((root) => now.includes(root));

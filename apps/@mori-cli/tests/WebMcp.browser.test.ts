@@ -506,6 +506,11 @@ it("waits for the person before a delete and answers declined when they refuse",
   const page = await open();
   try {
     await workspace(page, "keep");
+    // Nobody is asked about a delete that could not go ahead.
+    expect(await call(page, "notebook_delete")).toMatchObject({
+      problem: { title: "Read it first" },
+    });
+    await call(page, "notebook_read");
     const pending = call(page, "notebook_delete");
     const dialog = page.getByRole("dialog", {
       name: "An agent asks to delete this document",
@@ -595,6 +600,7 @@ it("declines a delete request that a newer one replaces", async () => {
     const dialog = page.getByRole("dialog", {
       name: "An agent asks to delete this document",
     });
+    await call(page, "notebook_read");
     const first = call(page, "notebook_delete");
     await dialog.waitFor({ timeout: 30_000 });
     const second = call(page, "notebook_delete");

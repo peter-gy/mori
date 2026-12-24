@@ -187,7 +187,7 @@ it("puts back the frames and places a patch changed", () => {
 });
 
 it("asks for a read of a cell named like an inherited property", () => {
-  const known = { cells: {}, parameters: {}, order: null, version: 1 };
+  const known = { cells: {}, parameters: {}, order: null, version: 1, document: null };
 
   for (const id of ["constructor", "toString", "__proto__"]) {
     for (const change of [

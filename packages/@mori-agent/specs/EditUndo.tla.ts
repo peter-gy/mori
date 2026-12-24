@@ -10,13 +10,18 @@
  *
  * `pinned`, `moved`, `reached` and `after` are the shipped functions.
  *
- * @covers packages/@mori-agent/src/internal/revisions.ts 8734c79c9bdc05fc
- * @covers packages/@mori-agent/src/Handlers.ts#applyCells 2dac124c4dd53b3f
+ * @covers packages/@mori-agent/src/internal/revisions.ts f1307ec38a7421d2
+ * @covers packages/@mori-agent/src/Handlers.ts#applyCells a455b5e59b0e43b6
  * @covers packages/@mori-agent/src/Handlers.ts#caughtUp 5fc3edffaeec60a7
+ * @covers packages/@mori-agent/src/Handlers.ts#layer.open b609d56517aa292b
+ * @covers packages/@mori-agent/src/Handlers.ts#isDone 004b90ea99aececb
+ * @covers packages/@mori-agent/src/Handlers.ts#rebased f71dce46c3caa7ce
  * @covers packages/@mori-agent/src/Undo.ts#cells 68b615c27c60b54d
+ * @covers packages/@mori-clients/src/Edit.ts#compile.replace 96f5e1439be3d9d9
  * @bounds two overlapping calls, two edits of the agent, one edit of a person
- * @omits the cell order, whose etag follows the same rule, and creating or deleting the
- *   cell, which the host refuses by its id
+ * @omits the cell order, whose etag follows the same rule, a cell that is created, which
+ *   RepeatedCreate.tla.ts covers, and the etag of the whole document, which
+ *   NotebookDelete.tla.ts covers
  * @mutation dropsUndoBase undoPutsBackWhatItsCallReplaced An undo names what its call left, so it does not replace what a person wrote since.
  * @mutation dropsRevisionCheck undoPutsBackWhatItsCallReplaced A call refuses a cell the stream shows at another revision, so its undo gives back nothing older.
  * @mutation fillsInAnyRevision keepsWhatItLeavesOut The planner refuses to fill in what a change leaves out from another revision, also without that check.
@@ -108,13 +113,14 @@ const settled = () => idle("a") && idle("b");
 
 const shown = (content: string, at: number): Shown => ({
   cells: new Map([["tax", { etag: content }]]),
-  document: { order: ["tax"], order_etag: "o", version: at },
+  document: { etag: "", order: ["tax"], order_etag: "o", version: at },
 });
 const known = (): Known => ({
   cells: etag === "" ? {} : { tax: etag },
   parameters: {},
   order: null,
   version,
+  document: null,
 });
 
 /** The change a call asks for, with the parts it names. */
@@ -282,7 +288,7 @@ export const hear = (call: Call) => {
     sent: [{ kind: "replace_cell", cell: { id: "tax" } }],
     response: {
       cells: { tax: { etag: content } },
-      document: { order: ["tax"], order_etag: "o", version: taken },
+      document: { etag: "", order: ["tax"], order_etag: "o", version: taken },
     },
   });
   etag = next.cells.tax ?? "";

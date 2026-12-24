@@ -21,10 +21,13 @@ export interface Known {
   readonly order: string | null;
   /** The latest document version the agent knows of. */
   readonly version: number;
+  /** The etag of the whole document as the agent knows it, or null before it read all. */
+  readonly document: string | null;
 }
 
-/** A document's order and version. */
+/** A document's etags, order and version. */
 interface Document {
+  readonly etag: string;
   readonly order: ReadonlyArray<string>;
   readonly order_etag: string;
   readonly version: number;
@@ -121,6 +124,20 @@ export const replacedBy = (shown: ReadonlyArray<string>, made: string): number =
   return at > 0 ? at - 1 : shown[0] === made ? 0 : -1;
 };
 
+/**
+ * The document etag the agent knows once its own change turned `before` into `after`. A
+ * change of the document adds one to its version, so a larger step holds someone else's
+ * change too, and the agent then goes on knowing the older one.
+ */
+export const documentAfter = (
+  known: string | null,
+  before: Pick<Document, "etag" | "version"> | null,
+  after: Pick<Document, "etag" | "version">,
+): string | null =>
+  known !== null && known === before?.etag && after.version <= before.version + 1
+    ? after.etag
+    : known;
+
 const same = (a: ReadonlyArray<string>, b: ReadonlyArray<string>) =>
   a.length === b.length && a.every((id, index) => id === b[index]);
 
@@ -211,5 +228,6 @@ export function after<K extends Known>(
     parameters: Object.fromEntries(parameters),
     order: ordered ? response.document.order_etag : read.order,
     version: Math.max(read.version, response.document.version),
+    document: documentAfter(read.document, document, response.document),
   };
 }
