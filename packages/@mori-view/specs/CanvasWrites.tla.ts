@@ -27,7 +27,7 @@
  * earlier page sent can still land.
  *
  * @covers packages/@mori-view/src/internal/patches.ts 7b8b49216cae40a8
- * @covers packages/@mori-core/src/LayoutFile.ts b3612eeb50026001
+ * @covers packages/@mori-core/src/LayoutFile.ts 3f59ee26369f7958
  * @covers apps/@mori-web/src/views/canvas/CanvasChanges.ts#KeepBoards 5e244b6550e56d29
  * @covers apps/@mori-web/src/views/canvas/CanvasChanges.ts#stored 8af58f062dfecb03
  * @covers apps/@mori-web/src/views/canvas/CanvasChanges.ts#unanswered b827cf1b102c0387
