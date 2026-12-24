@@ -514,7 +514,9 @@ scale_fill_mori <- function(...) {
   list(svg = svg, alt = resolved_alt)
 }
 
-.mori_is_json_safe <- function(val) {
+# Whether a value can cross. `rows` lets a data frame hold numbers that are not finite,
+# which it carries as a table and JSON alone could not.
+.mori_is_json_safe <- function(val, rows = FALSE) {
   if (is.null(val)) return(TRUE)
   if (is.function(val) || is.environment(val) || is.call(val) || is.name(val) || is.expression(val)) {
     return(FALSE)
@@ -524,7 +526,7 @@ scale_fill_mori <- function(...) {
   }
   if (is.data.frame(val)) {
     return(all(vapply(val, function(col) {
-      if (is.numeric(col) && any(is.infinite(col) | is.nan(col))) {
+      if (!rows && is.numeric(col) && any(is.infinite(col) | is.nan(col))) {
         return(FALSE)
       }
       is.atomic(col) || is.factor(col) || inherits(col, "Date") || inherits(col, "POSIXt")
@@ -538,7 +540,7 @@ scale_fill_mori <- function(...) {
   }
   if (is.list(val)) {
     if (!identical(class(val), "list")) return(FALSE)
-    return(all(vapply(val, .mori_is_json_safe, logical(1))))
+    return(all(vapply(val, function(item) .mori_is_json_safe(item), logical(1))))
   }
   FALSE
 }
@@ -552,17 +554,27 @@ scale_fill_mori <- function(...) {
 }
 
 .mori_encode_value <- function(name, val) {
-  if (!.mori_is_json_safe(val)) {
+  if (!.mori_is_json_safe(val, rows = TRUE)) {
     msg <- sprintf("Cannot serialize %s (%s) across engines", name, class(val)[1])
     return(list(status = "failed", name = "TransferError", message = msg, traceback = paste0("TransferError: ", msg), line = NULL))
   }
   is_df <- is.data.frame(val)
+  numeric <- NULL
   encoded <- if (is_df) {
-    jsonlite::toJSON(.mori_normalize_df(val), dataframe = "rows", auto_unbox = TRUE, na = "null", null = "null", digits = .mori_digits)
+    df <- .mori_normalize_df(val)
+    endless <- vapply(df, function(col) {
+      is.numeric(col) && any(is.infinite(col) | is.nan(col))
+    }, logical(1))
+    numeric <- as.list(names(df)[endless])
+    # Such a column spells those numbers as text, which the host reads back.
+    if (any(endless)) {
+      df[endless] <- lapply(df[endless], function(col) lapply(col, .mori_cell))
+    }
+    jsonlite::toJSON(df, dataframe = "rows", auto_unbox = TRUE, na = "null", null = "null", digits = .mori_digits)
   } else {
     jsonlite::toJSON(.mori_normalize(val), auto_unbox = TRUE, na = "null", null = "null", digits = .mori_digits)
   }
-  list(status = "succeeded", json = as.character(encoded), isDataFrame = is_df, variables = list())
+  list(status = "succeeded", json = as.character(encoded), isDataFrame = is_df, numeric = numeric, variables = list())
 }
 
 .mori_load_value <- function(name, text) {

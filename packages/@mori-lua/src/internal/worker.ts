@@ -16,6 +16,7 @@
  *
  * @module
  */
+import * as NodeCrypto from "node:crypto";
 import * as NodeFs from "node:fs";
 import * as NodeWorker from "node:worker_threads";
 import * as Rows from "@mori/relations";
@@ -91,12 +92,14 @@ const theme = (() => {
 })();
 
 lua.global.set("__mori_host", [stopped, write, Media.png]);
+/** The text that stands for NaN in the JSON of rows, which no cell can know. */
+const nan = NodeCrypto.randomUUID();
 const [run, bind, exportJson, forget, bound] = decodeEntries(
   lua.doStringSync(
     `local host = __mori_host
      __mori_host = nil
      local prelude = assert(load(${JSON.stringify(prelude)}, "=prelude"))
-     return { prelude(host[1], host[2], host[3], ${theme}) }`,
+     return { prelude(host[1], host[2], host[3], ${theme}, ${JSON.stringify(nan)}) }`,
   ),
 );
 const version = String(lua.global.get("_VERSION"));
@@ -130,8 +133,11 @@ const decodeExport = Schema.decodeUnknownSync(
   ),
 );
 
-const Records = Schema.Array(Schema.Record(Schema.String, Schema.Json));
-const decodeRecords = Schema.decodeUnknownSync(Schema.fromJsonString(Records));
+/** A field of a row, which can also be a number JSON cannot spell. */
+const Field = Schema.Union([Schema.Json, Schema.Number]);
+const decodeRecords = Schema.decodeUnknownSync(
+  Schema.Array(Schema.Record(Schema.String, Field)),
+);
 const parseJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Json));
 
 /** A transfer the contract refused, as an import or export reports it. */
@@ -159,7 +165,9 @@ const failed = (error: unknown): Messages.Result => {
 function records(
   text: string,
 ): Pick<Extract<Messages.Result, { status: "succeeded" }>, "output" | "rows"> {
-  const rows = decodeRecords(text);
+  const rows = decodeRecords(
+    JSON.parse(text, (_, field: unknown) => (field === nan ? Number.NaN : field)),
+  );
   const columns = [...new Set(rows.flatMap((row) => Object.keys(row)))];
   const output = { mimetype: "text/html", data: Media.table(rows, columns) };
 
@@ -250,16 +258,35 @@ function load(request: typeof Messages.Load.Type): Messages.Result {
   }
 }
 
-/** The value `name` holds under the JSON contract, or why it cannot cross. */
-function serialized(name: string): Result.Result<Schema.Json, string> {
+/** Rows with the numbers JSON cannot spell, or undefined for a value that is no rows. */
+function rowsOf(name: string) {
+  const reply = decodeExport(exportJson(name, "rows"));
+  const value: unknown =
+    "json" in reply
+      ? JSON.parse(reply.json, (_, field: unknown) =>
+          field === nan ? Number.NaN : field,
+        )
+      : undefined;
+
+  return Table.isRecords(value) ? value : undefined;
+}
+
+/**
+ * The value `name` holds under the JSON contract, or why it cannot cross. Rows travel as
+ * a table, whose columns of numbers also hold infinities and NaN.
+ */
+function serialized(name: string): Result.Result<unknown, string> {
   if (bound(name) !== true) {
     return Result.fail(name + " is not bound in lua");
   }
   const reply = decodeExport(exportJson(name));
 
-  return "refusal" in reply
-    ? Result.fail(reply.refusal)
-    : Result.succeed(parseJson(reply.json));
+  if ("json" in reply) {
+    return Result.succeed(parseJson(reply.json));
+  }
+  const rows = rowsOf(name);
+
+  return rows === undefined ? Result.fail(reply.refusal) : Result.succeed(rows);
 }
 
 /** Serializes the value an export names, or explains what keeps it from crossing. */

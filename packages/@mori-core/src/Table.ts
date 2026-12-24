@@ -19,7 +19,7 @@ function classify(value: unknown): keyof typeof types {
   if (value === null) {
     return "null";
   }
-  if (typeof value === "number" && Number.isFinite(value)) {
+  if (typeof value === "number") {
     return "float";
   }
   if (typeof value === "bigint" && BigInt.asIntN(64, value) === value) {
@@ -37,7 +37,7 @@ function classify(value: unknown): keyof typeof types {
   if (Predicate.isDate(value) && !Number.isNaN(value.getTime())) {
     return "instant";
   }
-  throw new Error("Cast the column to a string, a finite number, or a valid Date");
+  throw new Error("Cast the column to a string, a number, or a valid Date");
 }
 
 const types = {
@@ -315,7 +315,11 @@ function infer(values: ReadonlyArray<unknown>, depth: number): Arrow.DataType {
   return types[type];
 }
 
-/** Encodes plain records with nullable fields, nested structs, list columns, and dates. */
+/**
+ * Encodes plain records with nullable fields, nested structs, list columns, and dates.
+ *
+ * A column of numbers holds infinities and NaN as they are, which JSON could not.
+ */
 export function records(rows: ReadonlyArray<unknown>, limit = arrowLimit) {
   const columns = new Map<string, Array<unknown>>();
   let bytes = 0;
@@ -583,6 +587,11 @@ function recordValue(name: string, type: unknown, value: ArrowRows.Value): Schem
     Number.isFinite(value)
   ) {
     return value;
+  }
+  if (typeof value === "number") {
+    throw new Error(
+      `${name} holds ${value}, which JSON cannot. Leave that row out, or cast ${name} to VARCHAR before transferring it`,
+    );
   }
   if (isText(type) && typeof value === "string") {
     return value;

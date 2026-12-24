@@ -110,6 +110,8 @@ export const WireEvent = Schema.Union([
     updated: Schema.optionalKey(Schema.Array(Variable)),
     json: Schema.optionalKey(Schema.NullOr(Schema.String)),
     isDataFrame: Schema.optionalKey(Schema.Boolean),
+    /** The columns of a data frame's `json` that spell numbers which are not finite. */
+    numeric: Schema.optionalKey(Schema.NullOr(Schema.Array(Schema.String))),
   }),
   Schema.Struct({
     ...answer,

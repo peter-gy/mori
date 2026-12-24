@@ -1365,7 +1365,7 @@ the versioned policy `records-v2`:
 | ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
 | integers within ±(2⁵³ − 1)                                       | number                                                                                                  |
 | larger integers, decimals                                        | refused, naming the column and a cast such as `::DOUBLE` or `::VARCHAR`                                 |
-| floating point                                                   | number, with NaN and infinities refused                                                                 |
+| floating point                                                   | number, with NaN and infinities refused, naming the column                                              |
 | boolean, utf8                                                    | boolean, string                                                                                         |
 | date                                                             | `"YYYY-MM-DD"`                                                                                          |
 | timestamp with a zone                                            | the instant in UTC, such as `"2024-03-01T12:00:00.5Z"`                                                  |

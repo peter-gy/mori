@@ -63,7 +63,7 @@ it("encodes an exported value as Arrow records or bounded JSON, and explains a r
   expect(Table.encode({ x: 1 }, 64)).toEqual(Result.succeed({ json: '{"x":1}' }));
   expect(Result.isFailure(Table.encode("a".repeat(64), 8))).toBe(true);
   expect(Table.encode([{ x: () => 1 }], 64)).toEqual(
-    Result.fail("Cast the column to a string, a finite number, or a valid Date"),
+    Result.fail("Cast the column to a string, a number, or a valid Date"),
   );
 });
 it("keeps the order of columns whose names are numbers", () => {
@@ -116,6 +116,28 @@ it("keeps nanosecond timestamps in a list within their millisecond", () => {
   expect(Table.toRecords([bytes], 1024)).toBe(
     '[{"seen":["2024-01-01T00:00:00.12399975Z"]}]',
   );
+});
+
+it("holds numbers that are not finite, which a record of JSON refuses by name", () => {
+  const { chunks } = Table.records([
+    { n: Infinity, all: [Number.NaN, 1] },
+    { n: -Infinity, all: [] },
+    { n: Number.NaN, all: null },
+    { n: null, all: null },
+    { n: 2.5, all: null },
+  ]);
+  const table = Arrow.tableFromIPC(chunks);
+
+  expect([...(table.getChild("n") ?? [])]).toEqual([
+    Infinity,
+    -Infinity,
+    Number.NaN,
+    null,
+    2.5,
+  ]);
+  expect(() => Table.toRecords(chunks, 1024)).toThrow(/n holds Infinity.*VARCHAR/);
+  const flat = Table.records([{ n: Number.NaN }]).chunks;
+  expect(() => Table.sqlRelation(flat, 1024, "duckdb")).toThrow(/n holds NaN/);
 });
 
 it("carries the dates of records as instants, also inside lists", () => {

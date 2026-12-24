@@ -144,8 +144,13 @@ beforeAll(async () => {
     hurl_row: `%%hurl\nGET http://127.0.0.1:${port}/\nHTTP 200`,
     record:
       '%%js\n({ sum: 0.1 + 0.2, id: 9007199254740993n, instant: new Date("2026-01-02T03:04:05.678Z"), bytes: new Uint8Array([97]) })',
-    endless_r: "%%r\ndata.frame(n = c(Inf, -Inf, NaN, NA, 2.5))",
-    endless_js: "%%js\n[Infinity, -Infinity, NaN, null, 2.5].map((n) => ({ n }))",
+    endless_r:
+      "%%r\nendless_r <- data.frame(n = c(Inf, -Inf, NaN, NA, 2.5))\nendless_r",
+    endless_js:
+      "%%js\nconst endless_js = [Infinity, -Infinity, NaN, null, 2.5].map((n) => ({ n }));\nendless_js",
+    // A Lua table has no missing values.
+    endless_lua:
+      "%%lua\nendless_lua = { { n = 1/0 }, { n = -1/0 }, { n = 0/0 }, { n = 2.5 } }\nreturn endless_lua",
     endless_sql:
       "%%sql\nSELECT unnest(['inf', '-inf', 'nan', NULL, '2.5'])::DOUBLE AS n",
   };
@@ -385,19 +390,28 @@ it("reads the same from every engine, in every place", async () => {
           source: { kind: "table", execution_id: execution, revision },
         });
 
-        check(cell, "table", rows.flat(), [
-          "Infinity",
-          "-Infinity",
-          "NaN",
-          null,
-          "2.5",
-        ]);
+        const spelled = ["Infinity", "-Infinity", "NaN", null, "2.5"].filter(
+          (text) => text !== null || cell !== "endless_lua",
+        );
+        check(cell, "table", rows.flat(), spelled);
+        const { value } = await call(Value, "data_query", {
+          ...target,
+          source: { kind: "variable", name: cell },
+        });
+        check(
+          cell,
+          "variable",
+          value.map(({ n = null }) => (typeof n === "number" ? Text.number(n) : n)),
+          spelled,
+        );
         check(
           cell,
           "drawn table",
-          ["Infinity", "-Infinity", "NaN", "null", "2.5"].filter(
-            (text) => !output?.text.split("\n").some((line) => line.trim() === text),
-          ),
+          spelled.flatMap((text) => {
+            const wanted = text ?? Text.missing;
+            const lines = output?.text.split("\n") ?? [];
+            return lines.some((line) => line.trim() === wanted) ? [] : [wanted];
+          }),
           [],
         );
         check(cell, "type", /number|DOUBLE/.test(table.columns[0] ?? ""), true);
@@ -497,6 +511,6 @@ it("reads the same from every engine, in every place", async () => {
   }
   expect(wrong).toEqual([]);
   expect([...seen].toSorted()).toEqual(
-    [...has.keys(), "endless_js", "endless_r", "endless_sql"].toSorted(),
+    [...has.keys(), "endless_js", "endless_lua", "endless_r", "endless_sql"].toSorted(),
   );
 }, 120_000);

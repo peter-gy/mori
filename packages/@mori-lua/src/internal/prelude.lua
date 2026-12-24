@@ -3,7 +3,7 @@
 -- The worker hands in three host functions and the chart theme: `stopped` answers
 -- whether the running execution was interrupted or cancelled, `write` appends console
 -- text, `png` encodes RGB pixels as a base64 PNG, and `theme` holds the light colors
--- and stylesheet of `@mori/design/Chart`. The prelude answers the entry points the worker
+-- and stylesheet of `@mori/design/Chart`. `NAN` is the text that stands for NaN in rows. The prelude answers the entry points the worker
 -- calls, which take and return strings so values never cross the boundary as
 -- wasmoon proxies.
 --
@@ -11,7 +11,7 @@
 -- environment that holds the values of the names it reads and falls back to the
 -- globals, so a cell's global assignments stay in that environment until the
 -- execution binds them.
-local stopped, write, png, theme = ...
+local stopped, write, png, theme, NAN = ...
 
 local NS = {}
 local INTERRUPTED = setmetatable({}, { __tostring = function() return "Interrupted" end })
@@ -151,6 +151,14 @@ local function marksRecords(meta)
   return type(meta) == "table" and rawget(meta, "__name") == "records"
 end
 
+-- The text of a number that is not finite, as every engine spells it.
+local function spelled(value)
+  if value ~= value then
+    return "NaN"
+  end
+  return value == math.huge and "Infinity" or value == -math.huge and "-Infinity" or tostring(value)
+end
+
 local function number(value)
   if type(value) ~= "number" then
     return nil
@@ -259,7 +267,8 @@ local function isRecords(value)
 end
 
 -- Encodes a value as JSON. Strict encoding refuses what JSON cannot carry exactly,
--- naming the path, and loose encoding writes such values as text for display.
+-- naming the path, and loose encoding writes such values as text for display. With a
+-- text for NaN in the limits, strict encoding writes numbers that are not finite too.
 local function encode(value, strict, limits)
   local parts, seen = {}, {}
   local items = limits and limits.items or math.huge
@@ -267,6 +276,7 @@ local function encode(value, strict, limits)
   -- Raw encoding reads every table's own contents, whatever its metatable, to tell
   -- whether a value changed.
   local plain = limits and limits.raw
+  local nan = limits and limits.nan
 
   local function refuse(path, message)
     raw.error({ refusal = path .. " " .. message }, 0)
@@ -284,10 +294,15 @@ local function encode(value, strict, limits)
         refuse(path, "is an integer beyond ±(2⁵³ − 1), so convert it to a string")
       end
       if text == nil then
-        if strict then
+        if strict and nan == nil then
           refuse(path, "is " .. tostring(value) .. ", which JSON cannot hold")
         end
-        text = jsonString(tostring(value))
+        if nan == nil then
+          text = jsonString(spelled(value))
+        else
+          -- JavaScript reads a number past the largest double as an infinity.
+          text = value ~= value and jsonString(nan) or value > 0 and "1e999" or "-1e999"
+        end
       end
       parts[#parts + 1] = text
     elseif kind == "string" then
@@ -406,7 +421,7 @@ local function encodeRecords(rows)
           parts[#parts + 1] = ","
         end
         first = false
-        parts[#parts + 1] = jsonString(column) .. ":" .. encode(field, false, { depth = 8, items = 200 })
+        parts[#parts + 1] = jsonString(column) .. ":" .. encode(field, false, { depth = 8, items = 200, nan = type(field) == "number" and NAN or nil })
       end
     end
     parts[#parts + 1] = "}"
@@ -968,7 +983,7 @@ local function display(value)
   if kind == "string" then
     return string.format('{"mimetype":"text/plain","data":%s}', jsonString(value)), nil
   elseif kind == "number" or kind == "boolean" then
-    return string.format('{"mimetype":"text/plain","data":%s}', jsonString(number(value) or tostring(value))), nil
+    return string.format('{"mimetype":"text/plain","data":%s}', jsonString(number(value) or spelled(value))), nil
   elseif kind == "table" then
     if isRecords(value) then
       return "null", (encodeRecords(value))
@@ -1113,9 +1128,10 @@ local function bind(name, literal)
   return variable(name, value)
 end
 
---- Encodes the value bound to `name` as JSON, or explains why it cannot cross.
-local function export(name)
-  local ok, text = raw.pcall(encode, NS[name], true)
+--- Encodes the value bound to `name` as JSON, or explains why it cannot cross. For
+--- `rows`, it also writes numbers that are not finite.
+local function export(name, rows)
+  local ok, text = raw.pcall(encode, NS[name], true, { nan = rows and NAN })
   if ok then
     return '{"json":' .. jsonString(text) .. "}"
   end

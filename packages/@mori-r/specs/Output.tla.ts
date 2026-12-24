@@ -4,7 +4,7 @@
  * request's output with a mark on both streams, and the engine settles an answer only
  * once it read both.
  *
- * @covers packages/@mori-r/src/internal/prelude.R 44bbdacc15d61ef9
+ * @covers packages/@mori-r/src/internal/prelude.R c31c6115eba9747f
  * @covers packages/@mori-r/src/internal/engine.ts#splitter f3735fc42bccd88e
  * @covers packages/@mori-r/src/internal/engine.ts#spawn.pump 0c740cbb4ea004fd
  * @covers packages/@mori-r/src/internal/engine.ts#spawn.settle 542b60eb369b3a9d

@@ -118,6 +118,26 @@ const preludePath = NodeUrl.fileURLToPath(new URL("prelude.R", import.meta.url))
 const decodeEvent = Schema.decodeUnknownSync(Schema.fromJsonString(Messages.WireEvent));
 const encodeCommand = Schema.encodeSync(Schema.fromJsonString(Messages.Command));
 const decodeJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Json));
+const decodeRows = Schema.decodeUnknownSync(
+  Schema.fromJsonString(Schema.Array(Schema.Record(Schema.String, Schema.Json))),
+);
+
+/** The value R sent, whose `numeric` columns spell the numbers that are not finite. */
+const valueOf = (text: string, numeric: ReadonlyArray<string> | null | undefined) => {
+  if (numeric === undefined || numeric === null || numeric.length === 0) {
+    return decodeJson(text);
+  }
+  const numbers = new Set(numeric);
+
+  return decodeRows(text).map((row) =>
+    Object.fromEntries(
+      Object.entries(row).map(([name, field]) => [
+        name,
+        numbers.has(name) && Predicate.isString(field) ? Number(field) : field,
+      ]),
+    ),
+  );
+};
 
 const refused = (message: string): Messages.Result => ({
   status: "failed",
@@ -502,7 +522,9 @@ export function spawn(
           task.reject(new Error("The read produced no data"));
         } else {
           try {
-            task.resolve(Table.sample(decodeJson(event.json), task.accept, format));
+            task.resolve(
+              Table.sample(valueOf(event.json, event.numeric), task.accept, format),
+            );
           } catch (error) {
             task.reject(error instanceof Error ? error : new Error(String(error)));
           }
@@ -559,7 +581,11 @@ export function spawn(
           return;
         }
         try {
-          const encoded = Table.encode(decodeJson(rawJson), task.request.limit, format);
+          const encoded = Table.encode(
+            valueOf(rawJson, event.numeric),
+            task.request.limit,
+            format,
+          );
 
           task.resolve({
             result: Result.isSuccess(encoded)
