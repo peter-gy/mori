@@ -34,6 +34,7 @@ const fake = Effect.sync(() => {
   const counts = { installs: 0, abandoned: 0, launches: 0, closes: 0, stopped: 0 };
   let installed = false;
   let installing: Deferred.Deferred<void> | undefined;
+  let launching: Deferred.Deferred<void, RenderProblem> | undefined;
   const captures: Array<Deferred.Deferred<void>> = [];
   const exits: Array<Deferred.Deferred<void>> = [];
   const driver: Browser.Driver = {
@@ -49,6 +50,9 @@ const fake = Effect.sync(() => {
     launch: Effect.gen(function* () {
       if (!installed) {
         return yield* new Browser.Missing({ detail: "not installed" });
+      }
+      if (launching !== undefined) {
+        yield* Deferred.await(launching);
       }
       counts.launches += 1;
       const exit = yield* Deferred.make<void>();
@@ -84,6 +88,17 @@ const fake = Effect.sync(() => {
       installing = gate;
       return Deferred.succeed(gate, undefined);
     }),
+    /** Makes launches wait for the next {@link launched}. */
+    slowLaunch: Effect.sync(() => {
+      launching = Deferred.makeUnsafe();
+    }),
+    /** Ends the launch under way, and makes the next one wait again. */
+    launched: (exit: Exit.Exit<void, RenderProblem>) =>
+      Effect.suspend(() => {
+        const under = launching;
+        launching = Deferred.makeUnsafe();
+        return under === undefined ? Effect.void : Deferred.done(under, exit);
+      }),
     /** Lets the oldest waiting capture finish. */
     finish: Effect.suspend(() => {
       const next = captures.shift();
@@ -378,9 +393,13 @@ describe("the shared browser against its model", () => {
     { _tag: "Start", render: "r3" } as const,
     { _tag: "Leave", render: "r1" } as const,
     { _tag: "Leave", render: "r2" } as const,
+    { _tag: "Opened" } as const,
+    { _tag: "Opened" } as const,
+    { _tag: "Failed" } as const,
     { _tag: "Finish" } as const,
     { _tag: "Tick" } as const,
     { _tag: "Exit" } as const,
+    { _tag: "Close" } as const,
   ];
   const command = Arbitrary.map(
     Arbitrary.schema(
@@ -388,97 +407,133 @@ describe("the shared browser against its model", () => {
     ),
     (index) => commands[index] ?? ({ _tag: "Tick" } as const),
   );
+  const generations = [1, 2, 3] as const;
 
   it.effect.prop(
-    "launches, shares, and closes the browser as the model does",
+    "opens, shares, and closes the browser as the model does",
     { steps: Arbitrary.array(command, { maxLength: 24 }) },
     ({ steps }) =>
       Effect.gen(function* () {
         const model = yield* Effect.promise(fresh);
-        const { driver, finish, exit } = yield* fake;
+        const { driver, counts, finish, exit, slowLaunch, launched } = yield* fake;
+        yield* slowLaunch;
+        const scope = yield* Scope.make();
         const browser = yield* Browser.make(driver, {
           pages: 1,
           queue: 1,
           wait: "1 hour",
           idle: "60 seconds",
           deadline: "1 hour",
-        });
-        // The renders in flight, oldest first: the oldest one captures, as one page
-        // permit lets it, and the fake finishes captures in that order.
-        const flight: Array<{
+        }).pipe(Scope.provide(scope));
+        // The renders let in, oldest first: once the browser is open, the oldest one
+        // captures, as one page permit lets it. A render that waits for the browser to open
+        // is not in line for a page yet.
+        let flight: Array<{
           render: Render;
           fiber: Fiber.Fiber<Raster.Image, unknown>;
+          waits: boolean;
         }> = [];
-        const runs = new Map<Render, number>([
-          ["r1", 0],
-          ["r2", 0],
-          ["r3", 0],
-        ]);
+        const started = new Set<Render>();
+        let opening = false;
+        let failed = false;
         let exited = false;
+        let closed = false;
         let refused = 0;
-        /** Moves the model past the end of `render` and lets the next one capture. */
-        const release = (render: Render) => {
-          model.release(render);
-          runs.set(render, (runs.get(render) ?? 0) + 1);
-          for (const waiting of flight) {
-            model.capture(waiting.render);
+        const settled = () => {
+          for (const { render } of flight) {
+            model.capture(render);
           }
         };
+        /** The renders that waited for a browser that did not open all fail. */
+        const abandoned = Effect.gen(function* () {
+          opening = false;
+          const waiting = flight.filter(({ waits }) => waits);
+          flight = flight.filter(({ waits }) => !waits);
+          for (const { render, fiber } of waiting) {
+            expect(Exit.isFailure(yield* Fiber.await(fiber))).toBe(true);
+            model.release(render);
+          }
+        });
 
         for (const step of steps) {
           switch (step._tag) {
             case "Start": {
-              if (
-                flight.some((entry) => entry.render === step.render) ||
-                (runs.get(step.render) ?? 0) >= (step.render === "r1" ? 2 : 1)
-              ) {
+              if (started.has(step.render)) {
                 break;
               }
+              started.add(step.render);
+              const { launches } = counts;
               const fiber = yield* Effect.forkChild(browser.page(page, options));
               yield* settle;
               model.acquire(step.render);
-              if (flight.length === 2) {
+              if (flight.length === 2 || closed) {
                 expect(yield* Effect.flip(Fiber.join(fiber))).toMatchObject({
                   status: 503,
                 });
-                refused += 1;
-                runs.set(step.render, (runs.get(step.render) ?? 0) + 1);
+                refused += flight.length === 2 ? 1 : 0;
+                expect(counts.launches).toBe(launches);
                 break;
               }
-              flight.push({ render: step.render, fiber });
-              model.capture(step.render);
+              opening ||= (yield* browser.status).phase === "closed";
+              flight.push({ render: step.render, fiber, waits: opening });
+              settled();
               break;
             }
             case "Leave": {
-              const at = flight.findIndex((entry) => entry.render === step.render);
-              const [leaving] = at < 0 ? [] : flight.splice(at, 1);
+              const leaving = flight.find((entry) => entry.render === step.render);
               if (leaving === undefined) {
                 break;
               }
+              flight = flight.filter((entry) => entry !== leaving);
               yield* Fiber.interrupt(leaving.fiber);
               yield* settle;
               model.leave(leaving.render);
-              release(leaving.render);
+              model.release(leaving.render);
+              settled();
               break;
             }
+            case "Opened":
+              if (opening) {
+                opening = false;
+                for (const entry of flight) {
+                  entry.waits = false;
+                }
+                yield* launched(Exit.void);
+                yield* settle;
+                generations.forEach((generation) => model.opened(generation));
+                settled();
+              }
+              break;
+            case "Failed":
+              if (opening && !failed) {
+                failed = true;
+                yield* launched(
+                  Exit.fail(new RenderProblem({ title: "No", detail: "", next: "" })),
+                );
+                yield* settle;
+                generations.forEach((generation) => model.failed(generation));
+                yield* abandoned;
+              }
+              break;
             case "Finish": {
-              const oldest = flight.shift();
+              const oldest = flight.find(({ waits }) => !waits);
               if (oldest === undefined) {
                 break;
               }
+              flight = flight.filter((entry) => entry !== oldest);
               yield* finish;
               yield* Fiber.join(oldest.fiber);
               yield* settle;
               model.captured(oldest.render);
-              release(oldest.render);
+              model.release(oldest.render);
+              settled();
               break;
             }
             case "Tick":
               yield* TestClock.adjust("61 seconds");
               yield* settle;
-              for (const generation of [1, 2, 3, 4] as const) {
-                model.closeIdle(generation);
-              }
+              model.closeIdle();
+              generations.forEach((generation) => model.exited(generation));
               break;
             case "Exit":
               if (!exited && (yield* browser.status).phase === "open") {
@@ -486,8 +541,17 @@ describe("the shared browser against its model", () => {
                 yield* exit;
                 yield* settle;
                 model.crash();
-                for (const generation of [1, 2, 3, 4] as const) {
-                  model.exited(generation);
+                generations.forEach((generation) => model.exited(generation));
+              }
+              break;
+            case "Close":
+              if (!closed) {
+                closed = true;
+                yield* Scope.close(scope, Exit.void);
+                yield* settle;
+                model.close();
+                if (opening) {
+                  yield* abandoned;
                 }
               }
               break;
@@ -504,7 +568,10 @@ describe("the shared browser against its model", () => {
         for (const entry of flight) {
           yield* Fiber.interrupt(entry.fiber);
         }
-      }).pipe(Effect.scoped),
+        yield* Scope.close(scope, Exit.void);
+      }),
+    // Most sequences are short by default, and an idle close takes four steps to reach.
+    { timeout: 30_000, arbitrary: { runs: 400, size: 24, seed: 11 } },
   );
 });
 

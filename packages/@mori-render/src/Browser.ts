@@ -134,7 +134,7 @@ export const make = Effect.fnUntraced(function* (
       Effect.sleep(idle).pipe(
         Effect.andThen(
           Effect.suspend(() =>
-            current === shared && shared.users === 0
+            shared.users === 0
               ? Effect.asVoid(
                   Effect.forkIn(close(shared), scope, {
                     startImmediately: true,
