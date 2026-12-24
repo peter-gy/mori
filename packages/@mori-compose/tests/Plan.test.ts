@@ -31,19 +31,24 @@ const revision = (id: string): Protocol.Revision => ({
   update: 0,
 });
 
-/** Plans a run of a notebook where each cell binds a name spelled like its id. */
-function plan(
-  shape: Shape,
-  requested: ReadonlyArray<string>,
-  mode: "autorun" | "lazy",
-): Plan.Planned {
-  const ids = Object.keys(shape.parents);
-  const engineOf = (id: string) => shape.engines?.[id] ?? "js";
-  const parentsOf = (id: string) => shape.parents[id] ?? [];
-  const results = shape.results ?? [];
+const notebooks = new Map<string, Pick<Plan.Input, "document" | "analysis">>();
+
+/**
+ * The document and analysis of a notebook where each cell binds a name spelled like its
+ * id, built once, since plans that differ in their results share them.
+ */
+function notebookOf({ parents, engines, manual }: Shape) {
+  const key = JSON.stringify([parents, engines, manual]);
+  const known = notebooks.get(key);
+
+  if (known !== undefined) {
+    return known;
+  }
+  const ids = Object.keys(parents);
+  const codeOf = (id: string) => `%%${engines?.[id] ?? "js"}\n${id}`;
   const document = Document.make({
     notebookId: Protocol.Schemas.NotebookId.make("n1"),
-    cells: ids.map((id) => ({ id: CellId.make(id), code: `%%${engineOf(id)}\n${id}` })),
+    cells: ids.map((id) => ({ id: CellId.make(id), code: codeOf(id) })),
   });
   const analysis: Analysis.Result = {
     etag: document.etag,
@@ -52,8 +57,8 @@ function plan(
         id,
         {
           defs: [id],
-          refs: [...parentsOf(id)],
-          parents: parentsOf(id).map((parent) => CellId.make(parent)),
+          refs: [...(parents[id] ?? [])],
+          parents: (parents[id] ?? []).map((parent) => CellId.make(parent)),
           diagnostics: [],
         },
       ]),
@@ -63,14 +68,28 @@ function plan(
         id,
         {
           id,
-          parsed: Grammar.parse(`%%${engineOf(id)}\n${id}`),
-          engine: engineOf(id),
-          manual: shape.manual?.includes(id) === true,
+          parsed: Grammar.parse(codeOf(id)),
+          engine: engines?.[id] ?? "js",
+          manual: manual?.includes(id) === true,
         },
       ]),
     ),
     definers: new Map(ids.map((id) => [id, id])),
   };
+
+  notebooks.set(key, { document, analysis });
+  return { document, analysis };
+}
+
+/** Plans a run of a notebook of `shape`. */
+function plan(
+  shape: Shape,
+  requested: ReadonlyArray<string>,
+  mode: "autorun" | "lazy",
+): Plan.Planned {
+  const parentsOf = (id: string) => shape.parents[id] ?? [];
+  const results = shape.results ?? [];
+  const { document, analysis } = notebookOf(shape);
   const latest = (id: string): Results.Execution | undefined => {
     const cell = document.cells.get(id);
 
@@ -109,6 +128,14 @@ function plan(
     },
   });
 }
+
+/** Whether results are captured, and whether engines hold the bridges of them. */
+const holdings = [
+  [true, true],
+  [true, false],
+  [false, true],
+  [false, false],
+] as const;
 
 /** Every subset of `items`. */
 const subsets = <A>(items: ReadonlyArray<A>): ReadonlyArray<ReadonlyArray<A>> =>
@@ -162,6 +189,21 @@ describe("a run's plan", () => {
     expect(cells).toEqual(["a", "b", "reader"]);
   });
 
+  it("reruns a cell whose engine lost the bridge it reads", () => {
+    const { cells } = plan(
+      {
+        parents: { source: [], reader: ["source"], total: ["reader", "source"] },
+        engines: { source: "sql", reader: "js", total: "js" },
+        results: ["source", "reader"],
+        loaded: false,
+      },
+      ["total"],
+      "lazy",
+    );
+
+    expect(cells).toEqual(["reader", "total"]);
+  });
+
   it("keeps its promises for every notebook of three cells", () => {
     const ids = ["a", "b", "c"];
     const broken = new Map<string, unknown>();
@@ -187,7 +229,11 @@ describe("a run's plan", () => {
               ) {
                 continue;
               }
-              for (const held of [true, false]) {
+              // One hold is lost without the other only where no cell is manual, which
+              // halves the plans.
+              for (const [captured, loaded] of holdings.filter(
+                ([one, other]) => one === other || manualCells.length === 0,
+              )) {
                 const shape = {
                   parents: Object.fromEntries(order.map((id) => [id, parentsOf(id)])),
                   engines: {
@@ -198,8 +244,8 @@ describe("a run's plan", () => {
                   },
                   manual: manualCells,
                   results,
-                  captured: held,
-                  loaded: held,
+                  captured,
+                  loaded,
                 };
 
                 for (const requested of subsets(ids).slice(1)) {
@@ -234,7 +280,7 @@ describe("a run's plan", () => {
                       cells.flatMap((id) =>
                         parentsOf(id).flatMap((parent) =>
                           engineOf(parent) !== engineOf(id) &&
-                          (!held || cells.includes(parent))
+                          (!loaded || cells.includes(parent))
                             ? [engineOf(id) + parent]
                             : [],
                         ),
@@ -277,10 +323,20 @@ describe("a run's plan", () => {
                         ([id, on]) =>
                           manual.includes(on) &&
                           above(id).includes(on) &&
-                          !(held && current.has(on)),
+                          !(captured && loaded && current.has(on)),
                       ),
                       "holds every cell an engine reruns": cells.every(
                         (id) => skipped.includes(id) || complete(id),
+                      ),
+                      "reads only captured values of other engines": cells.every(
+                        (id) =>
+                          skipped.includes(id) ||
+                          captured ||
+                          parentsOf(id).every(
+                            (parent) =>
+                              engineOf(parent) === engineOf(id) ||
+                              cells.includes(parent),
+                          ),
                       ),
                       "gives every cell one step":
                         steps.flatMap((step) => step.cells).join() === cells.join(),
@@ -309,5 +365,5 @@ describe("a run's plan", () => {
 
     expect(plans).toBeGreaterThan(10_000);
     expect(Object.fromEntries(broken)).toEqual({});
-  });
+  }, 20_000);
 });
