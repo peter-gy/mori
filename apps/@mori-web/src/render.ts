@@ -23,6 +23,7 @@ import * as Gateway from "@mori/view/Gateway";
 import * as Layout from "@mori/view/Layout";
 import * as Notebook from "@mori/view/Notebook";
 import * as Snapshot from "@mori/view/Snapshot";
+import { Component } from "effect/ui";
 import type { Renderer } from "effect/ui";
 import { Effect, Layer, Schema, Stream } from "effect";
 import * as Bridge from "./agent/Bridge.ts";
@@ -90,8 +91,11 @@ if (container !== null && canvas !== undefined) {
     const { CanvasView } = yield* Effect.promise(
       () => import("./views/canvas/CanvasView.ts"),
     );
+    const { CanvasChanges } = yield* Effect.promise(
+      () => import("./views/canvas/CanvasChanges.ts"),
+    );
     yield* BrowserHost.mountEffect(
-      CanvasView,
+      Component.provide(CanvasView, [CanvasChanges]),
       { host: target.host, notebook: target.notebook, selected: null },
       container,
     );

@@ -1,299 +1,256 @@
 /**
- * Canvas writes of two browsers and an agent to one layout file. The browsers write
- * through @mori/view's CanvasWrites and the gateway, each sending one write at a time
- * against the etag its view shows. The agent is a process of its own that reads and
- * writes the file with `LayoutFile.edit`.
+ * Canvas writes of a browser to a canvas that others write too, kept in a layout file or
+ * in the document's app config. The browser writes through @mori/view's CanvasWrites,
+ * whose functions the spec calls, one write at a time on the revision its view shows. A
+ * peer is any other writer, such as a second browser or an agent. It writes only over the
+ * revision it read, so each of its writes is one step here. It moves a node of its own,
+ * and it puts the canvas back as it was at the start.
  *
- * A patch here sets one node's place to the client that moved it, which is how
- * `Canvas.Patch` positions merge. A writer puts a whole canvas in place of the file, so
- * one that wrote over a revision it had not read would undo a move. `LayoutFile.write`
- * takes two steps, so any writer can act between them: it reads the file and compares
- * the etag, and then it replaces the file under the lock on its directory only while
- * the file is still the one it read. `Files.save` does the second in one step for every
- * process that takes the lock, which `FileSave.tla.ts` checks on its own. The gateway's
- * answer reaches the browser later, and each browser's view shows the file's revisions
- * in order, one `observe` at a time.
+ * A patch sets one node's place to the change that moved it, which is how `Canvas.Patch`
+ * positions merge. A writer puts a whole canvas in place of the old one, so one that
+ * wrote over a revision it had not read would undo a move.
  *
- * A host that keeps the canvas in its app config checks the base and applies the write
- * at once, which is `send` and `commitByContent` with nothing between them. Its etag
- * names the content, so a write that changes nothing keeps it, where every write of a
- * file makes a new one. `reapply` is a person who applies a spec they did not change.
+ * `LayoutFile.write` takes two steps, so a peer can act between them: it reads the file
+ * and compares the etag, and then it replaces the file under the lock on its directory
+ * only while the file is still the one it read. `Files.save` does the second in one step
+ * for every process that takes the lock, which `FileSave.tla.ts` checks on its own. A
+ * document checks the base and applies the write at once, which is the same with nothing
+ * in between. A file's etag is new with every write. An app config's etag names its
+ * content, so it comes back with an earlier canvas, and the document's version counts.
  *
- * @covers packages/@mori-view/src/CanvasWrites.ts b9941383623e420f
+ * An answer reaches the browser later or never. A view draws the latest revision and may
+ * skip those before it.
+ *
+ * @covers packages/@mori-view/src/internal/patches.ts 7b8b49216cae40a8
  * @covers packages/@mori-core/src/LayoutFile.ts b3612eeb50026001
- * @bounds two browsers, one agent, two nodes, one change per writer, which may change nothing in the first browser, the first browser and the agent on one node
+ * @bounds one browser with two moves of one node, or one change that changes nothing, a peer with one move of another node and one step back to the start, one lost answer
+ * @omits a write the host refuses for good, which drops its patch and says so. A notebook that leaves its host, whose canvas goes with it. The pane, since the app holds the writes: `CanvasChanges.test.ts` covers that.
+ * @mutation comparesEtags deadlock the versions in `shows`, so a browser waits forever for a canvas that someone took back
+ * @mutation dropsStale ownMoveStaysOnScreen the patch of a write that met a newer canvas
+ * @mutation dropsUnanswered ownMoveStaysOnScreen the patch of a write whose answer was lost
+ * @mutation keepsEarlier ownMoveStaysOnScreen the order in which `failed` merges, so a refused write lands on top of what the person did since
+ * @mutation forgetsAccepted ownMoveStaysOnScreen the accepted write kept on top until the stream shows it
+ * @mutation overwritesUnread peersMovesStay the second look at the revision as a writer replaces the canvas
  * @module
  */
-type Client = "a" | "b";
-type Node = "n1" | "n2";
-type Mover = Client | "agent";
-type Value = "start" | Mover;
-type Patch = ReadonlyMap<Node, Client>;
-interface Write {
-  readonly patch: Patch;
-  readonly base: number;
+import * as Patches from "../src/internal/patches.ts";
+
+const variant = "none" as
+  | "none"
+  | "comparesEtags"
+  | "dropsStale"
+  | "dropsUnanswered"
+  | "keepsEarlier"
+  | "forgetsAccepted"
+  | "overwritesUnread";
+
+/** A canvas: which of the browser's moves placed its node, and whether the peer moved its. */
+interface Canvas {
+  readonly own: 0 | 1 | 2;
+  readonly peer: boolean;
 }
 
-/** A whole canvas and the revision of the file it was built on. */
-interface Staged {
-  readonly canvas: ReadonlyMap<Node, Value>;
-  readonly on: number;
+/** The browser's change, with nothing in it when it leaves the canvas as it is. */
+interface Patch {
+  readonly own?: 1 | 2;
 }
 
-const clients: ReadonlyArray<Client> = ["a", "b"];
-const nodes: ReadonlyArray<Node> = ["n1", "n2"];
+/** A canvas in its place, the `version`th. */
+interface Held {
+  readonly canvas: Canvas;
+  readonly version: number;
+}
 
-// The file's canvas, one value per node, and its etag as a revision number, since every
-// write makes a new file and the etag names the file.
-const canvas = new Map<Node, Value>([
-  ["n1", "start"],
-  ["n2", "start"],
-]);
-let etag = 0;
+const start: Canvas = { own: 0, peer: false };
 
-// Each client's `CanvasWrites.State`, the revision its stream shows, and the answer to
-// its write that has not reached it yet.
-const pending = new Map<Client, Patch | null>([
-  ["a", null],
-  ["b", null],
-]);
-const sending = new Map<Client, Write | null>([
-  ["a", null],
-  ["b", null],
-]);
-const accepted = new Map<Client, Write | null>([
-  ["a", null],
-  ["b", null],
-]);
-const stale = new Map<Client, number | null>([
-  ["a", null],
-  ["b", null],
-]);
-const seen = new Map<Client, number>([
-  ["a", 0],
-  ["b", 0],
-]);
-// The canvas the gateway is about to put in place of the revision it read for a client.
-const staged = new Map<Client, Staged | null>([
-  ["a", null],
-  ["b", null],
-]);
-// `same` is an accepted write that kept the etag of its base.
-const answer = new Map<Client, "none" | "ok" | "same" | "stale">([
-  ["a", "none"],
-  ["b", "none"],
-]);
+// Where the canvas is kept, once the view knows.
+let keeper: "unknown" | "file" | "document" = "unknown";
+let held: Held = { canvas: start, version: 0 };
 
-const changes = new Map<Client, number>([
-  ["a", 0],
-  ["b", 0],
-]);
-// The agent's one edit, which moves n1, and the canvas it is about to write.
-let agent: "idle" | "reading" | "done" = "idle";
-let agentStaged: Staged | null = null;
-// Who moved each node, for the rules.
-const moved = new Map<Node, Set<Mover>>([
-  ["n1", new Set()],
-  ["n2", new Set()],
-]);
+// The browser's writes, the canvas its view shows, the write the gateway is about to put
+// in place, and the answer on its way back.
+let writes: Patches.State<Patch> = {
+  pending: null,
+  sending: null,
+  accepted: null,
+  failedOn: null,
+};
+let shown: Held = held;
+let staged: Held | null = null;
+let answer: { readonly ok: boolean; readonly written: Patches.Revision } | null = null;
 
-const merge = (earlier: Patch | null, later: Patch): Patch =>
-  new Map([...(earlier ?? []), ...later]);
+let moves: 0 | 1 | 2 | "reapplied" = 0;
+let losses = 0;
+let peerMoved = false;
+let peerRestored = false;
 
-// change(): a person drags a node. The browsers move different ones, and the agent moves
-// the same one as the first browser.
-export const change = (client: Client) => {
-  const node = client === "a" ? "n1" : "n2";
-  if ((changes.get(client) ?? 0) >= 1) {
-    return;
+const revisionOf = ({ canvas, version }: Held): Patches.Revision =>
+  keeper === "file"
+    ? { etag: String(version), version: null }
+    : {
+        etag: String(canvas.own) + (canvas.peer ? "+" : ""),
+        version: variant === "comparesEtags" ? null : version,
+      };
+const merge = (earlier: Patch, later: Patch): Patch => ({ ...earlier, ...later });
+const apply = (canvas: Canvas, patch: Patch): Canvas => ({ ...canvas, ...patch });
+
+export const open = (kept: "file" | "document") => {
+  if (keeper === "unknown") {
+    keeper = kept;
   }
-  changes.set(client, (changes.get(client) ?? 0) + 1);
-  moved.get(node)?.add(client);
-  pending.set(client, merge(pending.get(client) ?? null, new Map([[node, client]])));
 };
 
-// change() with a patch that leaves the canvas as it is, in place of the first browser's
-// drag.
+// change(): a person drags a node, twice.
+export const drag = () => {
+  if (keeper === "unknown" || (moves !== 0 && moves !== 1)) {
+    return;
+  }
+  moves = moves === 0 ? 1 : 2;
+  writes = Patches.change(writes, { own: moves }, merge);
+};
+
+// change() with a patch that leaves the canvas as it is, as an unchanged spec applies.
 export const reapply = () => {
-  if ((changes.get("a") ?? 0) >= 1) {
-    return;
+  if (keeper !== "unknown" && moves === 0) {
+    moves = "reapplied";
+    writes = Patches.change(writes, {}, merge);
   }
-  changes.set("a", 1);
-  pending.set("a", merge(pending.get("a") ?? null, new Map()));
 };
 
-// send() with the etag the view shows, then LayoutFile.write() in the gateway, whose
-// held() reads the file and compares the etag.
-export const send = (client: Client) => {
-  const base = seen.get(client) ?? 0;
-  const patch = pending.get(client) ?? null;
-  if (
-    sending.get(client) !== null ||
-    accepted.get(client) !== null ||
-    patch === null ||
-    base === stale.get(client)
-  ) {
+// Puts `canvas` in place of the revision it was built on. A document keeps its version
+// while its content stays the same.
+const install = (canvas: Canvas, on: number): boolean => {
+  if (on !== held.version && variant !== "overwritesUnread") {
+    return false;
+  }
+  const same = canvas.own === held.canvas.own && canvas.peer === held.canvas.peer;
+  if (keeper === "file" || !same) {
+    held = { canvas, version: held.version + 1 };
+  }
+  return true;
+};
+
+const replace = (next: Held) => {
+  const ok = install(next.canvas, next.version);
+  answer = { ok, written: revisionOf(held) };
+};
+
+// advance() in CanvasChanges with the revision the view shows, then the host's look at
+// it. A document applies the write with that look.
+export const send = () => {
+  if (staged !== null || answer !== null) {
     return;
   }
-  pending.set(client, null);
-  sending.set(client, { patch, base });
-  if (base !== etag) {
-    answer.set(client, "stale");
+  const sent = Patches.send(writes, revisionOf(shown));
+  if (sent === null) {
     return;
   }
-  // The browser sent the canvas its view shows, which is the file's since the base
-  // matches, with the patch applied.
-  staged.set(client, { canvas: new Map([...canvas, ...patch]), on: etag });
+  writes = sent.state;
+  if (sent.write.base.etag !== revisionOf(held).etag) {
+    answer = { ok: false, written: revisionOf(held) };
+    return;
+  }
+  const next = {
+    canvas: apply(shown.canvas, sent.write.patch),
+    version: held.version,
+  };
+  if (keeper === "document") {
+    replace(next);
+  } else {
+    staged = next;
+  }
 };
 
 // LayoutFile.write(): replace() installs the canvas under the directory's lock.
-export const commit = (client: Client) => {
-  const next = staged.get(client) ?? null;
-  if (next === null) {
-    return;
-  }
-  staged.set(client, null);
-  if (next.on !== etag) {
-    answer.set(client, "stale");
-    return;
-  }
-  for (const [node, value] of next.canvas) {
-    canvas.set(node, value);
-  }
-  etag += 1;
-  answer.set(client, "ok");
-};
-
-// Notebook.configure(): the app config keeps its etag while its content stays the same.
-export const commitByContent = (client: Client) => {
-  const next = staged.get(client) ?? null;
-  if (
-    next === null ||
-    next.on !== etag ||
-    nodes.some((node) => next.canvas.get(node) !== canvas.get(node))
-  ) {
-    commit(client);
-    return;
-  }
-  staged.set(client, null);
-  answer.set(client, "same");
-};
-
-// LayoutFile.edit() in the agent's process: held() reads the file to move a node.
-export const agentRead = () => {
-  if (agent !== "idle") {
-    return;
-  }
-  agent = "reading";
-  moved.get("n1")?.add("agent");
-  agentStaged = { canvas: new Map([...canvas, ["n1", "agent"]]), on: etag };
-};
-
-// LayoutFile.edit(): a change that answers null, because the file holds something the
-// agent has not seen, ends the edit with nothing written, so the agent made no move.
-export const agentDecline = () => {
-  if (agent === "idle") {
-    agent = "done";
-    moved.get("n1")?.delete("agent");
+export const commit = () => {
+  if (staged !== null) {
+    replace(staged);
+    staged = null;
   }
 };
 
-// LayoutFile.edit(): replace(), which a changed file sends back to the read.
-export const agentWrite = () => {
-  const next = agentStaged;
-  if (next === null) {
-    return;
-  }
-  agentStaged = null;
-  if (next.on !== etag) {
-    agent = "idle";
-    return;
-  }
-  for (const [node, value] of next.canvas) {
-    canvas.set(node, value);
-  }
-  etag += 1;
-  agent = "done";
-};
-
-// succeeded() and failed(stale = true), as the answer reaches the client.
-export const respond = (client: Client) => {
-  const sent = sending.get(client) ?? null;
-  const reply = answer.get(client);
-  if (sent === null || reply === "none") {
-    return;
-  }
-  answer.set(client, "none");
-  sending.set(client, null);
-  if (reply === "ok" || reply === "same") {
-    stale.set(client, null);
-    const previous = accepted.get(client) ?? null;
-    accepted.set(
-      client,
-      seen.get(client) !== sent.base || reply === "same"
-        ? null
-        : { patch: merge(previous?.patch ?? null, sent.patch), base: sent.base },
-    );
-  } else {
-    stale.set(client, sent.base);
-    const waiting = pending.get(client) ?? null;
-    pending.set(client, waiting === null ? sent.patch : merge(sent.patch, waiting));
-  }
-};
-
-// The stream delivers the next revision, and observed() drops an accepted write it shows.
-export const observe = (client: Client) => {
-  const at = seen.get(client) ?? 0;
-  if (at >= etag) {
-    return;
-  }
-  seen.set(client, at + 1);
-  const kept = accepted.get(client) ?? null;
-  if (kept !== null && at + 1 !== kept.base) {
-    accepted.set(client, null);
-  }
-};
-
-const settled = (client: Client) =>
-  pending.get(client) === null &&
-  sending.get(client) === null &&
-  accepted.get(client) === null &&
-  seen.get(client) === etag;
-
-const quiescent = () => agent === "done" && clients.every(settled);
-
-// Rules
-
-/** Once every write settled, each moved node holds the place someone who moved it gave. */
-export const movesNeverVanish = () =>
-  !quiescent() ||
-  nodes.every((node) => {
-    const value = canvas.get(node) ?? "start";
-    const by = moved.get(node) ?? new Set<Mover>();
-    return by.size === 0 ? value === "start" : value !== "start" && by.has(value);
-  });
-
-/** A browser shows what the file holds once its writes settled and its view caught up. */
-export const settledClientShowsTheFile = () =>
-  clients.every((client) => !settled(client) || seen.get(client) === etag);
-
-/** A client has at most one write in flight, and none while an accepted one is unshown. */
-export const oneWriteAtATime = () =>
-  clients.every(
-    (client) => sending.get(client) === null || accepted.get(client) === null,
+const fail = (failure: Patches.Failure) => {
+  writes = Patches.failed(
+    writes,
+    failure,
+    variant === "keepsEarlier" ? (earlier, later) => merge(later, earlier) : merge,
   );
+};
 
-/**
- * The model's observable state, which property tests compare with CanvasWrites. It
- * returns a record, so tla-ts evaluates it without treating it as a rule.
- */
-export const observeModel = () => ({
-  canvas: { n1: canvas.get("n1"), n2: canvas.get("n2") },
-  etag,
-});
+// SucceededWrite and FailedWrite in CanvasChanges.
+export const respond = () => {
+  const reply = answer;
+  if (reply === null) {
+    return;
+  }
+  answer = null;
+  if (!reply.ok) {
+    fail(variant === "dropsStale" ? "refused" : "stale");
+    return;
+  }
+  const next = Patches.succeeded(writes, reply.written, revisionOf(shown));
+  writes = variant === "forgetsAccepted" ? { ...next, accepted: null } : next;
+};
+
+// The answer never arrives, and nobody knows whether the write landed.
+export const lose = () => {
+  if (answer !== null && losses === 0) {
+    losses += 1;
+    answer = null;
+    fail(variant === "dropsUnanswered" ? "refused" : "unknown");
+  }
+};
+
+// Waited in CanvasChanges, which follows a write without an answer.
+export const retry = () => {
+  if (writes.failedOn !== null && losses > 0) {
+    writes = Patches.retried(writes);
+  }
+};
+
+// The view draws the latest canvas.
+export const observe = () => {
+  if (shown.version !== held.version) {
+    shown = held;
+    writes = Patches.observed(writes, revisionOf(held));
+  }
+};
+
+export const peerMoves = () => {
+  if (keeper !== "unknown" && !peerMoved) {
+    peerMoved = true;
+    held = { canvas: { ...held.canvas, peer: true }, version: held.version + 1 };
+  }
+};
+
+// Someone takes back everything done so far.
+export const peerRestores = () => {
+  if (peerRestored || (held.canvas.own === 0 && !held.canvas.peer)) {
+    return;
+  }
+  peerRestored = true;
+  held = { canvas: start, version: held.version + 1 };
+};
+
+const settled = () => Patches.settled(writes) && shown.version === held.version;
 
 export const stops = () => {
-  if (quiescent()) {
+  if (moves !== 0 && settled()) {
     process.exit();
   }
 };
+
+// Rules
+
+/**
+ * The last move stays on its person's screen from the drag on, unless it was taken back.
+ * The screen shows the canvas in its place once the writes settled, so the move is there.
+ */
+export const ownMoveStaysOnScreen = () =>
+  peerRestored ||
+  moves === 0 ||
+  moves === "reapplied" ||
+  Patches.unshown(writes).reduce(apply, shown.canvas).own === moves;
+
+/** The browser never undoes a move it has not seen. */
+export const peersMovesStay = () => peerRestored || held.canvas.peer === peerMoved;

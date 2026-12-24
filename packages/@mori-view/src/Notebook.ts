@@ -57,6 +57,7 @@ import {
 } from "effect";
 import type * as Scope from "effect/Scope";
 import { AsyncResult } from "effect/reactivity";
+import * as CanvasWrites from "./CanvasWrites.ts";
 import * as Gateway from "./Gateway.ts";
 import * as Snapshot from "./Snapshot.ts";
 import * as Transient from "./Transient.ts";
@@ -556,7 +557,8 @@ export class Edit extends Command.Service<Edit>()("@mori/view/Notebook/Edit", {
  * Stores the notebook's canvas in its app config, if the app config is still the one
  * `base` names.
  *
- * Succeeds with the new app config etag. A canvas another client changed first fails
+ * Succeeds with the new app config etag and the document version that has it. A canvas
+ * another client changed first fails
  * with a `412` {@link OperationFailed}, after which the view applies its change to the
  * canvas the stream shows and sends it again.
  */
@@ -564,7 +566,7 @@ export class Configure extends Command.Service<Configure>()(
   "@mori/view/Notebook/Configure",
   {
     args: { target: Target, base: Schema.String, canvas: Canvas.Canvas },
-    success: Schema.String,
+    success: CanvasWrites.Revision,
     error: OperationFailed,
   },
 ) {
@@ -584,7 +586,12 @@ export class Configure extends Command.Service<Configure>()(
               },
               { signal },
             ),
-        ).pipe(Effect.map(({ document }) => document.app_config_etag));
+        ).pipe(
+          Effect.map(({ document }) => ({
+            etag: document.app_config_etag,
+            version: document.version,
+          })),
+        );
     }),
   );
 }

@@ -13,6 +13,7 @@
 import * as Canvas from "@mori/protocol/Canvas";
 import { Duration, Effect, Option, Schema, Stream } from "effect";
 import { Command, Query } from "effect/ui";
+import * as CanvasWrites from "./CanvasWrites.ts";
 import * as Gateway from "./Gateway.ts";
 import { OperationFailed, Target } from "./Notebook.ts";
 
@@ -221,10 +222,13 @@ export class Live extends Query.StreamService<Live>()("@mori/view/Layout/Live", 
   );
 }
 
-/** Replaces the layout file if it still has the etag `base` names, and answers the new etag. */
+/**
+ * Replaces the layout file if it still has the etag `base` names, and answers the new
+ * revision. Every write makes a new file with an etag of its own, so nothing counts them.
+ */
 export class Write extends Command.Service<Write>()("@mori/view/Layout/Write", {
   args: { target: Target, base: Schema.String, canvas: Canvas.Canvas },
-  success: Schema.String,
+  success: CanvasWrites.Revision,
   error: OperationFailed,
 }) {
   static readonly layer = this.toLayer(
@@ -232,7 +236,7 @@ export class Write extends Command.Service<Write>()("@mori/view/Layout/Write", {
       const gateway = yield* Gateway.Service;
       return ({ target, base, canvas }) =>
         write(gateway, target, { base, canvas }).pipe(
-          Effect.map(({ etag }) => etag),
+          Effect.map(({ etag }) => ({ etag, version: null })),
           Effect.mapError(
             ({ status, message }) =>
               new OperationFailed({

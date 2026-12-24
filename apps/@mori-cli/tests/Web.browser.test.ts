@@ -118,6 +118,7 @@ const notebooks = {
     '// @cell records\nconst records = Array.from({ length: 680 }, (_, score) => ({ group: score % 2 ? "odd" : "even", score, note: score === 2 ? null : "sample" }));\nrecords;\n',
   "long.js": long,
   "canvas.js": canvasNotebook,
+  "canvas-left.js": canvasNotebook,
   "unnamed.js":
     canvasNotebook + '\n// @cell\n"first unnamed"\n\n// @cell\n"second unnamed"\n',
   "variables.js": "// @cell rate\nconst rate = 2;\n",
@@ -1593,6 +1594,53 @@ it("frames the unnamed cell it was given, not the first cell of its name", async
     await page.close();
   }
 }, 120_000);
+
+it("stores every canvas change of someone who leaves the document at once", async () => {
+  const site = await serve({ js: ["canvas-left.js"] });
+  const page = await browser.newPage();
+  try {
+    await page.goto(site.open);
+    await page.getByRole("link", { name: /^canvas-left\.js/ }).click();
+    await page.getByRole("region", { name: "Notebook view" }).waitFor();
+    const address = new URL(page.url());
+    address.searchParams.set("panes", "canvas");
+    await page.goto(address.href);
+    const option = (name: string) => page.getByRole("radio", { name });
+    await option("Across").waitFor();
+    await page.route(/\/app-config$/, async (route) => {
+      await page.waitForTimeout(300);
+      await route.continue();
+    });
+    await option("Across").click();
+    await option("Document").click();
+    await page.getByRole("link", { name: "All hosts" }).click();
+    await page.getByRole("link", { name: /^canvas-left\.js/ }).waitFor();
+    await page.waitForTimeout(1500);
+
+    // A page of its own has only what the host stored.
+    const other = await browser.newPage();
+    await other.goto(site.open);
+    await other.getByRole("link", { name: /^canvas-left\.js/ }).waitFor();
+    await other.goto(address.href);
+    await expect
+      .poll(() =>
+        other.getByRole("radio", { name: "Document" }).getAttribute("aria-checked"),
+      )
+      .toBe("true");
+    await other.close();
+
+    // Coming back, the canvas takes the next change too.
+    await page.goBack();
+    const stored = page.waitForResponse(/\/app-config$/);
+    await option("Down").click();
+    expect((await stored).status()).toBe(200);
+    await page.reload();
+    await expect.poll(() => option("Down").getAttribute("aria-checked")).toBe("true");
+    expect(await page.locator(".canvas-toolbar-note").count()).toBe(0);
+  } finally {
+    await page.close();
+  }
+}, 60_000);
 
 it("shares the selection between Canvas and Notebook and opens a cell from the canvas", async () => {
   const site = await serve({ js: ["canvas.js"] });

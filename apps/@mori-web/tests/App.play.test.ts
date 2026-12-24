@@ -5,6 +5,7 @@ import { Locator, TestHost } from "effect/ui/testing";
 import * as Relations from "@mori/protocol/Relations";
 import * as Gateway from "@mori/view/Gateway";
 import * as Host from "@mori/view/Host";
+import * as Layout from "@mori/view/Layout";
 import * as Notebook from "@mori/view/Notebook";
 import type * as Snapshot from "@mori/view/Snapshot";
 import * as View from "@mori/view/View";
@@ -182,6 +183,9 @@ const host = (
     ),
     Notebook.Cancel.toLayer(() => Effect.void),
     Notebook.DownloadOutput.toLayer(() => Effect.void),
+    Notebook.Configure.toLayer(() => Effect.die("This test changes no canvas")),
+    Layout.Live.toLayer(() => Stream.never),
+    Layout.Write.toLayer(() => Effect.die("This test changes no canvas")),
     NoopHtmlHost,
     // Node has no WebMCP, so the agent registers no tools and reaches no gateway.
     Agent.layer.pipe(Layer.provide(Gateway.layer({ origin: "http://127.0.0.1:9" }))),

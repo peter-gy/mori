@@ -2,11 +2,11 @@
 import { HtmlLocator, HtmlScene } from "effect/ui/html/testing";
 import { Locator } from "effect/ui/testing";
 import * as Canvas from "@mori/protocol/Canvas";
-import * as Layout from "@mori/view/Layout";
-import * as Notebook from "@mori/view/Notebook";
+import * as CanvasWrites from "@mori/view/CanvasWrites";
+import type * as Layout from "@mori/view/Layout";
 import { assert, describe, it } from "@effect/vitest";
-import { Predicate } from "effect";
-import { CanvasView, ReadCamera, Stage } from "../src/views/canvas/CanvasView.ts";
+import * as CanvasChanges from "../src/views/canvas/CanvasChanges.ts";
+import { CanvasView, Stage } from "../src/views/canvas/CanvasView.ts";
 import { forecast } from "./notebooks.ts";
 
 const props = { host: "python", notebook: "n1", selected: null };
@@ -34,68 +34,32 @@ const dragged = {
 } as const;
 const note = (text: string) =>
   Locator.and(HtmlLocator.role("status"), Locator.text(text));
-/** What each pending canvas write would send. The view's own camera commands name none. */
-const writes = (
-  pending: ReadonlyArray<{ readonly command: { readonly args: unknown } }>,
-) =>
-  pending.flatMap(({ command }): ReadonlyArray<unknown> =>
-    Predicate.hasProperty(command.args, "base") ? [command.args] : [],
-  );
 const across = HtmlLocator.role("radio", { name: "Across" });
-
-describe("CanvasView on a notebook that keeps its canvas", () => {
-  it("sends the next change after one that changed nothing", () => {
-    const shared = {
-      ...notebook,
-      operations: ["notebook.edit", "mori.notebook.configure"],
-      appConfigEtag: "config-1",
-    };
-    const scene = HtmlScene.start(CanvasView, props);
-
-    scene
-      .loaded("notebook", shared)
-      .loaded("layout", { _tag: "InNotebook" })
-      .mounted(Stage, { _tag: "Picked", ids: [] })
-      .keepPending(ReadCamera)
-      .click(HtmlLocator.role("button", { name: "Spec" }))
-      .click(HtmlLocator.role("button", { name: "Apply" }))
-      // The canvas is as it was, and so is the etag that names it.
-      .resolve(Notebook.Configure, "config-1")
-      .click(across);
-    assert.deepStrictEqual(writes(scene.pending), [
-      {
-        target: { host: "python", notebook: "n1" },
-        base: "config-1",
-        canvas: { ...Canvas.empty, arrangement: "across" },
-      },
-    ]);
-  });
-});
+const target = { host: "python", notebook: "n1" };
+/** The change of the canvas a drag makes. */
+const change = (shared: boolean, patch: Canvas.Patch) =>
+  CanvasChanges.CanvasChangesMessage.ChangedCanvas({ target, patch, shared });
+/** The view with the canvas changes the app holds for its notebook. */
+const open = (boards: Parameters<typeof CanvasChanges.of>[0] = new Map()) =>
+  HtmlScene.start(CanvasView, props).shared(CanvasChanges.CanvasChanges, boards);
 
 describe("CanvasView on a notebook with a layout file", () => {
-  it("writes a drag on top of the canvas it read", () => {
-    const scene = HtmlScene.start(CanvasView, props);
-
-    scene
+  it("asks the app to store a drag", () => {
+    open()
       .loaded("notebook", notebook)
       .loaded("layout", file("e1"))
       .mounted(Stage, dragged)
-      .expectHas(Layout.Write);
-    assert.deepStrictEqual(writes(scene.pending), [
-      {
-        target: { host: "python", notebook: "n1" },
-        base: "e1",
-        canvas: {
-          ...Canvas.empty,
+      .sent(
+        CanvasChanges.CanvasChanges,
+        change(true, {
           arrangement: "free",
-          positions: { growth: { x: 5, y: 5 }, forecast: { x: 40, y: 80 } },
-        },
-      },
-    ]);
+          positions: { forecast: { x: 40, y: 80 } },
+        }),
+      );
   });
 
   it("takes no drag over a layout it has not read, before or after a failure", () => {
-    const scene = HtmlScene.start(CanvasView, props);
+    const scene = open();
 
     scene
       .loaded("notebook", notebook)
@@ -117,18 +81,43 @@ describe("CanvasView on a notebook with a layout file", () => {
       .loaded("layout", file("e1"))
       .expect(across)
       .toBeDisabled(false);
-    assert.deepStrictEqual(writes(scene.pending), []);
+    assert.deepStrictEqual(scene.current.sent, []);
   });
 
   it("keeps a drag of a read-only canvas in this browser and says so", () => {
-    const scene = HtmlScene.start(CanvasView, props);
-
-    scene
+    open()
       .loaded("notebook", notebook)
       .loaded("layout", file("e1", "The document does not permit edits."))
       .mounted(Stage, dragged)
+      .sent(
+        CanvasChanges.CanvasChanges,
+        change(false, {
+          arrangement: "free",
+          positions: { forecast: { x: 40, y: 80 } },
+        }),
+      )
       .expect(note("The document does not permit edits. Changes stay in this browser."))
       .toExist();
-    assert.deepStrictEqual(writes(scene.pending), []);
+  });
+
+  it("hands over the changes nothing kept once the document has a file", () => {
+    const writes = CanvasWrites.change(CanvasWrites.initial, { arrangement: "across" });
+    open(
+      new Map([
+        [
+          JSON.stringify(["python", "n1"]),
+          { target, writes, shared: false, problem: null },
+        ],
+      ]),
+    )
+      .loaded("notebook", notebook)
+      .loaded("layout", { _tag: "Nowhere", reason: "Save the document first." })
+      .expect(across)
+      .toHaveAttribute("aria-checked", "true")
+      .loaded("layout", file("e1"))
+      .sent(
+        CanvasChanges.CanvasChanges,
+        CanvasChanges.CanvasChangesMessage.SharedCanvas({ target }),
+      );
   });
 });

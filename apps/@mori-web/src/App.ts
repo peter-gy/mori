@@ -14,11 +14,13 @@ import { Button, Icon, Wordmark } from "@mori/design";
 import { LinkButton } from "@mori/design/Kit";
 import * as Gateway from "@mori/view/Gateway";
 import * as Host from "@mori/view/Host";
+import * as Layout from "@mori/view/Layout";
 import * as Notebook from "@mori/view/Notebook";
 import type * as View from "@mori/view/View";
 import { Effect, Layer, Match, Schema, Stream } from "effect";
 import * as Agent from "./agent/Agent.ts";
 import { AppRoute, WorkspaceRoute } from "./routes.ts";
+import { CanvasChanges } from "./views/canvas/CanvasChanges.ts";
 import {
   Drafts,
   DraftsMessage,
@@ -449,10 +451,11 @@ const root = <R, Services>(
     },
   });
 
-  // Unsent code outlives the views it was typed in.
+  // Unsent code and canvas changes outlive the views they were made in.
   return Component.provide(App, [
     { provider: Drafts, props: (props) => ({ initial: props.initialDrafts }) },
     StoreDrafts.layer,
+    CanvasChanges,
   ]);
 };
 
@@ -470,7 +473,7 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) =>
   root(
     views,
     Component.lazy("WorkspacePage", () =>
-      import("./pages/h/n/WorkspacePage.ts").then((page) => page.makeLive(views)),
+      import("./pages/h/n/WorkspacePage.ts").then((page) => page.make(views)),
     ),
   ).pipe(
     Component.provide(
@@ -487,6 +490,9 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) =>
         Host.JoinSources.layer,
         Host.ManageNotebook.layer,
         Agent.layer,
+        Notebook.layer,
+        Layout.Live.layer,
+        Layout.Write.layer,
       ),
     ),
   );
