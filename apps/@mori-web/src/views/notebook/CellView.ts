@@ -358,6 +358,7 @@ export const CellView = NotebookViewDef.fragment((h, props: CellProps) => {
           .on("keydown", shortcutOf("name"), { preventDefault: true })
           .children(label)
       : h.input
+          .key("renaming")
           .class("nb-rename md-mono")
           .ref(CellNameInput.at(cell.id))
           .attrs({
@@ -519,11 +520,14 @@ export const CellView = NotebookViewDef.fragment((h, props: CellProps) => {
             .attrs({ id: `${contextPrefix}${cell.id}`, tabindex: "-1" }),
         )
   ).children(
+    // Parts come and go while someone types in another one. Without a key, a part that
+    // appears could take the place of the editor, whose new element has no focus.
     caption,
     toolbar,
     props.link && LinkedSource(h, props.link),
     props.transfers.length > 0 &&
       h.ul
+        .key("transfers")
         .class("nb-transfers")
         .attr("aria-label", "Cross-engine dependencies")
         .children(
@@ -555,84 +559,96 @@ export const CellView = NotebookViewDef.fragment((h, props: CellProps) => {
     output &&
       props.folded &&
       h.button
+        .key("folded")
         .class("nb-folded")
         .attrs({ type: "button", "aria-label": `Show the output of ${label}` })
         .on("click", NotebookViewMessage.ClickedShowOutput({ cell: cell.id }))
         .children(Icon(h, "unfold", 13), "Output collapsed"),
     output &&
       !props.folded &&
-      h.div.class("nb-output").children(
-        cell.error !== null &&
-          h.div
-            .class("nb-error")
-            .attr("role", "status")
-            .children(
-              h.strong.children(cell.error.name ?? "Error"),
-              h.pre.children(cell.error.message),
-            ),
-        CellOutputView(
-          h,
-          View.target(h.props),
-          cell,
-          operations,
-          ({ cell, accepted }) =>
-            NotebookViewMessage.SucceededCreate({ cell, accepted }),
-        ),
-        cell.output?.preview !== undefined &&
-          Button(h, { variant: "secondary", size: "sm" })
-            .disabled(h.isRunning(Notebook.DownloadOutput))
-            .on(
-              "click",
-              NotebookViewMessage.ClickedDownloadOutput({
-                id: cell.output.preview.id,
-                revision: cell.output.preview.revision,
-              }),
-            )
-            .children("Download full text"),
-        io.length > 0 &&
-          h.div.class("console").children(
-            io.map(({ entry, input }) =>
-              input === null
-                ? entry === null
-                  ? null
-                  : ConsoleEntryView(h, entry)
-                : InputPrompt(h, {
-                    key: JSON.stringify([expanded, input.id]),
-                    props: {
-                      target: View.target(h.props),
-                      input,
-                      writable: props.inputActions.answer.has(input.id),
-                      ready: props.inputActions.ready,
-                    },
-                  }),
-            ),
+      h.div
+        .key("output")
+        .class("nb-output")
+        .children(
+          cell.error !== null &&
+            h.div
+              .key("error")
+              .class("nb-error")
+              .attr("role", "status")
+              .children(
+                h.strong.children(cell.error.name ?? "Error"),
+                h.pre.children(cell.error.message),
+              ),
+          CellOutputView(
+            h,
+            View.target(h.props),
+            cell,
+            operations,
+            ({ cell, accepted }) =>
+              NotebookViewMessage.SucceededCreate({ cell, accepted }),
           ),
-      ),
+          cell.output?.preview !== undefined &&
+            Button(h, { variant: "secondary", size: "sm" })
+              .disabled(h.isRunning(Notebook.DownloadOutput))
+              .on(
+                "click",
+                NotebookViewMessage.ClickedDownloadOutput({
+                  id: cell.output.preview.id,
+                  revision: cell.output.preview.revision,
+                }),
+              )
+              .children("Download full text"),
+          io.length > 0 &&
+            h.div
+              .key("console")
+              .class("console")
+              .children(
+                io.map(({ entry, input }) =>
+                  input === null
+                    ? entry === null
+                      ? null
+                      : ConsoleEntryView(h, entry)
+                    : InputPrompt(h, {
+                        key: JSON.stringify([expanded, input.id]),
+                        props: {
+                          target: View.target(h.props),
+                          input,
+                          writable: props.inputActions.answer.has(input.id),
+                          ready: props.inputActions.ready,
+                        },
+                      }),
+                ),
+              ),
+        ),
     cell.code !== null &&
       cell.parameters.length > 0 &&
-      h.div.class("nb-params").children(
-        cell.parameters.map((parameter) =>
-          SourceParameter(h, {
-            key: JSON.stringify([expanded, cell.id, parameter.name]),
-            props: {
-              target: View.target(h.props),
-              cell,
-              parameter,
-              // A source parameter waits while the code editor holds the cell.
-              writable: props.inputActions.edit && !dirty,
-              ready: props.inputActions.ready,
-              run: props.inputActions.run,
-              save: props.inputActions.save,
-            },
-          }),
+      h.div
+        .key("parameters")
+        .class("nb-params")
+        .children(
+          cell.parameters.map((parameter) =>
+            SourceParameter(h, {
+              key: JSON.stringify([expanded, cell.id, parameter.name]),
+              props: {
+                target: View.target(h.props),
+                cell,
+                parameter,
+                // A source parameter waits while the code editor holds the cell.
+                writable: props.inputActions.edit && !dirty,
+                ready: props.inputActions.ready,
+                run: props.inputActions.run,
+                save: props.inputActions.save,
+              },
+            }),
+          ),
         ),
-      ),
     showsCode &&
       !props.near &&
       !held &&
       !selected &&
       !expanded &&
       native()
+        .key("code")
         .class("md-code nb-code")
         .attr("data-near", cell.id)
         .children(
@@ -648,6 +664,7 @@ export const CellView = NotebookViewDef.fragment((h, props: CellProps) => {
       sql &&
       (props.near || held || selected || expanded) &&
       native()
+        .key("code")
         .class("nb-sql")
         .children(
           SqlEditor(h, {
@@ -699,6 +716,7 @@ export const CellView = NotebookViewDef.fragment((h, props: CellProps) => {
       !sql &&
       (props.near || held || selected) &&
       native()
+        .key("code")
         .class("md-code nb-code")
         .attr("data-draft", dirty ? "" : undefined)
         .children(
@@ -737,6 +755,7 @@ export const CellView = NotebookViewDef.fragment((h, props: CellProps) => {
     livePreview !== null &&
       livePreview.code === code &&
       h.section
+        .key("preview")
         .class("sql-scratch")
         .attr("aria-label", "Live SQL preview")
         .children(
@@ -781,23 +800,33 @@ export const CellView = NotebookViewDef.fragment((h, props: CellProps) => {
     cell.code === null &&
       !output &&
       h.p
+        .key("withheld")
         .class("nb-withheld md-caption")
         .children("The host withholds this cell's source."),
     selected &&
       cell.status === "outdated" &&
       cell.detail !== null &&
-      h.p.class("nb-reason").children(Icon(h, "freshness", 13), cell.detail),
+      h.p
+        .key("reason")
+        .class("nb-reason")
+        .children(Icon(h, "freshness", 13), cell.detail),
     cell.status === "skipped" &&
-      h.p.class("nb-reason").children(Icon(h, "freshness", 13), skippedText(cell)),
+      h.p
+        .key("skipped")
+        .class("nb-reason")
+        .children(Icon(h, "freshness", 13), skippedText(cell)),
     cell.diagnostics.length > 0 &&
-      h.ul.class("nb-diagnostics").children(
-        cell.diagnostics.map((diagnostic, index) =>
-          h.li
-            .key(String(index))
-            .attr("title", diagnostic.source + " / " + diagnostic.kind)
-            .children(diagnostic.message),
+      h.ul
+        .key("diagnostics")
+        .class("nb-diagnostics")
+        .children(
+          cell.diagnostics.map((diagnostic, index) =>
+            h.li
+              .key(String(index))
+              .attr("title", diagnostic.source + " / " + diagnostic.kind)
+              .children(diagnostic.message),
+          ),
         ),
-      ),
   );
 
   const handle =

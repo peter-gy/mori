@@ -76,6 +76,7 @@ export const InputsView = Html.component({
         return h.div.class("binding-list").children(
           sources.length > 0 &&
             h.section
+              .key("source-parameters")
               .class("input-group")
               .attr("aria-label", "Source parameters")
               .children(
@@ -104,6 +105,7 @@ export const InputsView = Html.component({
               ),
           bindings.length > 0 &&
             h.section
+              .key("live-bindings")
               .class("input-group")
               .attr("aria-label", "Live bindings")
               .children(
@@ -117,6 +119,7 @@ export const InputsView = Html.component({
               ),
           prompts.length > 0 &&
             h.section
+              .key("pending-prompts")
               .class("input-group")
               .attr("aria-label", "Pending prompts")
               .children(

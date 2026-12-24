@@ -1400,6 +1400,7 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
                 KeptDrafts(h, { props: { address: target } }),
               )
           : h.div
+              .key("panes")
               .class("ws-panes")
               .attr("data-count", String(panes.length))
               .children(

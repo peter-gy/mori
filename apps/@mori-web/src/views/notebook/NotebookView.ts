@@ -1270,6 +1270,7 @@ export const NotebookView = NotebookViewDef.make({
             h.p.class("view-empty").children("This document has no cells yet."),
           snapshot.bindings.length > 0 &&
             h.section
+              .key("live-bindings")
               .class("input-group")
               .attr("aria-label", "Live bindings")
               .children(
@@ -1283,6 +1284,7 @@ export const NotebookView = NotebookViewDef.make({
               ),
           scratch.length > 0 &&
             h.section
+              .key("scratch-prompts")
               .class("input-group")
               .attr("aria-label", "Scratch prompts")
               .children(

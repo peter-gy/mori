@@ -48,6 +48,7 @@ beforeAll(async () => {
       "resumed",
       "overtaken",
       "behind",
+      "typing",
       "returned",
       "left",
       ...cuts.map(({ name }) => name),
@@ -128,6 +129,30 @@ const controlStreams = (page: Playwright.Page) =>
       }), response);
     };
   })()`);
+
+/** Lets the test hold back what the notebook's stream shows, from `hold` until `flow`. */
+const damStream = (page: Playwright.Page) =>
+  page.addInitScript(`(() => {
+      const fetch = window.fetch;
+      let held = false;
+      const wake = [];
+      window.hold = () => { held = true; };
+      window.flow = () => { held = false; wake.splice(0).forEach((go) => go()); };
+      window.fetch = async (input, init) => {
+        const url = String(input instanceof Request ? input.url : input);
+        const response = await fetch(input, init);
+        if (!/\\/notebooks\\/[^/]+\\/events/.test(url)) return response;
+        const reader = response.body.getReader();
+        return new Response(new ReadableStream({
+          async pull(controller) {
+            const { done, value } = await reader.read();
+            if (held) await new Promise((go) => wake.push(go));
+            if (done) controller.close(); else controller.enqueue(value);
+          },
+          cancel: (reason) => reader.cancel(reason),
+        }), response);
+      };
+    })()`);
 
 it("keeps typed code, focus, caret and undo through a stream reset", async () => {
   const page = await browser.newPage();
@@ -598,28 +623,7 @@ it("says that code sent again after a reload met someone else's", async () => {
 it("writes one cell after another while the stream is behind", async () => {
   const page = await browser.newPage();
   try {
-    // Holds back what the notebook's stream shows from `hold` on.
-    await page.addInitScript(`(() => {
-      const fetch = window.fetch;
-      let held = false;
-      const wake = [];
-      window.hold = () => { held = true; };
-      window.flow = () => { held = false; wake.splice(0).forEach((go) => go()); };
-      window.fetch = async (input, init) => {
-        const url = String(input instanceof Request ? input.url : input);
-        const response = await fetch(input, init);
-        if (!/\\/notebooks\\/[^/]+\\/events/.test(url)) return response;
-        const reader = response.body.getReader();
-        return new Response(new ReadableStream({
-          async pull(controller) {
-            const { done, value } = await reader.read();
-            if (held) await new Promise((go) => wake.push(go));
-            if (done) controller.close(); else controller.enqueue(value);
-          },
-          cancel: (reason) => reader.cancel(reason),
-        }), response);
-      };
-    })()`);
+    await damStream(page);
     const pane = await open(page, "behind");
     const file = () => NodeFs.readFile(NodePath.join(directory, "behind.js"), "utf8");
     // Starting a runtime waits for the stream, so it runs before that falls behind.
@@ -659,6 +663,51 @@ it("writes one cell after another while the stream is behind", async () => {
     expect(await beta.inputValue()).toBe("const beta = 21;");
     expect(await page.locator(".md-toast").count()).toBe(0);
     expect(await pane.getByRole("alert").count()).toBe(0);
+  } finally {
+    await page.close();
+  }
+}, 60_000);
+
+it("keeps the caret where someone types on while the first result arrives", async () => {
+  const page = await browser.newPage();
+  try {
+    await damStream(page);
+    const pane = await open(page, "typing");
+    const cell = pane.getByRole("article", { name: "Cell 2: beta" });
+    const beta = pane.getByRole("textbox", { name: "Code of beta" });
+    await page.getByRole("button", { name: /^Run (document|stale)/ }).click();
+    await expect.poll(() => cell.getAttribute("data-status")).toBe("current");
+    // Until its run is admitted, the selected cell says below its code what it waits for.
+    const admit = Promise.withResolvers<void>();
+    await page.route(/\/runtime\/runs$/, async (route) => {
+      await admit.promise;
+      await route.continue();
+    });
+    await cell.getByRole("button", { name: "beta", exact: true }).press("Enter");
+    const node = await beta.elementHandle();
+    await beta.fill("20 + 20");
+    const saved = page.waitForResponse(/\/save$/);
+    await beta.press("Shift+Enter");
+    await cell.locator(".nb-reason").waitFor();
+    // The result and the end of that note then come in one frame.
+    await page.evaluate("window.hold()");
+    admit.resolve();
+    await saved;
+    await expect.poll(() => beta.getAttribute("readonly")).toBeNull();
+    await beta.focus();
+    await beta.press("End");
+    await beta.pressSequentially(" + 1");
+
+    await page.evaluate("window.flow()");
+    await cell.locator(".nb-output").waitFor();
+    await beta.pressSequentially("23");
+    expect(await beta.inputValue()).toBe("20 + 20 + 123");
+    expect(
+      await beta.evaluate(
+        (field, before) => field === before && document.activeElement === field,
+        node,
+      ),
+    ).toBe(true);
   } finally {
     await page.close();
   }
