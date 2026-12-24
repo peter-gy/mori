@@ -83,9 +83,12 @@ const pendingDelete = Effect.fnUntraced(function* (fault: (typeof faults)[number
       backend: MockBackend.make().backend,
       create: store.create,
       delete: (record) =>
-        store
-          .delete(record)
-          .pipe(Effect.tap(() => Deferred.succeed(deleted, undefined))),
+        store.delete(record).pipe(
+          Effect.tap(() => Deferred.succeed(deleted, undefined)),
+          Effect.tapErrorTag("ConflictProblem", () =>
+            Deferred.succeed(deleted, undefined),
+          ),
+        ),
     },
   );
   const removed = yield* create(host);

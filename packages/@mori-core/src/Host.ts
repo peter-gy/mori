@@ -40,6 +40,7 @@ import {
   Layer,
   Option,
   Schedule,
+  Schema,
   Scope,
   Semaphore,
   Stream,
@@ -153,6 +154,10 @@ export interface ProjectOptions {
    * with the same record, for about a quarter of an hour. The store then removes only
    * what the notebook held when it was listed, so a notebook created at the same path
    * since keeps its file.
+   *
+   * A `ConflictProblem` is no such refusal: the store holds something the notebook never
+   * showed, and keeps it. `notebook.delete` then answers the problem, and a notebook that
+   * left the catalog anyway is not deleted again.
    */
   readonly delete?:
     | ((notebook: Protocol.NotebookRecord) => Effect.Effect<void, StoreProblem>)
@@ -312,6 +317,11 @@ export interface Interface {
     | Problems.ForbiddenProblem
   >;
   readonly record: (id: string) => Protocol.NotebookRecord | undefined;
+  /**
+   * Publishes that the store no longer holds the revision a notebook's document names as
+   * saved. A store calls it when it finds that another program changed what it holds.
+   */
+  readonly doubtSaved: (notebookId: string) => Effect.Effect<void>;
   /** The catalog stream or a notebook stream, after validating the request. */
   readonly events: (
     request: EventsRequest,
@@ -491,6 +501,13 @@ const logRefusal = (cause: Cause.Cause<unknown>) =>
 const catalogKinds = new Set<string>(
   objectDefinitions
     .filter(({ streams }) => streams.some((stream) => stream === "catalog"))
+/**
+ * Whether a store refused a deletion because it holds something the notebook never showed.
+ * It would find the same again, so nobody asks it twice.
+ */
+const keeps = (cause: Cause.Cause<unknown>) =>
+  Option.exists(Cause.findErrorOption(cause), Schema.is(Problems.ConflictProblem));
+
     .map(({ kind }) => kind),
 );
 
@@ -782,9 +799,24 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
     );
 
     return logRefusal(refused).pipe(
+    if (keeps(refused)) {
+      return Effect.logWarning("mori.store.delete_kept", refused).pipe(
+        Trace.under(Trace.nobody, { notebook_id: record.id }),
+      );
+    }
+
       Effect.andThen(Effect.sleep("100 millis")),
-      Effect.andThen(Effect.retry(attempt, deletionRetries)),
-      Effect.catch((error) => Effect.logError("mori.store.delete_abandoned", error)),
+      Effect.andThen(
+        Effect.retry(attempt, {
+          schedule: deletionRetries,
+          while: (cause) => !keeps(cause),
+        }),
+      ),
+      Effect.catch((error) =>
+        keeps(error)
+          ? Effect.logWarning("mori.store.delete_kept", error)
+          : Effect.logError("mori.store.delete_abandoned", error),
+      ),
       Trace.under(Trace.nobody, { notebook_id: record.id }),
     );
   };
@@ -1078,6 +1110,12 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
         const service = Context.getOption(
           projectOptions.services ?? Context.empty(),
           key,
+    doubtSaved: (id) =>
+      Effect.suspend(() => {
+        const handle = notebooks.get(id)?.handle;
+
+        return handle === undefined ? Effect.void : locked(handle, handle.doubtSaved());
+      }),
         );
         return target.operations.includes(operation) && Option.isSome(service)
           ? Effect.succeed(service.value)

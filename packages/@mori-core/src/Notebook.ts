@@ -322,6 +322,12 @@ export interface Handle extends Interface {
   readonly services: Context.Context<never>;
   /** Adds an attachment for the scope's lifetime, taking the lock itself. */
   readonly attach: (input: AttachmentInput) => Effect.Effect<void, never, Scope.Scope>;
+  /**
+   * Publishes that the store no longer holds the revision the document names as saved, as
+   * when another program changed its file, so clients offer to save it. Runs under the
+   * lock.
+   */
+  readonly doubtSaved: () => Effect.Effect<void>;
   /** Lets a backend begin work deferred until a client uses the notebook. */
   readonly markUsed: Effect.Effect<void>;
   /**
@@ -2356,6 +2362,17 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       ).pipe(Effect.andThen(markUsed)),
 
     markUsed,
+
+    doubtSaved: () =>
+      Effect.gen(function* () {
+        const current = yield* Ref.get(document);
+
+        if (state._tag === "Closed" || current.savedEtag === null) {
+          return;
+        }
+        yield* Ref.set(document, Document.markSaved(current, null));
+        refresh(null);
+      }),
 
     reserveDeletion: () =>
       Effect.gen(function* () {

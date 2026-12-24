@@ -485,7 +485,7 @@ export function replace(
  * Records `etag` as the revision the store holds.
  *
  * The revision may precede the current one when the document changed while it was
- * being written.
+ * being written. Null says that the store holds something the host does not know.
  */
-export const markSaved = (state: State, etag: Protocol.Etag): State =>
+export const markSaved = (state: State, etag: Protocol.Etag | null): State =>
   state.savedEtag === etag ? state : { ...state, savedEtag: etag };

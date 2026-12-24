@@ -178,11 +178,46 @@ describe("a move of an entry that is not a regular file", () => {
   });
 });
 
+const removeFile = () => NodeFs.rm(at("a.js"));
+const conflict = { kind: "conflict", gone: false, copies: [] };
+
+describe("a move of a file another program removed", () => {
+  it.each(["before the move looks", "as the move starts"])(
+    "answers that it is gone when it went %s",
+    async (when) => {
+      const file = await Files.create(root, "a.js", "a");
+      if (when === "as the move starts") {
+        barrier.steps.set("before", removeFile);
+      } else {
+        await removeFile();
+      }
+      expect(await Files.move(root, "a.js", "b.js", file)).toEqual({
+        ...conflict,
+        gone: true,
+      });
+      expect(await files()).toEqual({});
+    },
+  );
+
+  it("answers that it is gone when its directory went", async () => {
+    await NodeFs.mkdir(at("notes"));
+    const file = await Files.create(root, "notes/a.js", "a");
+    await NodeFs.rm(at("notes"), { recursive: true });
+
+    expect(await Files.move(root, "notes/a.js", "b.js", file)).toEqual({
+      ...conflict,
+      gone: true,
+    });
+  });
+});
+
 describe("a removal while another editor replaces the file", () => {
   it("removes the file and leaves nothing beside it", async () => {
     const file = await Files.create(root, "a.js", "a");
 
-    expect(await Files.remove(root, "a.js", file)).toEqual([]);
+    expect(await Files.remove(root, "a.js", { file, text: "a" })).toEqual({
+      kind: "removed",
+    });
     expect(await files()).toEqual({});
   });
 
@@ -190,7 +225,7 @@ describe("a removal while another editor replaces the file", () => {
     const file = await Files.create(root, "a.js", "a");
     await editorReplaces()();
 
-    expect(await Files.remove(root, "a.js", file)).toEqual([]);
+    expect(await Files.remove(root, "a.js", { file, text: "a" })).toEqual(conflict);
     expect(await files()).toEqual({ "a.js": "replacement" });
   });
 
@@ -198,7 +233,7 @@ describe("a removal while another editor replaces the file", () => {
     const file = await Files.create(root, "a.js", "a");
     barrier.steps.set("before", editorReplaces());
 
-    expect(await Files.remove(root, "a.js", file)).toEqual([]);
+    expect(await Files.remove(root, "a.js", { file, text: "a" })).toEqual(conflict);
     expect(await files()).toEqual({ "a.js": "replacement" });
   });
 
@@ -207,9 +242,10 @@ describe("a removal while another editor replaces the file", () => {
     barrier.steps.set("before", editorReplaces());
     barrier.steps.set("after", editorReplaces("newer"));
 
-    expect(await Files.remove(root, "a.js", file)).toEqual([
-      expect.stringMatching(/^a\.js\.[0-9a-f]{16}\.conflict$/),
-    ]);
+    expect(await Files.remove(root, "a.js", { file, text: "a" })).toEqual({
+      ...conflict,
+      copies: [expect.stringMatching(/^a\.js\.[0-9a-f]{16}\.conflict$/)],
+    });
     expect(await files()).toEqual({
       "a.js": "newer",
       "a.js.*.conflict": "replacement",
@@ -221,7 +257,27 @@ describe("a removal while another editor replaces the file", () => {
     const file = await Files.create(root, "notes/a.js", "a");
     await NodeFs.rm(at("notes"), { recursive: true });
 
-    expect(await Files.remove(root, "notes/a.js", file)).toEqual([]);
+    expect(await Files.remove(root, "notes/a.js", { file, text: "a" })).toEqual({
+      kind: "removed",
+    });
+  });
+
+  it.each([
+    ["before the removal looks", undefined],
+    ["just before it takes the file", "before"],
+    ["just after it took the file", "after"],
+  ] as const)("gives back what an editor wrote in place %s", async (_, step) => {
+    const file = await Files.create(root, "a.js", "a");
+    const editor = await NodeFs.open(at("a.js"), "r+");
+    const writes = async () => void (await editor.write("theirs", 0));
+
+    try {
+      await (step === undefined ? writes() : barrier.steps.set(step, writes));
+      expect(await Files.remove(root, "a.js", { file, text: "a" })).toEqual(conflict);
+      expect(await files()).toEqual({ "a.js": "theirs" });
+    } finally {
+      await editor.close();
+    }
   });
 });
 

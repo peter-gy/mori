@@ -7,26 +7,30 @@
  * the checked file, it renames the entry back without replacing one, and keeps it as a
  * conflict copy when another entry took the old name. `Files.remove` takes the same steps
  * to a private name, which no other program knows, and then unlinks what it took. An
- * unlink the disk refuses gives the file back. Each call is one action here, so the other
+ * unlink the disk refuses gives the file back. A removal reads the file before it takes it
+ * and again before it unlinks it, and gives back a text it was not asked to remove. Each call is one action here, so the other
  * program can act between any two of them.
  *
  * mori's own saves, moves, creations and removals of files in one directory hold its lock,
  * so this spec has one of them. The other program renames an entry of its own over the
- * old name, such as a file, a directory, or a symbolic link, and creates an entry at
- * either name.
+ * old name, such as a file, a directory, or a symbolic link, creates an entry at either
+ * name, and writes into the notebook file through a descriptor it opened before, wherever
+ * the file is by then.
  *
- * @covers packages/@mori-core/src/Files.ts#move b87a59b90c0fb4e9
- * @covers packages/@mori-core/src/Files.ts#remove 0b89b779dc175570
+ * @covers packages/@mori-core/src/Files.ts#move f31dd9e3da32d391
+ * @covers packages/@mori-core/src/Files.ts#remove ac8bb3e8f85232b7
  * @covers packages/@mori-core/src/Files.ts#giveBack 2b5710dcc2e4b9df
  * @covers packages/@mori-core/src/internal/names.ts#locked 3e960269bd6e19d6
- * @bounds one move or removal, one program that renames over the old name once and creates an entry at either name once
- * @omits a program that writes through a descriptor it opened before, whose write stays with the file it opened
+ * @bounds one move or removal, one program that renames over the old name once creates an entry at either name once and writes into the file once
+ * @omits what a program writes into a file without a name, which no one can read again
  * @mutation replacesTheNewName noEntryLost the rename fails when the new name holds an entry
  * @mutation replacesTheOldName noEntryLost an entry that cannot go back to a taken name becomes a conflict copy
  * @mutation unlinksUnchecked noEntryLost a removal looks at what it took before it unlinks it
  * @mutation movesThroughAPrivateName notebookAlwaysNamed one rename moves the notebook, so a process stopped halfway leaves it visible
  * @mutation skipsRecheck answersForTheCheckedFile a move answers moved only for the file it checked
  * @mutation keepsWhatItTook unmovedLeavesTheNewNameAsFound a refused move gives their entry back
+ * @mutation trustsTheFile removesOnlyWhatItRead a removal reads what it took before it unlinks it
+ * @finding writesAfterTheLastLook removesOnlyWhatItRead no system call removes a file on the condition of its text, so a write in the instant between the last read and the unlink goes with the file
  * @mutation dropsRefusedUnlink refusedRemovalKeepsTheFile a removal the disk refuses gives the file back
  * @module
  */
@@ -38,7 +42,9 @@ const variant = "none" as
   | "movesThroughAPrivateName"
   | "skipsRecheck"
   | "keepsWhatItTook"
-  | "dropsRefusedUnlink";
+  | "dropsRefusedUnlink"
+  | "trustsTheFile"
+  | "writesAfterTheLastLook";
 
 type Entry = "notebook" | "theirs" | "created";
 type Name = "from" | "to" | "private";
@@ -73,6 +79,9 @@ const target = (): Name => (task === "move" ? "to" : "private");
 // The other program: whether it already renamed over the old name or created an entry.
 let replaced = false;
 let created = false;
+// Whether it wrote into the notebook file, and whether that went with a removal.
+let wrote = false;
+let writeLost = false;
 
 // Entries the other program made, and the ones it replaced itself.
 const made = new Set<Entry>();
@@ -90,7 +99,10 @@ export const check = (asked: "move" | "remove") => {
     return;
   }
   task = asked;
-  phase = names.get("from") === "notebook" ? "renaming" : "refused";
+  phase =
+    names.get("from") === "notebook" && !(asked === "remove" && wrote)
+      ? "renaming"
+      : "refused";
 };
 
 // Names.renameExclusive(from, target), which fails EEXIST when the target holds an entry
@@ -119,7 +131,9 @@ export const recheck = () => {
   const checked = names.get(target()) === "notebook";
 
   if (task === "remove") {
-    phase = checked || variant === "unlinksUnchecked" ? "unlinking" : "returning";
+    const taken = checked || variant === "unlinksUnchecked";
+    const unchanged = !wrote || variant === "trustsTheFile";
+    phase = taken && unchanged ? "unlinking" : "returning";
     return;
   }
   phase = checked || variant === "skipsRecheck" ? "moved" : "returning";
@@ -140,6 +154,7 @@ export const unlink = (answer: "works" | "refuses") => {
 
   if (found === "notebook") {
     discarded.add(found);
+    writeLost = wrote;
   }
   phase = "removed";
 };
@@ -187,6 +202,18 @@ export const theyCreate = (name: "from" | "to") => {
   created = true;
 };
 
+// The other program writes into the file through a descriptor it opened before.
+export const theyWrite = () => {
+  if (
+    wrote ||
+    !named("notebook") ||
+    (phase === "unlinking" && variant !== "writesAfterTheLastLook")
+  ) {
+    return;
+  }
+  wrote = true;
+};
+
 const settled = () =>
   phase === "moved" ||
   phase === "removed" ||
@@ -229,6 +256,9 @@ export const refusedRemovalKeepsTheFile = () =>
   discarded.has("notebook") ||
   names.get("from") === "notebook" ||
   copies.has("notebook");
+
+/** A removal takes no text that the host did not read, so nobody's writing goes with it. */
+export const removesOnlyWhatItRead = () => !writeLost;
 
 export const stops = () => {
   if (settled()) {

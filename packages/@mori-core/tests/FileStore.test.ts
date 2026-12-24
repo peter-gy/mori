@@ -138,6 +138,97 @@ group("two documents that name one path", () => {
   );
 });
 
+group("a document whose file another program changed", () => {
+  const changes = [
+    ["wrote into", (file: string) => NodeFs.writeFile(file, textOf("theirs"))],
+    [
+      "replaced",
+      async (file: string) => {
+        await NodeFs.writeFile(`${file}.new`, textOf("theirs"));
+        await NodeFs.rename(`${file}.new`, file);
+      },
+    ],
+  ] as const;
+
+  it.live.each(changes)(
+    "is not deleted with a file someone %s, until its next save settled which text stays",
+    ([, change]) =>
+      Effect.gen(function* () {
+        const root = yield* directory;
+        const served = yield* serve(root);
+        const { id } = yield* served.create("a.calc");
+        const notebook = yield* served.host.notebook(id);
+
+        yield* Effect.promise(() => change(NodePath.join(root, "a.calc")));
+        expect(yield* Effect.flip(served.delete(id))).toMatchObject({
+          _tag: "ConflictProblem",
+          detail: expect.stringContaining("a.calc changed on disk"),
+        });
+        expect(yield* served.text("a.calc")).toBe(textOf("theirs"));
+        expect(served.host.record(id)?.path).toBe("a.calc");
+        // The clients offer to save a document that its file no longer holds.
+        expect((yield* notebook.document).savedEtag).toBeNull();
+        expect((yield* Effect.flip(served.save(id)))._tag).toBe(
+          "DecisionRequiredProblem",
+        );
+
+        yield* served.host.save({
+          key: null,
+          notebookId: id,
+          body: { decisions: { file: "reload" } },
+        });
+        expect((yield* notebook.document).cells.get(cellId("a"))?.code).toBe("theirs");
+        yield* served.delete(id);
+        expect(yield* served.text("a.calc")).toBeNull();
+        expect(served.host.record(id)).toBeUndefined();
+      }).pipe(Effect.scoped),
+  );
+
+  it.live.each(changes)(
+    "leaves the catalog without the file someone %s, when the host removes it",
+    ([, change]) =>
+      Effect.gen(function* () {
+        const root = yield* directory;
+        const { host, text, create, ...served } = yield* serve(root);
+        const { id } = yield* create("a.calc");
+
+        yield* Effect.promise(() => change(NodePath.join(root, "a.calc")));
+        yield* host.removeNotebook(id, { store: true });
+        yield* Effect.promise(() => delay(200));
+        expect(host.record(id)).toBeUndefined();
+        expect(yield* text("a.calc")).toBe(textOf("theirs"));
+
+        // The document that left has no say over the next one at its path.
+        yield* Effect.promise(() => NodeFs.rm(NodePath.join(root, "a.calc")));
+        const next = yield* create("a.calc");
+        yield* Effect.promise(() => change(NodePath.join(root, "a.calc")));
+        expect((yield* Effect.flip(served.delete(next.id)))._tag).toBe(
+          "ConflictProblem",
+        );
+      }).pipe(Effect.scoped),
+  );
+
+  it.live("says that a file to move is gone, and moves it once it is saved again", () =>
+    Effect.gen(function* () {
+      const root = yield* directory;
+      const served = yield* serve(root);
+      const { id } = yield* served.create("a.calc");
+
+      yield* Effect.promise(() => NodeFs.rm(NodePath.join(root, "a.calc")));
+      const refused = yield* Effect.flip(served.update(id, { path: "b.calc" }));
+      expect(refused).toMatchObject({
+        _tag: "ConflictProblem",
+        detail:
+          "The file at a.calc was deleted since the host read it. Save the document to write it again, then move it.",
+      });
+
+      yield* served.write(id, "mine", { file: "overwrite" });
+      yield* served.update(id, { path: "b.calc" });
+      expect(yield* served.text("b.calc")).toBe(textOf("mine"));
+    }).pipe(Effect.scoped),
+  );
+});
+
 group("a save that waits while its document is deleted", () => {
   it.live("does not write the file again", () =>
     Effect.gen(function* () {
@@ -323,6 +414,7 @@ const Step = Schema.Struct({
     "delete",
     "they remove",
     "they replace",
+    "they edit",
   ]),
   document: Schema.Literals(["older", "newer"]),
   path: Schema.Literals(["a", "b"]),
@@ -352,9 +444,13 @@ group("random changes to two documents and their files", () => {
         for (const { act, document, path } of steps) {
           const id = ids.get(document);
 
-          if (act === "they remove" || act === "they replace") {
+          if (act === "they remove" || act === "they replace" || act === "they edit") {
             const before = JSON.stringify(model.observe());
-            (act === "they remove" ? model.theyRemove : model.theyReplace)(path);
+            (act === "they remove"
+              ? model.theyRemove
+              : act === "they edit"
+                ? model.theyWrite
+                : model.theyReplace)(path);
 
             // The model bounds how often another program acts.
             if (JSON.stringify(model.observe()) !== before) {
@@ -362,10 +458,16 @@ group("random changes to two documents and their files", () => {
                 if (act === "they remove") {
                   return NodeFs.rm(file(path));
                 }
+                if (act === "they edit") {
+                  return NodeFs.writeFile(file(path), textOf("they"));
+                }
                 await NodeFs.writeFile(file("theirs"), textOf("they"));
                 return NodeFs.rename(file("theirs"), file(path));
               });
             }
+          } else if (act === "create" && document === "newer" && !ids.has("older")) {
+            // The model names the first document the older one.
+            continue;
           } else if (act === "create") {
             const created = yield* Effect.exit(
               id === undefined ? served.create("a.calc") : Effect.interrupt,

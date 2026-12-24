@@ -721,7 +721,7 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
             }).pipe(
               Effect.onError(() =>
                 writeUpload(() =>
-                  Files.remove(root, Path.relative(root, path), identity),
+                  Files.remove(root, Path.relative(root, path), { file: identity }),
                 ).pipe(Effect.ignore),
               ),
               Effect.catchTag("@mori/core/BackendError", (error) =>

@@ -12,8 +12,12 @@
  * A save of a file that changed since then asks the client to reload or overwrite, and
  * the store goes on from the reloaded text only once the notebook adopted it. A move
  * takes effect in the store before the catalog publishes it, so a save that follows
- * writes the moved file. A deletion removes only the file the notebook holds, and a save
- * that waited for it fails instead of writing the file again.
+ * writes the moved file. A deletion removes the file only as the notebook knows it, and a
+ * save that waited for it fails instead of writing the file again.
+ *
+ * A move or deletion that finds the file changed is refused, and the document no longer
+ * counts as saved. Its next save asks whether to take the file's text or write over it,
+ * after which the move or deletion goes ahead.
  *
  * The host discovers its notebook files, hands each one to the store with
  * {@link Store.own}, and registers its notebook. Its backend saves through
@@ -182,6 +186,24 @@ export const make = Effect.fnUntraced(function* (options: Options) {
   const changing = <A, E>(effect: Effect.Effect<A, E>) =>
     changes.withPermits(1)(Effect.uninterruptible(effect));
 
+  /** Refuses to move or delete a file that is not what its notebook last read or wrote. */
+  const outdated = Effect.fnUntraced(function* (
+    notebookId: string,
+    path: string,
+    conflict: Files.Conflict,
+    act: "move" | "delete",
+  ) {
+    yield* host.doubtSaved(notebookId);
+
+    return yield* new Protocol.Problems.ConflictProblem({
+      detail:
+        (conflict.gone
+          ? `The file at ${path} was deleted since the host read it. Save the document to write it again, then ${act} it.`
+          : `The file at ${path} changed on disk since the host read it. Save the document to reload the file or write over it, then ${act} it.`) +
+        keptCopies(conflict.copies),
+    });
+  });
+
   const store: Store = {
     own: (notebookId, held) => {
       files.set(notebookId, held);
@@ -307,11 +329,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
           });
 
           if (moved.kind === "conflict") {
-            return yield* new Protocol.Problems.ConflictProblem({
-              detail:
-                `The file at ${from} changed on disk since the host read it. Save or reload the document, then move it.` +
-                keptCopies(moved.copies),
-            });
+            return yield* outdated(notebook.id, from, moved, "move");
           }
 
           files.set(notebook.id, { ...held, path: to });
@@ -335,16 +353,31 @@ export const make = Effect.fnUntraced(function* (options: Options) {
             return;
           }
 
-          const copies = yield* Effect.tryPromise({
-            try: () => Files.remove(root, held.path, held.file),
+          const removed = yield* Effect.tryPromise({
+            try: () => Files.remove(root, held.path, held),
             catch: internal,
           });
+          // A path another document took holds nothing of this one any more, and one
+          // that left the catalog has nobody to ask.
+          const settled =
+            host.record(id) === undefined ||
+            files
+              .entries()
+              .some(
+                ([other, { path }]) =>
+                  other !== id &&
+                  path === held.path &&
+                  host.record(other) !== undefined,
+              );
 
+          if (removed.kind === "conflict" && !settled) {
+            return yield* outdated(id, held.path, removed, "delete");
+          }
           files.delete(id);
 
-          if (copies.length > 0) {
-            yield* Effect.logWarning("mori.store.copy_kept").pipe(
-              Effect.annotateLogs({ notebook_id: id, copies }),
+          if (removed.kind === "conflict") {
+            yield* Effect.logWarning("mori.store.delete_kept").pipe(
+              Effect.annotateLogs({ notebook_id: id, copies: removed.copies }),
             );
           }
         }),

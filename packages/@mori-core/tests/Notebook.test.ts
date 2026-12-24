@@ -1600,7 +1600,7 @@ group("removal", () => {
 
               return attempts.length <= 2
                 ? Effect.fail(
-                    new Problems.ConflictProblem({ detail: "The file is busy" }),
+                    new Problems.InternalProblem({ detail: "The file is busy" }),
                   )
                 : Deferred.succeed(deleted, undefined);
             }),

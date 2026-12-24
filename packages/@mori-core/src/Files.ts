@@ -21,7 +21,7 @@
  * ```ts
  * const file = await Files.create(root, "model.js", text);
  * // ...
- * await Files.remove(root, "model.js", file); // removes nothing once another file took the name
+ * await Files.remove(root, "model.js", { file, text }); // a conflict once either changed
  * ```
  *
  * @module
@@ -657,7 +657,7 @@ export async function save(
  * leaves it at `from` or at `to`.
  *
  * Answers a {@link Conflict}, moving nothing, when another program replaced the file at
- * `from` since the store recorded it or during the move. Its copies are paths inside
+ * `from` since the store recorded it or during the move, or removed it. Its copies are paths inside
  * `root`. Without `expected`, the file at `from` moves. Fails with an error
  * {@link isReservedName} accepts, moving nothing, when `to` names a {@link reserved} file
  * or directory.
@@ -668,7 +668,11 @@ export async function move(
   to: string,
   expected: Identity | undefined,
 ): Promise<{ readonly kind: "moved" } | Conflict> {
-  const source = await target(root, from);
+  const source = await target(root, from).catch(absent);
+
+  if (source === null) {
+    return { kind: "conflict", gone: true, copies: [] };
+  }
   const destination = await target(root, to);
 
   refuseReserved(root, destination);
@@ -676,7 +680,11 @@ export async function move(
   return Names.locked(
     [NodePath.dirname(source), NodePath.dirname(destination)],
     async () => {
-      const checked = await NodeFs.lstat(source, { bigint: true });
+      const checked = await NodeFs.lstat(source, { bigint: true }).catch(absent);
+
+      if (checked === null) {
+        return { kind: "conflict", gone: true, copies: [] };
+      }
 
       if (!checked.isFile()) {
         throw new Error(from + " is not a regular file");
@@ -690,13 +698,23 @@ export async function move(
         throw new Error("The document's new directory changed while the host moved it");
       }
 
-      await Names.renameExclusive(source, destination).catch((error: unknown) => {
-        throw errorCode(error) === "EEXIST"
-          ? Object.assign(new Error("A file already exists at " + to), {
-              code: "EEXIST",
-            })
-          : error;
-      });
+      try {
+        await Names.renameExclusive(source, destination);
+      } catch (error) {
+        if (errorCode(error) === "EEXIST") {
+          throw Object.assign(new Error("A file already exists at " + to), {
+            code: "EEXIST",
+          });
+        }
+        // The new directory may have gone too, which is no change to the document's file.
+        if (
+          errorCode(error) === "ENOENT" &&
+          (await NodeFs.lstat(source).catch(absent)) === null
+        ) {
+          return { kind: "conflict", gone: true, copies: [] };
+        }
+        throw error;
+      }
       const found = await NodeFs.lstat(destination, { bigint: true });
 
       if (same(found, checked)) {
@@ -715,49 +733,79 @@ export async function move(
 }
 
 /**
- * Removes the file at `path` while it is still the file `file` names, without following a
- * symbolic link. It removes nothing when the path names no file or another one, as after
- * the file went and a new one took its name.
+ * Removes the file at `path` while it is still the file `base` names and, when `base` has
+ * a text, still holds it. A path that names nothing counts as removed.
+ *
+ * Answers a {@link Conflict}, removing nothing, when another program replaced the file or
+ * wrote into it, so nobody's work goes with a document its reader never saw it in.
  *
  * The removal holds the lock of the file's directory, so it takes turns with mori's own
- * saves and moves there. It first renames the entry to a private name and checks what it
- * took, so a file another program renamed over the path just before is given back. When
- * yet another entry took the path meanwhile, the one it took stays beside it as a
- * conflict copy, whose path inside `root` it answers. A file it could not remove goes
- * back to its path.
+ * saves and moves there. It checks the file, renames the entry to a private name, checks
+ * what it took once more and only then unlinks it. Anything else it took goes back to the
+ * path. When another entry took the path meanwhile, the one it took stays beside it as a
+ * conflict copy. A file the disk refuses to unlink goes back too, and the removal fails.
+ *
+ * One limit remains, which every removal shares. A program that opened the file before and
+ * writes into it after the last check writes to a file that no longer has a name.
  */
 export async function remove(
   root: string,
   path: string,
-  file: Identity,
-): Promise<ReadonlyArray<string>> {
+  base: { readonly file: Identity; readonly text?: string },
+): Promise<{ readonly kind: "removed" } | Conflict> {
   const full = await target(root, path).catch(absent);
 
   if (full === null) {
-    return [];
+    return { kind: "removed" };
   }
+  const conflict = (copies: ReadonlyArray<string> = []): Conflict => ({
+    kind: "conflict",
+    gone: false,
+    copies: copies.map((copy) => NodePath.relative(root, copy)),
+  });
 
-  const copies = await Names.locked([NodePath.dirname(full)], async () => {
+  const outcome = await Names.locked([NodePath.dirname(full)], async () => {
     const found = await NodeFs.lstat(full, { bigint: true }).catch(absent);
 
-    if (found === null || !same(file, found)) {
-      return [];
+    if (found === null) {
+      return null;
     }
-    const name = privateName(full);
-
-    await Names.renameExclusive(full, name);
-
-    if (!same(await NodeFs.lstat(name, { bigint: true }), file)) {
-      return giveBack(name, full);
+    if (!found.isFile() || !same(base.file, found)) {
+      return conflict();
     }
+    const held =
+      base.text === undefined
+        ? undefined
+        : await NodeFs.open(full, O_RDONLY | O_NOFOLLOW);
+
     try {
-      await NodeFs.unlink(name);
-    } catch (error) {
-      await giveBack(name, full);
-      throw error;
+      const unchanged = async () =>
+        held === undefined || (await contents(held)) === base.text;
+
+      if (!(await unchanged())) {
+        return conflict();
+      }
+      const name = privateName(full);
+
+      await Names.renameExclusive(full, name);
+
+      if (
+        !same(await NodeFs.lstat(name, { bigint: true }), base.file) ||
+        !(await unchanged())
+      ) {
+        return conflict(await giveBack(name, full));
+      }
+      try {
+        await NodeFs.unlink(name);
+      } catch (error) {
+        await giveBack(name, full);
+        throw error;
+      }
+      return null;
+    } finally {
+      await held?.close();
     }
-    return [];
   }).catch(absent);
 
-  return (copies ?? []).map((copy) => NodePath.relative(root, copy));
+  return outcome ?? { kind: "removed" };
 }
