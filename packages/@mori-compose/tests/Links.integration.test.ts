@@ -325,6 +325,64 @@ it("runs a source once when two composites need the same name from it", async ()
   }
 });
 
+const shows = (name: string, preview: string) => (state: Session.NotebookState) =>
+  [...state.variables.values()].some(
+    (variable) => variable.name === name && variable.preview === preview,
+  );
+
+it("runs a reader once for two samples that arrive before its run begins", async () => {
+  const compose = await open({
+    "rates.mori": document({ rate: "%%js\nconst rate = 1;" }),
+    "reader.mori": document({
+      link: "%%link ./rates.mori\nrate = rate",
+      total: "%%js\nconst total = rate * 2;",
+      busy: "%%js\nawait new Promise((resolve) => setTimeout(resolve, 4000));",
+    }),
+  });
+  try {
+    const rates = await compose.notebook("rates.mori");
+    const reader = await compose.notebook("reader.mori");
+    await rates.start();
+    await rates.run("rate");
+    await reader.start();
+    const session = new Session.NotebookSession(
+      Session.connect({ url: compose.client.url, token: "compose" }).notebook(
+        reader.id,
+      ),
+    );
+    try {
+      await session.ready;
+      await reader.run("link");
+      await session.waitFor(shows("total", "2"));
+      const busy = reader.run("busy");
+      const scheduled = new Set<string>();
+      session.subscribe((state) => {
+        for (const run of state.runs.values()) {
+          if (run.origin.kind === "runtime" && run.state.status !== "completed") {
+            scheduled.add(run.id);
+          }
+        }
+      });
+      await rates.replace("rate", "%%js\nconst rate = 2;");
+      await rates.run("rate");
+      await session.waitFor(shows("rate", "2"));
+      await rates.replace("rate", "%%js\nconst rate = 3;");
+      await rates.run("rate");
+      await session.waitFor(shows("rate", "3"));
+      expect((await busy).state.status).toBe("completed");
+      await session.waitFor(shows("total", "6"));
+      await new Promise((resolve) => {
+        setTimeout(resolve, 500);
+      });
+      expect(scheduled.size).toBe(1);
+    } finally {
+      session.close();
+    }
+  } finally {
+    await compose.close();
+  }
+});
+
 it("lets two composites that link each other run at once", async () => {
   const compose = await open({
     "left.mori": document({

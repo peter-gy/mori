@@ -16,15 +16,19 @@
  * the link, which then holds the revision the source has at that moment, or is
  * cancelled before it gets there. Either way the run completes and the link learns it.
  *
- * @covers packages/@mori-compose/src/internal/rerun.ts 5c3b97ed17c78954
+ * @covers packages/@mori-compose/src/internal/rerun.ts#step 1a41af8d9d8e5c4c
+ * @covers packages/@mori-compose/src/internal/rerun.ts#merge 1d7081acb6d25068
  * @covers packages/@mori-compose/src/Links.ts#make.ask 55e5df861d0fd59b
- * @covers packages/@mori-compose/src/Links.ts#refresh 36f85b68fad7092d
- * @covers packages/@mori-core/src/Notebook.ts#schedule fb97b99444d6f07e
- * @bounds one link, one name, one reader cell, two source revisions, two edits, one cancellation
- * @omits what a read of the source does, which `LinkCommit` checks, and links that share a
- * reader, which ask for it one by one
+ * @covers packages/@mori-compose/src/Links.ts#refresh b304de70ff3b083b
+ * @covers packages/@mori-compose/src/Links.ts#upToDate 4557a22bafd570f9
+ * @covers packages/@mori-core/src/Notebook.ts#schedule 31c34b93700cdf62
+ * @bounds one link, one name, one reader cell, three source revisions, two edits, one cancellation
+ * @omits what a read of the source does, which `LinkCommit` checks, and a request that the
+ * notebook answers with a run that waits already, which needs a second link: a link asks
+ * for its readers again only once their run completed, and either run completes for both
  * @mutation forgetsServed oneRunPerRevision a completed run no longer marks its revision as served
- * @mutation keepsReadersOwed oneReaderRunPerSample a completed reader run leaves the readers owed
+ * @mutation keepsReadersOwed oneReaderRunPerSample a completed reader run leaves the readers owed, whatever they read
+ * @mutation ignoresWhatRan readersRunForNews a refresh asks for owed readers that already read the sample
  * @mutation wantsHeldRevision asksOnlyForWhatItLacks a refresh wants the link run for a revision it holds
  * @mutation ignoresCancellation publishedAfterCancelIsSampled a cancelled run never completes for the link
  * @mutation dropsDeclined sampleWantsItsReaders a request the notebook declined is not owed any more
@@ -36,6 +40,7 @@ const variant = "none" as
   | "none"
   | "forgetsServed"
   | "keepsReadersOwed"
+  | "ignoresWhatRan"
   | "wantsHeldRevision"
   | "ignoresCancellation"
   | "dropsDeclined";
@@ -55,6 +60,9 @@ let askingFor: "link" | "readers" = "link";
 // The link run and the reader run the notebook admitted and has yet to complete.
 let admitted: string | "none" = "none";
 let readersAdmitted: string | "none" = "none";
+// Whether the reader run began, and the sample the readers' latest result read.
+let readersBegan = false;
+let readerRead = 0;
 let runs = 0;
 // The sliding wake queue of `Links.make`.
 let woken = false;
@@ -69,12 +77,13 @@ let cancelled = 0;
 let publishedAfterCancel = false;
 let committed = 0;
 const readersAdmittedFor: Array<number> = [];
+let ranForNothing = false;
 
 const keyOf = (published: number) => "r" + String(published);
 
 // The source binds the name or rebinds it, and its stream wakes the link.
 export const sourcePublishes = () => {
-  if (revision === 2) {
+  if (revision === 3) {
     return;
   }
   revision += 1;
@@ -149,6 +158,14 @@ export const refreshReaders = () => {
     return;
   }
   pass = "idle";
+  if (
+    variant !== "ignoresWhatRan" &&
+    variant !== "keepsReadersOwed" &&
+    readers._tag === "Owed" &&
+    readerRead === committed
+  ) {
+    readers = Rerun.step(readers, { _tag: "Read" })[0];
+  }
   ask("readers", null);
 };
 
@@ -169,6 +186,7 @@ export const decide = () => {
       }
     } else {
       readersAdmitted = run;
+      ranForNothing ||= readerRead === committed;
       if (state._tag === "Asking") {
         readersAdmittedFor.push(Number(state.want.key.slice(1)));
       }
@@ -186,11 +204,21 @@ export const decide = () => {
   asking = "none";
 };
 
-/** The admitted reader run executes the reader cells, completes, and wakes the links. @fair */
-export const readersRun = () => {
-  if (readersAdmitted === "none") {
+/** The admitted reader run begins, and reads the sample the link holds by then. @fair */
+export const readersBegin = () => {
+  if (readersAdmitted === "none" || readersBegan) {
     return;
   }
+  readersBegan = true;
+  readerRead = committed;
+};
+
+/** The reader run completes, which wakes the links. @fair */
+export const readersRun = () => {
+  if (!readersBegan) {
+    return;
+  }
+  readersBegan = false;
   readers =
     variant === "keepsReadersOwed" && readers._tag === "Admitted"
       ? { _tag: "Owed", want: readers.want }
@@ -231,7 +259,7 @@ export const cancel = () => {
 };
 
 const settled = () =>
-  revision === 2 &&
+  revision === 3 &&
   etag === 2 &&
   !woken &&
   pass === "idle" &&
@@ -265,10 +293,13 @@ const holdsTheLatest = () => held === revision;
  */
 export const publishedAfterCancelIsSampled = () => publishedAfterCancel;
 
-const readersRanForTheSample = () => readersAdmittedFor.includes(committed);
+/** The notebook never runs the readers for a sample they already read. */
+export const readersRunForNews = () => !ranForNothing;
+
+const readersRanForTheSample = () => readerRead === committed;
 
 /**
- * The readers of a committed sample get a run once scheduling permits, even when the
+ * The readers of a committed sample read it once scheduling permits, even when the
  * notebook declined the first request and no later sample wants them again.
  *
  * @leadsTo readersRanForTheSample

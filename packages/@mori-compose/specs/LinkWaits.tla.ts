@@ -10,7 +10,9 @@
  * Each action moves one run forward and none moves it back, so a check that finds no
  * state without a next action, other than {@link settled}, shows that every link ends.
  *
- * @covers packages/@mori-compose/src/internal/waits.ts 977d645c90e79872
+ * @covers packages/@mori-compose/src/internal/waits.ts#path f2223a344480b685
+ * @covers packages/@mori-compose/src/internal/waits.ts#mark 8b8770515aef4228
+ * @covers packages/@mori-compose/src/internal/waits.ts#leave adf64817fa256720
  * @covers packages/@mori-compose/src/Sources.ts#waiting bf1e766c0a5b1767
  * @bounds three notebooks, one link each, any source per link
  * @omits a source that never ends its run, which the reader's patience bounds, and the

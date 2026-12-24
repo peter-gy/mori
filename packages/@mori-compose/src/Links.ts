@@ -949,8 +949,30 @@ export const make = Effect.fnUntraced(function* (options: Options) {
         ? { key: lacking.join(" "), cells: [link.cell.id] }
         : undefined,
     );
+    const { readers } = link.owed;
+    if (
+      readers._tag === "Owed" &&
+      readers.want.cells.every((id) => upToDate(link, id))
+    ) {
+      link.owed.readers = Rerun.step(readers, { _tag: "Read" })[0];
+    }
     yield* ask(link, "readers");
   });
+
+  /** Whether the latest result of `cell` read the revisions the link's names hold now. */
+  const upToDate = (link: Link, cell: string) => {
+    const state = results.latest(cell)?.state;
+    if (state?.status !== "completed") {
+      return false;
+    }
+    const reads = [...link.names.keys()].flatMap((local) => {
+      const read = state.dependsOn[local];
+      return read === undefined
+        ? []
+        : [Sources.same(read ?? undefined, results.binding(local)?.revision)];
+    });
+    return reads.length > 0 && reads.every(Boolean);
+  };
 
   /**
    * Commits the names whose source moved, all at once. When the link can't take one of

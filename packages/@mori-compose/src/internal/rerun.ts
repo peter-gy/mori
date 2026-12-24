@@ -9,7 +9,8 @@
  * refresh asks again. An admitted run serves the want once it completes, whether it ran
  * the cells or was cancelled first, so the link never asks twice for the same
  * revisions. A want for newer revisions that arrives meanwhile waits for that run to
- * complete and is then owed.
+ * complete and is then owed. A run reads what its names hold as it begins, so it may have
+ * read those revisions too, and then nothing is owed.
  *
  * The module imports only types, so `specs/LinkRerun.tla.ts` checks this reducer.
  *
@@ -46,6 +47,8 @@ export type Event = Data.TaggedEnum<{
   Answered: { readonly run: string | null };
   /** The request failed. */
   Failed: Record<never, never>;
+  /** The cells already read the revisions that call for an owed run. */
+  Read: Record<never, never>;
   /** The admitted run completed, whether it ran the cells or was cancelled first. */
   Completed: { readonly run: string };
 }>;
@@ -111,6 +114,10 @@ export const step = (state: State, event: Event): readonly [State, Ask | null] =
     case "Failed":
       return state._tag === "Asking"
         ? [{ _tag: "Owed", want: merge(state.want, state.next ?? state.want) }, null]
+        : [state, null];
+    case "Read":
+      return state._tag === "Owed"
+        ? [{ _tag: "Idle", served: state.want.key }, null]
         : [state, null];
     case "Completed":
       if (state._tag !== "Admitted" || state.run !== event.run) {
