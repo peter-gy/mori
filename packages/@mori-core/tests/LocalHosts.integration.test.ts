@@ -8,6 +8,8 @@ import * as NodeFs from "node:fs/promises";
 import * as NodeHttp from "node:http";
 import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
+import { discoverHosts } from "@marimo-team/client/node";
+import { Predicate } from "effect";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 import * as LocalHosts from "../src/LocalHosts.ts";
 
@@ -126,6 +128,77 @@ const answer = async (host: LocalHosts.LocalHost) => {
 };
 
 const unavailable = { status: 404, body: { code: "host-unavailable" } };
+
+/** Ids that no process has. */
+const unused = function* () {
+  for (let pid = 98_000; pid > 1; pid--) {
+    try {
+      process.kill(pid, 0);
+    } catch (error) {
+      if (Predicate.hasProperty(error, "code") && error.code === "ESRCH") {
+        yield pid;
+      }
+    }
+  }
+};
+
+describe("the records of other hosts", () => {
+  it("neither refuse a request nor delay it", async () => {
+    const server = await listen();
+    await publish(server.url, "secret");
+    const elsewhere = "http://127.0.0.1:1/api/marimo/v1";
+    const start = startOf(process.pid);
+    const ids = unused();
+    for (let count = 0; count < 100; count++) {
+      await publish(elsewhere, "t", ids.next().value ?? 0, start);
+    }
+    // `ps` refuses to answer for an id this large.
+    await publish(elsewhere, "t", 4_000_000_000, start);
+    const host = await only(LocalHosts.make({ stateDir }));
+    expect(host.url).toBe(server.url);
+
+    // Another host starts at every request, and the last check is over a second old.
+    for (let count = 0; count < 5; count++) {
+      await new Promise((resolve) => {
+        setTimeout(resolve, count === 0 ? 1100 : 0);
+      });
+      await publish(`${elsewhere}/${count}`, "t");
+      expect((await answer(host)).status).toBe(200);
+    }
+  });
+
+  it("list the same hosts as marimo's own discovery", async () => {
+    const running = await spawn();
+    const loopback = "http://127.0.0.1:2718/api/marimo/v1";
+    const start = startOf(process.pid);
+    await publish(loopback, "a");
+    await publish("http://[::1]:2719/api/marimo/v1", "b", running.pid);
+    await publish(loopback, "wrong start", process.pid, "2020-01-01T00:00:00.000Z");
+    await publish(loopback, "no process", unused().next().value ?? 0, start);
+    for (const url of [
+      "https://127.0.0.1:2718/api",
+      "http://127.1:2718/api",
+      "http://localhost:2718/api",
+      "http://me@127.0.0.1:2718/api",
+      "http://127.0.0.1:2718/api?a=b",
+      "http://10.0.0.1:2718/api",
+    ]) {
+      await publish(url, "no loopback");
+    }
+    await publish(loopback, "public");
+    await NodeFs.chmod(NodePath.join(stateDir, "hosts-v1", `${written}.json`), 0o644);
+    await NodeFs.writeFile(NodePath.join(stateDir, "hosts-v1", "x.json"), "{", {
+      mode: 0o600,
+    });
+
+    const theirs = await Array.fromAsync(discoverHosts({ stateDir }));
+    const ours = await LocalHosts.make({ stateDir }).list();
+    expect(theirs).toHaveLength(2);
+    expect(ours.map(({ url }) => url).toSorted()).toEqual(
+      theirs.map(({ url }) => url).toSorted(),
+    );
+  });
+});
 
 describe("a local host's fetch", () => {
   it("adds the token, which the host itself does not show", async () => {

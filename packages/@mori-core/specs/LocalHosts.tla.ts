@@ -1,41 +1,46 @@
 /**
  * Who receives a host's token in @mori/core's LocalHosts: requests to a host that
  * publishes its record, stops or crashes, while another program takes over its address,
- * claims it with a record of its own, or gets its process id.
+ * claims it with a record of its own, or gets its process id, and while other hosts clean
+ * up after it.
  *
  * Every request of every session goes through the same steps, whether it reads, changes
- * something, or connects a stream again. It takes the last scan while that is recent, or
- * waits for the next one, lists the records' files, and asks the shipped `judge` of
- * `internal/standing.ts`. Then it connects. The host can change between any two steps.
+ * something, or connects a stream again. It lists the records, and when the start time of
+ * a process that claims its address was not checked within a second, it waits for `ps` and
+ * lists them again. The verdict is the shipped `judge` of `internal/standing.ts`, and
+ * falls in one step with the listing it is based on. Then the request connects. The host
+ * can change between any two steps.
  *
- * @covers packages/@mori-core/src/internal/standing.ts 3bc9dca238038a63
- * @covers packages/@mori-core/src/LocalHosts.ts#runs 34cd0699b3d1f15b
- * @covers packages/@mori-core/src/LocalHosts.ts#versionOf bbae37c97a935d94
- * @covers packages/@mori-core/src/LocalHosts.ts#make.listing 218bf94da83f21d1
- * @covers packages/@mori-core/src/LocalHosts.ts#make.look b1bcfcf1240af800
- * @covers packages/@mori-core/src/LocalHosts.ts#make.scan d5f9ed2a80d2f23d
- * @covers packages/@mori-core/src/LocalHosts.ts#make.standing 902e910e65e39978
- * @covers packages/@mori-core/src/LocalHosts.ts#make.reach 3aa2ec354b1d3041
- * @bounds two requests, one host that starts and ends once, one rival record, one process
- *   that gets the host's id
- * @omits the bound on how often a request scans again, since a request past it is refused
- * @omits records that do not scan, which refuse the request
+ * @covers packages/@mori-core/src/internal/standing.ts d7bcd2578b3e59d3
+ * @covers packages/@mori-core/src/internal/processes.ts 7f4097ba7235668d
+ * @covers packages/@mori-core/src/LocalHosts.ts#make.listing 608486850f5c5c1b
+ * @covers packages/@mori-core/src/LocalHosts.ts#make.stateOf 9c9e3c6ad938097b
+ * @covers packages/@mori-core/src/LocalHosts.ts#make.check 7a71e4c2ed2af875
+ * @covers packages/@mori-core/src/LocalHosts.ts#make.standing 6346026eecf23b48
+ * @covers packages/@mori-core/src/LocalHosts.ts#make.reach e6b0f23dd25c208a
+ * @covers packages/@mori-core/src/Discovery.ts#prune ac2d84f9fcd39e4e
+ * @bounds two requests, one host that starts and ends once, one rival that claims its
+ *   address and stays, one process that gets the host's id, one host that cleans up
+ * @omits the bound on how often a request checks again, since a request past it is refused
+ * @omits a check that fails for a process that claims the address, which refuses the request
  * @omits a host someone named by its URL and token, or that this program started, whose
  *   address no record vouches for
  * @mutation ignoresRecord goneHostGetsNothing a host whose record is gone is gone
  * @mutation ignoresProcess goneHostGetsNothing a host whose process ended is gone
- * @mutation keepsScan reusedIdIsNoticed a scan's check of the start times holds for a second
- * @mutation ignoresNewRecords rivalsGetNothing a record the scan never saw asks for another
- * @mutation ignoresRivals rivalsGetNothing a claim of another running host is contested
- * @mutation neverLooksAgain runningHostIsReached a host that started since the scan is found
- * @mutation scansBeside oneScanAtATime a request joins the scan under way
- * @finding stopsMeanwhile goneHostGetsNothing a host that stops after the check and before
- *   the connection can lose its token to the next program at its address. A host cannot
- *   prove itself before a request carries the token
- * @finding reusedSoon reusedIdIsNoticed a host that crashes can lose its token when another
- *   process gets its id and its port before the last scan is a second old, or while a
- *   request that took that scan lists the files. Checking the start time runs `ps`, which
- *   costs more than most requests
+ * @mutation listsOnce goneHostGetsNothing a request lists the records again after a check
+ * @mutation keepsCheck reusedIdIsNoticed a check of a start time holds for a second
+ * @mutation ignoresRivals rivalsGetNothing another running host that claims the address
+ *   contests it
+ * @mutation asksForAll runningHostIsReached only records that claim the address take part
+ * @mutation checksBeside oneCheckAtATime a request joins the check of a process under way
+ * @mutation prunesUnsure runningHostKeepsItsRecord only the record of a process that ended
+ *   for sure is removed
+ * @finding stopsMeanwhile goneHostGetsNothing a host that stops after the verdict and
+ *   before the connection can lose its token to the next program at its address. A host
+ *   cannot prove itself before a request carries the token
+ * @finding reusedSoon reusedIdIsNoticed a host that crashes within a second of a check can
+ *   lose its token when another process gets its id and its port in that second. Checking
+ *   the start time runs `ps`, which costs more than most requests
  * @module
  */
 import * as Standing from "../src/internal/standing.ts";
@@ -44,21 +49,19 @@ const variant = "none" as
   | "none"
   | "ignoresRecord"
   | "ignoresProcess"
-  | "keepsScan"
-  | "ignoresNewRecords"
+  | "listsOnce"
+  | "keepsCheck"
   | "ignoresRivals"
-  | "neverLooksAgain"
-  | "scansBeside"
+  | "asksForAll"
+  | "checksBeside"
+  | "prunesUnsure"
   | "stopsMeanwhile"
   | "reusedSoon";
 
 type Request = "q1" | "q2";
-type Step = "idle" | "asked" | "waiting" | "looked" | "vouched" | "sent" | "refused";
+type Step = "idle" | "asked" | "checking" | "vouched" | "sent" | "refused";
 
 const requests: ReadonlyArray<Request> = ["q1", "q2"];
-const url = "address";
-const host: Standing.Claim = { file: "host", url, pid: 1 };
-const rival: Standing.Claim = { file: "rival", url, pid: 2 };
 
 // The host's record and process, the rival's record, and who has the host's process id.
 let started = false;
@@ -66,30 +69,30 @@ let recorded = false;
 let running = false;
 let claimed = false;
 let reused = false;
+/** Whether the host itself removed its record, as it does when it stops. */
+let withdrawn = false;
 
-// The last scan, whether it is under a second old, and the scan under way.
-let latest: Standing.Scan<Standing.Claim> = { files: [], claims: [] };
+// The last check of the start time behind the host's process id: what it said, and whether
+// that is under a second old. And how many checks run now.
+let checked: "never" | "runs" | "gone" = "never";
 let recent = false;
-let scanning: ReadonlyArray<string> | null = null;
-/** How many scans run now. */
-let scans = 0;
+let checks = 0;
+
+/** What another host that cleans up found out about this one's process. */
+let pruning: "no" | "ended" | "unsure" = "no";
+let pruned = false;
 
 const step = { q1: "idle" as Step, q2: "idle" as Step };
-/** Whether the host stood, with no rival, at each moment since the request arrived. */
+/** Whether the host stood, with no rival, at every moment since the request arrived. */
 const stood = { q1: false, q2: false };
-/** Whether the scan a request took was over a second old by then. */
-const stale = { q1: false, q2: false };
+/** Whether the record stood when the request last listed them before a check. */
+const saw = { q1: false, q2: false };
 
-// Observations for the rules.
-let leaked: "no" | "gone" | "reused" | "rival" = "no";
+// What happened to the token, for the rules.
+let sentWhenGone = false;
+let sentWithRival = false;
+let sentToReused = false;
 let missed = false;
-
-const listed = () => [
-  ...(recorded ? [host.file] : []),
-  ...(claimed ? [rival.file] : []),
-];
-const runs = (pid: number) =>
-  variant === "ignoresProcess" || (pid === host.pid ? running || reused : claimed);
 
 /** The host stopped standing, or an address two hosts claim. */
 const unsettle = () => {
@@ -108,11 +111,12 @@ export const publish = () => {
 };
 
 // A host that stops removes its record before it closes its port.
-export const unpublish = () => {
+export const withdraw = () => {
   if (!recorded || !running) {
     return;
   }
   recorded = false;
+  withdrawn = true;
   unsettle();
 };
 
@@ -140,7 +144,7 @@ export const claim = () => {
   unsettle();
 };
 
-// A second passes since the last scan.
+// A second passes since the last check.
 export const age = () => {
   if (!recent) {
     return;
@@ -148,85 +152,122 @@ export const age = () => {
   recent = false;
 };
 
+// prune(): a host that starts asks about the process of each record it finds. The answer
+// can be that nobody can tell, whatever the process does.
+export const inspect = (answer: "ended" | "unsure") => {
+  if (pruned || pruning !== "no" || !recorded || (answer === "ended" && running)) {
+    return;
+  }
+  pruning = answer;
+};
+
+export const prune = () => {
+  if (pruning === "no") {
+    return;
+  }
+  if ((pruning === "ended" || variant === "prunesUnsure") && recorded) {
+    recorded = false;
+    unsettle();
+  }
+  pruning = "no";
+  pruned = true;
+};
+
 export const ask = (request: Request) => {
   if (step[request] !== "idle") {
     return;
   }
   stood[request] = recorded && running && !claimed;
-  stale[request] = !recent && variant === "keepsScan" && latest.claims.length > 0;
-  step[request] = recent || stale[request] ? "asked" : "waiting";
+  saw[request] = recorded;
+  step[request] = "asked";
 };
 
-// look(): one scan runs at a time, for every request that waits.
-export const look = () => {
-  if (!requests.some((request) => step[request] === "waiting")) {
-    return;
+/** stateOf(): what a request knows of the host's process without waiting. */
+const processNow = (): Standing.Claim["process"] => {
+  if (!running && !reused && variant !== "ignoresProcess") {
+    return "gone";
   }
-  if (scanning !== null && (variant !== "scansBeside" || scans > 1)) {
-    return;
+  if (checked === "never" || (!recent && variant !== "keepsCheck")) {
+    return "unknown";
   }
-  scans += 1;
-  scanning = listed();
+  return checked;
 };
 
-// The scan checks each file's process and its start time.
-export const found = () => {
-  if (scanning === null) {
+/** The records that take part in a verdict, with what is known of their processes. */
+const claims = (request: Request): ReadonlyArray<Standing.Claim> => {
+  const listed =
+    variant === "ignoresRecord" || (variant === "listsOnce" && saw[request])
+      ? started
+      : recorded;
+  const own: ReadonlyArray<Standing.Claim> = listed
+    ? [{ mine: true, process: processNow() }]
+    : [];
+  const rival: ReadonlyArray<Standing.Claim> =
+    claimed && variant !== "ignoresRivals" ? [{ mine: false, process: "runs" }] : [];
+  // A record of another address, about whose process the system does not answer.
+  const other: ReadonlyArray<Standing.Claim> =
+    variant === "asksForAll" ? [{ mine: false, process: "unknown" }] : [];
+
+  return [...own, ...rival, ...other];
+};
+
+// check(): the request waits for `ps`, or for the check under way.
+export const check = (request: Request) => {
+  if (step[request] !== "asked" || Standing.judge(claims(request)) !== "unknown") {
     return;
   }
-  const files = scanning;
-  latest = {
-    files,
-    claims: [
-      ...(files.includes(host.file) && recorded && running ? [host] : []),
-      ...(files.includes(rival.file) ? [rival] : []),
-    ],
-  };
-  scanning = null;
-  scans -= 1;
+  // Another check says nothing new about a process that was just checked.
+  if (recent) {
+    missed = missed || stood[request];
+    step[request] = "refused";
+    return;
+  }
+  saw[request] = recorded;
+  step[request] = "checking";
+  if (checks === 0 || variant === "checksBeside") {
+    checks += 1;
+  }
+};
+
+export const answered = () => {
+  if (checks === 0) {
+    return;
+  }
+  checks = 0;
+  checked = running ? "runs" : "gone";
   recent = true;
   for (const request of requests) {
-    if (step[request] === "waiting") {
-      step[request] = "looked";
+    if (step[request] === "checking") {
+      step[request] = "asked";
     }
   }
 };
 
-// standing(): lists the files and judges the host's claim, in one step before it connects.
-export const judge = (request: Request) => {
-  if (step[request] !== "asked" && step[request] !== "looked") {
+// standing(): lists the records and judges them in one step.
+export const decide = (request: Request) => {
+  if (step[request] !== "asked") {
     return;
   }
-  const now = listed();
-  const unseen = now.some((file) => !latest.files.includes(file));
-  if (unseen && variant === "neverLooksAgain") {
+  const verdict = Standing.judge(claims(request));
+
+  if (verdict === "unknown") {
+    return;
+  }
+  if (verdict !== "stands") {
     missed = missed || stood[request];
-    step[request] = "refused";
-    return;
-  }
-  if (unseen && variant !== "ignoresNewRecords") {
-    step[request] = "waiting";
-    return;
-  }
-  const mine = latest.claims.find(({ file }) => file === host.file);
-  const files =
-    variant === "ignoresRecord"
-      ? latest.files
-      : now.filter((file) => latest.files.includes(file));
-  const scan =
-    variant === "ignoresRivals" ? { ...latest, claims: mine ? [mine] : [] } : latest;
-  if (mine === undefined || Standing.judge(scan, mine, files, runs) !== "stands") {
-    missed = missed || stood[request];
+    saw[request] = false;
     step[request] = "refused";
     return;
   }
   step[request] = "vouched";
+  saw[request] = false;
+  if (!recorded || (!running && !reused)) {
+    sentWhenGone = true;
+  } else if (!running && (!recent || variant === "reusedSoon")) {
+    sentToReused = true;
+  }
   if (claimed) {
-    leaked = "rival";
-  } else if (!recorded || (!running && !reused)) {
-    leaked = "gone";
-  } else if (!running && (stale[request] || variant === "reusedSoon")) {
-    leaked = "reused";
+    sentWithRival = true;
   }
 };
 
@@ -235,27 +276,30 @@ export const connect = (request: Request) => {
     return;
   }
   step[request] = "sent";
-  if (variant === "stopsMeanwhile" && !recorded) {
-    leaked = "gone";
+  if (!recorded && variant === "stopsMeanwhile") {
+    sentWhenGone = true;
   }
 };
 
 // Rules
 
-/** From the moment a host's record or process is gone, no request carries its token. */
-export const goneHostGetsNothing = () => leaked !== "gone";
+/** From the moment a host's record or process is gone, no request is given its token. */
+export const goneHostGetsNothing = () => !sentWhenGone;
 
-/** No request takes a scan so old that another process may have a crashed host's id. */
-export const reusedIdIsNoticed = () => leaked !== "reused";
+/** No request trusts a check so old that another process may have the host's id since. */
+export const reusedIdIsNoticed = () => !sentToReused;
 
 /** While two running hosts claim an address, neither receives a token. */
-export const rivalsGetNothing = () => leaked !== "rival";
+export const rivalsGetNothing = () => !sentWithRival;
 
-/** A host that stood since the request arrived is reached, also one that just started. */
+/** A host that stood since the request arrived is reached, whatever other records say. */
 export const runningHostIsReached = () => !missed;
 
-/** The records are scanned once at a time, however many requests wait. */
-export const oneScanAtATime = () => scans <= 1;
+/** One check of a process runs at a time, however many requests wait for it. */
+export const oneCheckAtATime = () => checks <= 1;
+
+/** A host that cleans up leaves the record of a host that runs. */
+export const runningHostKeepsItsRecord = () => !running || recorded || withdrawn;
 
 export const stops = () => {
   if (

@@ -7,6 +7,8 @@
  * looks at the records before each request, also the ones a stream sends to connect again,
  * and adds the token only while a record of a running process claims the address with it.
  * Any other request is answered here with a {@link Refusal} and never leaves the process.
+ * Only the records that claim the requested address take part, so a request neither waits
+ * for the other hosts of the machine nor fails because of them.
  *
  * This module is the only one that takes a token out of a record, so every session on a
  * local host follows the rule.
@@ -27,11 +29,12 @@
  * @module
  */
 import * as NodeCrypto from "node:crypto";
-import * as NodeFs from "node:fs/promises";
 import * as NodePath from "node:path";
-import { discoverHosts } from "@marimo-team/client/node";
-import { Option, Predicate, Schema } from "effect";
+import { Schema } from "effect";
 import * as Discovery from "./Discovery.ts";
+import type * as Protocol from "./Protocol.ts";
+import * as Processes from "./internal/processes.ts";
+import * as Records from "./internal/records.ts";
 import * as Standing from "./internal/standing.ts";
 
 /** A host that published a record, as one serving process. */
@@ -113,7 +116,7 @@ export interface Options {
 
 /** The local hosts. Every method rejects with a {@link Refusal}. */
 export interface Interface {
-  /** Every host whose process runs, by a new scan. */
+  /** Every host whose process runs. */
   readonly list: () => Promise<ReadonlyArray<LocalHost>>;
   /** The host with an id, while it stands. */
   readonly resolve: (id: string) => Promise<LocalHost>;
@@ -122,65 +125,20 @@ export interface Interface {
 }
 
 /**
- * How long a scan's check of the processes' start times holds, in milliseconds. Between
- * scans, a process id that runs is taken for the process that had it.
+ * How long a check of a process's start time holds, in milliseconds. In between, a process
+ * id that runs is taken for the process that had it.
  */
 const lifetime = 1000;
 
-/** How many scans one request waits for while new records keep appearing. */
-const looks = 3;
+/** How many checks one request waits for while new records claim its address. */
+const checks = 3;
 
-interface Claim extends Standing.Claim {
+/** A record as this module holds it. */
+interface Known {
+  readonly process: Processes.Identity;
   readonly token: string;
   readonly host: LocalHost;
 }
-
-const Record = Schema.fromJsonString(
-  Schema.Struct({
-    url: Schema.String,
-    token: Schema.String,
-    process: Schema.Struct({ pid: Schema.Number, started_at: Schema.String }),
-  }),
-);
-const decodeRecord = Schema.decodeUnknownOption(Record);
-
-const identity = ({ url, token, process: { pid, started_at } }: typeof Record.Type) =>
-  JSON.stringify([url, token, pid, started_at]);
-
-/** Whether a process of this user has the id. */
-const runs = (pid: number) => {
-  try {
-    return process.kill(pid, 0);
-  } catch {
-    return false;
-  }
-};
-
-/** Answers undefined for a file that is gone, and passes any other failure on. */
-const absent = (error: unknown): undefined => {
-  if (!Predicate.hasProperty(error, "code") || error.code !== "ENOENT") {
-    throw error;
-  }
-};
-
-/**
- * `name` with what tells the file at `path` from another one of that name, or undefined
- * unless it belongs to this user alone. A record that others can read or write no longer
- * vouches for anything, as `discoverHosts` has it for a scan.
- */
-const versionOf = async (path: string, name: string) => {
-  const stat = await NodeFs.lstat(path).catch(absent);
-
-  return stat !== undefined &&
-    (stat.isFile() || stat.isDirectory()) &&
-    stat.uid === process.getuid?.() &&
-    (stat.mode & 0o077) === 0
-    ? `${stat.ino} ${stat.mtimeMs} ${name}`
-    : undefined;
-};
-
-/** The name in a file's version. */
-const nameIn = (version: string) => version.split(" ").slice(2).join(" ");
 
 const normalize = (url: string) => new URL(url).href.replace(/\/+$/, "");
 
@@ -192,109 +150,148 @@ const attempt = async <A>(work: () => Promise<A>): Promise<A> => {
     throw isRefusal(error)
       ? error
       : new LookupFailed({
-          message: `Could not look for hosts on this machine, because its discovery records did not scan: ${error instanceof Error ? error.message : String(error)}`,
+          message: `Could not look for hosts on this machine, because its discovery records did not read: ${error instanceof Error ? error.message : String(error)}`,
           cause: error,
         });
   }
 };
 
+/** Names a process across the records that a host writes. */
+const keyOf = ({ pid, started_at }: Processes.Identity) => `${pid} ${started_at}`;
+
 /** Finds the local hosts by the records in one state directory. */
 export function make(options: Options = {}): Interface {
-  const stateDir = options.stateDir ?? Discovery.stateDir();
-  const directory = NodePath.join(stateDir, "hosts-v1");
-  let latest: Standing.Scan<Claim> & { readonly at: number } = {
-    at: Number.NEGATIVE_INFINITY,
-    files: [],
-    claims: [],
-  };
-  let scanning: Promise<typeof latest> | undefined;
+  const directory = NodePath.join(options.stateDir ?? Discovery.stateDir(), "hosts-v1");
+  /** The record in each file, or undefined for a file without one. */
+  let known: ReadonlyMap<string, Known | undefined> = new Map();
+  /** When the process of each record was last checked, and whether it was the one. */
+  const checked = new Map<string, { readonly at: number; readonly runs: boolean }>();
+  const checking = new Map<string, Promise<void>>();
 
-  /** Each record's file now, as {@link versionOf} names it. */
+  /** The records in the directory now. Only files it has not seen are read. */
   const listing = async () => {
-    if ((await versionOf(directory, "")) === undefined) {
-      return [];
-    }
-    const names = await NodeFs.readdir(directory).catch(absent);
-    const versions = await Promise.all(
-      (names ?? [])
-        .filter((name) => name.endsWith(".json"))
-        .map((name) => versionOf(NodePath.join(directory, name), name)),
+    const files = await Records.list(directory);
+    const before = known;
+    const now = new Map(
+      await Promise.all(
+        [...files].map(
+          async ([file, path]) =>
+            [
+              file,
+              before.has(file) ? before.get(file) : hold(await Records.read(path)),
+            ] as const,
+        ),
+      ),
     );
+    known = now;
 
-    return versions.filter((version) => version !== undefined);
+    return [...now.values()].filter((record) => record !== undefined);
   };
 
-  const look = async () => {
-    const at = Date.now();
-    const files = await listing();
-    const named = new Map<string, string>();
-
-    for (const file of files) {
-      const text = await NodeFs.readFile(
-        NodePath.join(directory, nameIn(file)),
-        "utf8",
-      ).catch(() => "");
-      const record = decodeRecord(text);
-
-      if (Option.isSome(record)) {
-        named.set(identity(record.value), file);
-      }
+  const hold = (record: Protocol.HostRecord | undefined): Known | undefined => {
+    if (record === undefined) {
+      return undefined;
     }
-    const claims: Array<Claim> = [];
+    const { name, token, process } = record;
+    const url = normalize(record.url);
+    const id = NodeCrypto.createHash("sha256")
+      .update(`${url}:${process.pid}:${process.started_at}`)
+      .digest("hex")
+      .slice(0, 16);
 
-    for await (const record of discoverHosts({ stateDir })) {
-      const file = named.get(identity(record));
-
-      // One that appeared since the listing is for the next scan.
-      if (file !== undefined) {
-        const { name, token } = record;
-        const { pid, started_at } = record.process;
-        const url = normalize(record.url);
-        const id = NodeCrypto.createHash("sha256")
-          .update(`${url}:${pid}:${started_at}`)
-          .digest("hex")
-          .slice(0, 16);
-        const host = { id, name, url, pid, fetch: reach(url, token) };
-        claims.push({ file, url, pid, token, host });
-      }
-    }
-
-    return (latest = { at, files, claims });
+    return {
+      process,
+      token,
+      host: { id, name, url, pid: process.pid, fetch: reach(url, token) },
+    };
   };
 
-  const scan = () =>
-    (scanning ??= look().finally(() => {
-      scanning = undefined;
-    }));
+  /** What is known of a record's process now, without waiting. */
+  const stateOf = ({ process }: Known): Standing.Claim["process"] => {
+    if (Processes.has(process.pid) !== "yes") {
+      return "gone";
+    }
+    const last = checked.get(keyOf(process));
 
-  /** The first host `matches` accepts whose record and process stand now. */
-  const standing = (matches: (claim: Claim) => boolean): Promise<LocalHost> =>
+    if (last === undefined || Date.now() - last.at >= lifetime) {
+      return "unknown";
+    }
+
+    return last.runs ? "runs" : "gone";
+  };
+
+  /** Checks the start times of the processes of `records`, in one call of `ps`. */
+  const check = async (records: ReadonlyArray<Known>) => {
+    const asked = new Map(records.map(({ process }) => [keyOf(process), process]));
+    const unasked = [...asked].filter(([key]) => !checking.has(key));
+
+    if (unasked.length > 0) {
+      const work = Processes.starts(unasked.map(([, { pid }]) => pid))
+        .then((starts) => {
+          // Counted from the answer, so that a slow `ps` does not outlive its own check.
+          const at = Date.now();
+
+          for (const [key, { at: before }] of checked) {
+            if (at - before >= lifetime) {
+              checked.delete(key);
+            }
+          }
+          for (const [key, process] of unasked) {
+            const runs = Processes.matches(process, starts.get(process.pid));
+            checked.set(key, { at, runs });
+          }
+        })
+        .finally(() => {
+          for (const [key] of unasked) {
+            checking.delete(key);
+          }
+        });
+
+      for (const [key] of unasked) {
+        checking.set(key, work);
+      }
+    }
+    await Promise.all([...asked.keys()].map((key) => checking.get(key)));
+  };
+
+  /** The first host `matches` accepts that stands now, by the records of its address. */
+  const standing = (matches: (record: Known) => boolean): Promise<LocalHost> =>
     attempt(async () => {
-      let found = Date.now() - latest.at < lifetime ? latest : await scan();
+      for (let turn = 0; ; turn++) {
+        // From here to the verdict nothing waits, so a record that is gone, and one that
+        // appeared while a process was checked, count.
+        const records = await listing();
+        const own = records.find(
+          (record) => matches(record) && stateOf(record) !== "gone",
+        );
 
-      for (let turn = 1; turn <= looks; turn++) {
-        const listed = await listing();
-        const verdicts = found.claims
-          .filter(matches)
-          .map((claim) => ({ claim, is: Standing.judge(found, claim, listed, runs) }));
-        const stands = verdicts.find(({ is }) => is === "stands");
+        if (own === undefined) {
+          throw new HostUnavailable({ message: "This host is no longer available." });
+        }
+        const rivals = records.filter(({ host }) => host.url === own.host.url);
+        const verdict = Standing.judge(
+          rivals.map((record) => ({ mine: record === own, process: stateOf(record) })),
+        );
 
-        if (stands !== undefined) {
-          return stands.claim.host;
+        switch (verdict) {
+          case "stands":
+            return own.host;
+          case "gone":
+            throw new HostUnavailable({ message: "This host is no longer available." });
+          case "contested":
+            throw new HostAmbiguous({
+              message: `More than one discovery record claims ${own.host.url}, so mori sends it no token. Stop the hosts there and start one again.`,
+            });
+          case "unknown":
+            if (turn >= checks) {
+              throw new LookupFailed({
+                message: `New discovery records keep claiming ${own.host.url}.`,
+                cause: undefined,
+              });
+            }
+            await check(rivals.filter((record) => stateOf(record) === "unknown"));
         }
-        const contested = verdicts.find(({ is }) => is === "contested");
-
-        if (contested !== undefined) {
-          throw new HostAmbiguous({
-            message: `More than one discovery record claims ${contested.claim.url}, so mori sends it no token. Stop the hosts there and start one again.`,
-          });
-        }
-        if (listed.every((file) => found.files.includes(file))) {
-          break;
-        }
-        found = await scan();
       }
-      throw new HostUnavailable({ message: "This host is no longer available." });
     });
 
   const reach = (url: string, token: string): typeof globalThis.fetch => {
@@ -302,7 +299,7 @@ export function make(options: Options = {}): Interface {
 
     return async (input, init) => {
       try {
-        await standing((claim) => claim.url === url && claim.token === token);
+        await standing((record) => record.host.url === url && record.token === token);
       } catch (error) {
         if (!isRefusal(error)) {
           throw error;
@@ -317,7 +314,15 @@ export function make(options: Options = {}): Interface {
   };
 
   return {
-    list: () => attempt(async () => (await scan()).claims.map(({ host }) => host)),
+    list: () =>
+      attempt(async () => {
+        const records = await listing();
+        await check(records.filter((record) => stateOf(record) === "unknown"));
+
+        return records
+          .filter((record) => stateOf(record) === "runs")
+          .map(({ host }) => host);
+      }),
     resolve: (id) => standing(({ host }) => host.id === id),
     find: (matches) => standing(({ host }) => matches(host)),
   };

@@ -22,7 +22,53 @@ const options = (stateDir: string) => ({
   stateDir,
 });
 
+/** The records in `stateDir` by name, once one that was `gone` is no longer there. */
+const remaining = (stateDir: string, gone: string) =>
+  Effect.promise(async () => {
+    const directory = NodePath.join(stateDir, "hosts-v1");
+    await expect.poll(() => NodeFs.readdir(directory)).not.toContain(gone);
+    return NodeFs.readdir(directory);
+  });
+
 describe("publish", () => {
+  it.live("removes the records of processes that ended, and no other", () =>
+    Effect.gen(function* () {
+      const stateDir = yield* temporary;
+      const directory = NodePath.join(stateDir, "hosts-v1");
+      const started = yield* Discovery.startedAt;
+      const later = new Date(Date.parse(started) + 60_000).toISOString();
+      const write = (name: string, pid: number, started_at: string) =>
+        NodeFs.writeFile(
+          NodePath.join(directory, name),
+          JSON.stringify({
+            version: 1,
+            process: { pid, started_at },
+            name: "mori-js",
+            url: "http://127.0.0.1:2718/api/marimo/v1",
+            token: "t",
+          }),
+          { mode: 0o600 },
+        );
+      const ended = NodeChildProcess.spawnSync(process.execPath, ["-e", ""]);
+      yield* Effect.promise(async () => {
+        await NodeFs.mkdir(directory, { mode: 0o700 });
+        await write("running.json", process.pid, started);
+        // This process has the id of one that crashed long ago.
+        await write("reused.json", process.pid, "2020-01-01T00:00:00.000Z");
+        // Its start was recorded roughly, so nobody can tell.
+        await write("rough.json", process.pid, later);
+        await NodeFs.writeFile(NodePath.join(directory, "torn.json"), "{", {
+          mode: 0o600,
+        });
+        await write("ended.json", ended.pid, started);
+      });
+      const { path } = yield* Discovery.publish(options(stateDir));
+      yield* remaining(stateDir, "ended.json");
+      expect((yield* remaining(stateDir, "reused.json")).toSorted()).toEqual(
+        [NodePath.basename(path), "rough.json", "running.json", "torn.json"].toSorted(),
+      );
+    }).pipe(Effect.scoped),
+  );
   it.live("writes a private record that marimo's discovery accepts", () =>
     Effect.gen(function* () {
       const stateDir = yield* temporary;
