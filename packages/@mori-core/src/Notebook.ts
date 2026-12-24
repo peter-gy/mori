@@ -1311,6 +1311,36 @@ export const make = Effect.fnUntraced(function* (options: Options) {
   let delivering = false;
 
   /**
+   * Fails what a report the notebook could not apply was about, since clients would
+   * otherwise see a result without what the report said, or a runtime that never starts.
+   */
+  const lose = Effect.fnUntraced(function* (event: Backend.Event, defect: unknown) {
+    const reason = defect instanceof Error ? defect.message : String(defect);
+    const message = `The notebook could not apply the engine's ${event._tag} report: ${reason}`;
+
+    switch (event._tag) {
+      case "Running":
+      case "Stopped":
+      case "Exited":
+      case "Reset": {
+        const live = Lifecycle.live(state);
+
+        return live?.runtime.id === event.runtimeId
+          ? yield* endRuntime(live, { kind: "failed", message })
+          : undefined;
+      }
+      case "RunDone":
+        return yield* apply(executions.finish(event.runId, "failed", message, now()));
+      case "Planned":
+        return yield* apply(executions.fault(event, message, now()));
+      default:
+        return "executionId" in event
+          ? yield* apply(executions.fault(event, message, now()))
+          : undefined;
+    }
+  });
+
+  /**
    * Applies one report. One the notebook cannot apply, as a document with two cells of
    * one id, is logged and dropped, since the reports after it still count.
    */
@@ -1319,6 +1349,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       Effect.catchDefect((defect) =>
         Effect.logError("mori.backend.report_failed", Cause.die(defect)).pipe(
           Effect.annotateLogs({ notebook_id: notebookId, report: event._tag }),
+          Effect.andThen(lose(event, defect)),
         ),
       ),
     );

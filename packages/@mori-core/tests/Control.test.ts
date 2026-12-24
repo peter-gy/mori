@@ -19,6 +19,7 @@ import {
   lockOf,
   project,
   projectId,
+  setup,
   watch,
 } from "./fixtures.ts";
 import * as MockBackend from "./MockBackend.ts";
@@ -1530,6 +1531,75 @@ group("no deadlock across the host, notebook and coordinator locks", () => {
         }
       }).pipe(Effect.scoped),
     60_000,
+  );
+
+  it.live("fails the execution and run of a report it cannot apply", () =>
+    Effect.gen(function* () {
+      const mock = MockBackend.make();
+      const { host, stream } = yield* ready(mock.backend, [cell("a", "sleep 50")]);
+      const instance = mock.instances.get(n1);
+
+      if (instance === undefined) {
+        return yield* Effect.die(new Error("The mock backend was not created"));
+      }
+      yield* host.run({
+        key: null,
+        notebookId: n1,
+        body: { cells: [{ id: cellId("a") }] },
+      });
+      const [running] = (yield* stream.until(
+        (entry) => describe(entry) === "execution:running",
+      )).slice(-1);
+
+      if (running === undefined) {
+        return yield* Effect.die(new Error("Nothing ran"));
+      }
+      yield* instance.report(
+        Backend.Event.OutputDisplayed({
+          executionId: body<Protocol.Execution>(running).id,
+          // @ts-expect-error SAFETY: a table no engine describes, which cannot be copied.
+          relation: { revision: () => "r1" },
+        }),
+      );
+
+      // The engine goes on, and says that both succeeded.
+      const events = yield* stream.until((entry) =>
+        describe(entry).startsWith("run:completed"),
+      );
+      const failed = events.find(
+        (entry) => describe(entry) === "execution:completed:failed",
+      );
+      const run = events.at(-1);
+      const message = expect.stringContaining("OutputDisplayed");
+
+      expect(failed && body<Protocol.Execution>(failed).state).toMatchObject({
+        outcome: { error: { kind: "internal", message } },
+      });
+      expect(run && body<Protocol.Run>(run).state).toMatchObject({
+        outcome: { kind: "failed", message },
+      });
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("ends a runtime whose readiness it cannot apply", () =>
+    Effect.gen(function* () {
+      const { host, notebook, instance } = yield* setup({
+        mock: { startDelay: 60_000 },
+      });
+      const { runtime } = yield* host.start({ key: null, notebookId: n1, body: {} });
+
+      yield* instance.report(
+        Backend.Event.Running({
+          runtimeId: runtime.id,
+          // @ts-expect-error SAFETY: a binding no engine declares, which has no fields.
+          bindings: 1,
+        }),
+      );
+      yield* notebook.awaitEnded(runtime.id);
+      expect((yield* notebook.runtime)?.state).toMatchObject({
+        outcome: { kind: "failed", message: expect.stringContaining("Running") },
+      });
+    }).pipe(Effect.scoped),
   );
 
   it.live("applies the reports after one it cannot apply", () =>

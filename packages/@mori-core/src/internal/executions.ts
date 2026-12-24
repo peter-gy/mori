@@ -52,6 +52,8 @@ interface TrackedRun {
   readonly deleted: Set<string>;
   /** The worst ending of any member, including members since removed. */
   worst: "failed" | "cancelled" | null;
+  /** Why the run fails however it ends, when no execution's error says it. */
+  fault: string | null;
 }
 
 /** The names a source reads, by its code fingerprint, when an analysis described it. */
@@ -257,6 +259,7 @@ export class Executions {
       retired: new Set(),
       deleted: new Set(),
       worst: null,
+      fault: null,
     });
 
     return [{ _tag: "Run", run, requestId }];
@@ -787,6 +790,28 @@ export class Executions {
   }
 
   /**
+   * Fails what a lost report was about: the execution with an internal error, when it
+   * has not completed, and its run once that ends, with the same message.
+   */
+  fault(
+    lost: { readonly runId: string } | { readonly executionId: string },
+    message: string,
+    now: Protocol.Timestamp,
+  ): Array<Change> {
+    const runId = "runId" in lost ? lost.runId : this.runOf(lost.executionId);
+    const tracked = runId === undefined ? undefined : this.#runs.get(runId);
+
+    if (tracked) {
+      tracked.worst = "failed";
+      tracked.fault ??= message;
+    }
+
+    return "executionId" in lost
+      ? this.complete(lost.executionId, internalFailure(message), {}, now)
+      : [];
+  }
+
+  /**
    * Completes a run, first cancelling any execution that has not completed.
    *
    * A run that cancelled or failed an execution cannot succeed.
@@ -817,7 +842,7 @@ export class Executions {
     }
 
     const outcome = ending === "succeeded" ? (tracked.worst ?? ending) : ending;
-    tracked.run = completedRun(tracked.run, outcome, now, message);
+    tracked.run = completedRun(tracked.run, outcome, now, message ?? tracked.fault);
     changes.push(
       { _tag: "Run", run: tracked.run, requestId: tracked.requestId },
       ...this.#settle(tracked),
