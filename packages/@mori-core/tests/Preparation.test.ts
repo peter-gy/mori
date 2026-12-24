@@ -409,14 +409,11 @@ group("a runtime's preparation", () => {
             Effect.sleep(50),
           ),
         });
-        const first = yield* Effect.forkChild(Effect.option(host.start(call)));
+        // A refused start answers while its preparation still releases what it acquired.
+        const first = yield* Effect.option(host.start(call));
 
-        // By now the first runtime is ready, or its preparation asked for a decision and
-        // is still releasing what it acquired.
-        yield* Effect.sleep(20);
-
-        if (given !== "refusal") {
-          yield* Fiber.join(first);
+        if (first._tag === "Some") {
+          yield* handle.awaitRuntime(first.value.runtime.id);
         }
         const next =
           given === "restart"
