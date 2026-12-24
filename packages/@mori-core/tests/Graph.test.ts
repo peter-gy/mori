@@ -407,3 +407,136 @@ it("skips a cell for its own setting first, then for the first parent that did n
   // A member of a cycle fails with its own diagnostic instead.
   expect(skip("c")).toBeUndefined();
 });
+
+/** Every graph of four cells without self-reads, as each cell's parents. */
+function* graphs() {
+  const ids = ["a", "b", "c", "d"];
+  const pairs = ids.flatMap((from) =>
+    ids.flatMap((to) => (from === to ? [] : [[from, to] as const])),
+  );
+
+  for (let bits = 0; bits < 2 ** pairs.length; bits++) {
+    const edges = pairs.filter((_, at) => (bits & (1 << at)) !== 0);
+    const parents = new Map(
+      ids.map((id) => [id, edges.flatMap(([from, to]) => (to === id ? [from] : []))]),
+    );
+    const above = (id: string) => {
+      const found = new Set(parents.get(id));
+
+      for (const parent of found) {
+        for (const next of parents.get(parent) ?? []) {
+          found.add(next);
+        }
+      }
+      return found;
+    };
+
+    yield { ids, parents, above: new Map(ids.map((id) => [id, above(id)])) };
+  }
+}
+
+it("finds the cycles and an order of every graph of four cells", () => {
+  const wrong: Array<unknown> = [];
+
+  for (const { ids, parents, above } of graphs()) {
+    const cyclic = ids.filter((id) => above.get(id)?.has(id));
+    const found = Graph.cycles(parents);
+    const cells = Object.fromEntries(
+      ids.map((id) => [
+        id,
+        {
+          defs: [],
+          refs: [],
+          parents: (parents.get(id) ?? []).map((parent) =>
+            Protocol.Schemas.CellId.make(parent),
+          ),
+          diagnostics: [],
+        },
+      ]),
+    );
+    const order = Graph.topological({ cells }, new Set(ids), ids);
+    const isOrdered = ids.every((id) =>
+      parents
+        .get(id)
+        ?.every(
+          (parent) =>
+            above.get(parent)?.has(id) === true ||
+            order.indexOf(parent) < order.indexOf(id),
+        ),
+    );
+    const areConnected = found.every((members) =>
+      members.every((id) => members.every((other) => above.get(id)?.has(other))),
+    );
+
+    if (
+      found.flat().toSorted().join() !== cyclic.join() ||
+      !areConnected ||
+      order.toSorted().join() !== ids.join() ||
+      !isOrdered
+    ) {
+      wrong.push({ parents, found, order });
+    }
+  }
+  expect(wrong).toEqual([]);
+});
+
+it("plans runs that leave every cell they evaluate current", () => {
+  const wrong: Array<unknown> = [];
+
+  for (const { ids, parents, above } of graphs()) {
+    if (ids.some((id) => above.get(id)?.has(id))) {
+      continue;
+    }
+    const cells = Object.fromEntries(
+      ids.map((id) => [id, `${id} <- ${(parents.get(id) ?? []).join(" ")}`]),
+    );
+    const notebook = document(cells);
+    const graph = Graph.analyze(notebook, parse, options);
+    const all = Graph.topological(graph, new Set(ids), ids);
+
+    for (let bits = 1; bits < 2 ** ids.length; bits++) {
+      const requested = ids.filter((_, at) => (bits & (1 << at)) !== 0);
+
+      for (const mode of ["lazy", "autorun"] as const) {
+        for (const hasRun of [false, true]) {
+          const results = new Graph.Results();
+          const evaluate = (planned: ReadonlyArray<string>) => {
+            for (const id of planned) {
+              const cell = notebook.cells.get(id);
+
+              if (cell !== undefined) {
+                const inputs = results.inputs(parents.get(id) ?? []);
+                results.bind(id, cell, Ids.execution());
+                results.succeed(cell, inputs);
+              }
+            }
+          };
+          if (hasRun) {
+            evaluate(all);
+          }
+          const planned = Graph.plan(
+            {
+              document: notebook,
+              cellIds: requested.map((id) => Protocol.Schemas.CellId.make(id)),
+            },
+            graph,
+            results,
+            mode,
+          ).map((cell) => cell.id);
+
+          results.release(new Set(planned));
+          evaluate(planned);
+          const isCurrent = results.currency(notebook, graph);
+
+          if (
+            !planned.every(isCurrent) ||
+            !requested.every((id) => planned.some((cell) => cell === id))
+          ) {
+            wrong.push({ cells, requested, mode, hasRun, planned });
+          }
+        }
+      }
+    }
+  }
+  expect(wrong).toEqual([]);
+});
