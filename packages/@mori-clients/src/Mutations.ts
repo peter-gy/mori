@@ -13,10 +13,14 @@
  * names content, so once a change was made and taken back, the request that makes it
  * again is the first one to the byte, and its old key would bring an old answer and no
  * change. The key retires when a stream shows a record of the request, which says that
- * it landed, or when the host accepts a later change of the same notebook.
+ * it landed, or when the host accepts a later change of the same notebook. A client that
+ * saw neither, as while its stream was down, hears it from the host: a mori host marks the
+ * answer to a kept key whose change no longer stands, and the request goes out once more
+ * with a key of its own.
  *
  * @module
  */
+import { replay } from "@mori/protocol";
 import { Clock, Context, Duration, Effect, Exit, Schedule } from "effect";
 import { HttpClient, HttpClientError, HttpClientRequest, UrlParams } from "effect/http";
 import type { HttpClientResponse } from "effect/http";
@@ -157,21 +161,21 @@ export function make(http: HttpClient.HttpClient): Mutations {
   const mutate = Effect.fnUntraced(function* (
     request: HttpClientRequest.HttpClientRequest,
     fresh: string,
-  ) {
+  ): Effect.fn.Return<
+    HttpClientResponse.HttpClientResponse,
+    HttpClientError.HttpClientError
+  > {
     const now = yield* Clock.currentTimeMillis;
     const intent = yield* Intents;
     uncertain = uncertain.filter((entry) => now - entry.since < retryWindow);
-    const entry = uncertain.find((candidate) => same(candidate.request, request)) ?? {
-      request,
-      key: fresh,
-      since: now,
-    };
+    const kept = uncertain.find((candidate) => same(candidate.request, request));
+    const entry = kept ?? { request, key: fresh, since: now };
     const upload = uploading(request);
     if (intent !== "act") {
       sending.add(entry);
     }
 
-    return yield* http
+    const answer = yield* http
       .execute(HttpClientRequest.setHeader(request, keyHeader, entry.key))
       .pipe(
         // An answer counts once its body is here, since the caller reads its reply there.
@@ -190,9 +194,9 @@ export function make(http: HttpClient.HttpClient): Mutations {
         within(Duration.sum(giveUpAfter, Duration.times(upload, 2)), request),
         Effect.onExit((exit) =>
           Effect.sync(() => {
-            const kept = sending.delete(entry) && !Exit.isSuccess(exit);
+            const open = sending.delete(entry) && !Exit.isSuccess(exit);
             const others = uncertain.filter((other) => other !== entry);
-            uncertain = kept ? [...others, entry].slice(-retained) : others;
+            uncertain = open ? [...others, entry].slice(-retained) : others;
             if (
               intent === "change" &&
               Exit.isSuccess(exit) &&
@@ -205,6 +209,12 @@ export function make(http: HttpClient.HttpClient): Mutations {
         ),
         Effect.catchTag("ServerFailed", ({ response }) => Effect.succeed(response)),
       );
+
+    // The caller asks anew, and the host says that the kept key only brings back an
+    // answer whose change is gone. The answer retired that key, so this asks once more.
+    return kept !== undefined && answer.headers[replay.header] === replay.superseded
+      ? yield* mutate(request, fresh)
+      : answer;
   });
 
   return {

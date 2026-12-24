@@ -538,6 +538,35 @@ describe("routing", () => {
     }
   });
 
+  it.each([
+    [
+      "an edit",
+      "/notebooks/n1/edits",
+      (code: string) => ({
+        changes: [{ kind: "replace_cell", base_etag: "*", cell: { id: "a", code } }],
+      }),
+    ],
+    [
+      "a configuration",
+      "/extensions/mori.notebook/notebooks/n1/app-config",
+      (width: string) => ({ base_etag: "*", set: { "example.width": width } }),
+    ],
+  ])("marks the retry of %s whose change no longer stands", async (_, path, body) => {
+    const request = serve();
+    const send = async (value: string, key: string) => {
+      const response = await request(path, json(body(value), key));
+      expect(response.status).toBe(200);
+      return response.headers.get("mori-replay");
+    };
+
+    expect(await send("mine", "first")).toBeNull();
+    expect(await send("mine", "first")).toBeNull();
+    expect(await send("theirs", "second")).toBeNull();
+    expect(await send("mine", "first")).toBe("superseded");
+    expect(await send("mine", "third")).toBeNull();
+    expect(await send("mine", "first")).toBeNull();
+  });
+
   it("answers a key reused for another request with a conflict", async () => {
     const request = serve(
       {},

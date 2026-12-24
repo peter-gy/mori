@@ -182,6 +182,22 @@ describe.each([
   );
 });
 
+it("makes a change again that another client changed back unseen", async () => {
+  const seen = await peer();
+  const client = unlucky().notebook(seen.client.id);
+  const change = changing(seen, second);
+  const started = seen.state.document?.version ?? 0;
+  await losing(() => client.edit(change), "get lost");
+  await holds(seen, second);
+  expect((await seen.client.edit(changing(seen, first))).ok).toBe(true);
+  await holds(seen, first);
+
+  // Without a stream, only the host can tell the client that its change is gone.
+  expect((await client.edit(change)).ok).toBe(true);
+  await holds(seen, second);
+  expect(seen.state.document?.version).toBe(started + 3);
+});
+
 it("makes a change again after another client changed it back", async () => {
   const seen = await peer();
   const session = new Session.NotebookSession(unlucky().notebook(seen.client.id));

@@ -15,6 +15,9 @@ A mori host follows the core's rules unchanged, and every mori addition is built
 - The notebook and project records list the operations this client may request. A mori client offers an action only when its operation is listed, the agent's MCP server lists an operation's tool only while a connected host advertises the operation, and the web app registers a notebook's tools over WebMCP by the same rule.
 - Edits carry etags. A stale etag answers `412` with the current record, whether the edit targets a cell, the order, or the app config. Every mori client plans its edits with `@mori/clients`' `Edit.plan`: the records it holds, the etags it observed, and changes that name cells by id become one request with a precondition on each change. On `412` the client keeps its change, shows the record the host returned, and plans again only when a person or agent chooses to.
 
+- A retry with the same `Idempotency-Key` answers what the first request answered, and the work is done once. An etag names content, so once another client has taken a change back, the request that makes it again is the first one to the byte. A mori host MUST add `Mori-Replay: superseded` to the answer of a retried edit, save, configuration, move, rename or start whose change no longer stands, and MUST leave the header out otherwise. A client that sent the request to ask for the change anew sends it once more with a fresh key.
+- A host that stops ends its streams and MUST answer `503` to a request it did not serve, so a client keeps the outcome open instead of reading a refusal into it.
+
 ```text
 event: notebook
 data: {"notebook":{"id":"nb-1","operations":["notebook.edit","runtime.run","mori.relation.query","mori.value.read", ...]}}

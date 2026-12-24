@@ -20,7 +20,7 @@
  * @module
  */
 import * as NodeCrypto from "node:crypto";
-import { Clock, Deferred, Duration, Effect, Exit, Scope } from "effect";
+import { Clock, Context, Deferred, Duration, Effect, Exit, Scope } from "effect";
 import { Problems } from "./Protocol.ts";
 
 /** One mutation request. */
@@ -35,6 +35,18 @@ export interface Request {
   readonly payload: unknown;
 }
 
+/**
+ * Called when a retry is answered with work that later work undid.
+ *
+ * The reply says that the request landed, which stays true. A caller that asks for the
+ * change anew, and only took an old key because its first answer was lost, learns here
+ * that this reply made no change. Defaults to telling nobody.
+ */
+export const Superseded = Context.Reference<() => void>(
+  "@mori/core/Idempotency/Superseded",
+  { defaultValue: () => () => undefined },
+);
+
 /** How an accepted mutation keeps answering retries. */
 export interface Hooks<A> {
   /**
@@ -46,6 +58,11 @@ export interface Hooks<A> {
   readonly settled?: ((reply: A) => Effect.Effect<void>) | undefined;
   /** Answers a retry, as a retried run answers with the run as it is now. */
   readonly current?: ((reply: A) => Effect.Effect<A>) | undefined;
+  /**
+   * Whether what the work changed is still as it left it, which a retry reports through
+   * {@link Superseded}. Without it, the work counts as standing.
+   */
+  readonly stands?: ((reply: A) => Effect.Effect<boolean>) | undefined;
 }
 
 /** Why {@link check} refuses an operation. */
@@ -80,6 +97,7 @@ interface Receipt {
   readonly fingerprint: string;
   readonly reply: Deferred.Deferred<unknown, unknown>;
   readonly current: ((reply: never) => Effect.Effect<unknown>) | undefined;
+  readonly stands: ((reply: never) => Effect.Effect<boolean>) | undefined;
   expiresAt: number | null;
 }
 
@@ -239,7 +257,12 @@ export const make = Effect.fnUntraced(function* (options: Options) {
             const current: ((reply: A) => Effect.Effect<A>) | undefined =
               remembered.current;
 
-            return { reply: shared, current };
+            // SAFETY: as above.
+            // @ts-expect-error The map erases the reply type.
+            const stands: ((reply: A) => Effect.Effect<boolean>) | undefined =
+              remembered.stands;
+
+            return { reply: shared, current, stands };
           }
 
           const reply = Deferred.makeUnsafe<A, E>();
@@ -249,6 +272,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
             // @ts-expect-error The map erases the reply and error types.
             reply,
             current: hooks.current,
+            stands: hooks.stands,
             expiresAt: null,
           };
 
@@ -270,11 +294,15 @@ export const make = Effect.fnUntraced(function* (options: Options) {
             Deferred.doneUnsafe(reply, Exit.interrupt());
           });
 
-          return { reply, current: undefined };
+          return { reply, current: undefined, stands: undefined };
         }),
       );
 
       const reply = yield* Deferred.await(claimed.reply);
+
+      if (claimed.stands !== undefined && !(yield* claimed.stands(reply))) {
+        (yield* Superseded)();
+      }
 
       return claimed.current ? yield* claimed.current(reply) : reply;
     });

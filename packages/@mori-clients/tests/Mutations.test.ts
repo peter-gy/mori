@@ -33,6 +33,29 @@ const brokenOff: Answer = () =>
     { status: 202, headers: { "content-type": "application/json" } },
   );
 
+/** Accepts an edit, with the headers of the answer. */
+const edited =
+  (headers: Record<string, string> = {}): Answer =>
+  () =>
+    Response.json(
+      {
+        document: {
+          notebook_id: "n1",
+          order: [],
+          app_config: {},
+          etag: "doc",
+          saved_etag: null,
+          order_etag: "order",
+          app_config_etag: "config",
+          version: 2,
+        },
+        cells: {},
+      },
+      { headers },
+    );
+/** Answers what an earlier request changed, which the host has since changed back. */
+const superseded = edited({ "mori-replay": "superseded" });
+
 /** A client whose requests get `answers` in order, and the last one after those. */
 const scripted = (...answers: readonly [Answer, ...Array<Answer>]) =>
   Effect.gen(function* () {
@@ -261,6 +284,42 @@ describe("mutations", () => {
 
       assert.deepStrictEqual(keys.slice(4), ["me-2", key]);
     }),
+  );
+
+  it.effect(
+    "asks anew once the host says that the change it kept a key for is gone",
+    () =>
+      Effect.gen(function* () {
+        const { client, keys } = yield* scripted(
+          lost,
+          superseded,
+          lost,
+          lost,
+          lost,
+          superseded,
+          edited(),
+        );
+        const edit = sends(client, (notebook) => notebook.edit([]));
+
+        // A retry of one request brings its own answer, whatever happened since.
+        assert.strictEqual((yield* during(2, edit))._tag, "Success");
+        assert.deepStrictEqual(keys, ["me-1", "me-1"]);
+
+        const aborted = new AbortController();
+        const gaveUp = yield* Effect.forkChild(
+          sends(client, (notebook) => notebook.edit([], { signal: aborted.signal })),
+        );
+        yield* flush;
+        aborted.abort();
+        assert.strictEqual((yield* Fiber.join(gaveUp))._tag, "Failure");
+        const [, , key] = keys;
+        const sent = keys.length;
+
+        assert.strictEqual((yield* during(8, edit))._tag, "Success");
+        assert.deepStrictEqual(new Set(keys.slice(2, -1)), new Set([key]));
+        assert.notStrictEqual(keys.at(-1), key);
+        assert.isAbove(keys.length, sent);
+      }),
   );
 
   it.effect("keeps the key of a request its caller aborted", () =>

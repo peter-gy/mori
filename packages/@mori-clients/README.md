@@ -48,7 +48,7 @@ A `Client` makes the `Idempotency-Key` of every mutation. When no answer arrives
 
 The key goes to an identical request only while nothing shows that the notebook moved on. It retires once a stream of the same client shows a record with it as `request_id`, and once the host accepts a later edit, save or configuration of that notebook from the same client. Changing a cell back and then making the change again therefore makes it, and running a cell again after its run appeared runs it again. An edit sent again after the stream showed it is answered with `412`, since it names the cell as it was before, and the stream already holds the change. Each `interrupt`, `stop`, `restart` and `cancel` acts on what runs at that moment, so it always gets a key of its own.
 
-If another client takes a change back while this client's stream is down, sending the change again within the four minutes can be answered as accepted without making it, so compare the cell with what you sent and use a new `Client` to send it when they differ.
+Another client can take a change back while this client's stream is down. When you then send the change again within the four minutes, a mori host marks the answer to the kept key with `Mori-Replay: superseded`, and the client sends the request once more with a key of its own, so the change is made. A host without that header, such as `marimo edit`, answers as accepted without making it. With one of those, compare the cell with what you sent and use a new `Client` to send it when they differ.
 
 ```ts
 const run = () => client.notebook("n1").run({ cells: [{ id: "growth" }] });

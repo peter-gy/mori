@@ -952,6 +952,26 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
       ),
   });
 
+  /**
+   * Tells a retry whether `holds` still accepts the notebook. In one that left the
+   * catalog, nothing stands.
+   */
+  const standing = <A>(
+    id: string,
+    holds: (
+      reply: A,
+      document: Document.State,
+      runtime: Protocol.Runtime | null,
+    ) => boolean,
+  ): Idempotency.Hooks<A> => ({
+    stands: (reply) =>
+      withNotebook(id, (handle) =>
+        Effect.zipWith(handle.document, handle.runtime, (document, runtime) =>
+          holds(reply, document, runtime),
+        ),
+      ).pipe(Effect.orElseSucceed(() => false)),
+  });
+
   const runHooks = (id: string): Idempotency.Hooks<Protocol.Run> => {
     let latest: Protocol.Run | undefined;
 
@@ -1276,6 +1296,17 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
             }),
           );
         }),
+        {
+          stands: (reply) =>
+            Effect.sync(() => {
+              const now = recordOf(notebookId);
+
+              return (
+                (body.path === undefined || now?.path === reply.path) &&
+                (body.name === undefined || now?.name === reply.name)
+              );
+            }),
+        },
       ),
 
     open: ({ key, notebookId }) =>
@@ -1305,6 +1336,15 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
         key,
         { notebookId, body },
         withNotebook(notebookId, (handle) => handle.edit(body.changes, key)),
+        standing(
+          notebookId,
+          ({ cells, document }, now) =>
+            Object.entries(cells).every(
+              ([id, cell]) => now.cells.get(id)?.etag === cell?.etag,
+            ) &&
+            (now.orderEtag === document.order_etag ||
+              !body.changes.some(({ kind }) => kind === "set_order")),
+        ),
       ),
 
     save: ({ key, notebookId, body }) =>
@@ -1319,6 +1359,11 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
             decisions: body.decisions,
             requestId: key,
           }),
+        ),
+        standing(
+          notebookId,
+          ({ document }, now) =>
+            now.etag === document.etag && now.savedEtag === document.saved_etag,
         ),
       ),
 
@@ -1339,6 +1384,11 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
         { notebookId, body },
         withNotebook(notebookId, (handle) => handle.start(key, body.decisions)),
         {
+          ...standing(
+            notebookId,
+            (reply, _document, now) =>
+              now?.id === reply.runtime.id && now.state.status !== "ended",
+          ),
           settled: (reply) =>
             reply.started ? lifecycle(notebookId).settled(reply.runtime) : Effect.void,
         },
@@ -1372,6 +1422,13 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
         { notebookId, body },
         withNotebook(notebookId, (handle) =>
           handle.configure(body.baseEtag, body.change, key),
+        ),
+        standing(notebookId, ({ document }, now) =>
+          [...Object.keys(body.change.set ?? {}), ...(body.change.remove ?? [])].every(
+            (name) =>
+              JSON.stringify(now.appConfig[name]) ===
+              JSON.stringify(document.app_config[name]),
+          ),
         ),
       ),
 

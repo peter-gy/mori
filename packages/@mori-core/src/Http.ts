@@ -56,9 +56,11 @@ import {
   HttpServerResponse,
 } from "effect/http";
 import { HttpApiBuilder } from "effect/http-api";
+import { replay } from "@mori/protocol";
 import * as Access from "./Access.ts";
 import * as Value from "./Value.ts";
 import * as Host from "./Host.ts";
+import * as Idempotency from "./Idempotency.ts";
 import * as Protocol from "./Protocol.ts";
 import { Problems } from "./Protocol.ts";
 import * as Records from "./Records.ts";
@@ -331,7 +333,11 @@ const security = (options: Options) =>
 
           yield* Effect.annotateCurrentSpan(ids);
 
+          let superseded = false;
           const response = yield* httpEffect.pipe(
+            Effect.provideService(Idempotency.Superseded, () => {
+              superseded = true;
+            }),
             // The problem of a typed failure says why, as it does to the client.
             Effect.tap((answered) =>
               answered.status === 500
@@ -356,7 +362,15 @@ const security = (options: Options) =>
 
           // What a host refuses while it stops may only say that its parts are gone.
           return reply(
-            host.stopping() && response.status >= 400 ? stopped() : response,
+            host.stopping() && response.status >= 400
+              ? stopped()
+              : superseded
+                ? HttpServerResponse.setHeader(
+                    response,
+                    replay.header,
+                    replay.superseded,
+                  )
+                : response,
           );
         });
     }),

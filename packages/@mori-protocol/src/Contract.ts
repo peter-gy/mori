@@ -172,6 +172,15 @@ export const ClientApi = HttpApi.make("Host").add(
 );
 
 /**
+ * The response header of a retried mutation whose change no longer stands.
+ *
+ * A retry answers what the first request answered. When the host has since undone or
+ * replaced what that request changed, it adds `Mori-Replay: superseded`, so a client that
+ * asks for the change anew under a key it kept knows to ask again with a fresh one.
+ */
+export const replay = { header: "mori-replay", superseded: "superseded" } as const;
+
+/**
  * Wire headers and response media types derived from {@link ClientApi}.
  *
  * A gateway uses these allowlists so forwarding tracks the protocol contract instead of
@@ -189,6 +198,7 @@ export const proxyAllowlist = (() => {
     "cache-control",
     "etag",
     "location",
+    replay.header,
   ]);
   const mediaTypes = new Set<string>([
     "application/json",
