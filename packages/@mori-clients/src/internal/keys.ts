@@ -10,7 +10,7 @@
  */
 
 /** What a request acts on, for the requests that end or replace each other's work. */
-export type Subject =
+type Subject =
   | "document"
   | "runs"
   | "runtime"

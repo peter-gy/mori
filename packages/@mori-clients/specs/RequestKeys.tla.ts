@@ -8,7 +8,7 @@
  * Each call tries twice. The keys are the shipped code, and the tries are those of
  * `make` in `Mutations.ts`.
  *
- * @covers packages/@mori-clients/src/internal/keys.ts 2be6681abe19f125
+ * @covers packages/@mori-clients/src/internal/keys.ts fc44e76ed17c92ab
  * @covers packages/@mori-clients/src/Mutations.ts#make e798ee442257da7e
  * @covers packages/@mori-core/src/Idempotency.ts#make 6ac2e2c90b2acc1e
  * @bounds three calls, one of them an interrupt, two tries each, two faults of the network, and four with `--full`
@@ -202,9 +202,12 @@ export const attempt = (
   }
 };
 
-/** Enough time passes for the host to forget its keys, as while a laptop sleeps. */
+/**
+ * Enough time passes for the host to forget its keys, as while a laptop sleeps. It
+ * matters once a request is in doubt, since no other is sent twice.
+ */
 export const sleep = () => {
-  if (forgot || runs.length === 0) {
+  if (forgot || runs.length === 0 || faults === 0) {
     return;
   }
   forgot = true;
