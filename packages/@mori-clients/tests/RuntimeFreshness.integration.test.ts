@@ -172,6 +172,7 @@ describe("cell freshness across runtimes", () => {
               const cell = step === "RunA" ? "a" : "b";
               model.run(cell);
               model.finish();
+              model.retire();
               if (model.observe().executions !== before.executions) {
                 const started = yield* Effect.promise(() =>
                   client.run({ cells: [{ id: cell }] }),
