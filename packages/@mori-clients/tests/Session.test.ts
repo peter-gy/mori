@@ -327,6 +327,30 @@ describe("reset", () => {
     }),
   );
 
+  it.effect("never shows half of an edit whose rest was lost", () =>
+    Effect.gen(function* () {
+      const { connections, session } = yield* open;
+      connections[0]?.send(...documentOf("a"), ready("1"));
+      yield* flush;
+      const shown = new Set<string>();
+      session.subscribe((state) => {
+        shown.add(`${state.document?.etag} ${[...state.cells.keys()].join()}`);
+      });
+      // An edit adds a cell, and its document never arrives.
+      const [, , added = ""] = documentOf("a", "b");
+      connections[0]?.send(added);
+      yield* flush;
+      connections[0]?.end();
+      yield* pass(1);
+      connections[1]?.send(frame("reset", {}), ...documentOf("a", "b"));
+      yield* flush;
+      connections[1]?.send(ready("1"));
+      yield* flush;
+
+      assert.deepStrictEqual([...shown], ["doc-a a", "doc-a-b a,b"]);
+    }),
+  );
+
   it.effect("keeps showing the catalog while its new snapshot arrives", () =>
     Effect.gen(function* () {
       const { client, connections } = yield* streaming;
@@ -383,6 +407,31 @@ describe("requests", () => {
 
       assert.deepStrictEqual([...session.state.requests], [["r1", "me-1"]]);
       assert.isTrue(session.client.isOwnRequest(session.state.requests.get("r1")));
+    }),
+  );
+});
+
+describe("a host that took another's address", () => {
+  it.effect("leaves nothing of the first one's syntax", () =>
+    Effect.gen(function* () {
+      const { connections, session } = yield* open;
+      connections[0]?.send(
+        ...documentOf("a"),
+        frame("mori.syntax", {
+          "mori.syntax": {
+            notebook_id: "n1",
+            document_etag: "doc-a",
+            language: "sql",
+            cells: {},
+          },
+        }),
+        ready("1"),
+      );
+      yield* flush;
+      assert.strictEqual(session.state.syntax?.language, "sql");
+      connections[0]?.send(frame("reset", {}), ...documentOf("a"), ready("1"));
+      yield* flush;
+      assert.isNull(session.state.syntax);
     }),
   );
 });

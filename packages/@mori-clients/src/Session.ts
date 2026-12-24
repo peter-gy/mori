@@ -44,6 +44,7 @@ import type {
   Problem,
 } from "./Client.ts";
 import * as Freshness from "./Freshness.ts";
+import * as Records from "./internal/records.ts";
 import * as MarimoSyntax from "./MarimoSyntax.ts";
 import { Effect, Schema } from "effect";
 import type { Clock } from "effect";
@@ -251,62 +252,6 @@ function until<State, Event>(
   });
 }
 
-/** What a stream has said, folded into `State`, with its place in the stream. */
-interface Folded {
-  readonly phase: "snapshot" | "replay" | "live";
-}
-
-/**
- * The records of one stream across its connections.
- *
- * `reset` starts a new fold from `empty`. The last complete one stays on show until
- * the snapshot that replaces it ends.
- */
-class Records<State extends Folded> {
-  readonly #empty: State;
-  #current: State;
-  /** The last complete records, while a snapshot that follows a reset arrives. */
-  #held: State | null = null;
-
-  constructor(empty: State) {
-    this.#empty = empty;
-    this.#current = empty;
-  }
-
-  /** The records received since the last reset. */
-  get current(): State {
-    return this.#current;
-  }
-
-  /** The records to show: the current ones, or the held ones while those are partial. */
-  get shown(): State {
-    return this.#held ?? this.#current;
-  }
-
-  /** Folds one event's result in. `ready` completes the records it ends. */
-  set(next: State): void {
-    this.#current = next;
-    if (next.phase !== "snapshot") {
-      this.#held = null;
-    }
-  }
-
-  /** Discards the records, as `reset` asks. */
-  reset(): void {
-    this.#held =
-      this.shown.phase === "snapshot" ? null : { ...this.shown, phase: "replay" };
-    this.#current = this.#empty;
-  }
-
-  /** Expects the stream to resume, or to send its snapshot again when it was partial. */
-  reconnect(): void {
-    this.#current =
-      this.#current.phase === "snapshot"
-        ? this.#empty
-        : { ...this.#current, phase: "replay" };
-  }
-}
-
 // ---- catalog ----------------------------------------------------------
 
 /** What the catalog stream has said about the host. */
@@ -390,7 +335,7 @@ export class HostSession {
   readonly ready: Promise<CatalogState>;
   readonly #events;
   readonly #listeners = new Listeners<CatalogState, CatalogStreamEvent>();
-  readonly #records = new Records(emptyCatalog);
+  #records: Records.Records<CatalogReduced> = { current: emptyCatalog, held: null };
   #status: Status = "connecting";
   #connected = false;
   #closed = false;
@@ -410,11 +355,10 @@ export class HostSession {
     });
     this.#events.subscribe(
       (event) => {
-        if (event.event === "reset") {
-          this.#records.reset();
-        } else {
-          this.#records.set(reduceCatalog(this.#records.current, event));
-        }
+        this.#records =
+          event.event === "reset"
+            ? Records.reset(this.#records, emptyCatalog)
+            : Records.fold(this.#records, reduceCatalog(this.#records.current, event));
         this.#publish(event);
       },
       (error) => {
@@ -480,7 +424,7 @@ export class HostSession {
   #onStatus(status: Status) {
     // A reconnect keeps confirmed state, but it is a replay until the next `ready`.
     if (status === "connecting" && this.#connected) {
-      this.#records.reconnect();
+      this.#records = Records.reconnect(this.#records, emptyCatalog);
     }
 
     if (status === "connected") {
@@ -497,7 +441,7 @@ export class HostSession {
   }
 
   #view(): CatalogState {
-    return { status: this.#status, ...this.#records.shown };
+    return { status: this.#status, ...Records.shown(this.#records) };
   }
 }
 
@@ -836,7 +780,7 @@ export class NotebookSession {
   readonly #groups: boolean;
   readonly #events;
   readonly #listeners = new Listeners<NotebookState, NotebookStreamEvent>();
-  readonly #records = new Records(emptyNotebook);
+  #records: Records.Records<NotebookReduced> = { current: emptyNotebook, held: null };
   #status: Status = "connecting";
   #connected = false;
   #closed = false;
@@ -844,7 +788,7 @@ export class NotebookSession {
   #failure: StreamFailure | undefined;
   /** The last refusal, until a connection opens. */
   #refusal: StreamRefused | undefined;
-  #cursor: string | null = null;
+  #position = Records.from(undefined);
 
   constructor(client: NotebookClient, options: NotebookSessionOptions = {}) {
     this.client = client;
@@ -861,17 +805,14 @@ export class NotebookSession {
     });
     this.#events.subscribe(
       (event) => {
-        if (event.event === "reset") {
-          this.#records.reset();
-          this.#cursor = null;
-        } else {
-          this.#records.set(
-            reduceNotebook(this.#records.current, event, this.#customLimit),
-          );
-          if (event.id !== undefined && this.#records.current.phase !== "snapshot") {
-            this.#cursor = event.id;
-          }
-        }
+        this.#records =
+          event.event === "reset"
+            ? Records.reset(this.#records, emptyNotebook)
+            : Records.fold(
+                this.#records,
+                reduceNotebook(this.#records.current, event, this.#customLimit),
+              );
+        this.#position = Records.after(this.#position, event);
         this.#publish(event);
       },
       (error) => {
@@ -896,7 +837,7 @@ export class NotebookSession {
    * every later change and no snapshot.
    */
   get cursor(): string | null {
-    return this.#cursor;
+    return this.#position.cursor ?? null;
   }
 
   /**
@@ -976,7 +917,7 @@ export class NotebookSession {
   #onStatus(status: Status) {
     // A reconnect keeps confirmed state while the stream replays what it missed.
     if (status === "connecting" && this.#connected) {
-      this.#records.reconnect();
+      this.#records = Records.reconnect(this.#records, emptyNotebook);
     }
 
     if (status === "connected") {
@@ -993,29 +934,13 @@ export class NotebookSession {
   }
 
   #view(event?: NotebookStreamEvent | null): NotebookState {
-    // A live edit is one group of records that ends with its document. Keep the
-    // previous cells and syntax alongside the previous document until that boundary,
-    // whatever order the group's records come in. A snapshot permits any order and
-    // becomes complete at ready. A subscription that leaves out the document never
-    // sees a group's end, so it exposes each selected record as it arrives.
-    const shown = this.#records.shown;
-    if (!this.#groups) {
-      return { status: this.#status, ...shown };
-    }
-    const published =
-      shown.phase === "snapshot" ||
-      event?.event === "document" ||
-      event?.event === "notebook.removed" ||
-      event?.event === "ready";
-    const { syntax, document } = shown;
+    // A subscription that leaves out the document never sees a group's end, so it
+    // exposes each selected record as it arrives.
     return {
       status: this.#status,
-      ...shown,
-      cells: published ? shown.cells : this.#state.cells,
-      syntax:
-        published && syntax?.document_etag === document?.etag
-          ? syntax
-          : this.#state.syntax,
+      ...(this.#groups
+        ? Records.grouped(this.#state, this.#records, event?.event)
+        : Records.shown(this.#records)),
     };
   }
 }

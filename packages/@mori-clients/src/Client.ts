@@ -21,6 +21,7 @@ import {
 import { Sse } from "effect/encoding";
 import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http";
 import * as Events from "./Events.ts";
+import * as Records from "./internal/records.ts";
 import * as Mutations from "./Mutations.ts";
 
 /** An event name from a newer host or extension, kept intact for forward compatibility. */
@@ -228,8 +229,7 @@ function follow<A, E>(
   notebookId?: string,
 ) {
   const controller = new AbortController();
-  let cursor = options.cursor;
-  let snapshot = options.cursor === undefined;
+  let position = Records.from(options.cursor);
   let removed = false;
   let failures = 0;
 
@@ -263,16 +263,7 @@ function follow<A, E>(
         ...id,
       });
     }
-    if (frame.event === "reset") {
-      cursor = undefined;
-      snapshot = true;
-    }
-    if (frame.event === "ready") {
-      snapshot = false;
-    }
-    if (!snapshot && frame.id !== undefined) {
-      cursor = frame.id;
-    }
+    position = Records.after(position, frame);
     return Effect.void;
   };
 
@@ -281,7 +272,7 @@ function follow<A, E>(
     onEvent: (event: A | UnknownEvent) => void,
   ): Effect.Effect<void, StreamEnd> =>
     Effect.gen(function* () {
-      const response = yield* request(cursor).pipe(
+      const response = yield* request(position.cursor).pipe(
         Effect.mapError(() => new Dropped()),
         Effect.timeoutOrElse({
           duration: silence,
