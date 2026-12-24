@@ -22,6 +22,7 @@ import type * as Document from "@mori/core/Document";
 import { cycles } from "@mori/core/Graph";
 import * as Protocol from "@mori/core/Protocol";
 import { Deferred, Effect, Exit, Schema, Scope, Semaphore } from "effect";
+import type * as Child from "./Child.ts";
 import * as Grammar from "./Grammar.ts";
 import type * as Projection from "./Projection.ts";
 
@@ -169,7 +170,11 @@ export const make = Effect.fnUntraced(function* (
     { readonly key: string; readonly analysis: Protocol.Analysis }
   >();
 
-  /** Writes `projected` to an engine's analysis projection and waits for its analysis. */
+  /**
+   * Writes `projected` to an engine's analysis projection and waits for its analysis, once
+   * more on a fresh child when the engine lost the first. An analysis runs no cell, and
+   * core asks for the analysis of a revision only once.
+   */
   const phase = Effect.fnUntraced(function* (
     projection: Projection.Projection,
     name: string,
@@ -186,16 +191,18 @@ export const make = Effect.fnUntraced(function* (
       new AnalysisError({
         message: `The ${projection.engine.kind} engine could not analyze its cells: ${message}`,
       });
-    const child = yield* projection.analysis.pipe(
+    let asked: Child.Child | undefined;
+    const analysis = yield* Effect.gen(function* () {
+      const child = yield* projection.analysis;
+
+      asked = child;
+      const written = yield* projection.write(child, projected);
+
+      return yield* child.analysis(written.document);
+    }).pipe(
+      Effect.retry({ times: 1, while: () => asked?.lost() === true }),
       Effect.mapError((error) => fail(error.message)),
     );
-    const written = yield* projection
-      .write(child, projected)
-      .pipe(Effect.mapError((error) => fail(error.message)));
-
-    const analysis = yield* child
-      .analysis(written.document)
-      .pipe(Effect.mapError((error) => fail(error.message)));
 
     phases.set(name, { key, analysis });
 
@@ -481,19 +488,14 @@ export const make = Effect.fnUntraced(function* (
         .pipe(
           Effect.exit,
           Effect.flatMap((exit) =>
-            Deferred.done(entry.result, exit).pipe(
-              Effect.andThen(
-                Effect.sync(() => {
-                  // Do not pin failed analyses as latest, so later reads or runs retry.
-                  if (Exit.isFailure(exit)) {
-                    entry.latest = false;
-                    if (entries.get(document.etag) === entry && entry.holders === 0) {
-                      entries.delete(document.etag);
-                    }
-                  }
-                }),
-              ),
-            ),
+            Effect.suspend(() => {
+              // Whoever asks after a failure has it computed again.
+              if (Exit.isFailure(exit)) {
+                entries.delete(document.etag);
+              }
+
+              return Deferred.done(entry.result, exit);
+            }),
           ),
           Effect.forkIn(scope),
         );
