@@ -52,6 +52,9 @@ export const maxBodyBytes = 32 * 1024 * 1024;
 /** The bytes kept from the end of what a process logs, where Hurl writes its errors. */
 const maxLogBytes = 1024 * 1024;
 
+/** How long a process that was asked to end has before it is killed. */
+const forceKillAfter = "2 seconds";
+
 /** The paths of the two binaries. */
 export interface Binaries {
   readonly hurl: string;
@@ -302,6 +305,7 @@ export const parse = (binaries: Binaries, code: string) =>
       ChildProcess.make(binaries.hurlfmt, ["--out", "json", "--no-color"], {
         env: environment(NodePath.dirname(binaries.hurlfmt)),
         extendEnv: false,
+        forceKillAfter,
         stdin: { stream: Stream.make(new TextEncoder().encode(code)) },
       }),
     );
@@ -327,6 +331,7 @@ export const version = (binaries: Binaries) =>
     ChildProcess.make(binaries.hurl, ["--version"], {
       env: environment(NodePath.dirname(binaries.hurl)),
       extendEnv: false,
+      forceKillAfter,
     }),
   ).pipe(Effect.map((ended) => /^hurl (\S+)/.exec(ended.stdout)?.[1] ?? "unknown"));
 
@@ -441,6 +446,9 @@ export const run = (binaries: Binaries, request: Request) =>
       const secrets = NodePath.join(work, "secrets.env");
       const report = NodePath.join(work, "report");
       const jar = NodePath.join(request.directory, "cookies.txt");
+      // Hurl writes the jar in place as it ends, so a process that is cancelled then
+      // leaves part of one. It writes another file, which replaces the jar once whole.
+      const written = NodePath.join(work, "cookies.txt");
       const lines = [...request.variables].map(
         ([name, value]) => [name, variableText(value)] as const,
       );
@@ -480,7 +488,7 @@ export const run = (binaries: Binaries, request: Request) =>
             "--cookie",
             jar,
             "--cookie-jar",
-            jar,
+            written,
             "--file-root",
             request.root,
             "--max-time",
@@ -494,13 +502,17 @@ export const run = (binaries: Binaries, request: Request) =>
             env: environment(request.directory),
             extendEnv: false,
             stdin: "ignore",
-            forceKillAfter: "2 seconds",
+            forceKillAfter,
           },
         ),
       );
-      const written = NodePath.join(report, "report.json");
 
-      if (!(yield* fs.exists(written))) {
+      if (yield* fs.exists(written)) {
+        yield* fs.rename(written, jar);
+      }
+      const results = NodePath.join(report, "report.json");
+
+      if (!(yield* fs.exists(results))) {
         const failed: Report = {
           code: ended.code,
           stderr: ended.stderr,
@@ -509,12 +521,12 @@ export const run = (binaries: Binaries, request: Request) =>
         };
         return failed;
       }
-      const results = yield* decodeReport(yield* fs.readFileString(written)).pipe(
+      const reported = yield* decodeReport(yield* fs.readFileString(results)).pipe(
         Effect.mapError(
           (cause) => new HurlError({ message: "hurl reported " + cause.message }),
         ),
       );
-      const entries = results.flatMap((result) => result.entries);
+      const entries = reported.flatMap((result) => result.entries);
       const path = entries.flatMap((entry) => entry.calls).at(-1)?.response.body;
       const done: Report = {
         code: ended.code,

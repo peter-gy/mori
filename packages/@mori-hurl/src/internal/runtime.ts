@@ -34,7 +34,7 @@ import * as Runner from "@mori/core/Runner";
 import * as Table from "@mori/core/Table";
 import * as Transfer from "@mori/core/Transfer";
 import * as Bundle from "@mori/protocol/Bundle";
-import { Effect, FileSystem, Result, Schema, Scope } from "effect";
+import { Cause, Effect, Fiber, FileSystem, Result, Schema, Scope } from "effect";
 import type { Context, Duration, Path } from "effect";
 import type { ChildProcessSpawner } from "effect/process";
 import { marked } from "marked";
@@ -253,6 +253,8 @@ export const make = (options: Options): Backend.Make =>
       readonly id: Protocol.RuntimeId;
       readonly directory: string;
     } | null = null;
+    /** Starts the runtime, until it runs or its start ends another way. */
+    let launching: Fiber.Fiber<void> | null = null;
     let committed = ctx.document;
 
     const platformed = <A, E>(effect: Effect.Effect<A, E, Platform>) =>
@@ -860,7 +862,14 @@ export const make = (options: Options): Backend.Make =>
           ).pipe(Effect.ignore({ log: "Warn", message: "mori.hurl.cleanup_failed" }));
     });
 
-    yield* Effect.addFinalizer(() => Effect.andThen(runner.halt, close));
+    /** Ends a start under way, whose binary may not answer. */
+    const giveUp = Effect.suspend(() =>
+      launching === null ? Effect.void : Fiber.interrupt(launching),
+    );
+
+    yield* Effect.addFinalizer(() =>
+      giveUp.pipe(Effect.andThen(runner.halt), Effect.andThen(close)),
+    );
 
     const backend: Backend.Backend = {
       queryRelation: tables.query,
@@ -886,14 +895,30 @@ export const make = (options: Options): Backend.Make =>
           report(Backend.Event.Running({ runtimeId, version: "Hurl " + version }));
         }).pipe(
           platformed,
-          Effect.catch((error) =>
-            Effect.sync(() =>
-              report(Backend.Event.Exited({ runtimeId, reason: error.message })),
-            ),
+          Effect.catchCause((cause) =>
+            Effect.sync(() => {
+              if (!Cause.hasInterruptsOnly(cause)) {
+                const error = Cause.squash(cause);
+
+                report(
+                  Backend.Event.Exited({
+                    runtimeId,
+                    reason: error instanceof Error ? error.message : String(error),
+                  }),
+                );
+              }
+            }),
+          ),
+          Effect.forkIn(scope),
+          Effect.flatMap((fiber) =>
+            Effect.sync(() => {
+              launching = fiber;
+            }),
           ),
         ),
       stop: (runtimeId) =>
         Effect.gen(function* () {
+          yield* giveUp;
           yield* runner.halt;
           yield* runner.whenIdle(close);
           report(Backend.Event.Stopped({ runtimeId }));

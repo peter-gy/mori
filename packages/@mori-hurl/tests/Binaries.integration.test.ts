@@ -1,10 +1,11 @@
 import * as NodeFs from "node:fs/promises";
+import * as NodeHttp from "node:http";
 import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
 import { describe, expect, it } from "@effect/vitest";
 import { Redacted } from "effect";
 import * as Hurl from "../src/Hurl.ts";
-import { cellFile, result } from "@mori/core/testing/Served";
+import { cellFile, data, result, until } from "@mori/core/testing/Served";
 import { open } from "./host.ts";
 
 const notebookFile = cellFile("#");
@@ -120,6 +121,101 @@ describe("a hurl that misbehaves", () => {
       await s.close();
       await NodeFs.rm(directory, { recursive: true, force: true });
       await NodeFs.rm(temporary, { recursive: true, force: true });
+    }
+  });
+
+  it("stops a runtime whose hurl never answers", async () => {
+    const directory = await binaries("[]");
+
+    await NodeFs.writeFile(
+      NodePath.join(directory, "hurl"),
+      "#!/bin/sh\nexec sleep 60\n",
+    );
+    const s = await open(
+      { "hangs.hurl": notebookFile({ repo: `${repository}\nHTTP 200` }) },
+      { binaries: directory },
+    );
+
+    try {
+      const notebook = await s.notebook("hangs.hurl");
+
+      data(await notebook.client.start());
+      data(await notebook.client.stop());
+      await until(async () => (await notebook.runtime())?.state.status === "ended");
+      expect((await notebook.runtime())?.state).toMatchObject({
+        outcome: { kind: "stopped" },
+      });
+    } finally {
+      await s.close();
+      await NodeFs.rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps the cookies of earlier cells when a run is cancelled as hurl writes them", async () => {
+    const installed = Hurl.find();
+    const directory = await binaries("[]");
+    const marker = NodePath.join(directory, "writing");
+
+    // Runs the installed hurl, but stops halfway through the jar for a cell that says so.
+    await NodeFs.writeFile(
+      NodePath.join(directory, "hurl"),
+      [
+        "#!/bin/sh",
+        "for last; do :; done",
+        `if [ "$1" = "--version" ] || ! grep -q "# halfway" "$last"; then exec "${installed?.hurl}" "$@"; fi`,
+        'while [ $# -gt 0 ]; do case "$1" in --cookie-jar) jar="$2"; shift ;; esac; shift; done',
+        `printf 'half a line' > "$jar"; touch "${marker}"; exec sleep 60`,
+        "",
+      ].join("\n"),
+    );
+    const server = NodeHttp.createServer((request, response) => {
+      if (request.url === "/login") {
+        response.setHeader("set-cookie", "session=kept; Path=/");
+      }
+      response.end(request.headers.cookie ?? "no cookie");
+    });
+
+    await new Promise<void>((resolve) => {
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    const address = server.address();
+    const port = address !== null && typeof address === "object" ? address.port : 0;
+    const s = await open(
+      {
+        "jar.hurl": notebookFile({
+          login: "GET {{server}}/login\nHTTP 200",
+          halfway: "# halfway\nGET {{server}}/halfway\nHTTP 200",
+          read: "GET {{server}}/read\nHTTP 200\n[Captures]\nsent: body",
+        }),
+      },
+      { binaries: directory, variables: { server: `http://127.0.0.1:${port}` } },
+    );
+
+    try {
+      const notebook = await s.notebook("jar.hurl");
+
+      await notebook.start();
+      await notebook.run("login");
+      const run = data(await notebook.client.run({ cells: [{ id: "halfway" }] }));
+
+      await until(() =>
+        NodeFs.access(marker).then(
+          () => true,
+          () => false,
+        ),
+      );
+      data(await notebook.client.interrupt());
+      expect((await notebook.finish(run.id)).state).toMatchObject({
+        outcome: { kind: "cancelled" },
+      });
+      await notebook.run("read");
+      expect(result(await notebook.state(), "read").variables[0]?.preview).toBe(
+        '"session=kept"',
+      );
+    } finally {
+      await s.close();
+      server.close();
+      await NodeFs.rm(directory, { recursive: true, force: true });
     }
   });
 });
