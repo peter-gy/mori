@@ -175,6 +175,7 @@ describe("the coordinator's preparation", () => {
  */
 const scripted = Effect.fnUntraced(function* (
   calls: (opened: number) => Partial<Child.Child>,
+  context: Partial<Backend.Context> = {},
 ) {
   const directory = yield* Effect.acquireRelease(
     Effect.promise(() =>
@@ -211,6 +212,7 @@ const scripted = Effect.fnUntraced(function* (
     notebookId: document.notebookId,
     document,
     report: (event) => Effect.sync(() => void reports.push(event)),
+    ...context,
   });
 
   return { backend, reports, opened: () => opened };
@@ -264,6 +266,91 @@ describe("a child between a preparation and its runtime", () => {
       yield* Deferred.await(writing);
       yield* Fiber.interrupt(preparing).pipe(Effect.timeout(1000));
       yield* Scope.close(scope, Exit.void);
+    }).pipe(Effect.scoped),
+  );
+});
+
+/** A document whose cell `b` reads the live value of `a`, at a version. */
+const reading = (version: number) => ({
+  ...Document.make({
+    notebookId: Protocol.Schemas.NotebookId.make("n1"),
+    cells: [
+      { id: "a", code: "%%js\nconst a = mori.live(1, { min: 0, max: 2 });" },
+      { id: "b", code: "%%js\nconst b = a;" },
+    ].map(({ id, code }) => ({ id: Protocol.Schemas.CellId.make(id), code })),
+  }),
+  version,
+});
+
+describe("the readers of a committed value", () => {
+  it.live("run though an edit and its undo meet the request for them", () =>
+    Effect.gen(function* () {
+      const childRuntime = Protocol.Schemas.RuntimeId.make("rt-child");
+      const binding = {
+        id: "a",
+        notebook_id: Protocol.Schemas.NotebookId.make("child"),
+        runtime_id: childRuntime,
+        revision: 0,
+        value: 1,
+        control: { kind: "number" as const, min: 0, max: 2, step: 1 },
+      };
+      let current = reading(1);
+      const asked: Array<number> = [];
+      const { backend } = yield* scripted(
+        () => ({
+          bindings: Effect.succeed([binding]),
+          live: Effect.succeed({
+            id: childRuntime,
+            notebook_id: binding.notebook_id,
+            marimo_version: null,
+            created_at: Protocol.Schemas.Timestamp.make(new Date(0).toISOString()),
+            state: { status: "ready" as const },
+          }),
+          commitBinding: (_id, { value }) =>
+            Effect.succeed({ ...binding, revision: 1, value }),
+          edit: () => Effect.succeed({ document: Document.record(current), cells: {} }),
+          // `c-61` and `c-62` are the private ids of `a` and `b`.
+          analysis: (etag) =>
+            Effect.succeed({
+              notebook_id: binding.notebook_id,
+              document_etag: Protocol.Schemas.Etag.make(etag),
+              cells: {
+                "c-61": { defs: ["a"], refs: [], parents: [], diagnostics: [] },
+                "c-62": { defs: ["b"], refs: ["a"], parents: [], diagnostics: [] },
+              },
+            }),
+        }),
+        {
+          currentDocument: () => current,
+          // Both edits land once the readers were found and before the notebook takes the
+          // request, which it declines, as it does for every version it replaced.
+          schedule: (_runtime, version) =>
+            Effect.sync(() => {
+              asked.push(version);
+
+              if (asked.length === 1) {
+                current = reading(3);
+
+                return null;
+              }
+
+              return {
+                runId: Protocol.Schemas.RunId.make("run-1"),
+                completed: Effect.void,
+              };
+            }),
+        },
+      );
+
+      yield* backend.start(
+        Protocol.Schemas.RuntimeId.make("rt-1"),
+        yield* backend.prepare(undefined),
+      );
+      yield* backend.commitBinding?.("a", 2) ?? Effect.void;
+      yield* Effect.sleep(100);
+
+      expect(reading(3).etag).toBe(reading(1).etag);
+      expect(asked).toEqual([1, 3]);
     }).pipe(Effect.scoped),
   );
 });

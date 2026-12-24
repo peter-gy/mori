@@ -4,7 +4,8 @@
  *
  * Only the analysis of the document says which cells those are. An engine can take long
  * over it, fail it, or never finish it, and an edit can replace the document meanwhile. The
- * notebook then declines a run for the document before the edit.
+ * notebook then declines a run for the document before the edit, also when a second edit
+ * brought the same content back, since it compares versions.
  *
  * A reader in another engine reads what the cell of the value exported as the run began. A
  * commit between the two changes the value and exports nothing, so the reader takes the
@@ -17,11 +18,12 @@
  * @covers packages/@mori-compose/src/Coordinator.ts#make.rerun 29fda89e9a280b64
  * @covers packages/@mori-compose/src/Coordinator.ts#make.backend 4d34a8935438a183
  * @covers packages/@mori-compose/src/Coordinator.ts#newestCapture e0d431cf4fbee27f
- * @bounds two commits, two edits, one engine that hangs from any step on, a first edit whose analysis fails from any step on, one stop
+ * @bounds two commits, two edits of which the second undoes the first, one engine that hangs from any step on, an edited document whose analysis fails from any step on, one stop
  * @omits which cells read the value, because a run of all of them stands for each
  * @omits a commit the engine refuses, which changes nothing
  * @mutation commitWaits stopAnswers a commit answers before the analysis does
  * @mutation asksOnce readersCatchUp a run the notebook declined for an edit is asked for again
+ * @mutation comparesContent readersCatchUp a declined run is noticed by the version of the document
  * @mutation forgetsFailed readersCatchUp an analysis that succeeds after a failed one asks for the run
  * @mutation asksTwice oneLooksAtATime a commit finds the fiber that already looks for the readers
  * @mutation onlyNewest commitFailsNoReader a reader finds the export of an earlier value
@@ -31,15 +33,18 @@ const variant = "none" as
   | "none"
   | "commitWaits"
   | "asksOnce"
+  | "comparesContent"
   | "forgetsFailed"
   | "asksTwice"
   | "onlyNewest";
 
-// Whether the engine never finishes an analysis, and whether it fails that of document 1.
+// Whether the engine never finishes an analysis, and whether it fails that of the edited
+// document.
 let hangs = false;
 let fails = false;
 
-// The notebook's document, the committed value, and the value the readers last ran with.
+// The version of the notebook's document, the committed value, and the value the readers
+// last ran with. The second edit undoes the first, so versions 0 and 2 have one content.
 let document = 0;
 let value = 0;
 let shown = 0;
@@ -53,7 +58,7 @@ let readerFailed = false;
 let changed = false;
 let looking = 0;
 let asked = 0;
-let step: "none" | "analyzing" | "analyzed" = "none";
+let step: "none" | "analyzing" | "analyzed" | "asking" = "none";
 // The latest document the notebook itself had analyzed, whose success looks for readers.
 let analyzed = 0;
 
@@ -61,7 +66,13 @@ let analyzed = 0;
 let control: "free" | "commit" = "free";
 let stopping: "none" | "asked" | "answered" = "none";
 
-const failed = (of: number) => fails && of === 1;
+const contentOf = (version: number) => version % 2;
+const failed = (of: number) => fails && contentOf(of) === 1;
+/** Whether an edit came since the fiber took the document it asks for. */
+const replaced = () =>
+  variant === "comparesContent"
+    ? contentOf(asked) !== contentOf(document)
+    : asked !== document;
 
 export const engineHangs = () => {
   if (!hangs) {
@@ -135,12 +146,12 @@ const stopsLooking = () => {
   }
 };
 
-/** rerun: asks for the run, or looks again when an edit came first. @fair */
-export const asks = () => {
+/** rerun: finds the readers, or looks again when an edit came first. @fair */
+export const finds = () => {
   if (step !== "analyzed") {
     return;
   }
-  if (asked !== document && variant !== "asksOnce") {
+  if (replaced()) {
     asked = document;
     step = "analyzing";
     return;
@@ -150,7 +161,23 @@ export const asks = () => {
     return;
   }
   changed = false;
+  step = "asking";
+};
+
+/** schedule(): the notebook takes the run for the version it holds, or declines it. @fair */
+export const asks = () => {
+  if (step !== "asking") {
+    return;
+  }
   queued ||= asked === document;
+  if (replaced() && variant !== "asksOnce") {
+    changed = true;
+  }
+  if (changed) {
+    asked = document;
+    step = "analyzing";
+    return;
+  }
   stopsLooking();
 };
 
