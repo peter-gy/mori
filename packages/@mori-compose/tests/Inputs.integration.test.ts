@@ -111,6 +111,54 @@ it("forwards a JavaScript live value and reruns its readers on commit", async ()
   }
 });
 
+it("reruns the readers of a value committed while another cell is edited", async () => {
+  const source = await open({
+    "scene.mori": document({
+      gravity: "%%js\nconst gravity = mori.live(9, { min: 0, max: 50, step: 1 });",
+      fall: "%%js\nconst fall = gravity * 2;",
+      other: "%%js\nconst other = 0;",
+    }),
+  });
+  const notebook = await source.notebook("scene.mori");
+  const session = connect(source.client.url, notebook.id);
+
+  try {
+    await session.ready;
+    const runtime = await notebook.start();
+    await session.waitFor((state) => state.bindings.has("gravity"));
+    await notebook.run("gravity");
+
+    for (const [revision, value] of [10, 11, 12, 13, 14].entries()) {
+      const committing = session.client.commitBinding("gravity", {
+        runtime_id: runtime.id,
+        revision,
+        value,
+      });
+      // Someone types in another cell, so the document changes under the commit.
+      for (let index = 0; index < 8; index++) {
+        const edited = await session.client.edit([
+          {
+            kind: "replace_cell",
+            base_etag: "*",
+            cell: {
+              id: "other",
+              name: "other",
+              code: `%%js\nconst other = ${revision * 10 + index};`,
+            },
+          },
+        ]);
+
+        expect(edited.ok).toBe(true);
+      }
+      expect(await committing).toMatchObject({ ok: true });
+      await session.waitFor((state) => preview(state, "fall") === String(value * 2));
+    }
+  } finally {
+    session.close();
+    await source.close();
+  }
+});
+
 it("exports a SQL result and writes its selection as a SQL cell", async () => {
   const source = await open({
     "tables.mori": document({

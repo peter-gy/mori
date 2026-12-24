@@ -49,6 +49,7 @@ import {
   Duration,
   Effect,
   Exit,
+  Option,
   Result,
   Scope,
   Semaphore,
@@ -1510,19 +1511,29 @@ export const make =
             if (options.onCellChange !== "autorun" || ctx.schedule === undefined) {
               return;
             }
-            const document = ctx.currentDocument?.() ?? statusDocument;
-            // The analysis of this document reports its own failure, and without it
-            // nothing says which cells read the binding.
-            const analysis = yield* Effect.option(analyzer.latest(document));
+            // The notebook declines a run for a document an edit replaced while its
+            // analysis was under way, so the readers are then found in the new one.
+            for (;;) {
+              const document = ctx.currentDocument?.() ?? statusDocument;
+              // The analysis of this document reports its own failure, and without it
+              // nothing says which cells read the binding.
+              const analysis = Option.getOrNull(
+                yield* Effect.option(analyzer.latest(document)),
+              );
+              const readers = [...document.cells.values()].flatMap((cell) =>
+                analysis?.cells[cell.id]?.refs.includes(id) ? [cell.id] : [],
+              );
+              const scheduled = yield* ctx.schedule(current.id, document.etag, readers);
+              const now = ctx.currentDocument?.() ?? document;
 
-            if (analysis._tag === "None") {
-              return;
+              if (
+                scheduled !== null ||
+                now.etag === document.etag ||
+                live() !== current
+              ) {
+                return;
+              }
             }
-            const readers = [...document.cells.values()].flatMap((cell) =>
-              analysis.value.cells[cell.id]?.refs.includes(id) ? [cell.id] : [],
-            );
-
-            yield* ctx.schedule(current.id, document.etag, readers);
           }),
         syntax: Syntax.make(
           options.languages,
