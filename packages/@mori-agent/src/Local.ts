@@ -57,8 +57,6 @@ export interface Options extends Hosts.Options {
   /** One host's API URL, instead of local discovery. */
   readonly url?: string | undefined;
   readonly token?: string | undefined;
-  /** Work only with these host ids. Defaults to every host found. */
-  readonly only?: ReadonlyArray<string> | undefined;
 }
 
 const apiPath = "/api/marimo/v1";
@@ -77,19 +75,6 @@ interface Discovered {
   readonly url: string;
   readonly token: string;
 }
-
-/** Ids by discovery name, numbered in URL order when names repeat. */
-const named = (found: ReadonlyArray<Discovered>) => {
-  const sorted = [...found].sort(
-    (a, b) => a.name.localeCompare(b.name) || a.url.localeCompare(b.url),
-  );
-  const seen = new Map<string, number>();
-  return sorted.map((host) => {
-    const count = (seen.get(host.name) ?? 0) + 1;
-    seen.set(host.name, count);
-    return { ...host, id: count === 1 ? host.name : `${host.name}-${count}` };
-  });
-};
 
 /** The hosts running on this machine, or the one host `options.url` names. */
 export const hosts = (options: Options) =>
@@ -111,10 +96,8 @@ export const hosts = (options: Options) =>
               records.push({ name: record.name, url: record.url, token: record.token });
             }
           }
-          return named(records)
-            .filter(
-              (host) => options.only === undefined || options.only.includes(host.id),
-            )
+          return records
+            .sort((a, b) => a.name.localeCompare(b.name) || a.url.localeCompare(b.url))
             .map((host) => ({
               ...host,
               // A URL can lead to another machine, whose paths mean nothing here.

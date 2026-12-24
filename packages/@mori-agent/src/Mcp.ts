@@ -260,6 +260,7 @@ export const registrations = (
       content: (_uri, host, notebook) =>
         hosts.open({ host, notebook }).pipe(
           Effect.map((opened) => Handlers.guideOf(opened).text),
+          Effect.scoped,
           Effect.catch(({ problem, next }) =>
             Effect.succeed(`${problem.title}. ${problem.detail ?? ""} ${next}`),
           ),

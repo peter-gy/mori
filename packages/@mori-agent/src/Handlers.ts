@@ -752,6 +752,12 @@ const landed = (failure: Failure.Failure, applied: Schema.Json) =>
       : `Your change was applied, so do not send it again. Only its run failed. ${failure.next} Then call notebook_run with the cells.`,
   );
 
+/** Runs a call as a span named after its tool, with the stream it opened until it ends. */
+const called =
+  (tool: string) =>
+  <A, E, R>(call: Effect.Effect<A, E, R>) =>
+    Effect.scoped(call).pipe(Trace.span(tool));
+
 /** A notebook opened for one call. */
 interface Open {
   readonly opened: Hosts.Watched;
@@ -1211,7 +1217,7 @@ export const layer = Tools.toolkit.toLayer(
               found.failure?.next ??
               "Call notebook_read with a host id and a notebook's id or path.",
           });
-        }).pipe(Trace.span("catalog")),
+        }).pipe(called("catalog")),
 
       notebook_read: ({ host, notebook: name, view = { kind: "overview" } }) =>
         Effect.gen(function* () {
@@ -1346,7 +1352,7 @@ export const layer = Tools.toolkit.toLayer(
               });
             }
           }
-        }).pipe(Trace.span("notebook_read")),
+        }).pipe(called("notebook_read")),
 
       data_query: ({ host, notebook: name, source }) =>
         Effect.gen(function* () {
@@ -1400,7 +1406,7 @@ export const layer = Tools.toolkit.toLayer(
               return json({ output: Digest.media(preview) });
             }
           }
-        }).pipe(Trace.span("data_query")),
+        }).pipe(called("data_query")),
 
       notebook_render: ({ host, notebook: name, ...request }) =>
         Effect.gen(function* () {
@@ -1411,7 +1417,7 @@ export const layer = Tools.toolkit.toLayer(
             { name: hosts.name, identity: hosts.identity },
           );
           return json({ ...render, data });
-        }).pipe(Trace.span("notebook_render")),
+        }).pipe(called("notebook_render")),
 
       notebook_edit: ({ host, notebook: name, edit }) =>
         Runs.within(
@@ -1559,7 +1565,7 @@ export const layer = Tools.toolkit.toLayer(
               }
             }
           }),
-        ).pipe(Trace.span("notebook_edit")),
+        ).pipe(called("notebook_edit")),
 
       notebook_interact: ({ host, notebook: name, action }) =>
         Runs.within(
@@ -1700,7 +1706,7 @@ export const layer = Tools.toolkit.toLayer(
               }
             }
           }),
-        ).pipe(Trace.span("notebook_interact")),
+        ).pipe(called("notebook_interact")),
 
       notebook_run: ({ host, notebook: name, cells }) =>
         Runs.within(
@@ -1726,7 +1732,7 @@ export const layer = Tools.toolkit.toLayer(
             const run = yield* operations["runtime.run"](requested);
             return json(yield* Runs.finished(opened, run));
           }),
-        ).pipe(Trace.span("notebook_run")),
+        ).pipe(called("notebook_run")),
 
       notebook_execute: ({ host, notebook: name, code }) =>
         Runs.within(
@@ -1737,7 +1743,7 @@ export const layer = Tools.toolkit.toLayer(
             const run = yield* operations["runtime.execute"](code);
             return json(yield* Runs.finished(opened, run));
           }),
-        ).pipe(Trace.span("notebook_execute")),
+        ).pipe(called("notebook_execute")),
 
       runtime_control: ({ host, notebook: name, action }) =>
         Runs.within(
@@ -1796,7 +1802,7 @@ export const layer = Tools.toolkit.toLayer(
               }
             }
           }),
-        ).pipe(Trace.span("runtime_control")),
+        ).pipe(called("runtime_control")),
 
       notebook_save: ({ host, notebook: name, decisions }) =>
         Runs.within(
@@ -1809,7 +1815,7 @@ export const layer = Tools.toolkit.toLayer(
             );
             return json({ saved: document.saved_etag === document.etag });
           }),
-        ).pipe(Trace.span("notebook_save")),
+        ).pipe(called("notebook_save")),
 
       notebook_create: ({ host: id, project: reference, from }) =>
         Effect.gen(function* () {
@@ -1900,7 +1906,7 @@ export const layer = Tools.toolkit.toLayer(
               return yield* listed(notebook);
             }
           }
-        }).pipe(Trace.span("notebook_create")),
+        }).pipe(called("notebook_create")),
 
       notebook_manage: ({ host, notebook: name, action }) =>
         Runs.within(
@@ -1953,7 +1959,7 @@ export const layer = Tools.toolkit.toLayer(
               }
             }
           }),
-        ).pipe(Trace.span("notebook_manage")),
+        ).pipe(called("notebook_manage")),
 
       data_export: ({ host, notebook: name, path, overwrite = false, ...table }) =>
         Effect.gen(function* () {
@@ -1972,7 +1978,7 @@ export const layer = Tools.toolkit.toLayer(
             path: yield* files.write(path, new Uint8Array(bytes), { overwrite }),
             bytes: bytes.byteLength,
           });
-        }).pipe(Trace.span("data_export")),
+        }).pipe(called("data_export")),
 
       notebook_delete: ({ host, notebook: name }) =>
         Runs.within(
@@ -1982,7 +1988,7 @@ export const layer = Tools.toolkit.toLayer(
             yield* operations["notebook.delete"]();
             return json({ deleted: opened.record.id });
           }),
-        ).pipe(Trace.span("notebook_delete")),
+        ).pipe(called("notebook_delete")),
     });
   }),
 );

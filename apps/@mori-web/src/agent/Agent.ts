@@ -135,6 +135,7 @@ export const launcher = <Msg>(opened: (target: Notebook.Target) => Msg) =>
                 Effect.logWarning("mori.web.agent_open_failed", Cause.fail(failure)),
               ),
               Effect.option,
+              Effect.scoped,
             ),
           ),
           Stream.filter(Option.isSome),

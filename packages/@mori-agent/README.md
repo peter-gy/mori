@@ -56,6 +56,8 @@ A failed tool returns the host's problem, a `next` step, and an `outcome`. `refu
 
 `Handlers.layer` reaches hosts, files, layout files, and renders through services so one implementation runs on Node/Bun and in the browser. `Local.layer` provides them on this machine through discovery and the disk, and `Browser.layer` provides them inside a gateway-served page using the tab's session and browser downloads.
 
+A host keeps its id while it runs. It is the name the host published, or that name and its port when another host ran under the name first, so an id never passes to a host that ran beside the one the agent means. A name that several hosts share is refused with their ids.
+
 A look for hosts that fails keeps the hosts it found before and says why it failed: `catalog` returns the reason as `discovery_failure` beside the hosts that still answer. When a notebook's layout file does not read, `notebook_read` returns `canvas: null` with the reason in `canvas_failure`, and `notebook_edit` (`canvas`) refuses to change it. A host named with `--url` may run on another machine, so `mori agent` keeps no layout file for its notebooks.
 
 ```ts

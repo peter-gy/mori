@@ -14,11 +14,16 @@ import type { Client } from "@mori/clients/Client";
 import * as Session from "@mori/clients/Session";
 import type { NotebookOutput } from "@mori/protocol/Schemas";
 import { Cause, Context, Effect, Fiber, FiberMap, Option } from "effect";
+import type { Scope } from "effect";
 import * as Failure from "./Failure.ts";
+import * as Names from "./internal/names.ts";
 
 /** One host's catalog, followed while the service lives. */
 export interface Host {
-  /** The id tools name the host by: its discovery name, numbered when two share one. */
+  /**
+   * The id tools name the host by, which it keeps while it runs: the name it published, or
+   * the name and its port when another host ran under that name first.
+   */
   readonly id: string;
   /** The program that published the host, such as `mori-sql` or `marimo`. */
   readonly name: string;
@@ -90,12 +95,13 @@ export interface Interface {
   readonly host: (id: string) => Effect.Effect<Host, Failure.Failure>;
   /**
    * Opens a notebook by id, path, or name and waits until its stream shows the
-   * current state.
+   * current state. The stream stays open at least as long as the scope, so another call
+   * that opens another notebook leaves it alone.
    */
   readonly open: (target: {
     readonly host: string;
     readonly notebook: string;
-  }) => Effect.Effect<Opened, Failure.Failure>;
+  }) => Effect.Effect<Opened, Failure.Failure, Scope.Scope>;
   /**
    * Closes the agent's stream of a notebook, as a page does when the person leaves
    * the notebook. The next tool call on it opens the stream again.
@@ -116,6 +122,8 @@ export interface Options {
   readonly name: string;
   /** Groups the agent's streams. Defaults to a fresh id. */
   readonly identity?: string | undefined;
+  /** Work only with these hosts, by id or by the name they published. Defaults to all. */
+  readonly only?: ReadonlyArray<string> | undefined;
   /** How long to wait for a catalog or notebook to show its state. Defaults to 10 s. */
   readonly timeout?: number | undefined;
   /**
@@ -128,9 +136,18 @@ export interface Options {
   readonly follow?: boolean | undefined;
 }
 
+/** A notebook stream, with the token it was opened with and the calls that use it. */
+interface Stream {
+  readonly url: string;
+  readonly token: string;
+  readonly session: Session.NotebookSession;
+  users: number;
+}
+
 /** A host as a finder lists it, with how to connect to it. */
 export interface Found {
-  readonly id: string;
+  /** The id the finder gives the host, as a gateway does. Without one the service does. */
+  readonly id?: string | undefined;
   readonly name: string;
   readonly url: string;
   readonly token: string;
@@ -139,6 +156,23 @@ export interface Found {
   /** A protocol client for the host that announces `attachment`. */
   readonly connect: (attachment: Session.Attachment) => Client;
 }
+
+type Known = Found & { readonly id: string };
+
+const running = ({ name, url }: Pick<Found, "name" | "url">): Names.Running => ({
+  name,
+  url,
+  port: URL.parse(url)?.port ?? "",
+});
+
+/** The host that `id` names, or its name and port, by which another process may know it. */
+const hostNamed = (hosts: Iterable<Host>, id: string) => {
+  const all = [...hosts];
+  return (
+    all.find((candidate) => candidate.id === id) ??
+    all.find((candidate) => Names.addressed(running(candidate)) === id)
+  );
+};
 
 const reason = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
@@ -167,16 +201,16 @@ export const make = Effect.fnUntraced(function* (
   const attachment = { kind: "agent", name: options.name, identity };
   const connected = new Map<string, Host>();
   /** The hosts the last look that worked listed. */
-  let listed: ReadonlyArray<Found> = [];
+  let listed: ReadonlyArray<Known> = [];
   /** Why the last look failed, so one that keeps failing is logged once. */
   let failing: string | null = null;
-  const sessions = new Map<string, Session.NotebookSession>();
+  const sessions = new Map<string, Stream>();
   /** The catalog read in flight for each host, which every look at it shares. */
   const reads = yield* FiberMap.make<string, Host | Unreachable, never>();
 
   yield* Effect.addFinalizer(() =>
     Effect.sync(() => {
-      for (const session of sessions.values()) {
+      for (const { session } of sessions.values()) {
         session.close();
       }
       for (const host of connected.values()) {
@@ -192,6 +226,33 @@ export const make = Effect.fnUntraced(function* (
       catch: reason,
     });
 
+  /** The ids of every host the last look found, by URL, also of those `only` leaves out. */
+  let given: ReadonlyMap<string, string> = new Map();
+
+  /** Names the hosts found now, so one that ran at the last look keeps its id. */
+  const identified = (found: ReadonlyArray<Found>): ReadonlyArray<Known> => {
+    const ids = Names.assign(found.map(running), given);
+    const known = found.map((host, index): Known => ({
+      ...host,
+      id: host.id ?? ids[index] ?? host.name,
+    }));
+    given = new Map(known.map(({ url, id }) => [url, id]));
+    const { only } = options;
+    return only === undefined
+      ? known
+      : known.filter(({ id, name }) => only.includes(id) || only.includes(name));
+  };
+
+  /** Closes the notebook streams that `over` picks. */
+  const closeStreams = (over: (key: string, stream: Stream) => boolean) => {
+    for (const [key, stream] of sessions) {
+      if (over(key, stream)) {
+        stream.session.close();
+        sessions.delete(key);
+      }
+    }
+  };
+
   /** Closes and forgets the catalog of the host at `url` that `id` names. */
   const forget = (url: string, id: string) => {
     const known = connected.get(url);
@@ -205,13 +266,16 @@ export const make = Effect.fnUntraced(function* (
    * Reads one host's catalog until it is live. A followed catalog stays open while it
    * answers, and a snapshot's stream closes as its read ends, however it ends.
    */
-  const read = (found: Found): Effect.Effect<Host | Unreachable> => {
-    const known = connected.get(found.url);
+  const read = (found: Known): Effect.Effect<Host | Unreachable> => {
+    const last = connected.get(found.url);
+    // A host that came back at the same port has another token.
+    const known =
+      last?.id === found.id && last.token === found.token ? last : undefined;
     const unreachable = (why: string): Unreachable => {
       forget(found.url, found.id);
       return { id: found.id, url: found.url, reason: why };
     };
-    if (follow && known?.id === found.id) {
+    if (follow && known !== undefined) {
       return live(known.catalog).pipe(
         Effect.as<Host | Unreachable>(known),
         Effect.catch((error) => Effect.sync(() => unreachable(error))),
@@ -219,8 +283,7 @@ export const make = Effect.fnUntraced(function* (
     }
     return Effect.acquireUseRelease(
       Effect.sync((): Host => {
-        const client =
-          known?.id === found.id ? known.client : found.connect(attachment);
+        const client = known?.client ?? found.connect(attachment);
         return {
           id: found.id,
           name: found.name,
@@ -257,7 +320,7 @@ export const make = Effect.fnUntraced(function* (
     const failure = yield* find.pipe(
       Effect.match({
         onSuccess: (found) => {
-          listed = found;
+          listed = identified(found);
           return null;
         },
         onFailure: (error) => error,
@@ -276,18 +339,24 @@ export const make = Effect.fnUntraced(function* (
         connected.delete(url);
       }
     }
-    const unreachable: Array<Unreachable> = [];
+    closeStreams((_key, { url }) => !urls.has(url));
+    // A page shares six connections with its own streams, so it reads one at a time.
+    const results = yield* Effect.forEach(
+      named,
+      (found) => {
+        const key = `${found.url} ${found.id} ${found.token}`;
+        return Effect.suspend(() =>
+          Option.match(FiberMap.getUnsafe(reads, key), {
+            onSome: Effect.succeed,
+            onNone: () => FiberMap.run(reads, key, read(found)),
+          }),
+        ).pipe(Effect.flatMap(Fiber.join));
+      },
+      { concurrency: follow ? "unbounded" : 1 },
+    );
     const live: Array<Host> = [];
-    // One host at a time, since a page shares six connections with its own streams.
-    for (const found of named) {
-      const key = `${found.url} ${found.id}`;
-      const fiber = yield* Effect.suspend(() =>
-        Option.match(FiberMap.getUnsafe(reads, key), {
-          onSome: Effect.succeed,
-          onNone: () => FiberMap.run(reads, key, read(found)),
-        }),
-      );
-      const result = yield* Fiber.join(fiber);
+    const unreachable: Array<Unreachable> = [];
+    for (const result of results) {
       if ("catalog" in result) {
         live.push(result);
       } else {
@@ -299,24 +368,43 @@ export const make = Effect.fnUntraced(function* (
 
   const host = (id: string) =>
     Effect.gen(function* () {
-      const known = [...connected.values()].find((candidate) => candidate.id === id);
+      const known = hostNamed(connected.values(), id);
       if (known !== undefined) {
         return known;
       }
       const look = yield* hosts;
-      const found = look.hosts.find((candidate) => candidate.id === id);
+      const found = hostNamed(look.hosts, id);
       if (found === undefined) {
+        const alike = look.hosts
+          .filter(({ name }) => name === id)
+          .map((host) => host.id);
         return yield* Effect.fail(
           look.failure ??
-            Failure.local(
-              "Unknown host",
-              `No host ${id} is running.`,
-              "Call catalog to list the hosts and their ids.",
-            ),
+            (alike.length > 1
+              ? Failure.local(
+                  "Which host?",
+                  `${alike.join(" and ")} run under the name ${id}.`,
+                  "Call catalog and pass the id of the host you mean.",
+                )
+              : Failure.local(
+                  "Unknown host",
+                  alike.length === 0
+                    ? `No host ${id} is running.`
+                    : `No host ${id} is running. ${alike.join()} is another one of that name.`,
+                  "Call catalog to list the hosts and their ids.",
+                )),
         );
       }
       return found;
     });
+
+  /** Closes the streams of a page that no call uses, except the one opened last. */
+  const closeIdle = () => {
+    if (!follow) {
+      const latest = [...sessions.keys()].at(-1);
+      closeStreams((key, { users }) => users === 0 && key !== latest);
+    }
+  };
 
   const open = (target: { readonly host: string; readonly notebook: string }) =>
     Effect.gen(function* () {
@@ -344,20 +432,38 @@ export const make = Effect.fnUntraced(function* (
         );
       }
       const key = `${found.url} ${record.id}`;
-      if (!follow) {
-        for (const [other, stream] of sessions) {
-          if (other !== key) {
-            stream.close();
-            sessions.delete(other);
+      const { session: opened } = yield* Effect.acquireRelease(
+        Effect.sync(() => {
+          const last = sessions.get(key);
+          const stream: Stream =
+            last !== undefined &&
+            last.token === found.token &&
+            last.session.state.status !== "closed"
+              ? last
+              : {
+                  url: found.url,
+                  token: found.token,
+                  session: new Session.NotebookSession(
+                    found.client.notebook(record.id),
+                  ),
+                  users: 0,
+                };
+          if (stream !== last) {
+            last?.session.close();
           }
-        }
-      }
-      let session = sessions.get(key);
-      if (session === undefined || session.state.status === "closed") {
-        session = new Session.NotebookSession(found.client.notebook(record.id));
-        sessions.set(key, session);
-      }
-      const opened = session;
+          // The stream opened last comes last, and a page keeps that one alone.
+          sessions.delete(key);
+          sessions.set(key, stream);
+          stream.users += 1;
+          closeIdle();
+          return stream;
+        }),
+        (stream) =>
+          Effect.sync(() => {
+            stream.users -= 1;
+            closeIdle();
+          }),
+      );
       yield* Effect.tryPromise({
         try: () =>
           opened.waitFor(
@@ -404,8 +510,7 @@ export const make = Effect.fnUntraced(function* (
           return;
         }
         const key = `${found.url} ${record.id}`;
-        sessions.get(key)?.close();
-        sessions.delete(key);
+        closeStreams((other) => other === key);
       }),
   });
 });
