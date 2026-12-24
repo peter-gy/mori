@@ -176,7 +176,8 @@ function refuse(reason: Reason, subject: string | null, message: string): never 
  * order that neither names fails with reason `unread`. A cell with withheld source can
  * be deleted or moved, and replaced only with new code. Without an id, a created cell
  * gets one from {@link cellId}, so a caller that retries a request resends the planned
- * request rather than planning again.
+ * request rather than planning again. A caller that chose the id can plan it again: the
+ * host's client takes a cell that is there already, with the same content, as created.
  */
 export function plan(
   state: Observed,
@@ -272,9 +273,12 @@ function compile(
     switch (change.kind) {
       case "create_cell": {
         const cell = change.cell.id ?? cellId();
-        if (state.cells.has(cell) || created.has(cell)) {
-          refuse("conflicting-changes", cell, `Cell ${cell} already exists.`);
+        if (created.has(cell)) {
+          refuse("conflicting-changes", cell, `The edit creates cell ${cell} twice.`);
         }
+        // An edit whose answer was lost comes again with the ids it chose. The host says
+        // whether the cell is the same, and it stays where it is by now.
+        const isThere = state.cells.has(cell);
         const anchor = change.after ?? change.before;
         let at = order.length;
         if (anchor !== undefined) {
@@ -308,10 +312,12 @@ function compile(
             );
           }
           at = change.after === undefined ? index : index + 1;
-          placed = true;
+          placed ||= !isThere;
         }
         created.add(cell);
-        order.splice(at, 0, cell);
+        if (!isThere) {
+          order.splice(at, 0, cell);
+        }
         planned.push({
           kind: "create_cell",
           cell: {

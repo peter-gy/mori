@@ -309,3 +309,35 @@ describe("Edit.plan", () => {
     },
   );
 });
+
+describe("a cell created again under the id its caller chose", () => {
+  for (const place of [{}, { after: "a" }, { before: "c" }]) {
+    it(`stays where it is, placed ${JSON.stringify(place)}`, () => {
+      expect(
+        planned([{ kind: "create_cell", cell: { id: "b", code: "b = 2" }, ...place }]),
+      ).toEqual([
+        {
+          kind: "create_cell",
+          cell: { id: "b", code: "b = 2", name: "_", config: {} },
+        },
+      ]);
+    });
+  }
+
+  it("leaves the order to the new cells beside it", () => {
+    const changes = planned([
+      { kind: "create_cell", cell: { id: "a", code: "a = 1" }, after: "c" },
+      { kind: "create_cell", cell: { id: "d", code: "d = 4" }, after: "a" },
+    ]);
+    expect(changes.at(-1)).toEqual({
+      kind: "set_order",
+      base_etag: "order-1",
+      order: ["a", "d", "b", "c"],
+    });
+  });
+
+  it("is refused twice in one edit", () => {
+    const create = { kind: "create_cell", cell: { id: "d", code: "d = 4" } } as const;
+    expect(refusal([create, create])).toBe("conflicting-changes");
+  });
+});
