@@ -290,9 +290,27 @@ describe("a removal while another editor replaces the file", () => {
       await (step === undefined ? writes() : barrier.steps.set(step, writes));
       expect(await Files.remove(root, "a.js", { file, text: "a" })).toEqual(conflict);
       expect(await files()).toEqual({ "a.js": "theirs" });
+
+      // Bookmarks follow the file, so it goes back itself while it has a name.
+      if (step !== "unlink" && step !== "unlinked") {
+        const { ino } = await NodeFs.lstat(at("a.js"), { bigint: true });
+        expect(ino).toBe(file.ino);
+      }
     } finally {
       await editor.close();
     }
+  });
+
+  it("never takes a file off its path when it already holds another text", async () => {
+    const file = await Files.create(root, "a.js", "a");
+    let taken = false;
+    await NodeFs.writeFile(at("a.js"), "theirs");
+    barrier.steps.set("before", async () => {
+      taken = true;
+    });
+
+    expect(await Files.remove(root, "a.js", { file, text: "a" })).toEqual(conflict);
+    expect(taken).toBe(false);
   });
 });
 

@@ -14,6 +14,7 @@ import { afterEach, beforeEach, vi } from "vite-plus/test";
 import * as CellFile from "../src/CellFile.ts";
 import * as FileStore from "../src/FileStore.ts";
 import * as Host from "../src/Host.ts";
+import { Problems } from "../src/Protocol.ts";
 import { project } from "./fixtures.ts";
 import * as MockBackend from "./MockBackend.ts";
 import * as Observed from "./Observed.ts";
@@ -188,6 +189,45 @@ it.effect("logs each refusal, further apart each time, and then gives up", () =>
     ]);
   }).pipe(Effect.scoped, observed.provide);
 });
+
+it.effect.each([
+  ["at once", 1],
+  ["after it was busy", 2],
+] as const)(
+  "does not ask again a store that found the file changed %s",
+  ([, attempts]) => {
+    const observed = Observed.make();
+
+    return Effect.gen(function* () {
+      const host = yield* Host.make();
+      let asked = 0;
+
+      yield* host.addProject(project, {
+        backend: MockBackend.make().backend,
+        delete: () =>
+          Effect.suspend(() => {
+            asked += 1;
+
+            return Effect.fail(
+              asked < attempts
+                ? new Problems.InternalProblem({ detail: "busy" })
+                : new Problems.ConflictProblem({ detail: "changed" }),
+            );
+          }),
+      });
+      const { id } = yield* host.create({
+        key: null,
+        body: { project_id: project.id, name: "Kept" },
+      });
+      yield* host.removeNotebook(id, { store: true });
+      yield* TestClock.adjust("1 hour");
+
+      expect(asked).toBe(attempts);
+      expect(observed.logged("mori.store.delete_kept")).toHaveLength(1);
+      expect(observed.logged("mori.store.delete_abandoned")).toEqual([]);
+    }).pipe(Effect.scoped, observed.provide);
+  },
+);
 
 it.effect.each([
   ["while the retries go on", "2 minutes"],
