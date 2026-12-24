@@ -11,10 +11,10 @@
  * An edit changes both cells of the document and ends with the document, whose etag is
  * the edit. A run leaves the host, or is lost with the process that had it.
  *
- * @covers packages/@mori-clients/src/internal/records.ts
- * @covers packages/@mori-clients/src/Session.ts#NotebookSession
- * @covers packages/@mori-clients/src/Client.ts#follow
- * @covers packages/@mori-core/src/Records.ts#make
+ * @covers packages/@mori-clients/src/internal/records.ts 7c8c68c10edb4b6a
+ * @covers packages/@mori-clients/src/Session.ts#NotebookSession 33dfde2c38ebee11
+ * @covers packages/@mori-clients/src/Client.ts#follow 8f95f88a757a713b
+ * @covers packages/@mori-core/src/Records.ts#make f628f63badf7e6e8
  * @bounds two cells, one edit, one run, one restart, one dropped connection
  * @omits Refusals, backoff and deadlines: they decide when a request goes out, which here is at any time.
  * @omits A cursor older than the removals a host keeps, which it answers as it does another process's.

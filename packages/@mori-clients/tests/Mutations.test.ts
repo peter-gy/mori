@@ -1,7 +1,8 @@
 import { assert, describe, it } from "@effect/vitest";
+import type { Clock } from "effect";
 import { Effect, Fiber } from "effect";
 import { TestClock } from "effect/testing";
-import type { Client } from "../src/Client.ts";
+import { Client } from "../src/Client.ts";
 import * as Session from "../src/Session.ts";
 import { clientOf, documentOf, flush, frame, pass, run } from "./streams.ts";
 
@@ -97,6 +98,13 @@ const during = <A>(seconds: number, effect: Effect.Effect<A>) =>
     yield* pass(seconds);
     return yield* Fiber.join(fiber);
   });
+
+const accepts: Answer = () => new Response("{}", { status: 200 });
+const rename = (name: string) => (notebook: Notebook) => notebook.update({ name });
+const runA = (notebook: Notebook) => notebook.run({ cells: [{ id: "a" }] });
+
+const unavailable: Answer = () =>
+  Response.json({ code: "host-unavailable", error: "Gone" }, { status: 404 });
 
 describe("mutations", () => {
   it.effect.each([
@@ -286,40 +294,153 @@ describe("mutations", () => {
     }),
   );
 
-  it.effect(
-    "asks anew once the host says that the change it kept a key for is gone",
-    () =>
-      Effect.gen(function* () {
-        const { client, keys } = yield* scripted(
-          lost,
-          superseded,
-          lost,
-          lost,
-          lost,
-          superseded,
-          edited(),
-        );
-        const edit = sends(client, (notebook) => notebook.edit([]));
+  it.effect.each([
+    ["a rename once another was accepted", rename("B"), rename("A"), "me-3"],
+    [
+      "breakpoints once others were accepted",
+      (notebook: Notebook) => notebook.replaceBreakpoints({ a: [3] }),
+      (notebook: Notebook) => notebook.replaceBreakpoints({}),
+      "me-3",
+    ],
+    [
+      "a run once an interrupt ended the runs",
+      runA,
+      (notebook: Notebook) => notebook.interrupt(),
+      "me-3",
+    ],
+    [
+      "a run once a restart ended the runs",
+      runA,
+      (notebook: Notebook) => notebook.restart(),
+      "me-3",
+    ],
+    [
+      "a start once a stop ended the runtime",
+      (notebook: Notebook) => notebook.start(),
+      (notebook: Notebook) => notebook.stop(),
+      "me-3",
+    ],
+    [
+      "a run after another one was cancelled",
+      runA,
+      (notebook: Notebook) => notebook.cancel({ runId: "r0" }),
+      "me-1",
+    ],
+    ["a run after a rename", runA, rename("A"), "me-1"],
+    [
+      "an event after an edit",
+      (notebook: Notebook) => notebook.emit({ type: "x.y", data: 1 }),
+      (notebook: Notebook) => notebook.edit([]),
+      "me-1",
+    ],
+    [
+      "an answer to an input after an edit",
+      (notebook: Notebook) => notebook.input("i1", { value: "Ada" }),
+      (notebook: Notebook) => notebook.edit([]),
+      "me-1",
+    ],
+  ] as const)("knows %s", ([, request, between, key]) =>
+    Effect.gen(function* () {
+      const { client, keys } = yield* scripted(lost, lost, lost, lost, accepts);
+      yield* during(8, sends(client, request));
+      yield* sends(client, between);
+      yield* sends(client, request);
 
-        // A retry of one request brings its own answer, whatever happened since.
-        assert.strictEqual((yield* during(2, edit))._tag, "Success");
-        assert.deepStrictEqual(keys, ["me-1", "me-1"]);
+      assert.deepStrictEqual(keys.slice(4), ["me-2", key]);
+    }),
+  );
 
-        const aborted = new AbortController();
-        const gaveUp = yield* Effect.forkChild(
-          sends(client, (notebook) => notebook.edit([], { signal: aborted.signal })),
-        );
-        yield* flush;
-        aborted.abort();
-        assert.strictEqual((yield* Fiber.join(gaveUp))._tag, "Failure");
-        const [, , key] = keys;
-        const sent = keys.length;
+  it.effect("gives the key of an uncertain request to one of two that follow", () =>
+    Effect.gen(function* () {
+      const { client, keys } = yield* scripted(lost, lost, lost, lost, accepted);
+      yield* during(8, runs(client, "a"));
+      yield* Effect.all([runs(client, "a"), runs(client, "a")], {
+        concurrency: "unbounded",
+      });
 
-        assert.strictEqual((yield* during(8, edit))._tag, "Success");
-        assert.deepStrictEqual(new Set(keys.slice(2, -1)), new Set([key]));
-        assert.notStrictEqual(keys.at(-1), key);
-        assert.isAbove(keys.length, sent);
-      }),
+      assert.deepStrictEqual(keys.slice(4), ["me-1", "me-3"]);
+    }),
+  );
+
+  it.effect.each([
+    ["a gateway that lost the host", unavailable],
+    [
+      "a host that knows another token",
+      problem(401, "urn:marimo:problem:unauthorized"),
+    ],
+    ["a proxy with too much to do", problem(429, "about:blank")],
+  ] as const)("does not take %s for the answer to a lost request", ([, answer]) =>
+    Effect.gen(function* () {
+      const { client, keys } = yield* scripted(lost, answer, answer, answer, accepted);
+      const exit = yield* during(8, runs(client, "a"));
+      assert.strictEqual(exit._tag, "Failure");
+      yield* runs(client, "a");
+
+      assert.deepStrictEqual(
+        keys,
+        Array.from({ length: 5 }, () => "me-1"),
+      );
+    }),
+  );
+
+  it.effect("takes a refusal of a request that was never in doubt", () =>
+    Effect.gen(function* () {
+      const { client, keys } = yield* scripted(problem(429, "about:blank"));
+      const reply = yield* Effect.promise(() => client.notebook("n1").interrupt());
+
+      assert.include(reply, { ok: false, status: 429 });
+      assert.strictEqual(keys.length, 1);
+    }),
+  );
+
+  it.effect("keeps an upload's key only while its retries fit the host's memory", () =>
+    Effect.gen(function* () {
+      const { client, keys } = yield* scripted(lost);
+      const upload = Effect.exit(
+        Effect.tryPromise(() =>
+          client.importFile("p1", "orders.csv", new Uint8Array(16 * 1024 * 1024)),
+        ),
+      );
+      yield* during(8, upload);
+      yield* TestClock.adjust("2 minutes");
+      yield* during(8, upload);
+
+      // Another three minutes of tries would outlast the 300 seconds a host remembers.
+      assert.deepStrictEqual([keys[0], keys[4]], ["me-1", "me-2"]);
+    }),
+  );
+
+  it.effect("stops trying once the host may have forgotten the request", () =>
+    Effect.gen(function* () {
+      let asleep = 0;
+      const keys: Array<string | null> = [];
+      const inner = yield* TestClock.testClockWith((clock) =>
+        Effect.succeed<Clock.Clock>(clock),
+      );
+      // A laptop that sleeps between two tries, whose timers stand still meanwhile.
+      const clock: Clock.Clock = {
+        sleep: (duration) => inner.sleep(duration),
+        currentTimeMillisUnsafe: () => inner.currentTimeMillisUnsafe() + asleep,
+        currentTimeMillis: Effect.map(inner.currentTimeMillis, (now) => now + asleep),
+        currentTimeNanosUnsafe: () => inner.currentTimeNanosUnsafe(),
+        currentTimeNanos: inner.currentTimeNanos,
+        monotonicTimeNanosUnsafe: () => inner.monotonicTimeNanosUnsafe(),
+        monotonicTimeNanos: inner.monotonicTimeNanos,
+      };
+      const client = new Client("http://127.0.0.1:2718/api/marimo/v1", {
+        sessionId: "me",
+        clock,
+        fetch: (_input, init) => {
+          keys.push(new Headers(init?.headers).get("idempotency-key"));
+          asleep = 600_000;
+          return Promise.reject(new TypeError("fetch failed"));
+        },
+      });
+      const exit = yield* during(8, runs(client, "a"));
+
+      assert.strictEqual(exit._tag, "Failure");
+      assert.deepStrictEqual(keys, ["me-1"]);
+    }),
   );
 
   it.effect("keeps the key of a request its caller aborted", () =>

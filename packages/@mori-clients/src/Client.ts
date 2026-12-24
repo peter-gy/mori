@@ -387,11 +387,9 @@ function follow<A, E>(
   };
 }
 
-/** Sends a request that moves its notebook on. */
-const changing = Effect.provideService(Mutations.Intents, "change");
-
-/** Sends a request that acts on whatever runs now. */
-const acting = Effect.provideService(Mutations.Intents, "act");
+/** Says what a request does, for the key that an identical one takes after it. */
+const as = (kind: keyof typeof Mutations.intents) =>
+  Effect.provideService(Mutations.Intents, kind);
 
 // crypto.randomUUID exists only in secure contexts, while mori's render page and
 // LAN sessions run over plain HTTP.
@@ -638,7 +636,7 @@ export class Client {
         options: Mutation = {},
       ) =>
         this.#reply(
-          changing(
+          as("change")(
             api.edit({
               ...call(options),
               payload: Schema.decodeUnknownSync(Schemas.EditRequest)({ changes }),
@@ -648,20 +646,22 @@ export class Client {
         ),
       run: ({ cells, ...options }: typeof Schemas.RunRequest.Encoded & Mutation) =>
         this.#reply(
-          api.run({
-            ...call(options),
-            payload: Schema.decodeUnknownSync(Schemas.RunRequest)({ cells }),
-          }),
+          as("run")(
+            api.run({
+              ...call(options),
+              payload: Schema.decodeUnknownSync(Schemas.RunRequest)({ cells }),
+            }),
+          ),
           options,
         ),
       start: (options: Mutation & typeof Schemas.StartRuntimeRequest.Encoded = {}) =>
         this.#reply(
-          api
-            .start({
+          as("start")(
+            api.start({
               ...call(options),
               payload: options.decisions ? { decisions: options.decisions } : {},
-            })
-            .pipe(Effect.map(([result, response]) => [result.body, response])),
+            }),
+          ).pipe(Effect.map(([result, response]) => [result.body, response])),
           options,
         ),
       delete: (options: Mutation = {}) =>
@@ -672,19 +672,21 @@ export class Client {
         options: Mutation = {},
       ) =>
         this.#reply(
-          api.update({
-            ...call(options),
-            payload: Schema.decodeUnknownSync(Schemas.UpdateNotebookRequest)(payload),
-          }),
+          as("rename")(
+            api.update({
+              ...call(options),
+              payload: Schema.decodeUnknownSync(Schemas.UpdateNotebookRequest)(payload),
+            }),
+          ),
           options,
         ),
       stop: (options: Mutation = {}) =>
-        this.#reply(acting(api.stop(call(options))), options),
+        this.#reply(as("halt")(api.stop(call(options))), options),
       restart: (options: Mutation = {}) =>
-        this.#reply(acting(api.restart(call(options))), options),
+        this.#reply(as("halt")(api.restart(call(options))), options),
       cancel: (options: Mutation & { runId: string }) =>
         this.#reply(
-          acting(
+          as("cancel")(
             api.cancel({
               ...call(options),
               params: { ...params, runId: Schemas.RunId.make(options.runId) },
@@ -693,7 +695,7 @@ export class Client {
           options,
         ),
       interrupt: (options: Mutation = {}) =>
-        this.#reply(acting(api.interrupt(call(options))), options),
+        this.#reply(as("interrupt")(api.interrupt(call(options))), options),
       input: (
         inputId: string,
         payload: typeof Schemas.InputReplyRequest.Type,
@@ -712,7 +714,7 @@ export class Client {
           typeof Schemas.SaveRequest.Encoded & { ifMatch?: string } = {},
       ) =>
         this.#reply(
-          changing(
+          as("change")(
             api.save({
               ...call(options),
               headers: {
@@ -728,10 +730,13 @@ export class Client {
       emit: (payload: typeof Schemas.EmitRequest.Type, options: Mutation = {}) =>
         this.#reply(api.emit({ ...call(options), payload }), options),
       execute: ({ code, ...options }: Mutation & { code: string }) =>
-        this.#reply(api.execute({ ...call(options), payload: { code } }), options),
+        this.#reply(
+          as("run")(api.execute({ ...call(options), payload: { code } })),
+          options,
+        ),
       configure: (payload: typeof Configure.Encoded, options: Mutation = {}) =>
         this.#reply(
-          changing(
+          as("change")(
             this.#api["mori.notebook"].configure({
               ...call(options),
               payload: Schema.decodeUnknownSync(Configure)(payload),
@@ -744,22 +749,24 @@ export class Client {
         options: Mutation = {},
       ) =>
         this.#reply(
-          this.#api["marimo.breakpoints"].replaceBreakpoints({
-            ...call(options),
-            payload: {
-              cells: Object.fromEntries(
-                Object.entries(cells).map(([cellId, lines]) => [
-                  Schemas.CellId.make(cellId),
-                  lines,
-                ]),
-              ),
-            },
-          }),
+          as("breakpoints")(
+            this.#api["marimo.breakpoints"].replaceBreakpoints({
+              ...call(options),
+              payload: {
+                cells: Object.fromEntries(
+                  Object.entries(cells).map(([cellId, lines]) => [
+                    Schemas.CellId.make(cellId),
+                    lines,
+                  ]),
+                ),
+              },
+            }),
+          ),
           options,
         ),
       setConfiguration: (payload: SetConfigurationPayload, options: Mutation = {}) =>
         this.#reply(
-          changing(
+          as("configuration")(
             this.#api["marimo.configuration"].setConfiguration({
               ...call(options),
               payload,

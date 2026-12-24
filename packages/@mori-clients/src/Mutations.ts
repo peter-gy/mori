@@ -13,17 +13,24 @@
  * names content, so once a change was made and taken back, the request that makes it
  * again is the first one to the byte, and its old key would bring an old answer and no
  * change. The key retires when a stream shows a record of the request, which says that
- * it landed, or when the host accepts a later change of the same notebook. A client that
- * saw neither, as while its stream was down, hears it from the host: a mori host marks the
- * answer to a kept key whose change no longer stands, and the request goes out once more
- * with a key of its own.
+ * it landed, or when the host accepts a later request that ends or replaces what this
+ * one did, as {@link Intents} says.
  *
  * @module
  */
-import { replay } from "@mori/protocol";
-import { Clock, Context, Duration, Effect, Exit, Schedule } from "effect";
+import {
+  Clock,
+  Context,
+  Duration,
+  Effect,
+  Exit,
+  Option,
+  Schedule,
+  Schema,
+} from "effect";
 import { HttpClient, HttpClientError, HttpClientRequest, UrlParams } from "effect/http";
 import type { HttpClientResponse } from "effect/http";
+import * as Keys from "./internal/keys.ts";
 
 const keyHeader = "idempotency-key";
 
@@ -40,41 +47,46 @@ const slowestUpload = 256 * 1024;
 const uploading = ({ body }: HttpClientRequest.HttpClientRequest) =>
   Duration.seconds(body._tag === "Uint8Array" ? body.body.length / slowestUpload : 0);
 
-/**
- * How long an uncertain request keeps its key, in milliseconds from its first try.
- *
- * Hosts keep a receipt for 300 seconds, so the last request that takes the key can
- * still use its whole deadline.
- */
-const retryWindow = 240_000;
-
-/** The most requests whose keys are kept. The oldest goes first. */
-const retained = 64;
+/** How long a host remembers a request, in milliseconds from when its work settled. */
+const remembered = 300_000;
 
 /** The waits between tries: about 0.5, 1 and 2 seconds, each within ±20%. */
 const backoff = Schedule.exponential("500 millis").pipe(Schedule.jittered);
 
 /**
- * What a request does, which decides what an identical one asks for after it.
+ * What each kind of request does, which decides what an identical one asks for later.
  *
- * - `work`: something the host does once, such as a run or a new notebook.
- * - `change`: work that moves the notebook on: an edit, a save or a configuration. Once
- *   the host accepts one, requests of that notebook from before it leave no key behind.
- * - `act`: something done to whatever runs now, such as an interrupt. Each asks anew.
+ * - `work` happens once, whatever else the notebook does: a new notebook, a custom
+ *   event, an answer to an input, a value for a binding.
+ * - `change` is an edit, a save or a configuration, after which earlier changes and
+ *   runs mean something else. `configuration` covers the settings of a marimo host.
+ * - `run` is ended by an interrupt, and `start` by a stop or a restart.
+ * - `rename` and `breakpoints` replace what the last one of their kind set.
+ * - `cancel`, `interrupt` and `halt`, which is a stop or a restart, act on whatever is
+ *   there, so each asks anew.
  */
-export type Intent = "work" | "change" | "act";
+export const intents = {
+  work: { subject: null, ends: [], anew: false },
+  change: { subject: "document", ends: ["document", "runs"], anew: false },
+  configuration: {
+    subject: "configuration",
+    ends: ["configuration", "runs"],
+    anew: false,
+  },
+  run: { subject: "runs", ends: [], anew: false },
+  start: { subject: "runtime", ends: [], anew: false },
+  rename: { subject: "name", ends: ["name"], anew: false },
+  breakpoints: { subject: "breakpoints", ends: ["breakpoints"], anew: false },
+  cancel: { subject: null, ends: [], anew: true },
+  interrupt: { subject: null, ends: ["runs"], anew: true },
+  halt: { subject: null, ends: ["runs", "runtime"], anew: true },
+} as const satisfies Readonly<Record<string, Keys.Intent>>;
 
-/** The {@link Intent} of the requests an effect sends. */
-export const Intents = Context.Reference<Intent>("@mori/clients/Mutations/Intents", {
-  defaultValue: () => "work",
-});
-
-/** A request the host may have accepted. */
-interface Uncertain {
-  readonly request: HttpClientRequest.HttpClientRequest;
-  readonly key: string;
-  readonly since: number;
-}
+/** The kind of the requests an effect sends, one of {@link intents}. */
+export const Intents = Context.Reference<keyof typeof intents>(
+  "@mori/clients/Mutations/Intents",
+  { defaultValue: () => "work" },
+);
 
 /** The notebook a request's address names, or null for a request of the whole host. */
 const notebookOf = ({ url }: HttpClientRequest.HttpClientRequest) =>
@@ -96,6 +108,32 @@ class ServerFailed {
     this.response = response;
   }
 }
+
+/** The host may have forgotten the request, so sending it again could repeat its work. */
+class Forgotten {
+  readonly _tag = "Forgotten";
+}
+
+/** Statuses that a proxy, or a host before it looks up the key, refuses a request with. */
+const unheard = new Set([401, 403, 408, 425, 429]);
+
+const decodeCode = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ code: Schema.String })),
+);
+
+/**
+ * Whether an answer says nothing about an earlier try of its request.
+ *
+ * The host's own answers come after it looked for the key, so they settle every try. A
+ * gateway answers 404 with `host-unavailable` while the host's process is gone.
+ */
+const evades = (response: HttpClientResponse.HttpClientResponse) =>
+  response.status === 404
+    ? Effect.map(
+        Effect.orElseSucceed(response.text, () => ""),
+        (body) => Option.getOrUndefined(decodeCode(body))?.code === "host-unavailable",
+      )
+    : Effect.succeed(unheard.has(response.status));
 
 const sameBody = (
   { body: a }: HttpClientRequest.HttpClientRequest,
@@ -142,79 +180,85 @@ export interface Mutations {
   readonly saw: (key: string) => void;
 }
 
+const unknown = (request: HttpClientRequest.HttpClientRequest, description: string) =>
+  new HttpClientError.HttpClientError({
+    reason: new HttpClientError.TransportError({ request, description }),
+  });
+
 /** Wraps `http` so its keyed requests follow this module's policy. */
 export function make(http: HttpClient.HttpClient): Mutations {
-  let uncertain: ReadonlyArray<Uncertain> = [];
-  /** The requests still being sent, whose keys may outlive them. */
-  const sending = new Set<Uncertain>();
-
-  /** Lets the keys of the requests `moved` accepts go, now or once they settle. */
-  const retire = (moved: (entry: Uncertain) => boolean) => {
-    uncertain = uncertain.filter((entry) => !moved(entry));
-    for (const entry of sending) {
-      if (moved(entry)) {
-        sending.delete(entry);
-      }
-    }
-  };
+  let keys: Keys.Keys<HttpClientRequest.HttpClientRequest> = { kept: [], sending: [] };
 
   const mutate = Effect.fnUntraced(function* (
     request: HttpClientRequest.HttpClientRequest,
-    fresh: string,
-  ): Effect.fn.Return<
-    HttpClientResponse.HttpClientResponse,
-    HttpClientError.HttpClientError
-  > {
-    const now = yield* Clock.currentTimeMillis;
-    const intent = yield* Intents;
-    uncertain = uncertain.filter((entry) => now - entry.since < retryWindow);
-    const kept = uncertain.find((candidate) => same(candidate.request, request));
-    const entry = kept ?? { request, key: fresh, since: now };
+    key: string,
+  ) {
+    const since = yield* Clock.currentTimeMillis;
+    const intent = intents[yield* Intents];
     const upload = uploading(request);
-    if (intent !== "act") {
-      sending.add(entry);
-    }
+    // Room for one more whole upload after a try that failed late.
+    const lasts = Duration.sum(giveUpAfter, Duration.times(upload, 2));
+    // The last request that takes the key can still use its whole deadline.
+    const until = since + remembered - Duration.toMillis(lasts);
+    const claimed = Keys.claim(
+      keys,
+      { request, key, intent, notebook: notebookOf(request), since, until },
+      same,
+    );
+    const { entry } = claimed;
+    keys = claimed.keys;
+    /** Whether an earlier try may have reached the host. */
+    let doubtful = entry.key !== key;
 
-    const answer = yield* http
-      .execute(HttpClientRequest.setHeader(request, keyHeader, entry.key))
-      .pipe(
-        // An answer counts once its body is here, since the caller reads its reply there.
-        Effect.tap((response) => response.arrayBuffer),
-        within(Duration.sum(tryFor, upload), request),
-        Effect.flatMap((response) =>
-          mayHaveRun(response.status)
-            ? Effect.fail(new ServerFailed(response))
-            : Effect.succeed(response),
-        ),
-        Effect.retry({
-          schedule: backoff,
-          times: 3,
+    const attempt = Effect.gen(function* () {
+      if ((yield* Clock.currentTimeMillis) - entry.since >= remembered) {
+        return yield* Effect.fail(new Forgotten());
+      }
+      const response = yield* http
+        .execute(HttpClientRequest.setHeader(request, keyHeader, entry.key))
+        .pipe(
+          // An answer counts once its body is here, since the caller reads its reply there.
+          Effect.tap((answer) => answer.arrayBuffer),
+          within(Duration.sum(tryFor, upload), request),
+        );
+      if (mayHaveRun(response.status)) {
+        return yield* Effect.fail(new ServerFailed(response));
+      }
+      if (doubtful && (yield* evades(response))) {
+        return yield* unknown(
+          request,
+          `An answer with status ${response.status} does not say what became of the request.`,
+        );
+      }
+      return response;
+    }).pipe(
+      Effect.tapError(() =>
+        Effect.sync(() => {
+          doubtful = true;
         }),
-        // Room for one more whole upload after a try that failed late.
-        within(Duration.sum(giveUpAfter, Duration.times(upload, 2)), request),
-        Effect.onExit((exit) =>
-          Effect.sync(() => {
-            const open = sending.delete(entry) && !Exit.isSuccess(exit);
-            const others = uncertain.filter((other) => other !== entry);
-            uncertain = open ? [...others, entry].slice(-retained) : others;
-            if (
-              intent === "change" &&
-              Exit.isSuccess(exit) &&
-              exit.value.status < 300
-            ) {
-              const notebook = notebookOf(request);
-              retire((other) => notebookOf(other.request) === notebook);
-            }
-          }),
-        ),
-        Effect.catchTag("ServerFailed", ({ response }) => Effect.succeed(response)),
-      );
+      ),
+    );
 
-    // The caller asks anew, and the host says that the kept key only brings back an
-    // answer whose change is gone. The answer retired that key, so this asks once more.
-    return kept !== undefined && answer.headers[replay.header] === replay.superseded
-      ? yield* mutate(request, fresh)
-      : answer;
+    return yield* attempt.pipe(
+      Effect.retry({
+        schedule: backoff,
+        times: 3,
+        while: (error) => error._tag !== "Forgotten",
+      }),
+      within(lasts, request),
+      Effect.onExit((exit) =>
+        Effect.sync(() => {
+          keys = Exit.isSuccess(exit)
+            ? Keys.settle(keys, entry, exit.value.status < 300)
+            : Keys.doubt(keys, entry);
+        }),
+      ),
+      Effect.catchTags({
+        ServerFailed: ({ response }) => Effect.succeed(response),
+        Forgotten: () =>
+          Effect.fail(unknown(request, "The host may have forgotten the request.")),
+      }),
+    );
   });
 
   return {
@@ -222,6 +266,8 @@ export function make(http: HttpClient.HttpClient): Mutations {
       const key = request.headers[keyHeader];
       return key === undefined ? sent : mutate(request, key);
     }),
-    saw: (key) => retire((entry) => entry.key === key),
+    saw: (key) => {
+      keys = Keys.saw(keys, key);
+    },
   };
 }

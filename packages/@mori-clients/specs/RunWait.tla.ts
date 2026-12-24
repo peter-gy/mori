@@ -7,9 +7,9 @@
  * the process that had it, and the stream drops, resumes or starts over meanwhile. The
  * decision that the run is lost is the shipped code.
  *
- * @covers packages/@mori-clients/src/internal/lost.ts
- * @covers packages/@mori-clients/src/Session.ts#NotebookSession.settled
- * @covers packages/@mori-clients/src/Session.ts#NotebookSession.dropped
+ * @covers packages/@mori-clients/src/internal/lost.ts 5c0441ff13b7a226
+ * @covers packages/@mori-clients/src/Session.ts#NotebookSession.settled 4ae8e8c7e1f1eabb
+ * @covers packages/@mori-clients/src/Session.ts#NotebookSession.dropped 62b1046151591227
  * @bounds one run, one restart, one dropped connection
  * @omits The caller's timeout, which ends a wait for a run that never completes.
  * @omits The rest of the notebook, which `SessionStream` covers.
