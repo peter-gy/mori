@@ -208,6 +208,17 @@ export const make =
 
       const results = Results.make({ report, release: options.spool.release });
       const attempts = new Set<Attempt>();
+
+      // The spool outlives the notebook, so what the notebook pinned goes with it. This
+      // runs last, once the links and the engines can adopt and stage nothing more.
+      yield* Effect.addFinalizer(() =>
+        Effect.forEach(
+          [...attempts],
+          (attempt) => options.spool.settle(attempt.child.id),
+          { discard: true },
+        ).pipe(Effect.andThen(results.clear)),
+      );
+
       /**
        * The captures each segment under way chose for its bridges, by name. They count as
        * read from the choice on, since the engine may take long to open before the attempt

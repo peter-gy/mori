@@ -170,6 +170,8 @@ export interface Results {
   readonly keep: (document: Document.State) => void;
   /** Releases a run's executions, and each capture nothing holds. */
   readonly forget: (run: string) => Effect.Effect<void>;
+  /** Releases every execution and capture, as the notebook does when it goes away. */
+  readonly clear: Effect.Effect<void>;
 }
 
 /** Who pins the blobs captured for an execution's revisions. */
@@ -483,6 +485,21 @@ export function make({ report, release }: Options): Results {
           }
         }
       }),
+    clear: Effect.gen(function* () {
+      const held = new Set<string>(executions.keys());
+
+      for (const capture of captures.values()) {
+        held.add(capture.execution);
+      }
+
+      bindings.clear();
+      executions.clear();
+      captures.clear();
+
+      for (const id of held) {
+        yield* release(owner(id));
+      }
+    }),
   };
 
   return results;
