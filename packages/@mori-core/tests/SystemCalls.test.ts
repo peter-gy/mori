@@ -69,7 +69,7 @@ it.runIf(process.platform === "linux")(
     const Files = await import("../src/Files.ts");
 
     expect(await saveOnce()).toMatchObject({ kind: "saved" });
-    expect(await Files.move(root, "a.js", "b.js", undefined)).toEqual({
+    expect(await Files.move(root, "a.js", "b.js", undefined)).toMatchObject({
       kind: "moved",
     });
     expect(await NodeFs.readdir(root)).toEqual(["b.js"]);

@@ -612,12 +612,12 @@ it.each(["unchanged", "saved", "replaced"] as const)(
         const stored = await NodeFs.readFile(file, "utf8");
         await NodeFs.writeFile(replacement, stored);
         await NodeFs.rename(replacement, file);
-        const rejected = await save("select 89");
-        expect(rejected.status()).toBe(409);
-        expect(await rejected.json()).toMatchObject({
-          type: "urn:marimo:problem:decision-required",
-        });
-        expect(await NodeFs.readFile(file, "utf8")).toBe(stored);
+        // The text is the one the host knows, so the save asks nothing. The bookmark
+        // names the file it was made for, which this one is not.
+        expect((await save("select 89")).status()).toBe(200);
+        expect(await NodeFs.readFile(file, "utf8")).toBe(
+          stored.replace("select 73", "select 89"),
+        );
       }
 
       await host.stop();
@@ -637,10 +637,10 @@ it.each(["unchanged", "saved", "replaced"] as const)(
         expect(streams.size).toBe(1);
         await page.getByRole("link", { name: "All hosts" }).click();
         await row.click();
-        expect(await editor.inputValue()).toBe(code);
+        expect(await editor.inputValue()).toBe("select 89");
         expect(new URL(page.url()).pathname).toMatch(/^\/source\//);
         expect(new URL(page.url()).pathname).not.toBe(bookmark.pathname);
-        expect((await save("select 89")).status()).toBe(200);
+        expect((await save("select 97")).status()).toBe(200);
         await page.goto(bookmark.href);
         await page.getByRole("heading", { name: "Document unavailable" }).waitFor();
         return;
