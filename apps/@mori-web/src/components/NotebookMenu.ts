@@ -294,6 +294,13 @@ export const NotebookMenu = Html.component({
       ? project !== undefined && project.root !== null
       : model.renameBase?.path !== null && model.renameBase?.path !== undefined;
     const draft = model.error?.draft ?? null;
+    // What keeps a document from being deleted, such as unsaved changes or a runtime, is
+    // settled in the document, which the launcher does not show.
+    const blocked =
+      action === "delete" && !inWorkspace && model.error?.status === 409
+        ? (notebook?.id ?? null)
+        : null;
+    const opened = draft ?? blocked;
 
     return h.div.class("notebook-open-menu").children(
       notebook === undefined && !inWorkspace
@@ -511,15 +518,19 @@ export const NotebookMenu = Html.component({
                         .close(Button(h, { variant: "quiet" }))
                         .disabled(model.submitting)
                         .children(draft === null ? "Cancel" : "Dismiss"),
-                      draft !== null
+                      opened !== null
                         ? LinkButton(h, { variant: "secondary" })
                             .attr(
                               "href",
                               AppRoute.print(
-                                workspace(h.props.host, draft, h.props.panes),
+                                workspace(h.props.host, opened, h.props.panes),
                               ),
                             )
-                            .children("Open the created document")
+                            .children(
+                              draft === null
+                                ? "Open the document"
+                                : "Open the created document",
+                            )
                         : Button(h, { variant: "primary" })
                             .attrs({
                               type: "submit",
