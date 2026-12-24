@@ -14,6 +14,31 @@ describe("DuckDB host", () => {
   afterEach(async () => {
     await s?.close();
   });
+  it("runs a cell an undo brought back again for the cells that read it", async () => {
+    const add = async (name: string, code: string) =>
+      data(
+        await s.notebook.edit([
+          { kind: "create_cell", cell: { id: name, name, code } },
+        ]),
+      );
+
+    await add("source", "SELECT 1 AS n");
+    await add("reader", "SELECT n + 1 AS m FROM source");
+    expect(await s.run("source")).toMatchObject({ outcome: { kind: "succeeded" } });
+    data(
+      await s.notebook.edit([{ kind: "delete_cell", id: "source", base_etag: "*" }]),
+    );
+    await add("source", "SELECT 1 AS n");
+    expect(await s.run("reader")).toMatchObject({ outcome: { kind: "succeeded" } });
+
+    // The deletion took the result of `source`, so what `reader` read is a new one.
+    const { executions, variables } = await snapshot(s.notebook);
+    const read = executions.find((item) => item.cell_id === "reader");
+    const source = variables.find((item) => item.name === "source");
+
+    expect(source).toBeDefined();
+    expect(read?.state).toMatchObject({ depends_on: { source: source?.revision } });
+  });
   it("publishes six tables, five views and direct FK and reporting edges", async () => {
     const { cells, analysis } = await snapshot(s.notebook);
     expect(cells).toHaveLength(12);

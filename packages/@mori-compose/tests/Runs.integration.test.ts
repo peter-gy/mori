@@ -2,6 +2,8 @@ import * as NodeFs from "node:fs/promises";
 import * as NodePath from "node:path";
 import { describe, expect, it } from "@effect/vitest";
 import type * as Engine from "@mori/core/Engine";
+import * as Protocol from "@mori/core/Protocol";
+import { Effect } from "effect";
 import { Engines } from "../src/index.ts";
 import { clock, controlled } from "./faults.ts";
 import { data, document, follow, freshness, latest, open, until } from "./host.ts";
@@ -600,4 +602,39 @@ describe("composite runs", () => {
       await s.close();
     }
   }, 60_000);
+});
+
+it("runs a cell an undo brought back again for the cells that read it", async () => {
+  const { s, notebook, stream } = await setup(
+    document({ a: "%%js\nconst x = 1;", b: "%%js\nconst y = x + 1;" }),
+  );
+  const id = Protocol.Schemas.CellId.make("a");
+  const edit = (change: Protocol.Change) =>
+    s.host.edit({ key: null, notebookId: notebook.id, body: { changes: [change] } });
+
+  try {
+    await ran({ s, notebook, stream }, "a");
+    // Both edits land before the host analyzes either.
+    await Effect.runPromise(
+      Effect.andThen(
+        edit({ kind: "delete_cell", id, base_etag: "*" }),
+        edit({
+          kind: "create_cell",
+          cell: { id, name: "a", code: "%%js\nconst x = 1;" },
+        }),
+      ),
+    );
+    await ran({ s, notebook, stream }, "b");
+
+    // The deletion took the result of `a`, so what `b` read must be a new one.
+    const x = [...stream.state.variables.values()].find((item) => item.name === "x");
+    const read = [...stream.state.executions.values()].findLast(
+      (item) => item.cell_id === "b",
+    );
+
+    expect(x).toBeDefined();
+    expect(read?.state).toMatchObject({ depends_on: { x: x?.revision } });
+  } finally {
+    await s.close();
+  }
 });

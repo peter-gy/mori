@@ -19,6 +19,8 @@ interface Shape {
   readonly manual?: ReadonlyArray<string>;
   /** The cells that hold a result which read its parents' results. */
   readonly results?: ReadonlyArray<string>;
+  /** The cells deleted and created again since they gave their result. */
+  readonly recreated?: ReadonlyArray<string>;
   /** Whether results are captured, and whether engines hold the bridges of them. */
   readonly captured?: boolean;
   readonly loaded?: boolean;
@@ -80,6 +82,7 @@ function plan(
           run: RunId.make("run"),
           runtime: RuntimeId.make("rt"),
           fingerprint: cell.code_fingerprint,
+          created: cell.created - (shape.recreated?.includes(id) === true ? 1 : 0),
           cause: null,
           table: null,
           state: {
@@ -122,6 +125,16 @@ describe("a run's plan", () => {
     );
 
     expect(cells).toEqual(["a", "b", "c"]);
+  });
+
+  it("runs a cell that was deleted and created again before the cells that read it", () => {
+    const shape = { parents: { a: [], b: ["a"] }, results: ["a", "b"] };
+
+    expect(plan(shape, ["b"], "lazy").cells).toEqual(["b"]);
+    expect(plan({ ...shape, recreated: ["a"] }, ["b"], "lazy").cells).toEqual([
+      "a",
+      "b",
+    ]);
   });
 
   it("leaves a dependent out when the requested cell it reads waits for a manual one", () => {

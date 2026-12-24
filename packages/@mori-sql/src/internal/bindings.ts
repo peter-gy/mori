@@ -1,4 +1,5 @@
 /** What the cells of one runtime left in its session, and which results still hold. @module */
+import type * as Document from "@mori/core/Document";
 import type * as Protocol from "@mori/core/Protocol";
 import { qualified } from "@mori/sql-language/Lexer";
 import type * as Analysis from "../SqlAnalysis.ts";
@@ -14,7 +15,11 @@ export const make = () => {
   /** The names cells defined, each with its cell and the revision readers record. */
   const names = new Map<
     string,
-    { readonly cell: Protocol.CellId; readonly revision: Protocol.Revision }
+    {
+      readonly cell: Protocol.CellId;
+      readonly created: number;
+      readonly revision: Protocol.Revision;
+    }
   >();
   /** The literals parameter cells last bound, which SQL reads by value. */
   const parameters = new Map<string, Cell.Literal>();
@@ -23,7 +28,11 @@ export const make = () => {
   /** The last successful result of each cell. */
   const results = new Map<
     string,
-    { readonly fingerprint: string; readonly inputs: Readonly<Inputs> }
+    {
+      readonly fingerprint: string;
+      readonly created: number;
+      readonly inputs: Readonly<Inputs>;
+    }
   >();
   /** The cells whose work an open transaction still holds. */
   const uncommitted = new Set<Protocol.CellId>();
@@ -46,6 +55,23 @@ export const make = () => {
       if (held) {
         const { execution_id, update } = held.revision;
         names.set(name, { ...held, revision: { execution_id, update: update + 1 } });
+      }
+    },
+    /**
+     * Forgets what cells that left `document` produced, as the notebook does. A cell that
+     * was deleted and created again under its id left it. Their views stay until the
+     * session drops them.
+     */
+    keep(document: Document.State) {
+      for (const [id, { created }] of results) {
+        if (document.cells.get(id)?.created !== created) {
+          results.delete(id);
+        }
+      }
+      for (const [name, { cell, created }] of names) {
+        if (document.cells.get(cell)?.created !== created) {
+          names.delete(name);
+        }
       }
     },
     /** Forgets what the cells of a new run produced, which they replace. */
@@ -71,12 +97,20 @@ export const make = () => {
     bindLiteral: (name: string, literal: Cell.Literal) => {
       parameters.set(name, literal);
     },
-    bind: (name: string, cell: Protocol.CellId, execution_id: Protocol.ExecutionId) => {
-      names.set(name, { cell, revision: { execution_id, update: 0 } });
+    bind: (
+      name: string,
+      { id, created }: Document.Cell,
+      execution_id: Protocol.ExecutionId,
+    ) => {
+      names.set(name, { cell: id, created, revision: { execution_id, update: 0 } });
     },
     /** Records a cell's success against the revisions it read. */
-    succeed: (cell: Protocol.CellId, fingerprint: string, inputs: Inputs) => {
-      results.set(cell, { fingerprint, inputs });
+    succeed: (cell: Document.Cell, inputs: Inputs) => {
+      results.set(cell.id, {
+        fingerprint: cell.code_fingerprint,
+        created: cell.created,
+        inputs,
+      });
     },
     /** Records whether a transaction stayed open once `cell`, or scratch code, ended. */
     transaction(open: boolean, cell: Protocol.CellId | null) {

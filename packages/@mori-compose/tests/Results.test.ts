@@ -40,6 +40,16 @@ const evaluated = Effect.fnUntraced(function* (results: Results.Results, id: str
   return execution;
 });
 
+const change = (state: Document.State, changes: ReadonlyArray<Protocol.Change>) => {
+  const applied = Document.apply(state, changes);
+
+  if (applied._tag !== "Applied") {
+    throw new Error("The edit did not apply");
+  }
+
+  return applied.state;
+};
+
 describe("the public results of a composite", () => {
   it.effect("advances a binding one published update at a time", () =>
     Effect.gen(function* () {
@@ -128,6 +138,30 @@ describe("the public results of a composite", () => {
         "Started",
         "Completed",
       ]);
+    }),
+  );
+
+  it.effect("forgets a cell that was deleted and created again under its id", () =>
+    Effect.gen(function* () {
+      const { results } = setup();
+      const execution = yield* evaluated(results, "r1");
+
+      yield* results.bind(execution, value);
+      results.keep(document);
+      expect(results.latest("x")).toBe(results.execution(execution.id));
+
+      // A link of the cell asks for its latest execution, which the notebook dropped.
+      const gone = change(document, [
+        { kind: "delete_cell", id: cell, base_etag: "*" },
+      ]);
+
+      results.keep(
+        change(gone, [
+          { kind: "create_cell", cell: { id: cell, code: "%%js\nconst x = 1;" } },
+        ]),
+      );
+      expect(results.latest("x")).toBeUndefined();
+      expect(results.binding("x")).toBeUndefined();
     }),
   );
 });

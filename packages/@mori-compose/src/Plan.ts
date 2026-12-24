@@ -88,7 +88,7 @@ const engineOf = (analysis: Analysis.Result, id: string) => {
  * Whether a cell's latest result still holds for the plan's document.
  *
  * A result holds when it succeeded in the live runtime, ran the code the document
- * holds, the document does not disable the cell or keep it from running with an
+ * holds, the cell was not deleted and created again since, the document does not disable the cell or keep it from running with an
  * error, it still binds every name it defines, it read exactly the names it reads
  * now at the revisions they hold, and every parent's result holds. Presentation
  * settings such as a cell's column do not change what a cell computes, so they leave
@@ -121,6 +121,7 @@ function current(input: Omit<Input, "requested" | "mode">) {
       cellAnalysis !== undefined &&
       result.runtime === state.runtimeId &&
       result.fingerprint === cell.code_fingerprint &&
+      result.created === cell.created &&
       !cell.config.disabled &&
       Analysis.blocking(cellAnalysis) === undefined &&
       refs.every(

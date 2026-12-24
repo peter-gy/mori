@@ -41,6 +41,8 @@ export interface Execution {
   /** The composite runtime it was planned in. */
   readonly runtime: Protocol.RuntimeId | null;
   readonly fingerprint: Protocol.CodeFingerprint;
+  /** `Document.Cell.created` of its cell, which an undo of a deletion does not bring back. */
+  readonly created: number;
   /** The public execution whose code was running when it was scheduled, once known. */
   readonly cause: Protocol.ExecutionId | null;
   readonly state:
@@ -166,7 +168,7 @@ export interface Results {
    * holds one, or its cell's latest execution replaced it and may carry its value on.
    */
   readonly holds: (execution: string) => boolean;
-  /** Forgets the cells `document` no longer has. */
+  /** Forgets the cells `document` no longer has, deleted and created again included. */
   readonly keep: (document: Document.State) => void;
   /** Releases a run's executions, and each capture nothing holds. */
   readonly forget: (run: string) => Effect.Effect<void>;
@@ -233,6 +235,7 @@ export function make({ report, release }: Options): Results {
             run: run.id,
             runtime,
             fingerprint: cell.code_fingerprint,
+            created: cell.created,
             cause,
             state: { status: "queued" as const },
             table: null,
@@ -451,8 +454,10 @@ export function make({ report, release }: Options): Results {
     holds: (execution) =>
       serves(execution) || [...replaced.values()].some((id) => id === execution),
     keep: (document) => {
-      for (const cell of latest.keys()) {
-        if (!document.cells.has(cell)) {
+      for (const [cell, id] of latest) {
+        const created = executions.get(id)?.created;
+
+        if (document.cells.get(cell)?.created !== created) {
           retire(cell);
           latest.delete(cell);
           replaced.delete(cell);

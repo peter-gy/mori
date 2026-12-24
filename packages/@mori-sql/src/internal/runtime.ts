@@ -585,6 +585,7 @@ export const makeRuntime = Effect.fnUntraced(function* (
     run: Backend.CellRun,
     signal: AbortSignal,
   ): Effect.fn.Return<Runner.Outcome> {
+    bindings.keep(run.document);
     const { graph, cells } = plan(run);
     const plannedCells = new Set<string>(cells.map((c) => c.id));
     // Without its old names gone, the session would answer the run with stale values.
@@ -728,7 +729,7 @@ export const makeRuntime = Effect.fnUntraced(function* (
               : "QUERY"));
 
       for (const name of node.defs) {
-        bindings.bind(name, cell.id, executionId);
+        bindings.bind(name, cell, executionId);
         yield* report(
           Backend.Event.VariableBound({
             executionId,
@@ -771,7 +772,7 @@ export const makeRuntime = Effect.fnUntraced(function* (
         Object.assign(dependsOn, bindings.inputs(node.refs));
       }
 
-      bindings.succeed(cell.id, cell.code_fingerprint, dependsOn);
+      bindings.succeed(cell, dependsOn);
       yield* report(
         Backend.Event.Completed({
           executionId,
