@@ -181,6 +181,35 @@ describe.each([
   );
 });
 
+it("creates a document again that another client deleted unseen", async () => {
+  const catalog = new Session.HostSession(Session.connect(connection));
+  opened.push(catalog);
+  const { projects } = await catalog.waitFor(({ notebooks }) => notebooks.size > 0);
+  const client = unlucky();
+  const create = () =>
+    client.createNotebook({
+      project_id: [...projects.keys()][0] ?? "",
+      path: "budget.js",
+    });
+  const listed = () =>
+    catalog.waitFor(({ notebooks }) =>
+      notebooks.values().some(({ path }) => path === "budget.js"),
+    );
+
+  await losing(create, "get lost");
+  const first = (await listed()).notebooks
+    .values()
+    .find(({ path }) => path === "budget.js");
+  expect((await catalog.client.notebook(first?.id ?? "").delete()).ok).toBe(true);
+  await catalog.waitFor(({ notebooks }) => !notebooks.has(first?.id ?? ""));
+
+  const again = await create();
+  expect(again.ok).toBe(true);
+  const { notebooks } = await listed();
+  expect(again.ok && notebooks.has(again.data.id)).toBe(true);
+  expect(await NodeFs.readdir(directory)).toContain("budget.js");
+});
+
 it("makes a change again that another client changed back unseen", async () => {
   const seen = await peer();
   const client = unlucky().notebook(seen.client.id);

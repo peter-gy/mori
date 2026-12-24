@@ -1,10 +1,10 @@
 import { describe as group, expect, it } from "@effect/vitest";
-import { Cause, Effect, Exit, Fiber, Scope } from "effect";
+import { Cause, Effect, Exit, Fiber, Predicate, Scope } from "effect";
 import { TestClock } from "effect/testing";
 import * as Host from "../src/Host.ts";
 import * as Idempotency from "../src/Idempotency.ts";
 import type * as Protocol from "../src/Protocol.ts";
-import { cell, cellId, describe, setup, watch } from "./fixtures.ts";
+import { cell, cellId, describe, projectId, setup, watch } from "./fixtures.ts";
 
 const n1 = "n1";
 
@@ -197,6 +197,88 @@ group("receipts", () => {
       yield* TestClock.adjust(100);
       const reused = yield* host.start({ key: "s", notebookId: other.id, body: {} });
       expect(reused.started).toBe(true);
+    }).pipe(Effect.scoped),
+  );
+});
+
+group("a retry whose work no longer stands", () => {
+  type Step = Effect.Effect<unknown, unknown>;
+  const stopped = "a stop whose notebook was started again";
+  const cases: ReadonlyArray<
+    readonly [
+      string,
+      (host: Host.Interface) => readonly [Step, (reply: unknown) => Step],
+    ]
+  > = [
+    [
+      "a creation whose notebook was deleted",
+      (host) => [
+        host.create({ key: "k", body: { project_id: projectId, name: "Budget" } }),
+        (reply) =>
+          Predicate.hasProperty(reply, "id")
+            ? host.delete({ key: null, notebookId: String(reply.id), body: {} })
+            : Effect.die("no id"),
+      ],
+    ],
+    [
+      "a start whose runtime was stopped",
+      (host) => [
+        host.start({ key: "k", notebookId: n1, body: {} }),
+        () => host.stop({ key: null, notebookId: n1, body: {} }),
+      ],
+    ],
+    [
+      stopped,
+      (host) => [
+        host.stop({ key: "k", notebookId: n1, body: {} }),
+        () => host.start({ key: null, notebookId: n1, body: {} }),
+      ],
+    ],
+    [
+      "a custom event of a notebook that left",
+      (host) => [
+        host.emit({ key: "k", notebookId: n1, body: { type: "t", data: 1 } }),
+        () => host.removeNotebook(n1),
+      ],
+    ],
+  ];
+
+  it.live.each(cases)("is told so for %s", ([title, make]) =>
+    Effect.gen(function* () {
+      const { host } = yield* setup();
+      const [ask, undo] = make(host);
+
+      if (title === stopped) {
+        yield* host.start({ key: null, notebookId: n1, body: {} });
+      }
+      let told = 0;
+      const asking = ask.pipe(
+        Effect.provideService(Idempotency.Superseded, () => {
+          told += 1;
+        }),
+      );
+
+      const first = yield* asking;
+      yield* asking;
+      expect(told).toBe(0);
+      yield* undo(first);
+      yield* Effect.sleep(20);
+      yield* asking;
+      expect(told).toBe(1);
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("is not told so for a deletion, which stands for good", () =>
+    Effect.gen(function* () {
+      const { host } = yield* setup();
+      let told = 0;
+      const remove = host
+        .delete({ key: "k", notebookId: n1, body: {} })
+        .pipe(Effect.provideService(Idempotency.Superseded, () => void (told += 1)));
+
+      yield* remove;
+      yield* remove;
+      expect(told).toBe(0);
     }).pipe(Effect.scoped),
   );
 });

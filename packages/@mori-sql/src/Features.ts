@@ -208,6 +208,7 @@ export const sql = Feature.make(SqlApi, {
                     project.join(payload, headers.idempotencyKey),
                   ),
                 ),
+              { stands: ({ id }) => Effect.sync(() => host.record(id) !== undefined) },
             ),
           );
       }),
@@ -392,6 +393,7 @@ export const files = Feature.make(FilesApi, {
                 bytes,
                 key: headers.idempotencyKey,
               }),
+              { stands: ({ id }) => Effect.sync(() => host.record(id) !== undefined) },
             );
           }),
         );

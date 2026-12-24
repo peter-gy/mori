@@ -103,6 +103,17 @@ it.each(["duckdb", "sqlite"] as const)(
         expect(response.status, JSON.stringify(body)).toBe(201);
         const record = Schema.decodeUnknownSync(Protocol.Schemas.Notebook)(body);
         expect(record.path).toBeNull();
+        const goneKey = crypto.randomUUID();
+        const gone = await join(first.id, second.id, goneKey);
+        const { id } = Schema.decodeUnknownSync(Protocol.Schemas.Notebook)(
+          await gone.json(),
+        );
+        expect(gone.headers.get("mori-replay")).toBeNull();
+        await Effect.runPromise(s.sql.host.removeNotebook(id));
+        const replayed = await join(first.id, second.id, goneKey);
+        expect(replayed.headers.get("mori-replay")).toBe("superseded");
+        await replayed.body?.cancel();
+
         const retry = await join(first.id, second.id, key);
         expect(await retry.json()).toEqual(body);
 

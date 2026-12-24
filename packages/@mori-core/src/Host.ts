@@ -358,6 +358,9 @@ export interface Interface {
    * The operation must be offered, and permitted by the notebook when it names one. A
    * retry with the same key and payload answers the first outcome, and a reused key
    * with another payload is refused. A null key runs `work` once without a receipt.
+   *
+   * `stands` says whether what the work made is still there, which a retry of a client
+   * that asks for it anew depends on. Without it, the work stands while its notebook does.
    */
   readonly mutate: <A, E>(
     request: {
@@ -367,6 +370,7 @@ export interface Interface {
       readonly payload: unknown;
     },
     work: Effect.Effect<A, E>,
+    hooks?: Pick<Idempotency.Hooks<A>, "stands">,
   ) => Effect.Effect<A, E | Idempotency.Rejection>;
   /** Answers `501` or `403` for a mutation before its request is decoded. */
   readonly check: (
@@ -497,10 +501,6 @@ const deletionRetries = Schedule.min([
 const logRefusal = (cause: Cause.Cause<unknown>) =>
   Effect.logWarning("mori.store.delete_refused", cause);
 
-/** The kinds of a notebook's records that the catalog stream carries too. */
-const catalogKinds = new Set<string>(
-  objectDefinitions
-    .filter(({ streams }) => streams.some((stream) => stream === "catalog"))
 /**
  * Whether a store refused a deletion because it holds something the notebook never showed.
  * It would find the same again, so nobody asks it twice.
@@ -508,6 +508,16 @@ const catalogKinds = new Set<string>(
 const keeps = (cause: Cause.Cause<unknown>) =>
   Option.exists(Cause.findErrorOption(cause), Schema.is(Problems.ConflictProblem));
 
+/** Whether a runtime is there and nothing has ended or stopped it. */
+const running = (runtime: Protocol.Runtime | null) =>
+  runtime !== null &&
+  runtime.state.status !== "ended" &&
+  runtime.state.status !== "stopping";
+
+/** The kinds of a notebook's records that the catalog stream carries too. */
+const catalogKinds = new Set<string>(
+  objectDefinitions
+    .filter(({ streams }) => streams.some((stream) => stream === "catalog"))
     .map(({ kind }) => kind),
 );
 
@@ -789,6 +799,12 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
     refused: Cause.Cause<unknown>,
     remove: NonNullable<ProjectOptions["delete"]>,
   ) => {
+    if (keeps(refused)) {
+      return Effect.logWarning("mori.store.delete_kept", refused).pipe(
+        Trace.under(Trace.nobody, { notebook_id: record.id }),
+      );
+    }
+
     // A store that throws or dies is asked again like one that refuses.
     const attempt = remove(record).pipe(
       Effect.catchCause((cause) =>
@@ -799,12 +815,6 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
     );
 
     return logRefusal(refused).pipe(
-    if (keeps(refused)) {
-      return Effect.logWarning("mori.store.delete_kept", refused).pipe(
-        Trace.under(Trace.nobody, { notebook_id: record.id }),
-      );
-    }
-
       Effect.andThen(Effect.sleep("100 millis")),
       Effect.andThen(
         Effect.retry(attempt, {
@@ -960,7 +970,14 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
           Idempotency.check(capabilities, { operation, notebookId }),
           Effect.suspend(() => (stopping ? Effect.interrupt : work)),
         )
-      : receipts.execute({ operation, notebookId, key, payload }, work, hooks)
+      : receipts.execute({ operation, notebookId, key, payload }, work, {
+          // Nothing of a notebook that left the catalog stands.
+          stands: () =>
+            Effect.sync(
+              () => notebookId === null || recordOf(notebookId) !== undefined,
+            ),
+          ...hooks,
+        })
     ).pipe(Trace.span(operation, { notebook_id: notebookId, request_id: key }));
 
   const withNotebook = <A, E>(
@@ -1093,6 +1110,12 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
         Effect.map(({ handle }) => handle),
       ),
     record: recordOf,
+    doubtSaved: (id) =>
+      Effect.suspend(() => {
+        const handle = notebooks.get(id)?.handle;
+
+        return handle === undefined ? Effect.void : locked(handle, handle.doubtSaved());
+      }),
     events,
     follow: (notebookId, deliver) =>
       Effect.gen(function* () {
@@ -1110,12 +1133,6 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
         const service = Context.getOption(
           projectOptions.services ?? Context.empty(),
           key,
-    doubtSaved: (id) =>
-      Effect.suspend(() => {
-        const handle = notebooks.get(id)?.handle;
-
-        return handle === undefined ? Effect.void : locked(handle, handle.doubtSaved());
-      }),
         );
         return target.operations.includes(operation) && Option.isSome(service)
           ? Effect.succeed(service.value)
@@ -1125,8 +1142,8 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
               }),
             );
       }),
-    mutate: ({ operation, notebookId, key, payload }, work) =>
-      mutate(operation, notebookId, key, payload, work),
+    mutate: ({ operation, notebookId, key, payload }, work, hooks) =>
+      mutate(operation, notebookId, key, payload, work, hooks),
     queryRelation: (notebookId, executionId, revision, query) =>
       Effect.andThen(
         Idempotency.check(capabilities, {
@@ -1245,6 +1262,7 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
 
           return record;
         }),
+        { stands: ({ id }) => Effect.sync(() => recordOf(id) !== undefined) },
       ),
 
     delete: ({ key, notebookId }) =>
@@ -1281,6 +1299,7 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
             }),
           );
         }),
+        { stands: () => Effect.succeed(true) },
       ),
 
     update: ({ key, notebookId, body }) =>
@@ -1424,8 +1443,7 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
         {
           ...standing(
             notebookId,
-            (reply, _document, now) =>
-              now?.id === reply.runtime.id && now.state.status !== "ended",
+            (reply, _document, now) => now?.id === reply.runtime.id && running(now),
           ),
           settled: (reply) =>
             reply.started ? lifecycle(notebookId).settled(reply.runtime) : Effect.void,
@@ -1439,7 +1457,10 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
         key,
         { notebookId },
         withNotebook(notebookId, (handle) => handle.stop(key)),
-        stopped(notebookId),
+        {
+          ...standing(notebookId, (_reply, _document, now) => !running(now)),
+          ...stopped(notebookId),
+        },
       ),
 
     restart: ({ key, notebookId }) =>
@@ -1449,7 +1470,13 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
         key,
         { notebookId },
         withNotebook(notebookId, (handle) => handle.restart(key)),
-        lifecycle(notebookId),
+        {
+          ...standing(
+            notebookId,
+            (reply, _document, now) => now?.id === reply.id && running(now),
+          ),
+          ...lifecycle(notebookId),
+        },
       ),
 
     configure: ({ key, notebookId, body }) =>
@@ -1477,6 +1504,19 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
         key,
         body,
         withNotebook(notebookId, (handle) => handle.commitBinding(body.id, body, key)),
+        {
+          stands: (reply) =>
+            withNotebook(notebookId, (handle) =>
+              Effect.map(handle.bindings, (bindings) =>
+                bindings.some(
+                  ({ id, runtime_id, revision }) =>
+                    id === reply.id &&
+                    runtime_id === reply.runtime_id &&
+                    revision === reply.revision,
+                ),
+              ),
+            ).pipe(Effect.orElseSucceed(() => false)),
+        },
       ),
     run: ({ key, notebookId, body }) =>
       mutate(

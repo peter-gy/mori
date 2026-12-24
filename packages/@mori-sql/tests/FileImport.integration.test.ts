@@ -81,6 +81,20 @@ it("publishes one notebook for concurrent retransmits and refuses conflicting up
   }
 });
 
+it("marks the retry of an import whose document left", async () => {
+  const s = await setup("duckdb", { allowImport: true });
+  try {
+    const send = () => upload(s, "cities.csv", csv, "same");
+    const { id } = await imported(await send());
+
+    expect((await send()).headers.get("mori-replay")).toBeNull();
+    await Effect.runPromise(s.sql.host.removeNotebook(id));
+    expect((await send()).headers.get("mori-replay")).toBe("superseded");
+  } finally {
+    await s.close();
+  }
+});
+
 it("rejects unauthorized, malformed, oversized, and escaping uploads", async () => {
   const s = await setup("duckdb", { allowImport: true });
   try {
