@@ -70,7 +70,7 @@ const scratch = (): Database => ({
 const start = (options: Channel.Options) =>
   Effect.acquireRelease(
     Effect.sync(() => Channel.make(options)),
-    (channel) => channel.stop,
+    (channel) => channel.end,
   );
 
 const sync = <A>(work: () => A) => Effect.try({ try: work, catch: backendError });

@@ -39,31 +39,46 @@ function settled(failed: boolean): Session["settled"] {
   };
 }
 
-function session(failed: boolean): Session {
+interface Told {
+  readonly session: Session;
+  readonly error?: string;
+}
+
+/**
+ * What the session holds after the call. The image of a database can grow too large to
+ * send, and the call then fails, while what it did to the database stands and is told.
+ */
+function session(failed: boolean): Told {
   const objects = db
     .prepare(
       "SELECT name, type, sql FROM sqlite_temp_schema WHERE type IN ('table', 'view') AND name NOT GLOB 'sqlite_*' ORDER BY name",
     )
     .all();
 
-  return {
+  const held = {
     settled: settled(failed),
     temporary: objects.map(({ name }) => String(name)),
-    committed: db.isTransaction
-      ? undefined
-      : {
-          views: objects
-            .filter(({ type }) => type === "view")
-            .map(({ name, sql }) => ({
-              name: String(name),
-              sql: String(sql).replace(/^CREATE VIEW /i, "CREATE TEMP VIEW "),
-            })),
-          image:
-            changed === "database" && db.location() === null
-              ? Buffer.from(db.serialize()).toString("base64")
-              : undefined,
-        },
   };
+  if (db.isTransaction) {
+    return { session: held };
+  }
+  try {
+    const committed = {
+      views: objects
+        .filter(({ type }) => type === "view")
+        .map(({ name, sql }) => ({
+          name: String(name),
+          sql: String(sql).replace(/^CREATE VIEW /i, "CREATE TEMP VIEW "),
+        })),
+      image:
+        changed === "database" && db.location() === null
+          ? Buffer.from(db.serialize()).toString("base64")
+          : undefined,
+    };
+    return { session: { ...held, committed } };
+  } catch (error) {
+    return { session: held, ...failure(error) };
+  }
 }
 
 function hash(names: ReadonlyArray<string>) {
@@ -293,7 +308,7 @@ const handlers: Handlers = {
   hash: ({ names }) => hash(names),
 };
 
-const failed = (error: unknown) => ({
+const failure = (error: unknown) => ({
   error: error instanceof Error ? error.message : String(error),
 });
 
@@ -306,16 +321,15 @@ async function answer<K extends Op>(
   forgetWrites();
   const outcome = await Promise.resolve()
     .then(() => handlers[op](request, id))
-    .then((reply) => ({ reply }), failed);
-  const failure = "error" in outcome;
+    .then((reply) => ({ reply }), failure);
   try {
     return {
       id,
       ...outcome,
-      ...(changed !== "nothing" && { session: session(failure) }),
+      ...(changed !== "nothing" && session("error" in outcome)),
     };
   } catch (error) {
-    return { id, ...failed(error) };
+    return { id, ...failure(error) };
   }
 }
 

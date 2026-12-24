@@ -57,7 +57,8 @@ let forgotten = false;
 let paging = false;
 
 let missedImport = false;
-let wrongValue = false;
+// The last value a client read, with the one its execution had bound.
+let read: { readonly value: Version; readonly of: Version } | null = null;
 let lostRows = false;
 
 export const edit = () => {
@@ -162,7 +163,9 @@ export const readValue = () => {
     return;
   }
   const value = variant === "readsDocument" ? code : bound;
-  wrongValue = wrongValue || value !== bound;
+  if (read?.value !== value || read.of !== bound) {
+    read = { value, of: bound };
+  }
 };
 
 export const beginPage = () => {
@@ -195,7 +198,7 @@ export const deleteRows = () => {
 export const runKnowsItsImports = () => !missedImport;
 
 // A value read names the execution that bound it.
-export const valueIsWhatTheRunBound = () => !wrongValue;
+export const valueIsWhatTheRunBound = () => read === null || read.value === read.of;
 
 export const pageFindsItsRows = () => !lostRows;
 

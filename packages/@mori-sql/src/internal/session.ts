@@ -224,13 +224,9 @@ export const evaluate = (
       }
     });
 
-    // An interrupt meant for the cell can reach its ROLLBACK, so that runs again.
     yield* run.pipe(
       Effect.onError(() =>
-        Effect.ignore(driver.execute("ROLLBACK")).pipe(
-          Effect.repeat({ while: owns, times: 8 }),
-          Effect.when(Effect.sync(owns)),
-        ),
+        Effect.ignore(driver.execute("ROLLBACK")).pipe(Effect.when(Effect.sync(owns))),
       ),
     );
 

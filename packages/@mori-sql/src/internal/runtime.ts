@@ -614,6 +614,7 @@ export const makeRuntime = Effect.fnUntraced(function* (
    */
   const discard = Effect.fnUntraced(function* (
     graph: ReturnType<typeof plan>["graph"],
+    signal: AbortSignal,
   ) {
     for (const [name, owner] of bindings.views) {
       if (
@@ -625,6 +626,10 @@ export const makeRuntime = Effect.fnUntraced(function* (
       const dropped = yield* Effect.result(driver.discard(name));
 
       if (Result.isFailure(dropped)) {
+        if (signal.aborted) {
+          // The cancellation stopped the drop, and the run ends before its next cell.
+          return;
+        }
         if (bindings.transaction() === null) {
           // Without its old names gone, the session would answer with stale values.
           return yield* Effect.die(dropped.failure);
@@ -647,7 +652,7 @@ export const makeRuntime = Effect.fnUntraced(function* (
     bindings.keep(run.document);
     const { graph, cells } = plan(run);
     bindings.replace(new Set(cells.map((c) => c.id)));
-    yield* discard(graph);
+    yield* discard(graph, signal);
 
     const executions = cells.map((c) => ({
       id: Ids.execution(),
@@ -663,7 +668,7 @@ export const makeRuntime = Effect.fnUntraced(function* (
     for (const [index, cell] of cells.entries()) {
       const executionId = executions[index].id;
       // A rollback brings names back that this run or an earlier one had dropped.
-      yield* discard(graph);
+      yield* discard(graph, signal);
 
       const blocked = (graph[cell.id].parents ?? []).filter(
         (p) => skipped.has(p) || run.document.cells.get(p)?.config.disabled,

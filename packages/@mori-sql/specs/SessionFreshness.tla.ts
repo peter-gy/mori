@@ -17,8 +17,8 @@
  * @covers packages/@mori-sql/src/internal/transaction.ts 7b0f86720ef6f057
  * @covers packages/@mori-sql/src/internal/runtime.ts#makeRuntime.publish cc0c243e8b44d680
  * @covers packages/@mori-sql/src/internal/runtime.ts#makeRuntime.account 919d6b1893dc9e85
- * @covers packages/@mori-sql/src/internal/runtime.ts#makeRuntime.discard da6d8f9b14b8a5a4
- * @covers packages/@mori-sql/src/internal/session.ts#evaluate c42b1ae16c6647c4
+ * @covers packages/@mori-sql/src/internal/runtime.ts#makeRuntime.discard 8ba77298f77a9c09
+ * @covers packages/@mori-sql/src/internal/session.ts#evaluate e8a991ee298c745a
  * @bounds one table and one reader, one change of its rows, or two with `--full`, and one savepoint at a time
  *   in any number of transactions
  * @omits changes by other programs, which arrive as updates of the same names. Reads of

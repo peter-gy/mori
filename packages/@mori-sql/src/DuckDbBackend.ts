@@ -252,7 +252,7 @@ export const open = Effect.fnUntraced(function* (
     } catch (error) {
       const message = error instanceof Error ? error.message : "";
       if (/^INTERRUPT/i.test(message)) {
-        // The interrupt was for the statement before.
+        // The caller of the statement before went away.
         return transactionState();
       }
       if (/transaction is aborted/i.test(message)) {
@@ -266,6 +266,12 @@ export const open = Effect.fnUntraced(function* (
   let state: "none" | "open" | "aborted" = "none";
 
   /**
+   * Whether the session runs a ROLLBACK or reads its own state, which no interrupt may
+   * stop. A transaction that stays open would take in the next cell.
+   */
+  let settling = false;
+
+  /**
    * Runs one statement and tells the listener what it left. DuckDB undoes a statement
    * that fails or is interrupted, and such a failure aborts an open transaction.
    */
@@ -277,6 +283,7 @@ export const open = Effect.fnUntraced(function* (
     const [parsed] = splitStatements(sql, "duckdb");
     const control = parsed ? transactionControl(parsed) : null;
     let failed = true;
+    settling = control?.kind === "rollback";
     try {
       const value = await read(await stream(sql, signal));
       // DuckDB answers a COMMIT of an aborted transaction as a success.
@@ -288,8 +295,13 @@ export const open = Effect.fnUntraced(function* (
       failed = false;
       return value;
     } finally {
-      if (control !== null || (failed && state !== "none")) {
-        state = await transactionState();
+      settling = true;
+      try {
+        if (control !== null || (failed && state !== "none")) {
+          state = await transactionState();
+        }
+      } finally {
+        settling = false;
       }
       listener?.({
         kind: "settled",
@@ -424,7 +436,11 @@ export const open = Effect.fnUntraced(function* (
         bound(name);
       }),
     discard: (name) => session((signal) => discard(name, signal)),
-    interrupt: Effect.sync(() => execution.interrupt()),
+    interrupt: Effect.sync(() => {
+      if (!settling) {
+        execution.interrupt();
+      }
+    }),
     reset: settled(async () => {
       const next = await instance.connect();
       execution.closeSync();

@@ -49,6 +49,7 @@ export const make = (options: Options) => {
   const turn = Semaphore.makeUnsafe(1);
   let running: Running | undefined;
   let answering = false;
+  let ended = false;
   let calls = 0;
 
   const kill = () => running?.child.kill("SIGKILL");
@@ -144,6 +145,10 @@ export const make = (options: Options) => {
       }
     }
     signal.throwIfAborted();
+    if (ended) {
+      // Nobody is left to stop another process.
+      throw new Error("The database is closed");
+    }
     const started = spawn();
     running = started;
     try {
@@ -178,7 +183,12 @@ export const make = (options: Options) => {
         kill();
       }
     }),
-    /** Ends the process. */
+    /** Ends the process. The next call starts another. */
     stop: Effect.promise(close),
+    /** Ends the process for good, so the calls in the queue fail. */
+    end: Effect.promise(() => {
+      ended = true;
+      return close();
+    }),
   };
 };

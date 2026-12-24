@@ -8,9 +8,10 @@ import * as Path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import * as Arrow from "apache-arrow";
 import * as Protocol from "@mori/core/Protocol";
-import { Arbitrary, Effect, Fiber, Schema } from "effect";
+import { Arbitrary, Effect, Exit, Fiber, Schema, Scope } from "effect";
 import { describe, expect, it } from "@effect/vitest";
 import * as Relations from "@mori/protocol/Relations";
+import * as Sqlite from "../src/SqliteBackend.ts";
 import { interrupted, setup, snapshot } from "./host.ts";
 import { start } from "./session.ts";
 
@@ -177,6 +178,94 @@ describe.each(["sqlite", "duckdb"] as const)("%s session", (engine) => {
     { timeout: 120_000, arbitrary: { runs: 6, seed: 7, maxShrinks: 4 } },
   );
 });
+
+it.live.each(["sqlite", "duckdb"] as const)(
+  "ends a %s run as cancelled when it was dropping an old view",
+  (engine) =>
+    Effect.gen(function* () {
+      let cancel: Effect.Effect<void> | undefined;
+      const s = yield* start(
+        engine,
+        { query: "SELECT 1 AS x" },
+        {
+          wrap: (driver) => ({
+            ...driver,
+            discard: (name) =>
+              Effect.all([driver.discard(name), cancel ?? Effect.void], {
+                concurrency: 2,
+                discard: true,
+              }),
+          }),
+        },
+      );
+      yield* s.run("query");
+      cancel = Effect.suspend(() => s.backend.cancel(s.runId()));
+      expect((yield* s.run("query")).outcome).toBe("cancelled");
+      cancel = undefined;
+
+      expect((yield* s.run("query")).outcome).toBe("succeeded");
+    }).pipe(Effect.scoped),
+);
+
+it.live("rolls back a cancelled DuckDB cell however often it is interrupted", () =>
+  Effect.gen(function* () {
+    const made = "CREATE TABLE t(x BIGINT)";
+    const s = yield* start(
+      "duckdb",
+      { made },
+      {
+        wrap: (driver) => ({
+          ...driver,
+          // Someone presses Interrupt again for as long as the rollback takes.
+          execute: (sql, revision) =>
+            sql === "ROLLBACK"
+              ? Effect.raceFirst(
+                  driver.execute(sql, revision),
+                  Effect.forever(Effect.andThen(driver.interrupt, Effect.sleep(0))),
+                )
+              : driver.execute(sql, revision),
+        }),
+      },
+    );
+    yield* s.run("made");
+
+    for (let i = 0; i < 10; i++) {
+      s.edit({
+        made,
+        writer:
+          "INSERT INTO t VALUES (1); INSERT INTO t SELECT i FROM range(100000000) r(i)",
+      });
+      const writer = yield* s.submit("writer");
+      yield* writer.started;
+      yield* Effect.sleep(10);
+      yield* s.backend.cancel(writer.runId);
+      expect(yield* writer.done).toBe("cancelled");
+
+      // BEGIN fails inside a transaction that was left open.
+      s.edit({ made, next: "BEGIN; ROLLBACK" });
+      expect((yield* s.run("next")).outcome).toBe("succeeded");
+    }
+  }).pipe(Effect.scoped),
+);
+
+it.live(
+  "starts no SQLite process for a call that was queued as the database closed",
+  () =>
+    Effect.gen(function* () {
+      const scope = yield* Scope.make();
+      const driver = yield* Sqlite.open(":memory:", true).pipe(Scope.provide(scope));
+      const running = yield* Effect.forkChild(Effect.result(driver.execute(endless)));
+      const queued = yield* Effect.forkChild(Effect.result(driver.execute("SELECT 1")));
+      yield* Effect.sleep(200);
+      yield* Scope.close(scope, Exit.void);
+
+      expect(yield* Fiber.join(running)).toMatchObject({ _tag: "Failure" });
+      expect(yield* Fiber.join(queued)).toMatchObject({
+        _tag: "Failure",
+        failure: { message: "The database is closed" },
+      });
+    }).pipe(Effect.scoped),
+);
 
 describe("a lost SQLite session", () => {
   const file = Effect.gen(function* () {
