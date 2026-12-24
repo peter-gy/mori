@@ -1,6 +1,7 @@
 /** What the cells of one runtime left in its session, and which results still hold. @module */
 import type * as Document from "@mori/core/Document";
 import type * as Protocol from "@mori/core/Protocol";
+import type * as Relations from "@mori/protocol/Relations";
 import { qualified, readName, tokenize } from "@mori/sql-language/Lexer";
 import type * as Analysis from "../SqlAnalysis.ts";
 import type * as Cell from "../SqlCell.ts";
@@ -30,16 +31,30 @@ const partsOf = (name: string): Parts =>
 const endsWith = (long: Parts, short: Parts) =>
   short.every((part, i) => part === long[long.length - short.length + i]);
 
+/** A change of a name's relation. */
+interface Change {
+  readonly name: string;
+  /** Whether it is certain. */
+  readonly since: Relations.SinceRun;
+  /** The number of the open transaction that can undo it, or null once it is committed. */
+  readonly transaction: number | null;
+}
+
 /** What the cells and scratch code of a run did to names that others bound. */
 export interface Published {
   /** The bound names whose values changed, which the cell that ran wrote. */
   readonly updated: ReadonlySet<string>;
   /** The names whose values left the session. */
   readonly unbound: ReadonlyArray<string>;
-  /** The updated names whose relations changed, and whether that is certain. */
-  readonly rewritten: ReadonlyMap<string, "changed" | "may-have-changed">;
-  /** The names a rollback gave the values from before the numbered transaction. */
-  readonly restored: ReadonlyMap<string, number>;
+  readonly rewritten: ReadonlyArray<Change>;
+  /**
+   * The names a rollback gave the values from before the numbered transaction. It is
+   * uncertain after a COMMIT nobody answered for, which may have kept the changes.
+   */
+  readonly restored: ReadonlyMap<
+    string,
+    { readonly transaction: number; readonly certain: boolean }
+  >;
   /** Whether the session answers queries in another way now. */
   readonly resettled: boolean;
 }
@@ -99,14 +114,17 @@ export const make = (database?: string) => {
   /** Counts the transactions, so the one that is open has a number of its own. */
   let opened = 0;
   /** What the next {@link Published} tells. */
-  const changed = new Set<string>();
+  const changed = new Map<string, Relations.SinceRun>();
   const undone = new Set<string>();
   const uncertain = new Set<string>();
-  const restored = new Map<string, number>();
+  const restored = new Map<string, { transaction: number; certain: boolean }>();
   let resettled = false;
   const unbound = new Set<string>();
 
   const revision = (name: string) => names.get(name)?.revision ?? null;
+
+  const certainty = (name: string): Relations.SinceRun =>
+    uncertain.has(name) ? "may-have-changed" : "changed";
 
   /** The bound names of every cell that bound one of `relations`. */
   const holders = (relations: ReadonlyArray<string>) => {
@@ -153,7 +171,9 @@ export const make = (database?: string) => {
     }
     transaction = next;
     for (const name of written) {
-      changed.add(name);
+      if (changed.get(name) !== "changed") {
+        changed.set(name, certainty(name));
+      }
     }
     if (back !== null) {
       views = new Map(back.views.flatMap((held) => [...held]));
@@ -164,8 +184,8 @@ export const make = (database?: string) => {
       ]);
       for (const name of back.published) {
         undone.add(name);
-        if (back.certain && !kept.has(name)) {
-          restored.set(name, opened);
+        if (!back.certain || !kept.has(name)) {
+          restored.set(name, { transaction: opened, certain: back.certain });
         }
       }
     }
@@ -302,13 +322,16 @@ export const make = (database?: string) => {
         unbound.add(settings);
         resettled = true;
       }
-      apply(
-        Transaction.lose(
-          transaction,
-          unsettled && { ...unsettled, wrote: holders(unsettled.wrote) },
-          views,
-        ),
+      const step = Transaction.lose(
+        transaction,
+        unsettled && { ...unsettled, wrote: holders(unsettled.wrote) },
+        views,
       );
+      // Nobody answered for the statement that the session took along.
+      for (const name of step.written) {
+        uncertain.add(name);
+      }
+      apply(step);
       const gone = new Set(
         temporary.flatMap((name) =>
           [qualified([name]), qualified(["temp", name])].map((n) => n.toLowerCase()),
@@ -325,16 +348,20 @@ export const make = (database?: string) => {
     /** Advances the names whose values changed and answers what clients have to hear. */
     publish(): Published {
       const { names: written, transaction: next } = Transaction.publish(transaction);
-      const rewritten = new Map(
-        [...changed, ...written].map((name) => [
+      const rewritten = [
+        ...[...changed].map(([name, since]) => ({ name, since, transaction: null })),
+        ...written.map((name) => ({
           name,
-          uncertain.has(name) ? ("may-have-changed" as const) : ("changed" as const),
-        ]),
-      );
+          since: certainty(name),
+          transaction: opened,
+        })),
+      ];
       const updated = new Set(
-        [...rewritten.keys(), ...undone, ...(resettled ? names.keys() : [])].filter(
-          (name) => names.has(name),
-        ),
+        [
+          ...rewritten.map(({ name }) => name),
+          ...undone,
+          ...(resettled ? names.keys() : []),
+        ].filter((name) => names.has(name)),
       );
       const told = {
         updated,

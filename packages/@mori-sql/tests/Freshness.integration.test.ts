@@ -37,6 +37,19 @@ const directory = Effect.acquireRelease(
   (path) => Effect.promise(() => Fs.rm(path, { recursive: true, force: true })),
 );
 
+/** A driver that never learns what became of a COMMIT. */
+const unanswered = (driver: Driver): Driver => ({
+  ...driver,
+  watchSession: (listener) =>
+    driver.watchSession((event) =>
+      listener(
+        event.kind === "settled" && event.control?.kind === "commit"
+          ? { ...event, outcome: "unknown" }
+          : event,
+      ),
+    ),
+});
+
 describe.each(["sqlite", "duckdb"] as const)("a %s reader", (engine) => {
   it.live.each([
     [
@@ -212,6 +225,46 @@ describe.each(["sqlite", "duckdb"] as const)("a %s reader", (engine) => {
         "undo",
       );
       expect(said).toEqual(["changed", "changed", "changed"]);
+    }).pipe(Effect.scoped),
+  );
+
+  it.live.each([
+    ["a statement", "INSERT INTO t VALUES (2); BEGIN; INSERT INTO t VALUES (3)"],
+    [
+      "a transaction",
+      "BEGIN; INSERT INTO t VALUES (2); COMMIT; BEGIN; INSERT INTO t VALUES (3)",
+    ],
+  ])(
+    "keeps saying so for %s its cell committed before the one it left open",
+    ([, code]) =>
+      Effect.gen(function* () {
+        const { s, said } = yield* since(
+          { writer: code, undo: "ROLLBACK", rows: "SELECT count(*) AS n FROM t" },
+          "writer",
+          "undo",
+          "rows",
+        );
+        expect(said).toEqual(["changed", "changed", "changed"]);
+        expect((yield* s.read("rows"))?.first).toBe("2");
+      }).pipe(Effect.scoped),
+  );
+
+  it.live("says less once nobody answers for the COMMIT of a change", () =>
+    Effect.gen(function* () {
+      const s = yield* start(
+        engine,
+        { made, open: "BEGIN; INSERT INTO t VALUES (2)", commit: "COMMIT" },
+        { onCellChange: "lazy", wrap: unanswered },
+      );
+      yield* s.run("made");
+      yield* s.run("open");
+      yield* s.run("commit");
+      const said = s.events.flatMap((event) =>
+        event._tag === "OutputDisplayed" && event.relation
+          ? [event.relation.since_run]
+          : [],
+      );
+      expect(said).toEqual([undefined, "changed", "may-have-changed"]);
     }).pipe(Effect.scoped),
   );
 
@@ -664,6 +717,28 @@ describe("a SQLite reader", () => {
     }).pipe(Effect.scoped),
   );
 
+  it.live("says that a table may have changed after an INSERT was stopped", () =>
+    Effect.gen(function* () {
+      const s = yield* start(
+        "sqlite",
+        {
+          made: "CREATE TABLE t AS SELECT 1 AS x",
+          endless:
+            "INSERT INTO t WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT i FROM n",
+        },
+        { onCellChange: "lazy" },
+      );
+      yield* s.run("made");
+      const endless = yield* s.submit("endless");
+      yield* endless.started;
+      yield* Effect.sleep(100);
+      yield* s.backend.interrupt;
+      expect(yield* endless.done).toBe("cancelled");
+      const last = s.events.findLast((event) => event._tag === "OutputDisplayed");
+      expect(last).toMatchObject({ relation: { since_run: "may-have-changed" } });
+    }).pipe(Effect.scoped),
+  );
+
   const partial = "INSERT OR FAIL INTO t VALUES (1), (2), (2)";
 
   it.live("is outdated by the rows a failed statement kept", () =>
@@ -997,6 +1072,34 @@ describe("a DuckDB transaction that a cell left open", () => {
         s.edit(codes);
         yield* s.run("reader");
         expect((yield* s.read("reader"))?.first).toBe("0");
+      }).pipe(Effect.scoped),
+  );
+
+  it.live.each(reads)(
+    "leaves what was committed before it told when a %s fails and aborts it",
+    ([, read]) =>
+      Effect.gen(function* () {
+        const codes = {
+          made: "CREATE TABLE t AS SELECT '1' AS x",
+          cast: "SELECT CAST(x AS INTEGER) AS n FROM t",
+        };
+        const s = yield* start("duckdb", codes, { onCellChange: "lazy" });
+        yield* s.run("made");
+        yield* s.run("cast");
+        s.edit({
+          ...codes,
+          open: "INSERT INTO t VALUES ('2'); BEGIN; INSERT INTO t VALUES ('one')",
+        });
+        yield* s.run("open");
+        expect((yield* Effect.result(read(s, "cast")))._tag).toBe("Failure");
+
+        // Only the cell that makes the table shows a column `x`.
+        const said = s.events.flatMap((event) =>
+          event._tag === "OutputDisplayed" && event.relation?.columns[0]?.name === "x"
+            ? [event.relation.since_run]
+            : [],
+        );
+        expect(said).toEqual([undefined, "changed"]);
       }).pipe(Effect.scoped),
   );
 

@@ -167,6 +167,14 @@ const abortable = <A, E>(signal: AbortSignal, step: Effect.Effect<A, E>) =>
 const waitingForRead =
   "This run waits for someone's read of a temporary relation, which runs inside the open transaction. Interrupt stops the read and rolls the transaction back.\n";
 
+/** What several changes of a table come to. */
+const sinceRun = (
+  aged: ReadonlyMap<number | null, Relations.SinceRun>,
+): Relations.SinceRun | undefined => {
+  const said = [...aged.values()];
+  return said.includes("changed") ? "changed" : said[0];
+};
+
 /** A table's output, which says so when its rows are no longer those of the table. */
 const shown = (
   { media, relation }: Pick<Evaluated, "media" | "relation">,
@@ -226,37 +234,42 @@ export const makeRuntime = Effect.fnUntraced(function* (
     {
       readonly executionId: Protocol.ExecutionId;
       readonly output: Pick<Evaluated, "media" | "relation">;
-      readonly aged: {
-        readonly since: Relations.SinceRun;
-        /** The transaction that was open as the table changed, or null without one. */
-        readonly transaction: number | null;
-      } | null;
+      /**
+       * How the table changed since, in each transaction that a rollback could undo and,
+       * under null, for good.
+       */
+      readonly aged: ReadonlyMap<number | null, Relations.SinceRun>;
     }
   >();
   const age = (
-    rewritten: ReadonlyMap<string, Relations.SinceRun>,
-    restored: ReadonlyMap<string, number> = new Map(),
+    rewritten: Bindings.Published["rewritten"],
+    restored: Bindings.Published["restored"] = new Map(),
   ) => {
     const events: Array<Backend.Event> = [];
 
     for (const [cell, table] of shownTables) {
-      const { aged, executionId, output } = table;
+      const { executionId, output } = table;
       const held = bindings.namesOf(cell);
-      const changes = held.flatMap((name) => rewritten.get(name) ?? []);
+      const aged = new Map(table.aged);
       // A rollback comes first, since the same cell can write again after it.
-      const back =
-        aged !== null && held.some((name) => restored.get(name) === aged.transaction);
-      let next = back ? null : aged;
-      if (changes.length > 0 && next?.since !== "changed") {
-        const since = changes.includes("changed") ? "changed" : "may-have-changed";
-        next = { since, transaction: next ? next.transaction : bindings.transaction() };
+      for (const name of held) {
+        const back = restored.get(name);
+        if (back?.certain) {
+          aged.delete(back.transaction);
+        } else if (back && aged.has(back.transaction)) {
+          aged.set(back.transaction, "may-have-changed");
+        }
       }
-      if (next !== aged) {
-        shownTables.set(cell, { ...table, aged: next });
+      for (const { name, since, transaction } of rewritten) {
+        if (held.includes(name) && aged.get(transaction) !== "changed") {
+          aged.set(transaction, since);
+        }
       }
-      if (next?.since !== aged?.since) {
+      shownTables.set(cell, { ...table, aged });
+      const since = sinceRun(aged);
+      if (since !== sinceRun(table.aged)) {
         events.push(
-          Backend.Event.OutputDisplayed({ executionId, ...shown(output, next?.since) }),
+          Backend.Event.OutputDisplayed({ executionId, ...shown(output, since) }),
         );
       }
     }
@@ -379,7 +392,10 @@ export const makeRuntime = Effect.fnUntraced(function* (
         }
         yield* update(name);
         const since = certain ? "changed" : "may-have-changed";
-        yield* Effect.forEach(age(new Map([[name, since]])), report, { discard: true });
+        // Another program's commit is in the file whatever the notebook rolls back.
+        yield* Effect.forEach(age([{ name, since, transaction: null }]), report, {
+          discard: true,
+        });
       }
     }
   });
@@ -876,7 +892,7 @@ export const makeRuntime = Effect.fnUntraced(function* (
       });
 
       if (done.table) {
-        shownTables.set(cell.id, { executionId, output: done, aged: null });
+        shownTables.set(cell.id, { executionId, output: done, aged: new Map() });
       } else {
         shownTables.delete(cell.id);
       }
