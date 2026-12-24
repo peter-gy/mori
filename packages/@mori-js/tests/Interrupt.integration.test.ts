@@ -104,37 +104,42 @@ it("replaces the runtime when a worker ignores the interrupt", async () => {
   }
 });
 
-it("abandons an awaiting execution and keeps the namespace", async () => {
-  const s = await open(implementation, {
-    "wait.js": notebookFile({
-      kept: "const kept = 1;",
-      wait: "await new Promise(() => {});",
-    }),
-  });
-
-  try {
-    const notebook = await s.notebook("wait.js");
-
-    await notebook.start();
-    await notebook.run("kept");
-    const submitted = data(await notebook.client.run({ cells: [{ id: "wait" }] }));
-
-    await until(async () =>
-      (await notebook.state()).executions.some(
-        (item) => item.cell_id === "wait" && item.state.status === "running",
-      ),
-    );
-    data(await notebook.client.cancel({ runId: submitted.id }));
-    expect((await notebook.finish(submitted.id)).state).toMatchObject({
-      outcome: { kind: "cancelled" },
+it.each(["cancel", "interrupt"])(
+  "abandons an awaiting execution on %s and keeps the namespace",
+  async (how) => {
+    const s = await open(implementation, {
+      "wait.js": notebookFile({
+        kept: "const kept = 1;",
+        wait: 'console.log("waits"); await new Promise(() => {});',
+      }),
     });
-    expect((await notebook.state()).variables.map((item) => item.name)).toEqual([
-      "kept",
-    ]);
-  } finally {
-    await s.close();
-  }
-});
+
+    try {
+      const notebook = await s.notebook("wait.js");
+
+      await notebook.start();
+      await notebook.run("kept");
+      const submitted = data(await notebook.client.run({ cells: [{ id: "wait" }] }));
+
+      await until(async () =>
+        result(await notebook.state(), "wait").console.includes("waits"),
+      );
+      if (how === "cancel") {
+        data(await notebook.client.cancel({ runId: submitted.id }));
+      } else {
+        data(await notebook.client.interrupt());
+      }
+      expect((await notebook.finish(submitted.id)).state).toMatchObject({
+        outcome: { kind: "cancelled" },
+      });
+      expect((await notebook.state()).variables.map((item) => item.name)).toEqual([
+        "kept",
+      ]);
+    } finally {
+      await s.close();
+    }
+  },
+);
 
 it("cancels one run and leaves the run queued after it", async () => {
   const s = await open(implementation, {
@@ -504,9 +509,10 @@ log.push("await");`,
 } catch {
   log.push("catch");
 }`,
-      iterates: `for await (const _ of (async function* () {
-  await new Promise((resolve) => setTimeout(resolve, 300));
-})()) {}
+      // Its end comes from a promise no compiled code awaits, so only the loop can check.
+      iterates: `const next = () =>
+  new Promise((resolve) => setTimeout(resolve, 300, { done: true }));
+for await (const _ of { [Symbol.asyncIterator]: () => ({ next }) }) {}
 log.push("for await");`,
       count: "log.join()",
     }),
