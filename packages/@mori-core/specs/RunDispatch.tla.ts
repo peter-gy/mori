@@ -288,8 +288,7 @@ export const backendFinishes = (run: Run) => {
   complete(run);
 };
 
-/** @terminating */
-export const quiescent = () => commands() && queue.length === 0 && inFlight.size === 0;
+const quiescent = () => commands() && queue.length === 0 && inFlight.size === 0;
 
 // Rules
 
@@ -355,3 +354,9 @@ export const observe = () => ({
   status: { r1: status.get("r1"), r2: status.get("r2") },
   sent: [...sent],
 });
+
+export const stops = () => {
+  if (quiescent()) {
+    process.exit();
+  }
+};

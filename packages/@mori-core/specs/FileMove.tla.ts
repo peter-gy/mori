@@ -126,9 +126,7 @@ export const theyCreate = (name: Name) => {
   created = true;
 };
 
-/** @terminating */
-export const settled = () =>
-  phase === "moved" || phase === "unmoved" || phase === "refused";
+const settled = () => phase === "moved" || phase === "unmoved" || phase === "refused";
 
 // Rules
 
@@ -154,3 +152,9 @@ export const movedTheCheckedFile = () =>
 /** A move that does not move leaves no entry of the other program at the new name. */
 export const unmovedLeavesTheNewNameAsFound = () =>
   phase !== "unmoved" || names.get("to") !== "theirs";
+
+export const stops = () => {
+  if (settled()) {
+    process.exit();
+  }
+};

@@ -215,8 +215,7 @@ export const deliver = () => {
   delivered += 1;
 };
 
-/** @terminating */
-export const settled = () => delivered === log.length;
+const settled = () => delivered === log.length;
 
 // Rules
 
@@ -249,3 +248,9 @@ export const filteredClientCatchesUp = () =>
  * as a rule.
  */
 export const observe = () => ({ log: [...log] });
+
+export const stops = () => {
+  if (settled()) {
+    process.exit();
+  }
+};

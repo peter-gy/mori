@@ -161,8 +161,7 @@ export const replaceRuntime = () => {
   binding = { runtime: 2, revision: 0, value: 0 };
 };
 
-/** @terminating */
-export const settled = () => applying === "none";
+const settled = () => applying === "none";
 
 // Rules
 
@@ -207,3 +206,9 @@ export const removedBindingTakesNoCommit = () => !acceptedAfterRemoval;
 /** Only a ready runtime has bindings, and they are its own. */
 export const bindingBelongsToTheReadyRuntime = () =>
   binding === "none" || (ready && binding.runtime === generation);
+
+export const stops = () => {
+  if (settled()) {
+    process.exit();
+  }
+};

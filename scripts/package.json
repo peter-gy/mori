@@ -3,6 +3,6 @@
   "private": true,
   "type": "module",
   "devDependencies": {
-    "tla": "0.0.10"
+    "tla": "0.0.24"
   }
 }

@@ -191,8 +191,7 @@ export const reset = (request: Request) => {
   got.set(request, "none");
 };
 
-/** @terminating */
-export const quiescent = () =>
+const quiescent = () =>
   flight.size === 0 &&
   stopping.size === 0 &&
   requests.every(
@@ -235,3 +234,9 @@ export const observe = () => ({
   flight: [...flight.keys()].toSorted(),
   got: requests.map((request) => got.get(request) ?? "none"),
 });
+
+export const stops = () => {
+  if (quiescent()) {
+    process.exit();
+  }
+};

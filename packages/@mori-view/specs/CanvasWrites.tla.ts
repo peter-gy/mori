@@ -260,8 +260,7 @@ const settled = (client: Client) =>
   accepted.get(client) === null &&
   seen.get(client) === etag;
 
-/** @terminating */
-export const quiescent = () => agent === "done" && clients.every(settled);
+const quiescent = () => agent === "done" && clients.every(settled);
 
 // Rules
 
@@ -292,3 +291,9 @@ export const observeModel = () => ({
   canvas: { n1: canvas.get("n1"), n2: canvas.get("n2") },
   etag,
 });
+
+export const stops = () => {
+  if (quiescent()) {
+    process.exit();
+  }
+};

@@ -300,9 +300,7 @@ export const readerOpens = () => {
   }
 };
 
-/** @terminating */
-export const settled = () =>
-  phase === "saved" || phase === "conflict" || phase === "gone";
+const settled = () => phase === "saved" || phase === "conflict" || phase === "gone";
 
 // Rules
 
@@ -366,3 +364,9 @@ export const goneOnlyWhenRemoved = () => phase !== "gone" || removed;
  */
 export const theirNewestFileStaysAtPath = () =>
   !settled() || newest === "none" || unseen || names.get("path") === newest;
+
+export const stops = () => {
+  if (settled()) {
+    process.exit();
+  }
+};

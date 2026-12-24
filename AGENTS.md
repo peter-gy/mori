@@ -255,8 +255,9 @@ TypeScript program that [tla-ts](https://github.com/aidenybai/tla-ts) compiles t
 TLA+ and model-checks. tla-ts is the `tla` package pinned in
 [scripts/package.json](scripts/package.json), and it runs on Node, not Bun. Each
 exported function of a spec is one action, every exported function that returns a
-boolean is a rule checked in every reachable state, `@terminating` marks a state
-where stopping is correct, and `@fair` with `@leadsTo` states liveness.
+boolean is a rule checked in every reachable state, an action that calls
+`process.exit()` says where stopping is correct, and `@fair` with `@leadsTo` states
+liveness.
 
 ```sh
 pixi run verify                                           # every spec

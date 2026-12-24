@@ -80,8 +80,7 @@ export const stopsWaiting = (notebook: Notebook) => {
   runs.set(notebook, "ended");
 };
 
-/** @terminating */
-export const settled = () =>
+const settled = () =>
   notebooks.every((notebook) => ["idle", "ended"].includes(statusOf(notebook)));
 
 // Rules
@@ -97,3 +96,9 @@ export const waitsMatchLinks = () =>
       (statusOf(notebook) === "waiting") ===
       waits.some((wait) => wait.waiter === notebook),
   );
+
+export const stops = () => {
+  if (settled()) {
+    process.exit();
+  }
+};

@@ -202,8 +202,7 @@ export const cancel = () => {
   woken = true;
 };
 
-/** @terminating */
-export const settled = () =>
+const settled = () =>
   revision === 2 &&
   etag === 2 &&
   !woken &&
@@ -247,3 +246,9 @@ const readersRanForTheSample = () => readersAdmittedFor.includes(committed);
  * @leadsTo readersRanForTheSample
  */
 export const sampleWantsItsReaders = () => committed > 0;
+
+export const stops = () => {
+  if (settled()) {
+    process.exit();
+  }
+};

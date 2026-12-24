@@ -171,8 +171,7 @@ export const exited = () => {
   phase = "closed";
 };
 
-/** @terminating */
-export const quiescent = () =>
+const quiescent = () =>
   renders.every((render) => step.get(render) === "idle" && ranOut(render)) &&
   armed.size === 0;
 
@@ -222,3 +221,9 @@ export const observe = () => ({
   launches,
   refused,
 });
+
+export const stops = () => {
+  if (quiescent()) {
+    process.exit();
+  }
+};

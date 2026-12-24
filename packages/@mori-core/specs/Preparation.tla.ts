@@ -275,8 +275,7 @@ export const finishRelease = () => {
   releasing.clear();
 };
 
-/** @terminating */
-export const quiescent = () => releasing.size === 0 && control === "free";
+const quiescent = () => releasing.size === 0 && control === "free";
 
 // Rules
 
@@ -326,3 +325,9 @@ const nothingHeld = () => held.size === 0;
  * @leadsTo nothingHeld
  */
 export const removalReleasesEverything = () => state._tag === "Closed";
+
+export const stops = () => {
+  if (quiescent()) {
+    process.exit();
+  }
+};

@@ -308,8 +308,7 @@ const protocolCurrent = (cell: CellId): boolean => {
   return variable === read.execution_id && protocolCurrent("a");
 };
 
-/** @terminating */
-export const exhausted = () => executions === 3 || runtimes === 2;
+const exhausted = () => executions === 3 || runtimes === 2;
 
 // Rules
 
@@ -367,4 +366,10 @@ export const observe = () => {
     runtimes,
     executions,
   };
+};
+
+export const stops = () => {
+  if (exhausted()) {
+    process.exit();
+  }
 };

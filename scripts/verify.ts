@@ -127,7 +127,12 @@ export const check = async (file: string): Promise<Outcome> => {
     source: NodeFs.readFileSync(path, "utf8"),
     fileName: path,
   });
-  const result = await Tla.check(spec);
+  // tla-ts leaves deadlocks out of a TypeScript check unless asked. A spec ends where one
+  // of its actions calls `process.exit()`, and any other state without a next one is a
+  // fault.
+  const config = Tla.parseConfig(spec.config);
+  config.checkDeadlock = true;
+  const result = await Tla.check({ ...spec, config });
 
   return {
     file,
