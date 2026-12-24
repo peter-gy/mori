@@ -308,7 +308,8 @@ const decodeSummary = Schema.decodeUnknownOption(Schema.Struct({ id: Schema.Stri
 interface Served {
   readonly origin: string;
   readonly session: string;
-  readonly registered: Map<string, string>;
+  /** The gateway's id for each host by URL, with the token it was registered with. */
+  readonly registered: Map<string, { readonly id: string; readonly token: string }>;
 }
 
 /** The canvas file of a notebook on a host this agent found, for a render to draw. */
@@ -345,12 +346,15 @@ const post = (
     catch: Failure.unreachable,
   });
 
-/** The gateway's id for `host`, registering it on first use. */
+/**
+ * The gateway's id for `host`, registering it on first use and again once it restarted
+ * at the same address with another token.
+ */
 const registered = (gateway: Served, host: Hosts.Watched["host"]) =>
   Effect.gen(function* () {
     const known = gateway.registered.get(host.url);
-    if (known !== undefined) {
-      return known;
+    if (known?.token === host.token) {
+      return known.id;
     }
     const answer = yield* post(gateway, "/api/hosts", {
       url: host.url,
@@ -367,8 +371,9 @@ const registered = (gateway: Served, host: Hosts.Watched["host"]) =>
         ),
       );
     }
-    gateway.registered.set(host.url, summary.value.id);
-    return summary.value.id;
+    const { id } = summary.value;
+    gateway.registered.set(host.url, { id, token: host.token });
+    return id;
   });
 
 /**
