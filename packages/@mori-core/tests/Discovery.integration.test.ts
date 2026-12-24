@@ -3,10 +3,12 @@ import * as NodeFs from "node:fs/promises";
 import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
 import { discoverHosts } from "@marimo-team/client/node";
-import { describe, expect, it } from "@effect/vitest";
-import { Effect, Schema } from "effect";
+import { describe, expect, it, vi } from "@effect/vitest";
+import { Effect, Exit, Schema, Scope } from "effect";
+import { TestClock } from "effect/testing";
 import * as Discovery from "../src/Discovery.ts";
 import { Schemas } from "../src/Protocol.ts";
+import * as Observed from "./Observed.ts";
 
 const temporary = Effect.acquireRelease(
   Effect.promise(() =>
@@ -22,53 +24,127 @@ const options = (stateDir: string) => ({
   stateDir,
 });
 
-/** The records in `stateDir` by name, once one that was `gone` is no longer there. */
-const remaining = (stateDir: string, gone: string) =>
-  Effect.promise(async () => {
-    const directory = NodePath.join(stateDir, "hosts-v1");
-    await expect.poll(() => NodeFs.readdir(directory)).not.toContain(gone);
-    return NodeFs.readdir(directory);
-  });
+const places = {
+  /** The place in the name of a record that this process published. */
+  of: (path: string) => NodePath.basename(path).split(".")[1] ?? "",
+  other: "0123456789abcdef",
+};
+
+/** Writes a record of a process as another host would, and answers its name. */
+const leave = async (
+  stateDir: string,
+  name: string,
+  pid: number,
+  started_at = "2026-01-01T00:00:00.000Z",
+) => {
+  await NodeFs.writeFile(
+    NodePath.join(stateDir, "hosts-v1", name),
+    JSON.stringify({
+      version: 1,
+      process: { pid, started_at },
+      name: "mori-js",
+      url: "http://127.0.0.1:2718/api/marimo/v1",
+      token: "t",
+    }),
+    { mode: 0o600 },
+  );
+  return name;
+};
+
+const names = (stateDir: string) => NodeFs.readdir(NodePath.join(stateDir, "hosts-v1"));
+
+const soon = (check: () => Promise<void>) =>
+  Effect.promise(() => vi.waitFor(check, { timeout: 5000, interval: 20 }));
 
 describe("publish", () => {
-  it.live("removes the records of processes that ended, and no other", () =>
+  it.live("removes the records of mori's hosts that crashed here, and no other", () =>
     Effect.gen(function* () {
       const stateDir = yield* temporary;
-      const directory = NodePath.join(stateDir, "hosts-v1");
-      const started = yield* Discovery.startedAt;
-      const later = new Date(Date.parse(started) + 60_000).toISOString();
-      const write = (name: string, pid: number, started_at: string) =>
-        NodeFs.writeFile(
-          NodePath.join(directory, name),
-          JSON.stringify({
-            version: 1,
-            process: { pid, started_at },
-            name: "mori-js",
-            url: "http://127.0.0.1:2718/api/marimo/v1",
-            token: "t",
-          }),
-          { mode: 0o600 },
-        );
-      const ended = NodeChildProcess.spawnSync(process.execPath, ["-e", ""]);
-      yield* Effect.promise(async () => {
-        await NodeFs.mkdir(directory, { mode: 0o700 });
-        await write("running.json", process.pid, started);
-        // This process has the id of one that crashed long ago.
-        await write("reused.json", process.pid, "2020-01-01T00:00:00.000Z");
-        // Its start was recorded roughly, so nobody can tell.
-        await write("rough.json", process.pid, later);
-        await NodeFs.writeFile(NodePath.join(directory, "torn.json"), "{", {
-          mode: 0o600,
-        });
-        await write("ended.json", ended.pid, started);
+      const first = yield* Discovery.publish(options(stateDir));
+      const here = places.of(first.path);
+      const ended = NodeChildProcess.spawnSync(process.execPath, ["-e", ""]).pid;
+      const kept = yield* Effect.promise(() =>
+        Promise.all([
+          // Its process id is in use again, or the clock was set. Nobody can tell.
+          leave(stateDir, `reused.${here}.json`, process.pid),
+          // The process with this id belongs to the system.
+          leave(stateDir, `system.${here}.json`, 1),
+          // A container and another machine have process ids of their own.
+          leave(stateDir, `elsewhere.${places.other}.json`, ended),
+          leave(stateDir, "marimo.json", ended),
+        ]),
+      );
+      const crashed = yield* Effect.promise(() =>
+        leave(stateDir, `crashed.${here}.json`, ended),
+      );
+      const second = yield* Discovery.publish(options(stateDir));
+      yield* soon(async () => {
+        expect(await names(stateDir)).not.toContain(crashed);
       });
-      const { path } = yield* Discovery.publish(options(stateDir));
-      yield* remaining(stateDir, "ended.json");
-      expect((yield* remaining(stateDir, "reused.json")).toSorted()).toEqual(
-        [NodePath.basename(path), "rough.json", "running.json", "torn.json"].toSorted(),
+      // The records are looked at in turn, so give the others the time to go too.
+      yield* Effect.sleep("300 millis");
+      expect((yield* Effect.promise(() => names(stateDir))).toSorted()).toEqual(
+        [
+          ...kept,
+          ...[first, second].map(({ path }) => NodePath.basename(path)),
+        ].toSorted(),
       );
     }).pipe(Effect.scoped),
   );
+
+  it.effect("writes its record again when another program removed or changed it", () =>
+    Effect.gen(function* () {
+      const observed = Observed.make();
+      const stateDir = yield* temporary;
+      const { path } = yield* Discovery.publish(options(stateDir)).pipe(
+        observed.provide,
+      );
+      const written = yield* Effect.promise(() => NodeFs.readFile(path, "utf8"));
+      for (const harm of [
+        () => NodeFs.rm(path),
+        () => NodeFs.rm(NodePath.dirname(path), { recursive: true }),
+        () => NodeFs.writeFile(path, written.replace("secret", "other")),
+        () => NodeFs.chmod(path, 0o644),
+      ]) {
+        yield* Effect.promise(harm);
+        yield* TestClock.adjust("5 seconds");
+        yield* soon(async () => {
+          expect(await NodeFs.readFile(path, "utf8")).toBe(written);
+          expect((await NodeFs.stat(path)).mode & 0o777).toBe(0o600);
+        });
+        // Lets the look that repaired it end before the next harm.
+        yield* soon(async () => {
+          expect(
+            observed.logged("mori.discovery.record_restored").length,
+          ).toBeGreaterThan(0);
+        });
+      }
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("writes no record after its scope closed", () =>
+    Effect.gen(function* () {
+      const stateDir = yield* temporary;
+      for (let round = 0; round < 20; round++) {
+        const scope = yield* Scope.make();
+        const { path } = yield* Discovery.publish(options(stateDir)).pipe(
+          Scope.provide(scope),
+        );
+        yield* Effect.promise(() => NodeFs.rm(path));
+        // A look starts to write the record again as the host stops.
+        yield* TestClock.adjust("5 seconds");
+        yield* Scope.close(scope, Exit.void);
+        yield* Effect.promise(
+          () =>
+            new Promise((resolve) => {
+              setTimeout(resolve, 5);
+            }),
+        );
+        expect(yield* Effect.promise(() => names(stateDir))).toEqual([]);
+      }
+    }).pipe(Effect.scoped),
+  );
+
   it.live("writes a private record that marimo's discovery accepts", () =>
     Effect.gen(function* () {
       const stateDir = yield* temporary;
@@ -82,7 +158,7 @@ describe("publish", () => {
       expect(directory.mode & 0o777).toBe(0o700);
       expect(file.mode & 0o777).toBe(0o600);
       expect(NodePath.dirname(path)).toBe(NodePath.join(stateDir, "hosts-v1"));
-      expect(NodePath.basename(path)).toMatch(/^[0-9a-f-]{36}\.json$/);
+      expect(NodePath.basename(path)).toMatch(/^[0-9a-f-]{36}\.[0-9a-f]{16}\.json$/);
 
       const record = JSON.parse(
         yield* Effect.promise(() => NodeFs.readFile(path, "utf8")),

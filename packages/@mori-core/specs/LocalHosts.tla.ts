@@ -1,8 +1,8 @@
 /**
  * Who receives a host's token in @mori/core's LocalHosts: requests to a host that
  * publishes its record, stops or crashes, while another program takes over its address,
- * claims it with a record of its own, or gets its process id, and while other hosts clean
- * up after it.
+ * claims it with a record of its own, or gets its process id. `Discovery.tla.ts` models how
+ * the record is kept.
  *
  * Every request of every session goes through the same steps, whether it reads, changes
  * something, or connects a stream again. It lists the records, and when the start time of
@@ -12,15 +12,14 @@
  * can change between any two steps.
  *
  * @covers packages/@mori-core/src/internal/standing.ts d7bcd2578b3e59d3
- * @covers packages/@mori-core/src/internal/processes.ts 7f4097ba7235668d
+ * @covers packages/@mori-core/src/internal/processes.ts 5e0fb4a54c727011
  * @covers packages/@mori-core/src/LocalHosts.ts#make.listing 608486850f5c5c1b
  * @covers packages/@mori-core/src/LocalHosts.ts#make.stateOf 9c9e3c6ad938097b
  * @covers packages/@mori-core/src/LocalHosts.ts#make.check 7a71e4c2ed2af875
  * @covers packages/@mori-core/src/LocalHosts.ts#make.standing 6346026eecf23b48
  * @covers packages/@mori-core/src/LocalHosts.ts#make.reach e6b0f23dd25c208a
- * @covers packages/@mori-core/src/Discovery.ts#prune ac2d84f9fcd39e4e
  * @bounds two requests, one host that starts and ends once, one rival that claims its
- *   address and stays, one process that gets the host's id, one host that cleans up
+ *   address and stays, one process that gets the host's id
  * @omits the bound on how often a request checks again, since a request past it is refused
  * @omits a check that fails for a process that claims the address, which refuses the request
  * @omits a host someone named by its URL and token, or that this program started, whose
@@ -33,8 +32,6 @@
  *   contests it
  * @mutation asksForAll runningHostIsReached only records that claim the address take part
  * @mutation checksBeside oneCheckAtATime a request joins the check of a process under way
- * @mutation prunesUnsure runningHostKeepsItsRecord only the record of a process that ended
- *   for sure is removed
  * @finding stopsMeanwhile goneHostGetsNothing a host that stops after the verdict and
  *   before the connection can lose its token to the next program at its address. A host
  *   cannot prove itself before a request carries the token
@@ -54,7 +51,6 @@ const variant = "none" as
   | "ignoresRivals"
   | "asksForAll"
   | "checksBeside"
-  | "prunesUnsure"
   | "stopsMeanwhile"
   | "reusedSoon";
 
@@ -69,18 +65,11 @@ let recorded = false;
 let running = false;
 let claimed = false;
 let reused = false;
-/** Whether the host itself removed its record, as it does when it stops. */
-let withdrawn = false;
-
 // The last check of the start time behind the host's process id: what it said, and whether
 // that is under a second old. And how many checks run now.
 let checked: "never" | "runs" | "gone" = "never";
 let recent = false;
 let checks = 0;
-
-/** What another host that cleans up found out about this one's process. */
-let pruning: "no" | "ended" | "unsure" = "no";
-let pruned = false;
 
 const step = { q1: "idle" as Step, q2: "idle" as Step };
 /** Whether the host stood, with no rival, at every moment since the request arrived. */
@@ -116,7 +105,6 @@ export const withdraw = () => {
     return;
   }
   recorded = false;
-  withdrawn = true;
   unsettle();
 };
 
@@ -150,27 +138,6 @@ export const age = () => {
     return;
   }
   recent = false;
-};
-
-// prune(): a host that starts asks about the process of each record it finds. The answer
-// can be that nobody can tell, whatever the process does.
-export const inspect = (answer: "ended" | "unsure") => {
-  if (pruned || pruning !== "no" || !recorded || (answer === "ended" && running)) {
-    return;
-  }
-  pruning = answer;
-};
-
-export const prune = () => {
-  if (pruning === "no") {
-    return;
-  }
-  if ((pruning === "ended" || variant === "prunesUnsure") && recorded) {
-    recorded = false;
-    unsettle();
-  }
-  pruning = "no";
-  pruned = true;
 };
 
 export const ask = (request: Request) => {
@@ -297,9 +264,6 @@ export const runningHostIsReached = () => !missed;
 
 /** One check of a process runs at a time, however many requests wait for it. */
 export const oneCheckAtATime = () => checks <= 1;
-
-/** A host that cleans up leaves the record of a host that runs. */
-export const runningHostKeepsItsRecord = () => !running || recorded || withdrawn;
 
 export const stops = () => {
   if (

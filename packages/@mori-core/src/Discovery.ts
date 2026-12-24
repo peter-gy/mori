@@ -26,8 +26,9 @@
 import * as NodeFs from "node:fs/promises";
 import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
-import { Cause, Clock, Effect, Redacted, Schema } from "effect";
+import { Cause, Clock, Duration, Effect, Redacted, Schema } from "effect";
 import { Schemas } from "./Protocol.ts";
+import * as Origins from "./internal/origins.ts";
 import * as Processes from "./internal/processes.ts";
 import * as Records from "./internal/records.ts";
 import type * as Protocol from "./Protocol.ts";
@@ -92,91 +93,139 @@ export const startedAt: Effect.Effect<Protocol.Timestamp> = Effect.gen(function*
 const fail = (message: string) => (cause: unknown) =>
   new DiscoveryError({ message, cause });
 
-/**
- * Removes the records other than the one at `own` whose process has ended for sure, as
- * the protocol allows. A process that ended never comes back, so a record judged by one
- * stays stale. A record that does not read, or whose process nobody can tell about, stays.
- */
-async function prune(directory: string, own: string) {
-  const paths = [...(await Records.list(directory)).values()].filter(
-    (path) => path !== own,
-  );
-  const records = await Promise.all(
-    paths.map(async (path) => ({ path, record: await Records.read(path) })),
-  );
-  const found = records.flatMap(({ path, record }) =>
-    record === undefined ? [] : [{ path, identity: record.process }],
-  );
-  const remove = (gone: typeof found) =>
-    Promise.all(gone.map(({ path }) => NodeFs.rm(path, { force: true })));
-  const absent = found.filter(({ identity }) => Processes.has(identity.pid) === "no");
-  await remove(absent);
+/** How often a host looks whether its record is still there. */
+const interval = Duration.seconds(5);
 
-  // Another process may have the id by now.
-  const present = found.filter((entry) => !absent.includes(entry));
-  const starts = await Processes.starts(present.map(({ identity }) => identity.pid));
-  await remove(
-    present.filter(({ identity }) =>
-      Processes.ended(identity, starts.get(identity.pid)),
-    ),
-  );
+/** How far the clock may move before the host asks again when its process started. */
+const drift = 500;
+
+/**
+ * Removes the records of mori's hosts that crashed here, as the protocol allows.
+ *
+ * Only a process id that no process has says that the host is gone, and only for a record
+ * written in this place, since `origins.ts` tells of hosts that share the directory and
+ * not the processes. A start time does not count, because `ps` on Linux reports another
+ * one after the clock was set. So a record whose process id is in use again stays until
+ * that process ends too.
+ */
+async function prune(directory: string, own: string, origin: string) {
+  for (const path of (await Records.list(directory)).values()) {
+    if (path === own || Origins.inName(NodePath.basename(path)) !== origin) {
+      continue;
+    }
+    const record = await Records.read(path);
+
+    if (record !== undefined && Processes.has(record.process.pid) === "no") {
+      await NodeFs.rm(path, { force: true });
+    }
+  }
 }
+
+/** Puts `text` at `path` whole, in a directory and a file of this user alone. */
+async function write(path: string, text: string) {
+  const directory = NodePath.dirname(path);
+  await NodeFs.mkdir(directory, { recursive: true, mode: 0o700 });
+  await NodeFs.chmod(directory, 0o700);
+  const temporary = `${path}.tmp`;
+
+  try {
+    await NodeFs.rm(temporary, { force: true });
+    await NodeFs.writeFile(temporary, text, { flag: "wx", mode: 0o600 });
+    await NodeFs.chmod(temporary, 0o600);
+    await NodeFs.rename(temporary, path);
+  } catch (error) {
+    await NodeFs.rm(temporary, { force: true });
+    throw error;
+  }
+}
+
+/** Whether clients still find `text` in a record of this user alone at `path`. */
+const stands = async (path: string, text: string) => {
+  try {
+    const stat = await NodeFs.lstat(path);
+
+    return (
+      stat.isFile() &&
+      (stat.mode & 0o777) === 0o600 &&
+      (await NodeFs.readFile(path, "utf8")) === text
+    );
+  } catch {
+    return false;
+  }
+};
+
+const textOf = (record: Protocol.HostRecord) => `${JSON.stringify(record, null, 2)}\n`;
+
+/** How far the wall clock is from one that nobody sets. */
+const offset = () => Date.now() - performance.now();
 
 /**
  * Writes the record for the lifetime of the current scope, and removes in the background
- * what hosts that crashed left there, as marimo's own hosts do.
+ * what mori's hosts that crashed here left there.
+ *
+ * Another program can remove the record of a host that runs. marimo's hosts do when they
+ * cannot see its process, as from a container, or when the clock was set. So the host
+ * looks every few seconds and writes its record again when it is gone or changed, or when
+ * its start time reads differently now.
  *
  * Closing the scope removes the record, unless another process inherited the scope's
  * finalizer, as a forked child does, in which case its own process id does not match.
  */
 export const publish = Effect.fnUntraced(function* (options: Options) {
-  const record: Protocol.HostRecord = {
+  const recorded = Effect.map(startedAt, (started_at): Protocol.HostRecord => ({
     version: 1,
-    process: { pid: process.pid, started_at: yield* startedAt },
+    process: { pid: process.pid, started_at },
     name: options.name ?? "mori",
     url: options.url,
     token: Redacted.isRedacted(options.token)
       ? Redacted.value(options.token)
       : options.token,
-  };
-
+  }));
   const directory = NodePath.join(options.stateDir ?? stateDir(), "hosts-v1");
-  const path = NodePath.join(directory, `${crypto.randomUUID()}.json`);
+  const origin = yield* Effect.promise(() => Origins.here());
+  const path = NodePath.join(directory, Origins.fileName(origin));
+  const owner = process.pid;
+  let record = yield* recorded;
 
-  const published = yield* Effect.acquireRelease(
+  yield* Effect.acquireRelease(
     Effect.tryPromise({
-      try: async () => {
-        await NodeFs.mkdir(directory, { recursive: true, mode: 0o700 });
-        await NodeFs.chmod(directory, 0o700);
-        const temporary = `${path}.tmp`;
-
-        try {
-          await NodeFs.writeFile(temporary, `${JSON.stringify(record, null, 2)}\n`, {
-            flag: "wx",
-            mode: 0o600,
-          });
-          await NodeFs.chmod(temporary, 0o600);
-          await NodeFs.rename(temporary, path);
-        } catch (error) {
-          await NodeFs.rm(temporary, { force: true });
-          throw error;
-        }
-
-        return { path, record };
-      },
+      try: () => write(path, textOf(record)),
       catch: fail(`Could not write the host record ${path}`),
     }),
     () =>
-      process.pid === record.process.pid
+      process.pid === owner
         ? Effect.promise(() => NodeFs.rm(path, { force: true }))
         : Effect.void,
   );
-  yield* Effect.tryPromise(() => prune(directory, path)).pipe(
+  yield* Effect.tryPromise(() => prune(directory, path, origin)).pipe(
     Effect.catch((error) =>
       Effect.logDebug("mori.discovery.prune_failed", Cause.fail(error)),
     ),
     Effect.forkScoped,
   );
 
-  return published;
+  let read = offset();
+  const keep = Effect.gen(function* () {
+    if (Math.abs(offset() - read) >= drift) {
+      read = offset();
+      record = yield* recorded;
+    }
+    if (!(yield* Effect.promise(() => stands(path, textOf(record))))) {
+      yield* Effect.tryPromise(() => write(path, textOf(record)));
+      yield* Effect.logWarning("mori.discovery.record_restored");
+    }
+  }).pipe(
+    Effect.catch((error) =>
+      Effect.logWarning("mori.discovery.restore_failed", Cause.fail(error)),
+    ),
+    Effect.annotateLogs({ path }),
+  );
+  // A look that began ends before the scope removes the record, so none comes back after.
+  yield* Effect.sleep(interval).pipe(
+    Effect.andThen(Effect.uninterruptible(keep)),
+    Effect.forever,
+    Effect.forkScoped,
+  );
+
+  return { path, record };
 });

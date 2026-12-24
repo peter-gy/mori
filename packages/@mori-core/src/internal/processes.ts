@@ -76,11 +76,3 @@ export const starts = (
 /** Whether the process that started at `start`, if any, is the one `identity` names. */
 export const matches = (identity: Identity, start: number | undefined) =>
   start !== undefined && Math.abs(start - Date.parse(identity.started_at)) < tolerance;
-
-/**
- * Whether the process `identity` names has ended for sure, given that the process with
- * its id now started at `start`. One that seems to have started earlier says nothing,
- * since a host without `ps` records the time of its start only roughly.
- */
-export const ended = (identity: Identity, start: number | undefined) =>
-  start === undefined || start - Date.parse(identity.started_at) >= tolerance;
