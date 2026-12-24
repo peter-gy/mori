@@ -220,6 +220,11 @@ function driver(
           // Playwright turns Chromium's sandbox off by default, and renders keep it on.
           chromiumSandbox: true,
           args,
+          // By default Playwright ends the process on Ctrl-C once Chromium closed, before
+          // hosts in this process removed their records and stopped their engines.
+          handleSIGINT: false,
+          handleSIGTERM: false,
+          handleSIGHUP: false,
         });
         if (signal.aborted) {
           await launched.close();

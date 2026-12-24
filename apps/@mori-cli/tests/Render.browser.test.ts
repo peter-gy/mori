@@ -166,6 +166,10 @@ const browsers = () =>
         line.trim().startsWith(`${process.pid} `) && /headless[_-]shell/.test(line),
     ).length;
 
+/** How many handlers this process has for the signals that stop it. */
+const handlers = () =>
+  ["SIGINT", "SIGTERM", "SIGHUP"].map((signal) => process.listenerCount(signal));
+
 /** A session on a gateway this process serves. */
 async function sessionOf(served: {
   readonly origin: string;
@@ -620,6 +624,7 @@ describe("the render endpoint", () => {
   it("closes the render browser once it sits idle, and with its gateway", async () => {
     // A gateway in this process, on the demo's hosts, whose browser idles a second.
     const scope = await Effect.runPromise(Scope.make());
+    const before = handlers();
 
     try {
       const served = await Effect.runPromise(
@@ -647,6 +652,8 @@ describe("the render endpoint", () => {
       });
       expect(drawn.status).toBe(200);
       expect(browsers()).toBe(1);
+      // The process decides how it stops, and the browser closes with its scope.
+      expect(handlers()).toEqual(before);
       await expect.poll(browsers, { timeout: 10_000, interval: 250 }).toBe(0);
       await fetch(`${own}/api/hosts/${sql}/render`, {
         method: "POST",
