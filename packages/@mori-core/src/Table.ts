@@ -34,7 +34,10 @@ function classify(value: unknown): keyof typeof types {
   if (Predicate.isUint8Array(value)) {
     return "binary";
   }
-  throw new Error("Cast the column to a string or a finite numeric type");
+  if (Predicate.isDate(value) && !Number.isNaN(value.getTime())) {
+    return "instant";
+  }
+  throw new Error("Cast the column to a string, a finite number, or a valid Date");
 }
 
 const types = {
@@ -43,6 +46,7 @@ const types = {
   text: new Arrow.Utf8(),
   boolean: new Arrow.Bool(),
   binary: new Arrow.Binary(),
+  instant: new Arrow.TimestampMicrosecond("UTC"),
   null: new Arrow.Null(),
 };
 
@@ -107,6 +111,10 @@ function columnData(
     const data = BigInt64Array.from(values, (value) => {
       if (value === null) {
         return 0n;
+      }
+      if (Predicate.isDate(value)) {
+        // Records alone hold dates, and their column counts microseconds.
+        return BigInt(value.getTime()) * 1000n;
       }
       if (typeof value !== "bigint") {
         throw new Error("Expected an integral timestamp in " + name);
@@ -307,7 +315,7 @@ function infer(values: ReadonlyArray<unknown>, depth: number): Arrow.DataType {
   return types[type];
 }
 
-/** Encodes plain records with nullable fields, nested structs and list columns. */
+/** Encodes plain records with nullable fields, nested structs, list columns, and dates. */
 export function records(rows: ReadonlyArray<unknown>, limit = arrowLimit) {
   const columns = new Map<string, Array<unknown>>();
   let bytes = 0;
@@ -318,6 +326,7 @@ export function records(rows: ReadonlyArray<unknown>, limit = arrowLimit) {
     | boolean
     | bigint
     | Uint8Array
+    | Date
     | ReadonlyArray<FieldValue>
     | { readonly [name: string]: FieldValue };
   const visit = (value: unknown, depth: number): FieldValue => {
@@ -354,7 +363,8 @@ export function records(rows: ReadonlyArray<unknown>, limit = arrowLimit) {
       typeof value === "string" ||
       typeof value === "boolean" ||
       typeof value === "bigint" ||
-      Predicate.isUint8Array(value)
+      Predicate.isUint8Array(value) ||
+      Predicate.isDate(value)
     ) {
       return value;
     }

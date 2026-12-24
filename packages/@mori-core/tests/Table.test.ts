@@ -63,7 +63,7 @@ it("encodes an exported value as Arrow records or bounded JSON, and explains a r
   expect(Table.encode({ x: 1 }, 64)).toEqual(Result.succeed({ json: '{"x":1}' }));
   expect(Result.isFailure(Table.encode("a".repeat(64), 8))).toBe(true);
   expect(Table.encode([{ x: () => 1 }], 64)).toEqual(
-    Result.fail("Cast the column to a string or a finite numeric type"),
+    Result.fail("Cast the column to a string, a finite number, or a valid Date"),
   );
 });
 it("keeps the order of columns whose names are numbers", () => {
@@ -116,4 +116,19 @@ it("keeps nanosecond timestamps in a list within their millisecond", () => {
   expect(Table.toRecords([bytes], 1024)).toBe(
     '[{"seen":["2024-01-01T00:00:00.12399975Z"]}]',
   );
+});
+
+it("carries the dates of records as instants, also inside lists", () => {
+  const at = new Date("2026-01-02T03:04:05.678Z");
+  const { chunks } = Table.records([
+    { at, all: [at, null] },
+    { at: null, all: [] },
+  ]);
+
+  expect(JSON.parse(Table.toRecords(chunks, 1024))).toEqual([
+    { at: "2026-01-02T03:04:05.678Z", all: ["2026-01-02T03:04:05.678Z", null] },
+    { at: null, all: [] },
+  ]);
+  expect(() => Table.records([{ at: new Date(Number.NaN) }])).toThrow("a valid Date");
+  expect(() => Table.records([{ at }, { at: "soon" }])).toThrow("one Arrow type");
 });

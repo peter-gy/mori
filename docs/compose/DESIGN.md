@@ -1356,7 +1356,7 @@ it, and the coordinator decodes captured bytes with the reader, so producers and
 coordinator agree on one implementation. Slice 2's generated Python checker follows the same
 table.
 
-From slice 4, tables cross as Arrow, and the consumer's table mode decides what they become.
+From slice 4, tables cross as Arrow, where a JavaScript `Date` is a timestamp in UTC, and the consumer's table mode decides what they become.
 `records`, the only mode until a mode setting earns its place in the fingerprint, gives
 Python a `list[dict]` and JavaScript an array of plain objects. Records conversion follows
 the versioned policy `records-v2`:
