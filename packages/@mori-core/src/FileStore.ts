@@ -10,12 +10,13 @@
  * file, never write, move or delete each other's file unasked. A file another program put
  * there with the same text is the notebook's file too, because nothing in it is new.
  *
- * A save of a file that changed since then asks the client to reload or overwrite, and
- * the store goes on from the reloaded text only once the notebook adopted it. The decision
- * to overwrite names the version the client was asked about, so the store asks again about
- * one that another program wrote since. A move takes effect in the store before the
- * catalog publishes it, so a save that follows writes the moved file. A deletion removes
- * the file only as the notebook knows it, and a save that waited for it fails instead of
+ * A save of a file that changed since then asks the client to reload or overwrite,
+ * and the store goes on from the reloaded text only once the notebook adopted it. The
+ * decision to overwrite names the version the client was asked about, so the store
+ * asks again about one that another program wrote since, and then also offers to save
+ * over whatever is there. A move takes effect in the store before the catalog
+ * publishes it, so a save that follows writes the moved file. A deletion removes the
+ * file only as the notebook knows it, and a save that waited for it fails instead of
  * writing the file again.
  *
  * A move or deletion that finds the file changed is refused, and the document no longer
@@ -144,30 +145,77 @@ export const keptCopies = (copies: ReadonlyArray<string>) =>
     ? ""
     : ` ${copies.length === 1 ? "Another program's version is" : "Other programs' versions are"} kept in ${list.format(copies.map((copy) => "`" + copy + "`"))}.`;
 
+const clock = new Intl.DateTimeFormat("en", { timeStyle: "medium", hourCycle: "h23" });
+
+/** A save that found another program's version of a file, and what the client had decided. */
+export interface Found {
+  /** What the detail and the options call the file, such as `file`. */
+  readonly name: string;
+  /** The text there now, or null for no file. */
+  readonly found: string | null;
+  /** When the file last changed, or null when it is gone. */
+  readonly at: Date | null;
+  readonly copies: ReadonlyArray<string>;
+  /** The decision the save carried. */
+  readonly decision: string | undefined;
+}
+
+/**
+ * What a save tells and offers a client about another program's version of a file.
+ *
+ * A client whose decision names an earlier version answered too late, and may do so for
+ * ever while the program goes on writing. The detail then says that the file changed again
+ * and when, and one more option saves over whatever is there. The option for the version
+ * just found stays last, where clients put the one they suggest.
+ */
+export const question = ({ name, found, at, copies, decision }: Found) => {
+  const late = decision?.startsWith("overwrite-") === true;
+  const when = at === null ? "" : ` at ${clock.format(at)}`;
+  const happened =
+    found === null
+      ? late
+        ? "was deleted after you were asked about it."
+        : "was deleted since it was read."
+      : late
+        ? `changed again${when}, after you were asked about it.`
+        : "changed on disk since it was read.";
+
+  return {
+    detail:
+      `The document's ${name} ${happened}` +
+      (late
+        ? " If a program keeps writing it, save over whatever is there, or keep your work in a copy of the document."
+        : "") +
+      keptCopies(copies),
+    overwrite: [
+      ...(late
+        ? [{ id: Files.overwritingAny, label: "Save over whatever is there" }]
+        : []),
+      {
+        id: Files.overwriting(found),
+        label:
+          found === null
+            ? `Save this revision as the ${name}`
+            : "Save this revision over it",
+      },
+    ],
+  };
+};
+
 /** Asks whether to reload or overwrite a notebook file that changed or was deleted. */
-const changed = (
-  path: string,
-  conflict: Files.Conflict & { readonly found: string | null },
-) => {
-  const overwrite = Files.overwriting(conflict.found);
+const changed = (path: string, found: Omit<Found, "name">) => {
+  const { detail, overwrite } = question({ ...found, name: "file" });
 
   return new Protocol.Problems.DecisionRequiredProblem({
-    detail:
-      (conflict.gone
-        ? "The document's file was deleted since it was read."
-        : "The document's file changed on disk since it was read.") +
-      keptCopies(conflict.copies),
+    detail,
     decisions: [
       {
         id: "file",
         prompt: "Resolve the change to " + path,
         options:
-          conflict.found === null
-            ? [{ id: overwrite, label: "Save this revision as the file" }]
-            : [
-                { id: "reload", label: "Reload the file" },
-                { id: overwrite, label: "Save this revision over it" },
-              ],
+          found.found === null
+            ? overwrite
+            : [{ id: "reload", label: "Reload the file" }, ...overwrite],
       },
     ],
   });
@@ -261,7 +309,14 @@ export const make = Effect.fnUntraced(function* (options: Options) {
           });
 
           if (result.kind === "conflict") {
-            return yield* changed(path, result);
+            return yield* changed(path, {
+              found: result.found,
+              copies: result.copies,
+              decision: decisions["file"],
+              at: yield* Effect.promise(() =>
+                Files.changedAt(NodePath.join(root, path)),
+              ),
+            });
           }
 
           if (result.kind === "reloaded") {
@@ -290,6 +345,12 @@ export const make = Effect.fnUntraced(function* (options: Options) {
           }
 
           files.set(notebookId, { path, text, file: result.file });
+
+          if (result.copies.length > 0) {
+            yield* Effect.logWarning("mori.store.copies_kept").pipe(
+              Effect.annotateLogs({ notebook_id: notebookId, copies: result.copies }),
+            );
+          }
         }),
       ),
     create: Effect.fnUntraced(function* ({ id, name, path }) {

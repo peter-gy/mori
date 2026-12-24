@@ -16,25 +16,21 @@ export const overlay = Schema.Struct({
   appConfig: Schema.Record(Schema.String, Schema.Json),
 });
 
-/**
- * Another program wrote the sidecar since this host last read or wrote it. It now holds
- * `found`, or is gone with null, and the save kept `copies` of versions it could not leave
- * at the sidecar's path.
- */
-const changed = (found: string | null, copies: ReadonlyArray<string> = []) =>
-  new Protocol.Problems.DecisionRequiredProblem({
-    detail: "The document's sidecar changed on disk." + FileStore.keptCopies(copies),
+/** Another program wrote the sidecar since this host last read or wrote it. */
+const changed = (found: Omit<FileStore.Found, "name">) => {
+  const { detail, overwrite } = FileStore.question({ ...found, name: "sidecar" });
+
+  return new Protocol.Problems.DecisionRequiredProblem({
+    detail,
     decisions: [
       {
         id: "sidecar",
         prompt: "Resolve the sidecar change",
-        options: [
-          { id: "reload", label: "Reload saved cells" },
-          { id: Files.overwriting(found), label: "Save this revision" },
-        ],
+        options: [{ id: "reload", label: "Reload saved cells" }, ...overwrite],
       },
     ],
   });
+};
 
 export const open = Effect.fnUntraced(function* (
   file: string,
@@ -52,6 +48,16 @@ export const open = Effect.fnUntraced(function* (
       }
       throw error;
     });
+
+  const ask = Effect.fnUntraced(function* (
+    found: string | null,
+    decision: string | undefined,
+    copies: ReadonlyArray<string> = [],
+  ) {
+    const at = yield* Effect.promise(() => Files.changedAt(file));
+
+    return yield* changed({ found, at, copies, decision });
+  });
 
   function decode(raw: string | null) {
     if (raw === null) {
@@ -96,8 +102,11 @@ export const open = Effect.fnUntraced(function* (
           };
         }
 
-        if (decisions.sidecar !== Files.overwriting(current)) {
-          return yield* changed(current);
+        if (
+          decisions.sidecar !== Files.overwriting(current) &&
+          decisions.sidecar !== Files.overwritingAny
+        ) {
+          return yield* ask(current, decisions.sidecar);
         }
       }
 
@@ -118,10 +127,14 @@ export const open = Effect.fnUntraced(function* (
           2,
         ) + "\n";
 
-      const saved = yield* attempt(() => Files.replaceAt(file, raw, current));
+      const saved = yield* attempt(() =>
+        decisions.sidecar === Files.overwritingAny
+          ? Files.overwriteAt(file, raw)
+          : Files.replaceAt(file, raw, current),
+      );
 
       if (saved.kind === "conflict") {
-        return yield* changed(yield* attempt(read), saved.copies);
+        return yield* ask(yield* attempt(read), decisions.sidecar, saved.copies);
       }
       previous = raw;
     },

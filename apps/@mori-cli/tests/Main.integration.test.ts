@@ -726,7 +726,7 @@ async function jsHost() {
       throw new Error("Expected a notebook in the JavaScript catalog");
     }
 
-    return { host, url, token, tokenFile, notebook };
+    return { host, url, token, tokenFile, notebook, directory: examples };
   } finally {
     session.close();
   }
@@ -1174,6 +1174,64 @@ describe("mori examples", () => {
 });
 
 describe("mori agent", () => {
+  it("says that a file changed again since the last question, and offers a way out", async () => {
+    const { url, tokenFile, notebook, directory } = await jsHost();
+    const file = NodePath.join(directory, "a.js");
+    const call = async (
+      tool: string,
+      input: { readonly decisions?: { readonly file: string | undefined } },
+    ) => {
+      const run = await spawn([
+        "agent",
+        "--url",
+        url,
+        "--token-file",
+        tokenFile,
+        tool,
+        JSON.stringify({ host: "direct", notebook, ...input }),
+      ]);
+      const code = await run.exited;
+
+      return { code, output: run.output(), stderr: run.stderr() };
+    };
+    const refusal = Schema.decodeUnknownSync(
+      Schema.fromJsonString(
+        Schema.Struct({
+          problem: Schema.Struct({ detail: Schema.String }),
+          current: Schema.Array(
+            Schema.Struct({
+              options: Schema.Array(
+                Schema.Struct({ id: Schema.String, label: Schema.String }),
+              ),
+            }),
+          ),
+        }),
+      ),
+    );
+    const writes = (value: number) =>
+      NodeFs.writeFile(file, `// @cell seed\nconst seed = ${value};\n`);
+
+    await writes(2);
+    const asked = refusal((await call("notebook_save", {})).stderr);
+    await writes(3);
+    const late = refusal(
+      (
+        await call("notebook_save", {
+          decisions: { file: asked.current[0]?.options.at(-1)?.id },
+        })
+      ).stderr,
+    );
+    expect(late.problem.detail).toMatch(/changed again at \d\d:\d\d:\d\d/);
+    const way = late.current[0]?.options.find(
+      ({ label }) => label === "Save over whatever is there",
+    );
+
+    await writes(4);
+    const saved = await call("notebook_save", { decisions: { file: way?.id } });
+    expect(saved.code, saved.output).toBe(0);
+    expect(await NodeFs.readFile(file, "utf8")).toContain("const seed = 1;");
+  }, 60_000);
+
   it("shuts down on a signal and reports it in its status", async () => {
     // A host that accepts the call's stream and never says anything.
     const asked = Promise.withResolvers<void>();

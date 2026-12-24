@@ -1,6 +1,6 @@
 /**
- * Deleting a composite document in the production web build after another program changed
- * its file: the person reads why nothing was deleted, sees the other text, and finishes.
+ * Deleting and saving a composite document in the production web build while another
+ * program changes its file: the person reads what happened and gets through.
  */
 import * as Fs from "node:fs/promises";
 import * as Os from "node:os";
@@ -35,7 +35,7 @@ beforeAll(async () => {
   const web = inject("web");
   await Fs.mkdir(Path.join(directory, "compose"));
   await Promise.all(
-    ["reload", "launcher", "same"].map((name) =>
+    ["reload", "launcher", "same", "busy"].map((name) =>
       Fs.writeFile(at(`${name}.mori`), document(2)),
     ),
   );
@@ -178,6 +178,41 @@ it("deletes a document whose file was replaced with the same text at once", asyn
     await link.waitFor({ state: "detached" });
     expect(await Fs.readdir(Path.dirname(at("same.mori")))).not.toContain("same.mori");
   } finally {
+    await page.close();
+  }
+}, 60_000);
+
+it("saves over a file that a program writes faster than a person answers", async () => {
+  const page = await visit();
+  let writing: NodeJS.Timeout | undefined;
+  try {
+    await page.getByRole("link", { name: /^busy\.mori/ }).click();
+    await code(page).waitFor();
+    let rate = 10;
+    const write = () => Fs.writeFile(at("busy.mori"), document((rate += 1)));
+    await write();
+    writing = setInterval(() => void write(), 300);
+
+    await code(page).click();
+    await page.keyboard.press("ControlOrMeta+A");
+    await page.keyboard.insertText("%%js\nconst rate = 5;");
+    await page.keyboard.press("Shift+Enter");
+    const dialog = page.getByRole("dialog");
+    await dialog
+      .getByText("The document's file changed on disk since it was read.")
+      .waitFor();
+    // The person reads for a second, and the program writes meanwhile.
+    await page.waitForTimeout(1000);
+    await dialog.getByRole("button", { name: "Save this revision over it" }).click();
+    await dialog
+      .getByText(/changed again at \d\d:\d\d:\d\d, after you were asked/)
+      .waitFor();
+    await page.waitForTimeout(1000);
+    await dialog.getByRole("button", { name: "Save over whatever is there" }).click();
+    await dialog.waitFor({ state: "hidden" });
+    await page.getByText("Saved", { exact: true }).waitFor();
+  } finally {
+    clearInterval(writing);
     await page.close();
   }
 }, 60_000);

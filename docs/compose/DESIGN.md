@@ -449,7 +449,9 @@ const tier = threshold > 400 ? "premium" : "standard";
   A document whose file changed on disk since the host read or wrote it answers
   `decision-required` with the options to reload the file or to save over the version it
   found, as `@mori/js` does. The second option names that version, so the host asks again
-  when the file has changed once more by the time the answer arrives. Edits accepted while
+  when the file has changed once more by the time the answer arrives. It then says when the
+  file changed, and also offers to save over whatever is there, so a program that writes the
+  file faster than a person answers cannot keep them from saving. Edits accepted while
   a save writes stay unsaved, as `saved_etag` reports.
 - Round trips are verified as edit, save, process restart, then snapshot, including a
   document created at the conformance suite's path.

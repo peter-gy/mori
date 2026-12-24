@@ -676,6 +676,50 @@ export const overwriting = (found: string | null): string =>
   `overwrite-${found === null ? "deleted" : SaveReceipts.hash([found]).slice(0, 12)}`;
 
 /**
+ * The decision to save over whatever the file holds at that moment, or to write it again.
+ *
+ * It takes a version nobody saw, so a store offers it only to someone whose decision came
+ * too late, as with a program that writes the file faster than a person can answer.
+ */
+export const overwritingAny = "overwrite-any";
+
+/** How often {@link overwritingAny} tries to get in between two writes of a busy program. */
+const overwriteTries = 20;
+
+/** When the file at the absolute path `full` last changed, or null when it is gone. */
+export const changedAt = (full: string): Promise<Date | null> =>
+  NodeFs.stat(full).then(
+    ({ mtime }) => mtime,
+    () => null,
+  );
+
+/**
+ * Replaces whatever file is at the absolute path `full` with `text`, or creates one, as
+ * {@link overwritingAny} asks. It tries again when another program writes meanwhile, and
+ * the outcome names every conflict copy it kept.
+ */
+export async function overwriteAt(full: string, text: string) {
+  const copies: Array<string> = [];
+
+  for (let tries = 1; ; tries++) {
+    const outcome = await replaceAt(
+      full,
+      text,
+      await NodeFs.readFile(full, "utf8").catch(absent),
+    );
+
+    if (outcome.kind === "replaced") {
+      return { ...outcome, copies };
+    }
+    copies.push(...outcome.copies);
+
+    if (tries === overwriteTries) {
+      return { ...outcome, copies };
+    }
+  }
+}
+
+/**
  * Saves against the store's last observed revision, or asks the caller to resolve a
  * conflict. Another file with the same text is no conflict unless `expected` is `exact`.
  *
@@ -686,10 +730,30 @@ export const overwriting = (found: string | null): string =>
  * {@link commitOver} for the steps and their limits.
  *
  * A conflict also answers with `found`, the text at the path or null for no file. The
- * `decision` to replace that version is {@link overwriting} of it, and `reload` takes the
- * file as it is.
+ * `decision` to replace that version is {@link overwriting} of it, {@link overwritingAny}
+ * replaces whatever is there, and `reload` takes the file as it is. The outcome's copies
+ * are those of every try.
  */
-export async function save(
+export async function save(...args: Parameters<typeof saveOnce>) {
+  const [, , , , decision] = args;
+  const copies: Array<string> = [];
+
+  for (let tries = 1; ; tries++) {
+    const outcome = await saveOnce(...args);
+
+    if (outcome.kind !== "conflict") {
+      return { ...outcome, copies };
+    }
+    copies.push(...outcome.copies);
+
+    if (decision !== overwritingAny || tries === overwriteTries) {
+      return { ...outcome, copies };
+    }
+  }
+}
+
+/** One try of {@link save}. */
+async function saveOnce(
   root: string,
   path: string,
   text: string,
@@ -710,7 +774,7 @@ export async function save(
       return { kind: "reloaded", ...onDisk } as const;
     }
 
-    if (decision !== overwriting(found)) {
+    if (decision !== overwriting(found) && decision !== overwritingAny) {
       return { kind: "conflict", gone: onDisk === null, copies: [], found } as const;
     }
   }

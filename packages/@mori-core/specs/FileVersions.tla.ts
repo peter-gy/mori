@@ -8,16 +8,19 @@
  * names the path too. Anything else is refused, and the next save asks about the text it
  * found. A decision to overwrite names that text, so it covers the version the person was
  * asked about in whichever file it stands, and no other one. The person may send it late,
- * or again after its answer was lost.
+ * or again after its answer was lost. Someone who answered too late is also offered to save
+ * over whatever is there, so a program that goes on writing cannot keep them from saving.
  *
  * The store changes one file at a time, and `FileSave.tla.ts` and `FileMove.tla.ts`
  * describe the steps of each change.
  *
- * @covers packages/@mori-core/src/FileStore.ts#make 3e21a231c751bc42
- * @covers packages/@mori-core/src/FileStore.ts#changed 221306c0573253d6
+ * @covers packages/@mori-core/src/FileStore.ts#make b28c827e250eab4d
+ * @covers packages/@mori-core/src/FileStore.ts#changed 60c4b4efa963c233
+ * @covers packages/@mori-core/src/FileStore.ts#question 63e9a787b46f1d22
+ * @covers packages/@mori-core/src/Files.ts#saveOnce 2227e301db45caae
  * @covers packages/@mori-core/src/Files.ts#meets 67bb3b0ce59ec4aa
  * @covers packages/@mori-core/src/Files.ts#overwriting 46be774a22971d1b
- * @covers packages/@mori-core/src/Files.ts#save d5a75409cf406230
+ * @covers packages/@mori-core/src/Files.ts#save 6c086dd68b873247
  * @covers packages/@mori-core/src/Files.ts#remove 67d291bec2af46b7
  * @covers packages/@mori-core/src/Files.ts#move 9e402cc19b45598c
  * @bounds one document, two texts of another program, which changes the file three times, and a second document that names the path or not
@@ -25,6 +28,7 @@
  * @mutation goesByIdentity asksOnlyAboutADifference a file with the text the document knows counts as its own
  * @mutation asksAgain asksOnlyAboutADifference a decision covers the text it names in whichever file that stands
  * @mutation overwritesAnything takesOnlyWhatSomeoneSaw a decision covers only the text it names
+ * @mutation asksForEver aLateAnswerHasAWayOut someone whose decision came too late may save over whatever is there
  * @mutation savesUnread takesOnlyWhatSomeoneSaw a save without a decision compares the file with the text the document knows
  * @mutation deletesUnread takesOnlyWhatSomeoneSaw a deletion compares the file with the text the document knows
  * @module
@@ -34,6 +38,7 @@ const variant = "none" as
   | "goesByIdentity"
   | "asksAgain"
   | "overwritesAnything"
+  | "asksForEver"
   | "savesUnread"
   | "deletesUnread";
 
@@ -54,6 +59,10 @@ let shared = false;
 let changes = 0;
 // The versions the person was asked about. A client only sends back what it was offered.
 const asked = new Set<Version>();
+// Whether the person was offered to save over whatever is there, and whether they answered
+// too late with no such offer.
+let offeredAny = false;
+let stuck = false;
 
 // Observations for the rules: whether a text went that nobody saw, and whether something
 // was refused over a text that the document knew or the person had decided about.
@@ -72,7 +81,7 @@ const take = () => {
 };
 
 /** A refusal that names `decision` as the version it is about, if it carried one. */
-const refuse = (decision: "none" | Version) => {
+const refuse = (decision: "none" | Version | "any") => {
   if ((there === known && !shared) || decision === there) {
     askedForNothing = true;
   }
@@ -80,21 +89,31 @@ const refuse = (decision: "none" | Version) => {
 
 // FileStore.save and Files.save. Another program may write between the save's read and its
 // commit, which FileSave.tla.ts describes.
-export const save = (decision: "none" | Version) => {
-  if (stage === "gone" || (decision !== "none" && !asked.has(decision))) {
+export const save = (decision: "none" | Version | "any") => {
+  const offered =
+    decision === "none" || (decision === "any" ? offeredAny : asked.has(decision));
+
+  if (stage === "gone" || !offered) {
     return;
   }
   const decided =
     variant === "overwritesAnything"
       ? decision !== "none"
-      : decision === there && (same || variant !== "asksAgain");
+      : decision === "any" || (decision === there && (same || variant !== "asksAgain"));
 
   if (!knows() && !decided && variant !== "savesUnread") {
     refuse(decision);
     asked.add(there);
+
+    if (decision !== "none") {
+      offeredAny = variant !== "asksForEver";
+      stuck = !offeredAny;
+    }
     return;
   }
-  take();
+  if (decision !== "any") {
+    take();
+  }
   there = "mine";
   known = "mine";
   same = true;
@@ -187,8 +206,14 @@ export const theyRemove = () => {
 
 // Rules
 
-/** A save or deletion takes only a text the document knew or the person was asked about. */
+/**
+ * A save or deletion takes only a text the document knew or the person was asked about,
+ * unless they chose to save over whatever is there.
+ */
 export const takesOnlyWhatSomeoneSaw = () => !tookUnseen;
+
+/** Someone who answered too late can save whatever another program goes on writing. */
+export const aLateAnswerHasAWayOut = () => !stuck;
 
 /**
  * Nobody is asked about a text the document knows, nor again about one they decided to

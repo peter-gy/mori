@@ -147,6 +147,69 @@ group("a file another program goes on changing", () => {
   );
 });
 
+group("a file a program writes faster than a person answers", () => {
+  it.live("is saved over once the person chooses whatever is there", () =>
+    Effect.gen(function* () {
+      const root = yield* directory;
+      const { create, text, write } = yield* serve(root);
+      const { id } = yield* create("a.calc");
+      let written = 0;
+      const writes = Effect.promise(async () => {
+        written += 1;
+        await NodeFs.writeFile(NodePath.join(root, "next"), textOf(`later ${written}`));
+        await NodeFs.rename(NodePath.join(root, "next"), NodePath.join(root, "a.calc"));
+      });
+      yield* writes;
+      const program = yield* Effect.andThen(Effect.sleep(5), writes).pipe(
+        Effect.forever,
+        Effect.forkChild,
+      );
+      const answer = (decision?: { readonly file: string }) =>
+        Effect.andThen(Effect.sleep(40), Effect.flip(write(id, "mine", decision)));
+      const any = { id: "overwrite-any", label: "Save over whatever is there" };
+
+      const first = yield* answer();
+      expect(first).toMatchObject({
+        detail: "The document's file changed on disk since it was read.",
+      });
+      expect(first).not.toMatchObject({
+        decisions: [{ options: expect.arrayContaining([any]) }],
+      });
+      expect(yield* answer(overwriting(first))).toMatchObject({
+        detail: expect.stringMatching(
+          /^The document's file changed again at \d\d:\d\d:\d\d, after you were asked about it\. If a program keeps writing it, save over whatever is there/,
+        ),
+        decisions: [{ options: expect.arrayContaining([any]) }],
+      });
+
+      yield* write(id, "mine", { file: any.id });
+      yield* Fiber.interrupt(program);
+      // The program may have written since, but the save went through: the document knows
+      // the text it wrote.
+      yield* theirs(root, "mine");
+      yield* write(id, "mine again");
+      expect(yield* text("a.calc")).toBe(textOf("mine again"));
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("may be deleted and is written again", () =>
+    Effect.gen(function* () {
+      const root = yield* directory;
+      const { create, text, write } = yield* serve(root);
+      const { id } = yield* create("a.calc");
+
+      yield* theirs(root, "first");
+      const decision = overwriting(yield* Effect.flip(write(id, "mine")));
+      yield* theirs(root, null);
+      expect(yield* Effect.flip(write(id, "mine", decision))).toMatchObject({
+        detail: expect.stringContaining("was deleted after you were asked about it."),
+      });
+      yield* write(id, "mine", { file: "overwrite-any" });
+      expect(yield* text("a.calc")).toBe(textOf("mine"));
+    }).pipe(Effect.scoped),
+  );
+});
+
 group("a decision to overwrite", () => {
   it.live("covers the version it names in another file with the same text", () =>
     Effect.gen(function* () {

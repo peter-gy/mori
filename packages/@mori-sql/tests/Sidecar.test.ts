@@ -118,11 +118,19 @@ describe("a sidecar save", () => {
       const first = yield* overwrite;
       yield* Effect.promise(() => NodeFs.writeFile(file, "theirs again"));
 
-      yield* Effect.flip(sidecar.save(document("SELECT 3"), first));
+      expect(
+        yield* Effect.flip(sidecar.save(document("SELECT 3"), first)),
+      ).toMatchObject({
+        detail: expect.stringMatching(/^The document's sidecar changed again at /),
+      });
       expect(yield* content).toBe("theirs again");
 
       yield* sidecar.save(document("SELECT 3"), yield* overwrite);
       expect(yield* content).toContain("SELECT 3");
+
+      yield* Effect.promise(() => NodeFs.writeFile(file, "theirs once more"));
+      yield* sidecar.save(document("SELECT 4"), { sidecar: "overwrite-any" });
+      expect(yield* content).toContain("SELECT 4");
     }),
   );
 
