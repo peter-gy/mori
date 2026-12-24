@@ -259,19 +259,23 @@ export const Patch = Schema.Struct({
 });
 export type Patch = typeof Patch.Type;
 
-/** The canvas with `patch` applied. */
+/**
+ * The canvas with `patch` applied: its frames removed, then its places set, then its
+ * frames added. A frame the patch both removes and adds is a new one, so it keeps the
+ * place the patch gives it and no earlier one.
+ */
 export function apply(canvas: Canvas, patch: Patch): Canvas {
   const removed = new Set(patch.remove_frames ?? []);
-  const positions = new Map(Object.entries(canvas.positions));
+  const gone = new Set([...removed].map(nodeOf));
+  const positions = new Map(
+    Object.entries(canvas.positions).filter(([node]) => !gone.has(node)),
+  );
   for (const [node, place] of Object.entries(patch.positions ?? {})) {
     if (place === null) {
       positions.delete(node);
     } else {
       positions.set(node, place);
     }
-  }
-  for (const id of removed) {
-    positions.delete(nodeOf(id));
   }
   const frames = new Map(
     canvas.frames.flatMap((frame) =>
@@ -291,24 +295,26 @@ export function apply(canvas: Canvas, patch: Patch): Canvas {
 
 /** One patch that does what `earlier` and then `later` do. */
 export function merge(earlier: Patch, later: Patch): Patch {
-  const removed = new Set([
-    ...(earlier.remove_frames ?? []),
-    ...(later.remove_frames ?? []),
-  ]);
+  const removed = new Set(later.remove_frames ?? []);
+  const gone = new Set([...removed].map(nodeOf));
   const frames = new Map(
     (earlier.frames ?? []).flatMap((frame) =>
-      later.remove_frames?.includes(frame.id) === true ? [] : [[frame.id, frame]],
+      removed.has(frame.id) ? [] : [[frame.id, frame]],
     ),
   );
   for (const frame of later.frames ?? []) {
     frames.set(frame.id, frame);
-    removed.delete(frame.id);
   }
   const arrangement = later.arrangement ?? earlier.arrangement;
   const merged: Patch = {
-    positions: { ...earlier.positions, ...later.positions },
+    positions: {
+      ...Object.fromEntries(
+        Object.entries(earlier.positions ?? {}).filter(([node]) => !gone.has(node)),
+      ),
+      ...later.positions,
+    },
     frames: [...frames.values()],
-    remove_frames: [...removed],
+    remove_frames: [...new Set([...(earlier.remove_frames ?? []), ...removed])],
   };
   return arrangement === undefined ? merged : { ...merged, arrangement };
 }
@@ -348,7 +354,8 @@ export interface Placing {
  * A frame with a relative place sits beside or below the node it names. A frame with a
  * point sits there in the free arrangement. Any other frame, or one whose relative
  * place names no node or a cycle, sits below the frame before it, and the first one
- * sits to the right of the cells.
+ * sits to the right of the cells. When another frame already takes that room, it moves
+ * down to the first free one.
  */
 export function placeFrames(placing: Placing): ReadonlyMap<string, Box> {
   const cells = [...placing.cells.values()];
@@ -375,6 +382,19 @@ export function placeFrames(placing: Placing): ReadonlyMap<string, Box> {
     x: box.x,
     y: box.y + box.height + belowGap,
   });
+  /** `at`, moved below every placed frame that a box of `size` there would overlap. */
+  const below = (at: Position, size: Pick<Box, "width" | "height">): Position => {
+    const taken = [...placed.values()].filter(
+      (box) =>
+        at.x < box.x + box.width &&
+        box.x < at.x + size.width &&
+        at.y < box.y + box.height &&
+        box.y < at.y + size.height,
+    );
+    return taken.length === 0
+      ? at
+      : below({ x: at.x, y: Math.max(...taken.map((box) => under(box).y)) }, size);
+  };
   const frameAt = (index: number): Box | undefined => {
     const frame = placing.frames[index];
     if (frame === undefined) {
@@ -400,7 +420,7 @@ export function placeFrames(placing: Placing): ReadonlyMap<string, Box> {
     }
     if (at === undefined) {
       const previous = index === 0 ? undefined : frameAt(index - 1);
-      at = previous === undefined ? rightOf(around) : under(previous);
+      at = below(previous === undefined ? rightOf(around) : under(previous), frame);
     }
     resolving.delete(frame.id);
     const box = { ...at, width: frame.width, height: frame.height };
@@ -413,7 +433,32 @@ export function placeFrames(placing: Placing): ReadonlyMap<string, Box> {
       : anchor.startsWith("frame:")
         ? frameAt(placing.frames.findIndex((frame) => nodeOf(frame.id) === anchor))
         : placing.cells.get(anchor);
-  placing.frames.forEach((_, index) => frameAt(index));
+  /** Whether a frame sits beside cells or at a point, itself or through its anchors. */
+  const fixed = (id: string, through: ReadonlyArray<string> = []): boolean => {
+    const place = placing.positions[nodeOf(id)];
+    if (place === undefined || through.includes(id)) {
+      return false;
+    }
+    if (isPosition(place)) {
+      return placing.free;
+    }
+    const anchor = "right_of" in place ? place.right_of : place.below;
+    const frame = placing.frames.find((other) => nodeOf(other.id) === anchor);
+    return frame === undefined
+      ? anchor === "cells" || placing.cells.has(anchor)
+      : fixed(frame.id, [...through, id]);
+  };
+  // The others find the room that the fixed frames, and then those placed beside one of
+  // the others, leave.
+  const rank = ({ id }: { readonly id: string }) =>
+    fixed(id) ? 0 : placing.positions[nodeOf(id)] === undefined ? 2 : 1;
+  for (const turn of [0, 1, 2]) {
+    placing.frames.forEach((frame, index) => {
+      if (rank(frame) === turn) {
+        frameAt(index);
+      }
+    });
+  }
   return placed;
 }
 
