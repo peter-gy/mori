@@ -421,6 +421,26 @@ it.live("interrupts a call's handler when the call is aborted", () =>
   }),
 );
 
+it.live("says what may have become of a call when the page leaves", () =>
+  Effect.gen(function* () {
+    const fake = fakeContext();
+    const running = yield* Deferred.make<void>();
+    const scope = yield* registerIn(
+      fake,
+      { bound: { host: "sql", notebook: "n1" } },
+      handlers([], Effect.andThen(Deferred.succeed(running, undefined), Effect.never)),
+    );
+    const pending = fake.execute("notebook_run");
+    yield* Deferred.await(running);
+    yield* Scope.close(scope, Exit.void);
+
+    expect(yield* Effect.promise(() => pending)).toMatchObject({ outcome: "unknown" });
+    expect(yield* Effect.promise(() => fake.execute("notebook_run"))).toMatchObject({
+      outcome: "refused",
+    });
+  }),
+);
+
 it.live("asks the person before a delete and answers declined when they refuse", () =>
   Effect.gen(function* () {
     const fake = fakeContext();

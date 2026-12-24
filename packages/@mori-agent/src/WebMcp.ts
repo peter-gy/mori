@@ -429,7 +429,8 @@ const declined = (detail: string): Tools.Outcome => ({
  * Each call runs its handler as a fiber that the call's abort signal interrupts. It
  * answers with the JSON value MCP returns, so a failure such as a precondition the
  * notebook no longer meets comes back as a value the agent reads and acts on. A call
- * outlives its tool's registration, as WebMCP specifies, and ends with the scope.
+ * outlives its tool's registration, as WebMCP specifies, and ends with the scope. The
+ * agent then hears that the page went elsewhere and whether the call may have landed.
  * With `Calls` in context, each call is published there once its result is in.
  */
 export const register = Effect.fnUntraced(function* <
@@ -453,6 +454,13 @@ export const register = Effect.fnUntraced(function* <
   const published = yield* Effect.serviceOption(Calls);
   const run =
     yield* FiberSet.makeRuntimePromise<Tool.HandlerServices<ToolSet[keyof ToolSet]>>();
+  // Set before the calls still running are interrupted, so each can say why it ended.
+  let left = false;
+  yield* Effect.addFinalizer(() =>
+    Effect.sync(() => {
+      left = true;
+    }),
+  );
   const ask =
     options.ask ?? ((): Effect.Effect<Answer> => Effect.succeed({ _tag: "Declined" }));
 
@@ -521,7 +529,11 @@ export const register = Effect.fnUntraced(function* <
     const title = titleOf(name, tool);
     const description = descriptionOf(name, tool);
     const annotations = annotationsOf(tool);
+    const changes = !Context.get(tool.annotations, Tool.Readonly);
     const execute: Execute = (input, call) => {
+      if (left) {
+        return Promise.resolve(Failure.left(false));
+      }
       const params: Schema.JsonObject =
         name === Tools.Catalog.name && asksGuide(input) && options.bound !== undefined
           ? guideHere(options.bound)
@@ -545,7 +557,12 @@ export const register = Effect.fnUntraced(function* <
           return result;
         }),
         { signal: call?.signal },
-      );
+      ).catch((error: unknown) => {
+        if (left && call?.signal.aborted !== true) {
+          return Failure.left(changes);
+        }
+        throw error;
+      });
     };
     const refused = (error: unknown) => {
       if (!controller.signal.aborted) {

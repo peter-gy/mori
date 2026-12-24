@@ -159,3 +159,21 @@ export const declined = (detail: string): Failure => ({
   outcome: "refused",
   current: null,
 });
+
+/**
+ * A call that ended because the page left what its tools work on. `changing` says whether
+ * the call was running and may have changed something by then.
+ */
+export const left = (changing: boolean): Failure => ({
+  problem: {
+    type: "urn:mori:agent:page-left",
+    title: "The page went elsewhere",
+    status: 0,
+    detail: "The person left the notebook before the call had an answer.",
+  },
+  next: changing
+    ? "The host may have applied this call. Look at the tools the page offers now, and read the notebook again before you retry it."
+    : "Nothing changed. Look at the tools the page offers now.",
+  outcome: changing ? "unknown" : "refused",
+  current: null,
+});
