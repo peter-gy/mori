@@ -157,7 +157,6 @@ export const Patch = Schema.Struct({
 })
   .annotate({
     identifier: "patch",
-    description: "Refused where it would change what you have not seen.",
   })
   .pipe(
     Schema.decodeTo(Canvas.Patch, SchemaTransformation.passthrough({ strict: false })),
@@ -181,7 +180,7 @@ export const Change = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal("create_cell"),
     cell: Schema.Struct({
-      id: optional(Schema.String),
+      id: optional(text("Choose one, to repeat it safely.")),
       code: Schema.String,
       name: optional(Schema.String),
       config: optional(

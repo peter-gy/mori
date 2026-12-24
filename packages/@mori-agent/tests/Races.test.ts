@@ -156,6 +156,22 @@ describe("an edit while the agent's stream is behind", () => {
     }).pipe(Effect.scoped),
   );
 
+  it.live("deletes no cell that the undo could not give back", () =>
+    Effect.gen(function* () {
+      const { call, refused, person, stream } = yield* open({ patience: 300 });
+      yield* call(Any, "notebook_read", everything);
+      stream.hold();
+      yield* call(Edited, "notebook_edit", cells(replace("tax", "let tax = 3")));
+
+      const failure = yield* refused(
+        "notebook_edit",
+        cells({ kind: "delete_cell", id: "tax" }),
+      );
+      expect(failure.problem.status).toBe(412);
+      expect(person.state.cells.has("tax")).toBe(true);
+    }).pipe(Effect.scoped),
+  );
+
   it.live("places both of two cells added at once", () =>
     Effect.gen(function* () {
       const { call, person } = yield* open();
@@ -210,11 +226,62 @@ describe("an edit whose answer was lost", () => {
         expect(failure.outcome).toBe("unknown");
         yield* reaches((state) => (state.document?.version ?? 0) > 1);
 
-        yield* call(Any, "notebook_edit", input);
+        const again = yield* call(
+          Schema.Struct({ undo: Schema.Json, next: Schema.String }),
+          "notebook_edit",
+          input,
+        );
+        // The first try replaced something. This one did not.
+        expect(again.undo).toBeNull();
+        expect(again.next).toContain("already held");
       }).pipe(Effect.scoped),
     );
   }
 });
+
+for (const beside of ["after", "before"] as const) {
+  it.live(`a new cell ${beside} another is there once when it is sent again`, () =>
+    Effect.gen(function* () {
+      const { call, refused, person, reaches } = yield* open({
+        patience: 300,
+        answered: losing(),
+      });
+      yield* call(Any, "notebook_read", {});
+      const made = cells({
+        kind: "create_cell",
+        cell: { id: "made", code: "show hi" },
+        [beside]: "tax",
+      });
+      expect((yield* refused("notebook_edit", made)).outcome).toBe("unknown");
+      yield* reaches((state) => state.cells.has("made"));
+      // Someone moves it before the agent asks again.
+      const order = ["made", "price", "tax", "total"];
+      yield* Effect.promise(() =>
+        person.client.edit([
+          {
+            kind: "set_order",
+            base_etag: person.state.document?.order_etag ?? "",
+            order,
+          },
+        ]),
+      );
+      yield* reaches((state) => state.document?.order[0] === "made");
+
+      const again = yield* call(
+        Schema.Struct({ undo: Schema.Json }),
+        "notebook_edit",
+        made,
+      );
+      expect(again.undo).toBeNull();
+      expect(person.state.document?.order).toEqual(order);
+      const other = cells({
+        kind: "create_cell",
+        cell: { id: "made", code: "show ho" },
+      });
+      expect((yield* refused("notebook_edit", other)).problem.status).toBe(412);
+    }).pipe(Effect.scoped),
+  );
+}
 
 describe("a name given while the agent's own is on its way", () => {
   it.live("is what the undo puts back", () =>
@@ -344,7 +411,7 @@ describe("a call's budget", () => {
         call(Any, "notebook_run", { cells: ["tax"] }),
       );
       yield* Effect.promise(() => person.waitFor((state) => state.runs.size === 1));
-      yield* restart;
+      yield* restart();
 
       const answer = yield* Fiber.join(running);
       expect(answer).toMatchObject({ run: { status: "unknown" } });

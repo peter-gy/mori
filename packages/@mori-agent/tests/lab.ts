@@ -41,6 +41,8 @@ interface Options {
   readonly operations?: ReadonlyArray<string>;
   /** What the project permits besides its notebooks' operations. */
   readonly projectOperations?: ReadonlyArray<string>;
+  /** The directory of the host's project. Defaults to none. */
+  readonly root?: string;
   /** How long one call waits in all, in milliseconds. */
   readonly patience?: number;
   /** Where the agent's reads are kept. Defaults to memory. */
@@ -105,6 +107,7 @@ export const open = (options: Options = {}) =>
     const { backend } = MockBackend.make(options.backend);
     const projectId = Protocol.Schemas.ProjectId.make("p1");
     let running: Host.Interface | undefined;
+    let root = options.root ?? null;
     const seeded = Layer.effectDiscard(
       Effect.gen(function* () {
         const host = yield* Host.Service;
@@ -112,7 +115,7 @@ export const open = (options: Options = {}) =>
           {
             id: projectId,
             name: "Scratch",
-            root: null,
+            root,
             status: "indexed",
             message: null,
             operations: [...(options.projectOperations ?? [])],
@@ -169,7 +172,7 @@ export const open = (options: Options = {}) =>
           if (asks) {
             await options.answered?.(path);
           }
-          return path.includes("/notebooks/") && path.endsWith("/events")
+          return path.endsWith("/events")
             ? (agent ? gate : theirs).through(response)
             : response;
         },
@@ -305,14 +308,19 @@ export const open = (options: Options = {}) =>
       sent,
       /** Holds what the agent's stream delivers from now on, and lets it go on. */
       stream: { hold: gate.hold, release: gate.release },
-      /** Replaces the host by a new process with the same notebook and no runtime. */
-      restart: Effect.promise(async () => {
-        const old = app;
-        app = serve();
-        gate.drop();
-        theirs.drop();
-        await old.dispose();
-      }),
+      /**
+       * Replaces the host by a new process with the same notebook and no runtime, for the
+       * project in `directory` when one is given.
+       */
+      restart: (directory = root) =>
+        Effect.promise(async () => {
+          const old = app;
+          root = directory;
+          app = serve();
+          gate.drop();
+          theirs.drop();
+          await old.dispose();
+        }),
     };
   });
 

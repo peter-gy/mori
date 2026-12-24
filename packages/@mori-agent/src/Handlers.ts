@@ -398,12 +398,23 @@ const rebased = (state: Session.NotebookState, change: CellEdit.Change) => {
 };
 
 /**
- * Whether the notebook already is what `change` makes of it, though at another revision
- * than the change names. An agent sends such a change again when the first answer was lost.
+ * Whether the notebook already is what `change` makes of it, at whatever revision. An
+ * agent sends such a change again when the first answer was lost.
  */
 const isDone = (state: Session.NotebookState, change: CellEdit.Change) => {
   if (change.kind === "set_order") {
     return change.order.join("\n") === state.document?.order.join("\n");
+  }
+  if (change.kind === "create_cell") {
+    const { id, code, name = "_", config = {} } = change.cell;
+    const made = state.cells.get(id ?? "");
+    return (
+      made !== undefined &&
+      made.code === code.replaceAll(/\r\n?/g, "\n") &&
+      made.name === name &&
+      Reads.digest(json({ ...made.config, ...config })) ===
+        Reads.digest(json(made.config))
+    );
   }
   const cell = state.cells.get(Revisions.cellOf(change) ?? "");
   const planned =
@@ -455,6 +466,13 @@ const watching = <A>(
 
 const replacedTheirs =
   "Someone changed this while your edit was on its way, and your edit replaced what they set. `undo` puts theirs back. Tell the person.";
+
+const isSame = (a: Canvas.Canvas, b: Canvas.Canvas) =>
+  Reads.digest(json(a)) === Reads.digest(json(b));
+
+/** What an edit answers that found its own work in place. */
+const alreadyThere =
+  "The notebook already held this edit, as after an answer that was lost. Nothing changed, so there is nothing to undo.";
 
 /** What the app config a stream shows holds under `keys`. */
 const heldIn = ({ document }: Session.NotebookState, keys: ReadonlyArray<string>) =>
@@ -1018,6 +1036,7 @@ export const layer = Tools.toolkit.toLayer(
             return {
               config: state.document?.app_config ?? {},
               base: Reads.digest(Undo.held(document.app_config, keys)),
+              isThere: Reads.digest(heldIn(state, keys)) === wanted,
               saved,
             };
           }
@@ -1087,7 +1106,12 @@ export const layer = Tools.toolkit.toLayer(
             yield* reads.update(key, (known) =>
               Revisions.after(known, { state, changes, sent, response }),
             );
-            return { state, changes, sent, response, requestId };
+            const repeated = new Set(
+              changes.flatMap((change, index) =>
+                isDone(state, change) ? [index] : [],
+              ),
+            );
+            return { state, changes, sent, response, requestId, repeated };
           }
           const { failure } = outcome;
           const displaced =
@@ -1118,11 +1142,8 @@ export const layer = Tools.toolkit.toLayer(
             yield* allow(opened, "runtime.start");
           }
         }
-        const { state, changes, sent, response, requestId } = yield* applyCells(
-          notebook,
-          operations,
-          edit.changes,
-        );
+        const { state, changes, sent, response, requestId, repeated } =
+          yield* applyCells(notebook, operations, edit.changes);
         const touched = sent.flatMap((change) =>
           change.kind === "set_order"
             ? []
@@ -1139,7 +1160,14 @@ export const layer = Tools.toolkit.toLayer(
             : [{ id, name: opened.session.state.cells.get(id)?.name ?? "_", etag }];
         });
         const saved = isSaved(opened, response.document);
-        const undone = Undo.cells(state, changes, sent, response);
+        // What was there already was not replaced, so an undo has nothing to put back.
+        const isNew = (_: unknown, index: number) => !repeated.has(index);
+        const undone = Undo.cells(
+          state,
+          changes.filter(isNew),
+          sent.filter(isNew),
+          response,
+        );
         const lost = Undo.withheld(state, sent);
         const applied = {
           cells,
@@ -1182,6 +1210,7 @@ export const layer = Tools.toolkit.toLayer(
           ...applied,
           ...result,
           next: advice(
+            repeated.size === changes.length ? alreadyThere : null,
             result.next,
             held,
             unrun,
@@ -1219,8 +1248,7 @@ export const layer = Tools.toolkit.toLayer(
           }
           const conflict = conflictIn(current);
           // A patch that is there already, as after an answer that was lost, changes nothing.
-          const isThere = Reads.digest(json(next)) === Reads.digest(json(current));
-          return conflict === null || isThere
+          return conflict === null || isSame(next, current)
             ? Result.succeed(next)
             : Result.fail(
                 edit.base === undefined
@@ -1232,6 +1260,9 @@ export const layer = Tools.toolkit.toLayer(
         const known = (canvas: Canvas.Canvas) =>
           reads.update(key, (read) => ({ ...read, canvas: Reads.canvasSeen(canvas) }));
         const undo = (replaced: Canvas.Canvas, made: Canvas.Canvas) => {
+          if (isSame(replaced, made)) {
+            return null;
+          }
           const patch = Undo.canvas(replaced, edit.patch);
           return {
             kind: "canvas",
@@ -1246,7 +1277,13 @@ export const layer = Tools.toolkit.toLayer(
             return patched(current);
           });
           yield* known(canvas);
-          return { canvas, undo: undo(replaced, canvas), stored, next: null };
+          const undone = undo(replaced, canvas);
+          return {
+            canvas,
+            undo: undone,
+            stored,
+            next: undone === null ? alreadyThere : null,
+          };
         }
         yield* caughtUp(notebook);
         for (let attempt = 0; ; attempt++) {
@@ -1263,11 +1300,12 @@ export const layer = Tools.toolkit.toLayer(
             const { document: changed, saved } = outcome.success;
             const canvas = Canvas.read(changed.app_config);
             yield* known(canvas);
+            const undone = undo(current, canvas);
             return {
               canvas,
-              undo: undo(current, canvas),
+              undo: undone,
               saved,
-              next: toSave(saved),
+              next: advice(undone === null ? alreadyThere : null, toSave(saved)),
             };
           }
           if (attempt >= 4 || outcome.failure.problem.status !== 412) {
@@ -1279,6 +1317,73 @@ export const layer = Tools.toolkit.toLayer(
             2000,
           );
         }
+      });
+
+    /**
+     * Replaces the breakpoints while the list is as the agent read it, or as an undo
+     * left it. The host takes no condition, so the undo holds the list that the stream
+     * shows right before the new one.
+     */
+    const editBreakpoints = (
+      notebook: Open,
+      edit: Input<typeof Tools.Edit, "breakpoints">,
+    ) =>
+      Effect.gen(function* () {
+        const { opened, key } = notebook;
+        const operations = yield* notebook.permit(Tools.jobOf(Tools.Edit, edit));
+        const seen = edit.base ?? (yield* reads.get(key)).breakpoints;
+        const fits = ({ breakpoints }: Session.NotebookState) =>
+          Reads.digest(json(breakpoints?.cells ?? {})) === seen;
+        if (seen !== null) {
+          yield* Runs.until(opened, fits, moment);
+        }
+        const { state } = opened.session;
+        const before = state.breakpoints?.cells ?? {};
+        // A list nobody has set holds nothing to lose.
+        if (!fits(state) && (seen !== null || Object.keys(before).length > 0)) {
+          if (edit.base !== undefined) {
+            return yield* Effect.fail(
+              undoOutdated("The list of breakpoints", json({ breakpoints: before })),
+            );
+          }
+          return yield* Effect.fail(
+            changedSince(
+              "The list of breakpoints",
+              seen !== null,
+              json({ breakpoints: before }),
+              yield* reads.unkept,
+            ),
+          );
+        }
+        const lines: Record<string, ReadonlyArray<number>> = {};
+        for (const [reference, wanted] of Object.entries(edit.lines)) {
+          lines[(yield* cellOf(opened, reference)).id] = wanted;
+        }
+        const lists = yield* watching(
+          opened,
+          ({ breakpoints }) => breakpoints?.cells ?? {},
+          (list) => Reads.digest(json(list)),
+        );
+        const { cells } =
+          yield* operations["notebook.extensions.breakpoints.replace"](lines);
+        const set = Reads.digest(json(cells));
+        yield* reads.update(key, (read) => ({ ...read, breakpoints: set }));
+        // The next edit compares with the list the agent's stream shows.
+        yield* Runs.until(
+          opened,
+          ({ breakpoints }) => Reads.digest(json(breakpoints?.cells ?? {})) === set,
+          2000,
+        );
+        const replaced = lists.replacedBy(set);
+        return {
+          breakpoints: cells,
+          ...(Reads.digest(json(replaced.before)) === set
+            ? { undo: null, next: alreadyThere }
+            : {
+                undo: { kind: "breakpoints", lines: replaced.before, base: set },
+                ...(replaced.unseen && { next: replacedTheirs }),
+              }),
+        };
       });
 
     return Tools.toolkit.of({
@@ -1536,7 +1641,7 @@ export const layer = Tools.toolkit.toLayer(
       notebook_edit: ({ host, notebook: name, edit }) =>
         Effect.gen(function* () {
           const notebook = yield* open({ host, notebook: name });
-          const { opened, key, permit } = notebook;
+          const { opened, permit } = notebook;
           switch (edit.kind) {
             case "cells":
               return json(yield* editCells(notebook, edit));
@@ -1544,93 +1649,49 @@ export const layer = Tools.toolkit.toLayer(
               return json(yield* editCanvas(notebook, edit));
             case "guide": {
               const operations = yield* permit(Tools.jobOf(Tools.Edit, edit));
-              const { config, base, saved } = yield* editConfig(notebook, operations, {
-                what: "The app config",
-                keys: [Guide.key],
-                base: edit.base,
-                change:
-                  edit.text === null
-                    ? { remove: [Guide.key] }
-                    : { set: { [Guide.key]: edit.text } },
-              });
+              const { config, base, isThere, saved } = yield* editConfig(
+                notebook,
+                operations,
+                {
+                  what: "The app config",
+                  keys: [Guide.key],
+                  base: edit.base,
+                  change:
+                    edit.text === null
+                      ? { remove: [Guide.key] }
+                      : { set: { [Guide.key]: edit.text } },
+                },
+              );
               return json({
-                undo: { kind: "guide", text: config[Guide.key] ?? null, base },
+                undo: isThere
+                  ? null
+                  : { kind: "guide", text: config[Guide.key] ?? null, base },
                 saved,
-                next: toSave(saved),
+                next: advice(isThere ? alreadyThere : null, toSave(saved)),
               });
             }
             case "app_config": {
               const operations = yield* permit(Tools.jobOf(Tools.Edit, edit));
               const { kind, base: expected, ...change } = edit;
               const keys = [...Object.keys(edit.set ?? {}), ...(edit.remove ?? [])];
-              const { config, base, saved } = yield* editConfig(notebook, operations, {
-                what: "The app config",
-                keys,
-                base: expected,
-                change,
-              });
+              const { config, base, isThere, saved } = yield* editConfig(
+                notebook,
+                operations,
+                {
+                  what: "The app config",
+                  keys,
+                  base: expected,
+                  change,
+                },
+              );
               return json({
-                undo: { kind, ...Undo.appConfig(config, keys), base },
+                undo: isThere ? null : { kind, ...Undo.appConfig(config, keys), base },
                 saved,
-                next: toSave(saved),
+                next: advice(isThere ? alreadyThere : null, toSave(saved)),
               });
             }
-            case "breakpoints": {
-              const operations = yield* permit(Tools.jobOf(Tools.Edit, edit));
-              const seen = edit.base ?? (yield* reads.get(key)).breakpoints;
-              const fits = ({ breakpoints }: Session.NotebookState) =>
-                Reads.digest(json(breakpoints?.cells ?? {})) === seen;
-              if (seen !== null) {
-                yield* Runs.until(opened, fits, moment);
-              }
-              const { state } = opened.session;
-              const before = state.breakpoints?.cells ?? {};
-              // A list nobody has set holds nothing to lose.
-              if (!fits(state) && (seen !== null || Object.keys(before).length > 0)) {
-                if (edit.base !== undefined) {
-                  return yield* Effect.fail(
-                    undoOutdated(
-                      "The list of breakpoints",
-                      json({ breakpoints: before }),
-                    ),
-                  );
-                }
-                return yield* Effect.fail(
-                  changedSince(
-                    "The list of breakpoints",
-                    seen !== null,
-                    json({ breakpoints: before }),
-                    yield* reads.unkept,
-                  ),
-                );
-              }
-              const lines: Record<string, ReadonlyArray<number>> = {};
-              for (const [reference, wanted] of Object.entries(edit.lines)) {
-                lines[(yield* cellOf(opened, reference)).id] = wanted;
-              }
-              const lists = yield* watching(
-                opened,
-                ({ breakpoints }) => breakpoints?.cells ?? {},
-                (list) => Reads.digest(json(list)),
-              );
-              const { cells } =
-                yield* operations["notebook.extensions.breakpoints.replace"](lines);
-              const set = Reads.digest(json(cells));
-              yield* reads.update(key, (read) => ({ ...read, breakpoints: set }));
-              // The next edit compares with the list the agent's stream shows.
-              yield* Runs.until(
-                opened,
-                ({ breakpoints }) =>
-                  Reads.digest(json(breakpoints?.cells ?? {})) === set,
-                2000,
-              );
-              const replaced = lists.replacedBy(set);
-              return json({
-                breakpoints: cells,
-                undo: { kind: "breakpoints", lines: replaced.before, base: set },
-                ...(replaced.unseen && { next: replacedTheirs }),
-              });
-            }
+            case "breakpoints":
+              return json(yield* editBreakpoints(notebook, edit));
             case "host_config": {
               const operations = yield* permit(Tools.jobOf(Tools.Edit, edit));
               const { kind, source_id, base: expected, set = [], unset = [] } = edit;
@@ -2042,7 +2103,7 @@ export const layer = Tools.toolkit.toLayer(
                 notebook: brief(made),
                 ...(unseen && { next: replacedTheirs }),
                 undo:
-                  before === null || made[field] === null
+                  before === null || made[field] === null || before === made[field]
                     ? null
                     : { kind: action.kind, [field]: before, base: made[field] },
               });
