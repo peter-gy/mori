@@ -8,13 +8,13 @@ import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { describe as group, expect, it } from "@effect/vitest";
-import { Effect, Exit, Fiber, Stream } from "effect";
+import { Deferred, Effect, Exit, Fiber, Stream } from "effect";
 import * as Backend from "../src/Backend.ts";
 import * as CellFile from "../src/CellFile.ts";
 import * as FileHost from "../src/FileHost.ts";
 import * as Host from "../src/Host.ts";
 import type * as Protocol from "../src/Protocol.ts";
-import { body, cell, cellId, lockOf, projectId } from "./fixtures.ts";
+import { body, cell, cellId, lockOf, project, projectId } from "./fixtures.ts";
 import * as MockBackend from "./MockBackend.ts";
 
 const { encode, decode } = CellFile.make("#");
@@ -196,6 +196,40 @@ group("a document whose engine does not load", () => {
 });
 
 group("the name and path of a document", () => {
+  it.live.each([
+    ["a rename and a move", [{ name: "Budget" }, { path: "b.calc" }]],
+    ["a move and a rename", [{ path: "b.calc" }, { name: "Budget" }]],
+  ] as const)("take both of %s made while the store is busy", ([, changes]) =>
+    Effect.gen(function* () {
+      const host = yield* Host.make();
+      const idle = yield* Deferred.make<void>();
+
+      yield* host.addProject(
+        { ...project, root: "/calc" },
+        {
+          backend: MockBackend.make().backend,
+          update: (notebook, { path = notebook.path, name = notebook.name }) =>
+            Effect.as(Deferred.await(idle), { path, name }),
+        },
+      );
+      const { id } = yield* host.registerNotebook({
+        projectId,
+        name: "a.calc",
+        path: "a.calc",
+        backend: MockBackend.make().backend,
+      });
+      const updating = yield* Effect.forEach(changes, (body) =>
+        Effect.forkChild(host.update({ key: null, notebookId: id, body }), {
+          startImmediately: true,
+        }),
+      );
+
+      yield* Deferred.succeed(idle, undefined);
+      yield* Effect.forEach(updating, Fiber.join);
+      expect(host.record(id)).toMatchObject({ name: "Budget", path: "b.calc" });
+    }).pipe(Effect.scoped),
+  );
+
   it.live("stay as they are when a move names the path the document has", () =>
     Effect.gen(function* () {
       const { create, update } = yield* serve(yield* directory);

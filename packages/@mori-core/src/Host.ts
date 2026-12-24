@@ -41,6 +41,7 @@ import {
   Option,
   Schedule,
   Scope,
+  Semaphore,
   Stream,
 } from "effect";
 import { objectDefinitions } from "@mori/protocol";
@@ -456,6 +457,11 @@ export interface Options {
 
 interface Entry {
   readonly handle: Notebook.Handle;
+  /**
+   * Held by one change of the notebook's name or path at a time, from reading its record
+   * to publishing the next, so a rename and a move at once both take effect.
+   */
+  readonly updates: Semaphore.Semaphore;
   readonly scope: Scope.Closeable;
   readonly backend: Backend.Make;
   readonly fingerprint: Document.Fingerprint | undefined;
@@ -719,6 +725,7 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
                 );
               notebooks.set(id, {
                 handle,
+                updates: yield* Semaphore.make(1),
                 scope: notebookScope,
                 backend: registration.backend,
                 fingerprint: registration.fingerprint,
@@ -1200,42 +1207,47 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
         key,
         { notebookId, body },
         Effect.gen(function* () {
-          const { handle } = yield* entry(notebookId);
-          const listed = yield* listing(notebookId);
-          const move = projects.get(listed.project_id)?.update;
-          let next: Pick<Seed, "path" | "name">;
+          const { handle, updates } = yield* entry(notebookId);
 
-          if (move) {
-            next = yield* move(listed, body);
-          } else if (body.path !== undefined) {
-            return yield* (catalog.get("project", listed.project_id)?.root ?? null) ===
-            null
-              ? new Problems.InvalidRequestProblem({
-                  detail: "A project without a root has no paths",
-                })
-              : new Problems.ConflictProblem({
-                  detail: `Project ${listed.project_id} does not move files`,
-                });
-          } else {
-            next = { path: listed.path, name: body.name ?? listed.name };
-          }
-
-          return yield* locked(
-            handle,
+          return yield* updates.withPermits(1)(
             Effect.gen(function* () {
-              const current = handle.records.get("notebook", notebookId);
+              const listed = yield* listing(notebookId);
+              const move = projects.get(listed.project_id)?.update;
+              let next: Pick<Seed, "path" | "name">;
 
-              // The notebook may have left the catalog while the store worked.
-              if (current === undefined) {
-                return yield* notFound(notebookId);
+              if (move) {
+                next = yield* move(listed, body);
+              } else if (body.path !== undefined) {
+                return yield* (catalog.get("project", listed.project_id)?.root ??
+                  null) === null
+                  ? new Problems.InvalidRequestProblem({
+                      detail: "A project without a root has no paths",
+                    })
+                  : new Problems.ConflictProblem({
+                      detail: `Project ${listed.project_id} does not move files`,
+                    });
+              } else {
+                next = { path: listed.path, name: body.name ?? listed.name };
               }
-              const record = { ...current, path: next.path, name: next.name };
 
-              if (JSON.stringify(record) !== JSON.stringify(current)) {
-                handle.records.put("notebook", record, key);
-              }
+              return yield* locked(
+                handle,
+                Effect.gen(function* () {
+                  const current = handle.records.get("notebook", notebookId);
 
-              return record;
+                  // The notebook may have left the catalog while the store worked.
+                  if (current === undefined) {
+                    return yield* notFound(notebookId);
+                  }
+                  const record = { ...current, path: next.path, name: next.name };
+
+                  if (JSON.stringify(record) !== JSON.stringify(current)) {
+                    handle.records.put("notebook", record, key);
+                  }
+
+                  return record;
+                }),
+              );
             }),
           );
         }),
