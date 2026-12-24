@@ -1671,6 +1671,33 @@ describe("mori mcp drives every host type", () => {
         const now = await agent.call(Arranged, "notebook_read", target);
         expect(now.canvas.arrangement).toBe("free");
         await agent.call(Undone, "notebook_edit", arrange("down"));
+
+        // An agent whose reads nobody records names the etag it was shown.
+        const Etags = Schema.Struct({
+          canvas_etag: Schema.String,
+          breakpoints_etag: Schema.String,
+        });
+        const etags = await agent.call(Etags, "notebook_read", target);
+        const based = (change: Schema.Json, base: string) =>
+          edit(Object.assign({ base }, change));
+        const marked = { kind: "breakpoints", lines: { [first ?? ""]: [1] } };
+        const free = { kind: "canvas", patch: { arrangement: "free" } };
+        await person.call(Undone, "notebook_edit", based(free, etags.canvas_etag));
+        await person.call(
+          Undone,
+          "notebook_edit",
+          based(marked, etags.breakpoints_etag),
+        );
+        const across2 = { kind: "canvas", patch: { arrangement: "across" } };
+        for (const stale of [
+          based(across2, etags.canvas_etag),
+          based({ kind: "breakpoints", lines: {} }, etags.breakpoints_etag),
+        ]) {
+          const refused = await agent.fail("notebook_edit", stale);
+          expect(refused.problem.status).toBe(412);
+        }
+        await person.call(Undone, "notebook_edit", lines());
+        await person.call(Undone, "notebook_edit", arrange("down"));
       } finally {
         await Promise.all([agent.close(), person.close()]);
       }

@@ -47,18 +47,16 @@ import * as Tools from "./Tools.ts";
 export const server = { name: "mori", version: "0.2.0" };
 
 /**
- * The MCP protocol revisions served over HTTP, newest first. All of them open a session,
- * which says whose read vouches for an edit. Revision 2026-07-28 has none, so a client
- * that speaks it falls back to one of these.
+ * The MCP protocol revisions served, newest first. Revision 2026-07-28 has no sessions, so
+ * over HTTP nothing says whose read vouches for an edit, and an edit names the revision
+ * it replaces itself.
  */
-const sessionful = [
+export const protocols = [
+  McpProtocol.v2026_07_28,
   McpProtocol.v2025_11_25,
   McpProtocol.v2025_06_18,
   McpProtocol.v2025_03_26,
 ] as const;
-
-/** The MCP protocol revisions served over stdio, which has one client, newest first. */
-export const protocols = [McpProtocol.v2026_07_28, ...sessionful] as const;
 
 /**
  * What an agent reads when it connects: what mori is, the hosts running now with the
@@ -380,7 +378,7 @@ const sessionLimit = 1000;
 const sessionReads = Layer.sync(Reads.Service, () => {
   const sessions = new Map<string, Reads.Interface>();
   const sessionless = Reads.unrecorded(
-    "This request names no MCP session, so mori cannot tell that you read it. Connect again and pass the `Mcp-Session-Id` the server answers.",
+    "Your connection has no MCP session, so mori cannot tell what you read. Say what you replace, with an etag notebook_read shows. A cell's `etag` goes into its change as `base_etag`, and `order_etag` into set_order's. An edit of the guide, the canvas or the app config takes `app_config_etag` as its `base`, or `canvas_etag` where there is one, and breakpoints take `breakpoints_etag`.",
   );
   const readsOf = (session: string) => {
     const reads = sessions.get(session) ?? Reads.inMemory();
@@ -455,7 +453,8 @@ export const layer = (options: Options) =>
 /**
  * Registers mori's MCP server on an Effect `HttpRouter` over Streamable HTTP (default
  * `/mcp`), sharing the exact same tools, visibility, resources, prompts, and skill as
- * stdio `mori mcp`. Each session is an agent of its own, which replaces only what it read.
+ * stdio `mori mcp`. Each session is an agent of its own, which replaces only what it read. An
+ * agent without a session names the etag of what it replaces.
  *
  * It answers any request without an `Origin`, so put `Http.guard` from `@mori/core/Http`
  * in front of it: its tools run code on every host they reach.
@@ -471,7 +470,7 @@ export const layerHttp = (options: HttpOptions) =>
         description:
           "Work with the notebooks of every mori and marimo host on this machine",
         instructions: instructions(found),
-        protocols: sessionful,
+        protocols,
         allowedOrigins: options.allowedOrigins,
         registrations: registrations(hosts, found.hosts),
       });

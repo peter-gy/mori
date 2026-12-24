@@ -1094,7 +1094,7 @@ export const layer = Tools.toolkit.toLayer(
             held === wanted ||
             (expected === undefined
               ? state.document?.app_config_etag === read
-              : held === expected)
+              : held === expected || state.document?.app_config_etag === expected)
           );
         };
         for (let attempt = 0; ; attempt++) {
@@ -1315,6 +1315,13 @@ export const layer = Tools.toolkit.toLayer(
         const conflictIn = (current: Canvas.Canvas) => {
           if (edit.base === undefined) {
             return Reads.canvasConflict(seen, current, edit.patch);
+          }
+          // The base is an etag of the overview, or an undo's digest of these parts.
+          const whole = permitted(opened).has("mori.notebook.configure")
+            ? opened.session.state.document?.app_config_etag
+            : Reads.digest(json(current));
+          if (whole === edit.base) {
+            return null;
           }
           const parts = Reads.canvasParts(current, edit.patch);
           return Reads.digest(parts) === edit.base ? null : parts;
@@ -1737,6 +1744,14 @@ export const layer = Tools.toolkit.toLayer(
                 guide: yield* unseen(opened),
                 ...digest,
                 ...canvas,
+                // These have no etag of the host's, so an edit names this one as its base.
+                ...("canvas" in canvas &&
+                  canvas.canvas !== null && {
+                    canvas_etag: Reads.digest(json(canvas.canvas)),
+                  }),
+                ...(state.breakpoints !== null && {
+                  breakpoints_etag: Reads.digest(json(state.breakpoints.cells)),
+                }),
                 ...Digest.said({ without: Tools.lacking(permitted(opened)) }),
                 cursor: opened.session.cursor,
               });

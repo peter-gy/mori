@@ -826,6 +826,7 @@ export function notebook(state: State) {
             etag: document.etag,
             saved: document.saved_etag === document.etag,
             order_etag: document.order_etag,
+            app_config_etag: document.app_config_etag,
             app_config: Object.fromEntries(
               Object.entries(document.app_config).filter(
                 // The canvas and the guide have fields of their own.
