@@ -5,6 +5,7 @@
 import { afterEach, describe, expect, it } from "vite-plus/test";
 import type { NotebookClient } from "../src/Client.ts";
 import * as Session from "../src/Session.ts";
+import { replay } from "@mori/protocol";
 import { notebookId, serve, token } from "./fixtures.ts";
 import type { Served } from "./fixtures.ts";
 
@@ -18,8 +19,11 @@ afterEach(async () => {
 
 type Request = (options: { readonly signal?: AbortSignal }) => Promise<object>;
 
-/** A client whose host does the work of a request and never gets its answer through. */
-const lossy = (served: Served) => {
+/**
+ * A client whose host does the work of a request and never gets its answer through. With
+ * `plain`, the host does not say when an answer it repeats is out of date.
+ */
+const lossy = (served: Served, plain = false) => {
   let losing = false;
   let lost: (() => void) | undefined;
   const client = Session.connect({
@@ -33,6 +37,11 @@ const lossy = (served: Served) => {
           init?.signal?.addEventListener("abort", () => reject(new Error("aborted")));
           lost?.();
         });
+      }
+      if (plain) {
+        const headers = new Headers(response.headers);
+        headers.delete(replay.header);
+        return new Response(response.body, { status: response.status, headers });
       }
       return response;
     },
@@ -95,9 +104,12 @@ const etags = async (served: Served) => {
 };
 
 describe("a change whose answer was lost", () => {
-  it("is made again after another client took it back", async () => {
+  it.each([
+    ["a host that says so", false],
+    ["what its stream showed", true],
+  ])("is made again after another client took it back, by %s", async (_, plain) => {
     const served = await host();
-    const { client, unanswered } = lossy(served);
+    const { client, unanswered } = lossy(served, plain);
     const notebook = client.notebook(notebookId);
     const base = await etags(served);
     const change = [code("a", "let x = 2", base.a)];
@@ -111,9 +123,15 @@ describe("a change whose answer was lost", () => {
     expect(await held(served)).toEqual(["a: let x = 2", "b: use x"]);
   });
 
-  it("is not made over a change the client has not seen", async () => {
+  it.each([
+    [
+      "is made again though the client did not see it go, by a host that says so",
+      false,
+    ],
+    ["stays taken back while neither the host nor the stream says so", true],
+  ])("%s", async (_, plain) => {
     const served = await host();
-    const { client, unanswered } = lossy(served);
+    const { client, unanswered } = lossy(served, plain);
     const notebook = client.notebook(notebookId);
     const base = await etags(served);
     const change = [code("a", "let x = 2", base.a)];
@@ -121,9 +139,8 @@ describe("a change whose answer was lost", () => {
     const { a } = await etags(served);
     await served.client.notebook(notebookId).edit([code("a", "let x = 1", a)]);
 
-    // The first try was made and replaced, which the client's stream will tell it.
     expect(await notebook.edit(change)).toMatchObject({ ok: true });
-    expect(await held(served)).toEqual(["a: let x = 1", "b: use x"]);
+    expect(await held(served)).toEqual([`a: let x = ${plain ? 1 : 2}`, "b: use x"]);
   });
 
   it.each([
@@ -200,9 +217,12 @@ describe("a change whose answer was lost", () => {
     expect(await held(served)).toEqual(["a: let x = 3", "b: use x"]);
   });
 
-  it("of the app config is made again after another client took it back", async () => {
+  it.each([
+    ["a host that says so", false],
+    ["what its stream showed", true],
+  ])("of the app config is made again by %s", async (_, plain) => {
     const served = await host();
-    const { client, unanswered } = lossy(served);
+    const { client, unanswered } = lossy(served, plain);
     const notebook = client.notebook(notebookId);
     const session = await follow(served.client.notebook(notebookId));
     const base_etag = session.state.document?.app_config_etag ?? "";

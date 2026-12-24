@@ -102,7 +102,7 @@ const opened = (
         }),
         flush,
       );
-    return { send, drop, starts, outcome, waiting };
+    return { session, send, drop, starts, outcome, waiting };
   });
 
 const accepts = (id: string) => () =>
@@ -245,10 +245,17 @@ describe("how long readyRuntime waits", () => {
 
   it.effect("ends with its caller", () =>
     Effect.gen(function* () {
-      const { waiting } = yield* opened(accepts("rt1"), starting, limit);
+      const { session, waiting } = yield* opened(accepts("rt1"), starting, limit);
+      let waits = 0;
+      const waitFor = session.waitFor;
       yield* Fiber.interrupt(waiting);
+      session.waitFor = (...wait) => {
+        waits += 1;
+        return waitFor(...wait);
+      };
+      yield* windows(3);
 
-      assert.strictEqual(waiting.pollUnsafe()?._tag, "Failure");
+      assert.strictEqual(waits, 0);
     }),
   );
 });

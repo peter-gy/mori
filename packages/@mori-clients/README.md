@@ -50,7 +50,7 @@ The key goes to an identical request only while nothing shows that it would ask 
 
 When an earlier try may have reached the host, only the host's own answer settles the request. A `401`, `403`, `408`, `425` or `429`, or a gateway's `404 host-unavailable`, then leaves the outcome unknown, and the promise rejects.
 
-A host answers a request that comes again with its first answer. When a stream of the client had shown by then that the work was replaced or had finished, as when another client took the change back, the caller asks for it anew, so the client sends it once more as a new request. A change another client took back that no stream has shown yet stays taken back, and the stream then shows it.
+A host answers a request that comes again with its first answer. When the change behind that answer no longer stands, as when another client took it back, a mori host marks the answer with `Mori-Replay: superseded`, and the client sends the request once more with a key of its own, so the change is made. With a host that has no such header, such as `marimo edit`, the client goes by what its streams have shown. A change that another client took back is then made again once a stream of the client showed that it was gone, and until then it stays taken back.
 
 An edit or a configuration that is stale because the document already holds what it asks for succeeds, whoever put it there. An edit whose answer was lost is therefore not reported as refused by a host that restarted and forgot it. A `412` says that the document holds something else.
 

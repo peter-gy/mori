@@ -6,8 +6,8 @@
  * @covers packages/@mori-r/src/internal/engine.ts#spawn.failAll 018939c2816af073
  * @covers packages/@mori-r/src/internal/engine.ts#spawn.handleLine c94c846dda9fed99
  * @covers packages/@mori-r/src/internal/session.ts#launch 2c21d94b1f69c60b
- * @covers packages/@mori-clients/src/Session.ts#until b8fa98db4dfe8fd8
- * @covers packages/@mori-clients/src/Session.ts#readyRuntime 6d8c3768b7518563
+ * @covers packages/@mori-clients/src/Session.ts#until b8769c736e261304
+ * @covers packages/@mori-clients/src/Session.ts#readyRuntime e5d6eca2928dc969
  * @bounds One click, one stop, one dropped event stream, and a wait that times out at any moment.
  * @omits The run's dispatch once the host accepted it, which `RunDispatch.tla.ts` checks.
  * @omits Lost replies to the start and run requests, which the page reports as failures.

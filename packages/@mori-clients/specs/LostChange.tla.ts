@@ -2,25 +2,29 @@
  * What a client is told about an edit it sent again because the answer was lost.
  *
  * The client reads a cell that says 1 and sends an edit that makes it 2. The answer
- * may be lost, and the client may ask again. Meanwhile another client takes the change
- * back or writes 3, the client's stream lags behind, and the host may restart, which
- * loses its keys and starts the versions over. An etag names content, so the cell has
- * its old etag again once the change is taken back. Whether an answer is out of date
- * and what is left of a stale edit are the shipped code.
+ * may be lost, and then the call tries again, or the caller asks again. Meanwhile
+ * another client takes the change back or writes 3, the client's stream lags behind,
+ * and the host may restart, which loses its keys and starts the versions over. An etag
+ * names content, so the cell has its old etag again once the change is taken back. A
+ * mori host marks a repeated answer whose change no longer stands, and other hosts do
+ * not. Whether an answer is out of date by what the stream showed, and what is left of
+ * a stale edit, are the shipped code.
  *
  * @covers packages/@mori-clients/src/internal/shown.ts#replacedEdit a6a6d80ea2c0f76d
  * @covers packages/@mori-clients/src/internal/shown.ts#later 1c35c64087927c42
  * @covers packages/@mori-clients/src/internal/already.ts d00b0f46bbf6d924
  * @covers packages/@mori-clients/src/Client.ts#already a4bd61ef678de04e
+ * @covers packages/@mori-clients/src/Mutations.ts#make.mutate d31e5c51c27f0f80
  * @covers packages/@mori-clients/src/Client.ts#Client.#anew 196aaa1299735047
  * @covers packages/@mori-core/src/Document.ts#apply 76dfb9da20e686f7
  * @bounds one cell, two changes by another client, two calls, one lost answer, one restart
  * @omits The order, created and deleted cells, and the app config, which Retries.integration.test.ts sends to a real host.
  * @omits Which key a request goes out under, which `RequestKeys` covers: here the second call has the first one's.
- * @mutation trustsOldAnswers savedMeansSaved The host's answer to the first try would stand after the client saw the change taken back.
- * @mutation asksAnewAlways replacesOnlyWhatWasShown Every second try would be a new edit, which undoes a change the client has not seen.
+ * @mutation ignoresTheMark savedMeansSaved A host's word that the change is gone would not be heard.
+ * @mutation ignoresTheStream savedMeansSaved Without that word, an answer would stand after the client saw the change taken back.
+ * @mutation remakesWithinACall undoesOnlyWhenAsked A call's own second try would undo what another client did after the first.
  * @mutation reportsStale refusedMeansDifferent An edit that a restarted host already holds would be reported as refused.
- * @finding forgets replacesOnlyWhatWasShown A host that restarted has forgotten the first try. If another client took the change back unseen, before or after, the cell has the content and etag the client read, so the edit is made again.
+ * @finding forgets undoesOnlyWhenAsked A host that restarted has forgotten the first try. If another client took the change back unseen, before or after, the cell has the content and etag the client read, so the edit is made again.
  * @module
  */
 import * as Already from "../src/internal/already.ts";
@@ -28,12 +32,16 @@ import * as Shown from "../src/internal/shown.ts";
 
 const variant = "none" as
   | "none"
-  | "trustsOldAnswers"
-  | "asksAnewAlways"
+  | "ignoresTheMark"
+  | "ignoresTheStream"
+  | "remakesWithinACall"
   | "reportsStale"
   | "forgets";
 
 type Code = 1 | 2 | 3;
+
+/** Whether the host marks an answer it repeats when the change no longer stands. */
+let marks!: boolean;
 
 // The host: the cell, the document's version, and the version its first key's edit made.
 let code: Code = 1;
@@ -67,6 +75,8 @@ let call: {
   readonly repeats: boolean;
   /** Whether the caller had been shown that its change was taken back. */
   readonly knew: boolean;
+  /** Whether another client wrote the cell since the caller asked. */
+  readonly overtaken: boolean;
 } | null = null;
 let asked = 0;
 let lost = 0;
@@ -79,7 +89,7 @@ let replaced = false;
 let told = false;
 let savedWrongly = false;
 let refusedWrongly = false;
-let overwroteUnseen = false;
+let undid = false;
 
 const etag = (of: Code) => "e" + String(of);
 
@@ -99,6 +109,7 @@ export const write = (next: 1 | 3) => {
   }
   code = next;
   version += 1;
+  call = call === null ? null : { ...call, overtaken: true };
 };
 
 /**
@@ -135,6 +146,7 @@ export const ask = () => {
     first: true,
     repeats: asked === 1,
     knew: told,
+    overtaken: false,
   };
   asked += 1;
   result = "none";
@@ -151,16 +163,20 @@ const change = (base: string) => ({
   cell: { id: "a", code: String(code), name: "_" },
 });
 
-/** The host handles a request of the call, and the client goes on with the answer. */
-export const answer = (arrives: boolean) => {
-  if (call === null || (!arrives && lost === 1)) {
+/**
+ * The host handles a request of the call, and the client goes on with the answer. When
+ * that is lost, the call tries again or gives up.
+ */
+export const answer = (fate: "arrives" | "tried again" | "given up") => {
+  if (call === null || (fate !== "arrives" && lost === 1)) {
     return;
   }
   const { before, base, first, repeats, knew } = call;
   let reply = first ? answered : null;
+  const superseded = marks && reply !== null && code !== 2;
   if (reply === null && base === etag(code)) {
     if (code !== 2) {
-      overwroteUnseen = overwroteUnseen || (replaced && !knew);
+      undid = undid || (replaced && !knew && !(marks && repeats));
       code = 2;
       version += 1;
       replaced = false;
@@ -169,9 +185,11 @@ export const answer = (arrives: boolean) => {
     reply = version;
     answered = first ? version : answered;
   }
-  if (!arrives) {
+  if (fate !== "arrives") {
     lost = 1;
-    end("unknown");
+    if (fate === "given up") {
+      end("unknown");
+    }
     return;
   }
   if (reply !== null) {
@@ -179,15 +197,14 @@ export const answer = (arrives: boolean) => {
       document: documentAt(reply),
       cells: { a: { version: reply } },
     });
-    if (
-      first &&
-      repeats &&
-      ((outdated && variant !== "trustsOldAnswers") || variant === "asksAnewAlways")
-    ) {
-      call = { before, base, first: false, repeats, knew };
+    const gone =
+      (superseded && variant !== "ignoresTheMark") ||
+      (outdated && variant !== "ignoresTheStream");
+    if (first && gone && (repeats || variant === "remakesWithinACall")) {
+      call = { ...call, first: false };
       return;
     }
-    savedWrongly = savedWrongly || (code !== 2 && knew && told);
+    savedWrongly = savedWrongly || (code !== 2 && !call.overtaken && (marks || knew));
     end("saved");
     return;
   }
@@ -204,7 +221,7 @@ export const answer = (arrives: boolean) => {
   });
   const [next] = rest === null ? [] : rest.request;
   if (next?.kind === "replace_cell" && variant !== "reportsStale") {
-    call = { before, base: next.base_etag, first: false, repeats, knew };
+    call = { ...call, base: next.base_etag, first: false };
     return;
   }
   refusedWrongly = refusedWrongly || code === 2;
@@ -213,14 +230,21 @@ export const answer = (arrives: boolean) => {
 
 // Rules
 
-/** An edit reported as saved is there, or was replaced by a change not yet shown. */
+/**
+ * An edit reported as saved is there, or another client wrote the cell since the caller
+ * asked. With a host that marks nothing, it may also be a change whose loss the client's
+ * stream had not shown when the caller asked, and will.
+ */
 export const savedMeansSaved = () => !savedWrongly;
 
 /** An edit reported as refused is not there: the cell says something else. */
 export const refusedMeansDifferent = () => !refusedWrongly;
 
-/** An edit sent again never undoes a change the client had not been shown. */
-export const replacesOnlyWhatWasShown = () => !overwroteUnseen;
+/**
+ * An edit undoes another client's change to it only when the caller asked again, and,
+ * with a host that marks nothing, had been shown that change.
+ */
+export const undoesOnlyWhenAsked = () => !undid;
 
 export const stops = () => {
   if (call === null) {

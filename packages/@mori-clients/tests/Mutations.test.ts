@@ -443,6 +443,42 @@ describe("mutations", () => {
     }),
   );
 
+  it.effect(
+    "asks anew once the host says that the change it kept a key for is gone",
+    () =>
+      Effect.gen(function* () {
+        const { client, keys } = yield* scripted(
+          lost,
+          superseded,
+          lost,
+          lost,
+          lost,
+          superseded,
+          edited(),
+        );
+        const edit = sends(client, (notebook) => notebook.edit([]));
+
+        // A retry of one request brings its own answer, whatever happened since.
+        assert.strictEqual((yield* during(2, edit))._tag, "Success");
+        assert.deepStrictEqual(keys, ["me-1", "me-1"]);
+
+        const aborted = new AbortController();
+        const gaveUp = yield* Effect.forkChild(
+          sends(client, (notebook) => notebook.edit([], { signal: aborted.signal })),
+        );
+        yield* flush;
+        aborted.abort();
+        assert.strictEqual((yield* Fiber.join(gaveUp))._tag, "Failure");
+        const [, , key] = keys;
+        const sent = keys.length;
+
+        assert.strictEqual((yield* during(8, edit))._tag, "Success");
+        assert.deepStrictEqual(new Set(keys.slice(2, -1)), new Set([key]));
+        assert.notStrictEqual(keys.at(-1), key);
+        assert.isAbove(keys.length, sent);
+      }),
+  );
+
   it.effect("keeps the key of a request its caller aborted", () =>
     Effect.gen(function* () {
       const { client, keys } = yield* scripted(silent, accepted);

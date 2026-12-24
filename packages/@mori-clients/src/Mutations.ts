@@ -16,8 +16,13 @@
  * it landed, or when the host accepts a later request that ends or replaces what this
  * one did, as {@link Intents} says.
  *
+ * A client that saw neither, as while its stream was down, hears it from the host: a mori
+ * host marks the answer to a kept key whose change no longer stands, and the request goes
+ * out once more with a key of its own.
+ *
  * @module
  */
+import { replay } from "@mori/protocol";
 import {
   Clock,
   Context,
@@ -192,7 +197,10 @@ export function make(http: HttpClient.HttpClient): Mutations {
   const mutate = Effect.fnUntraced(function* (
     request: HttpClientRequest.HttpClientRequest,
     key: string,
-  ) {
+  ): Effect.fn.Return<
+    HttpClientResponse.HttpClientResponse,
+    HttpClientError.HttpClientError
+  > {
     const since = yield* Clock.currentTimeMillis;
     const intent = intents[yield* Intents];
     const upload = uploading(request);
@@ -239,7 +247,7 @@ export function make(http: HttpClient.HttpClient): Mutations {
       ),
     );
 
-    return yield* attempt.pipe(
+    const answer = yield* attempt.pipe(
       Effect.retry({
         schedule: backoff,
         times: 3,
@@ -259,6 +267,12 @@ export function make(http: HttpClient.HttpClient): Mutations {
           Effect.fail(unknown(request, "The host may have forgotten the request.")),
       }),
     );
+
+    // The caller asks anew, and the host says that the kept key only brings back an
+    // answer whose change is gone. The answer retired that key, so this asks once more.
+    return entry.key !== key && answer.headers[replay.header] === replay.superseded
+      ? yield* mutate(request, key)
+      : answer;
   });
 
   return {
