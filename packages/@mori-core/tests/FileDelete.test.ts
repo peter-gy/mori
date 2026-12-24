@@ -33,7 +33,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof NodeFs>();
   const overrides = {
     unlink: async (...args: Parameters<typeof actual.unlink>) => {
-      if (disk.busy && String(args[0]).endsWith(".calc")) {
+      if (disk.busy && String(args[0]).includes(".calc")) {
         disk.refused += 1;
         throw Object.assign(new Error("EBUSY: resource busy or locked"), {
           code: "EBUSY",

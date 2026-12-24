@@ -8,6 +8,7 @@ import * as DocumentFile from "@mori/core/DocumentFile";
 import * as Files from "@mori/core/Files";
 import * as FileStore from "@mori/core/FileStore";
 import * as Host from "@mori/core/Host";
+import * as Ids from "@mori/core/Ids";
 import * as Engine from "@mori/core/Engine";
 import { engine } from "./index.ts";
 import * as Protocol from "@mori/core/Protocol";
@@ -494,7 +495,7 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
           }),
     fingerprint: (code) => fingerprint(code, scratch),
     backend: scratchBackend,
-    create: Effect.fnUntraced(function* ({ name, path }) {
+    create: Effect.fnUntraced(function* ({ id, name, path }) {
       if (path === undefined && name) {
         return {
           path: null,
@@ -512,7 +513,7 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
         });
       }
 
-      return yield* store.create({ path: yield* scratchPath(path), name });
+      return yield* store.create({ id, path: yield* scratchPath(path), name });
     }),
     update: (notebook, { name, path }) =>
       Effect.gen(function* () {
@@ -786,8 +787,12 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
         DocumentFile.decode(Scratch.signature, found.text),
       );
 
+      const id = Ids.notebook();
+
+      store.own(id, { path: relative, ...found });
       yield* host.registerNotebook({
         projectId,
+        id,
         name: Path.basename(path),
         path: relative,
         saved: true,
@@ -795,7 +800,6 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
         fingerprint: projectOptions.fingerprint,
         backend: scratchBackend,
       });
-      store.own(relative, found.text, found.file);
     } else if (format !== undefined && (kind === undefined || uploaded)) {
       yield* register(path, dataEngine, {
         access: false,

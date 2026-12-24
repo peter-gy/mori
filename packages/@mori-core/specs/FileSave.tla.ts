@@ -1,6 +1,5 @@
 /**
- * A host saving a notebook file while another program writes the same file and a
- * reader opens it.
+ * A host saving a notebook file while another program writes the same file.
  *
  * `Files.save` reads the file and writes the new text to a prepared file under a
  * private name beside it. `commitOver` then checks the file at the path, exchanges the
@@ -15,7 +14,8 @@
  * one save. The other program writes in three ways. It opens the file its path names
  * and later writes into the file it opened, as an editor that saves in place does. It
  * can rename a file of its own over the path, as an editor that saves atomically does,
- * or remove the path, twice in all. A reader opens whatever the path names.
+ * or remove the path, twice in all. A reader opens whatever the path names, so the path
+ * has to name a whole file at every instant.
  *
  * The exchange back cannot see a file renamed over the path between the save's look and
  * the exchange, so that file comes back to the private name and stays as a conflict
@@ -26,12 +26,35 @@
  * with the file, and so is a write into a file that no longer has a name. Both need a
  * descriptor opened before the save let go of the file.
  *
- * @covers packages/@mori-core/src/Files.ts 4a5b2cabaaa06ffd
- * @covers packages/@mori-core/src/internal/names.ts 7703b1b6308fb68b
- * @covers packages/@mori-core/src/FileStore.ts 982348875645e7bd
- * @bounds one save, one program that opens the path twice, writes twice, and renames over or removes the path twice, one reader
+ * @covers packages/@mori-core/src/Files.ts#commitOver 0000000000000000
+ * @covers packages/@mori-core/src/Files.ts#yieldPath 0000000000000000
+ * @covers packages/@mori-core/src/Files.ts#writeReplacement 0000000000000000
+ * @covers packages/@mori-core/src/internal/names.ts#exchange 0000000000000000
+ * @bounds one save, one program that opens the path twice, writes twice, and renames over or removes the path twice
+ * @omits creating a file without a base, one exclusive rename that tests/FileSave.test.ts covers
+ * @mutation renamesAside pathAlwaysNamesAFile the save would take the file away before it installs its own
+ * @mutation skipsInspection noLostWrites the save would remove what it took without looking at it
+ * @mutation keepsItsVersion conflictLeavesTheirVersion a save that answers conflict would leave its own text at the path
+ * @mutation keepsEveryCopy yieldingLeavesNoTraceOfTheSave a save that gave way would keep a copy of its own text
+ * @mutation copiesInsteadOfExchanging inPlaceWriteKeepsIdentity a bookmark would lose a file that was only written in place
+ * @mutation answersSaved savedRemovedOnlyTheBase a client would be told its text is saved while their version stands
+ * @mutation leavesPrivateFile settledLeavesNoPrivateFile their version would stay under a hidden name nobody is told of
+ * @mutation answersGone goneOnlyWhenRemoved a client would be told that a changed file was deleted
+ * @mutation skipsLook theirNewestFileStaysAtPath the exchange back would move their newest file off the path
  * @module
  */
+const variant = "none" as
+  | "none"
+  | "renamesAside"
+  | "skipsInspection"
+  | "keepsItsVersion"
+  | "keepsEveryCopy"
+  | "copiesInsteadOfExchanging"
+  | "answersSaved"
+  | "leavesPrivateFile"
+  | "answersGone"
+  | "skipsLook";
+
 type File = "original" | "prepared" | "first" | "second";
 type Name = "path" | "private";
 type Text = "base" | "host" | "peer" | "editor";
@@ -84,8 +107,8 @@ let removed = false;
 let newest: File | "none" = "none";
 let unseen = false;
 
-// Whether the reader ever found no file at the path.
-let readerMissed = false;
+// Only the variant that renames the file aside uses this name.
+let aside: File | "none" = "none";
 
 // Observations for the rules: files the other program wrote or made, files the save read
 // for the last time and is about to remove, files the other program wrote after that
@@ -97,7 +120,10 @@ const orphaned = new Set<File>();
 const discarded = new Set<File>();
 
 const named = (file: File) =>
-  names.get("path") === file || names.get("private") === file || copies.has(file);
+  names.get("path") === file ||
+  names.get("private") === file ||
+  aside === file ||
+  copies.has(file);
 
 // Names.exchange(): swaps the entries of the two names in one step.
 const exchangeNames = () => {
@@ -128,7 +154,7 @@ export const check = () => {
     return;
   }
   // writeReplacement() removes the prepared file, which no other program has seen.
-  answer = held === "none" ? "gone" : "conflict";
+  answer = held === "none" || variant === "answersGone" ? "gone" : "conflict";
   phase = "droppingOwn";
 };
 
@@ -142,6 +168,11 @@ export const exchange = () => {
     phase = "droppingOwn";
     return;
   }
+  if (variant === "renamesAside" && aside === "none") {
+    aside = names.get("path") ?? "none";
+    names.set("path", "none");
+    return;
+  }
   exchangeNames();
   phase = "exchanged";
 };
@@ -151,7 +182,10 @@ export const inspect = () => {
   if (phase !== "exchanged" || held === "none") {
     return;
   }
-  if (names.get("private") === held && text.get(held) === "base") {
+  if (
+    variant === "skipsInspection" ||
+    (names.get("private") === held && text.get(held) === "base")
+  ) {
     doomed.add(held);
     phase = "dropping";
     return;
@@ -176,7 +210,11 @@ export const look = () => {
   }
   const found = names.get("path") ?? "none";
 
-  if (found === "prepared") {
+  if (variant === "keepsItsVersion") {
+    phase = "keeping";
+    return;
+  }
+  if (found === "prepared" || variant === "skipsLook") {
     phase = "returning";
     return;
   }
@@ -194,6 +232,11 @@ export const exchangeBack = () => {
     phase = "keeping";
     return;
   }
+  if (variant === "copiesInsteadOfExchanging" && names.get("private") === "original") {
+    text.set("prepared", text.get("original") ?? "base");
+    phase = "keeping";
+    return;
+  }
   exchangeNames();
   phase = "returned";
 };
@@ -205,7 +248,11 @@ export const inspectReturned = () => {
   }
   const found = names.get("private") ?? "none";
 
-  if (found === "prepared" && text.get(found) === "host") {
+  if (
+    variant !== "keepsEveryCopy" &&
+    found === "prepared" &&
+    text.get(found) === "host"
+  ) {
     doomed.add(found);
     phase = "droppingOwn";
     return;
@@ -219,7 +266,7 @@ export const dropOwn = () => {
     return;
   }
   names.set("private", "none");
-  phase = answer;
+  phase = variant === "answersSaved" ? "saved" : answer;
 };
 
 // yieldPath(): keepCopy() of whatever the private name holds.
@@ -227,8 +274,10 @@ export const keep = () => {
   if (phase !== "keeping") {
     return;
   }
-  keepCopy();
-  phase = answer;
+  if (variant !== "leavesPrivateFile") {
+    keepCopy();
+  }
+  phase = variant === "answersSaved" ? "saved" : answer;
 };
 
 // The other program opens the file its path names.
@@ -293,22 +342,15 @@ export const editorRemoves = () => {
   newest = "none";
 };
 
-// A reader opens whatever the path names.
-export const readerOpens = () => {
-  if (names.get("path") === "none" && !removed) {
-    readerMissed = true;
-  }
-};
-
 const settled = () => phase === "saved" || phase === "conflict" || phase === "gone";
 
 // Rules
 
-/** The path names a file at every instant, unless another program removed it. */
+/**
+ * The path names a file at every instant, unless another program removed it, so a reader
+ * never misses the notebook.
+ */
 export const pathAlwaysNamesAFile = () => names.get("path") !== "none" || removed;
-
-/** A reader finds the notebook at every instant until another program removes it. */
-export const readerNeverMissesTheNotebook = () => !readerMissed;
 
 /**
  * Every file the other program wrote keeps a name, unless it wrote after the save last

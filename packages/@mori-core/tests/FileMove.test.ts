@@ -1,7 +1,8 @@
 /**
- * Moving a notebook file while another editor replaces it by renaming its own entry over
- * the path, the interleavings `specs/FileMove.tla.ts` models. The file system is real. A
- * barrier lets the editor act just before or just after the move renames the file.
+ * Moving, removing and creating a notebook file while another editor replaces it by
+ * renaming its own entry over the path, the interleavings `specs/FileMove.tla.ts` models.
+ * The file system is real. A barrier lets the editor act just before or just after the
+ * first rename.
  */
 import * as NodeFs from "node:fs/promises";
 import * as NodeOs from "node:os";
@@ -10,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 import * as Files from "../src/Files.ts";
 import type * as Names from "../src/internal/names.ts";
 
-/** Work the barrier runs once, before or after the move's first rename. */
+/** Work the barrier runs once, before or after the first rename. */
 const barrier = vi.hoisted(() => {
   const steps = new Map<"before" | "after", () => Promise<void>>();
   const at = async (step: "before" | "after") => {
@@ -174,5 +175,67 @@ describe("a move of an entry that is not a regular file", () => {
     });
     expect(await kind("a.js")).toBe("directory");
     expect(await NodeFs.readdir(root)).toEqual(["a.js"]);
+  });
+});
+
+describe("a removal while another editor replaces the file", () => {
+  it("removes the file and leaves nothing beside it", async () => {
+    const file = await Files.create(root, "a.js", "a");
+
+    expect(await Files.remove(root, "a.js", file)).toEqual([]);
+    expect(await files()).toEqual({});
+  });
+
+  it("leaves a file that replaced the one it was asked for", async () => {
+    const file = await Files.create(root, "a.js", "a");
+    await editorReplaces()();
+
+    expect(await Files.remove(root, "a.js", file)).toEqual([]);
+    expect(await files()).toEqual({ "a.js": "replacement" });
+  });
+
+  it("gives back their replacement when it lands as the removal starts", async () => {
+    const file = await Files.create(root, "a.js", "a");
+    barrier.steps.set("before", editorReplaces());
+
+    expect(await Files.remove(root, "a.js", file)).toEqual([]);
+    expect(await files()).toEqual({ "a.js": "replacement" });
+  });
+
+  it("keeps both replacements when another lands before it gives the first back", async () => {
+    const file = await Files.create(root, "a.js", "a");
+    barrier.steps.set("before", editorReplaces());
+    barrier.steps.set("after", editorReplaces("newer"));
+
+    expect(await Files.remove(root, "a.js", file)).toEqual([
+      expect.stringMatching(/^a\.js\.[0-9a-f]{16}\.conflict$/),
+    ]);
+    expect(await files()).toEqual({
+      "a.js": "newer",
+      "a.js.*.conflict": "replacement",
+    });
+  });
+
+  it("removes nothing once the file's directory went", async () => {
+    await NodeFs.mkdir(at("notes"));
+    const file = await Files.create(root, "notes/a.js", "a");
+    await NodeFs.rm(at("notes"), { recursive: true });
+
+    expect(await Files.remove(root, "notes/a.js", file)).toEqual([]);
+  });
+});
+
+describe("a create that stops halfway", () => {
+  it("shows no file before its whole text is there, and leaves none when it fails", async () => {
+    let seen: ReadonlyArray<string> = [];
+    barrier.steps.set("before", async () => {
+      seen = await NodeFs.readdir(root);
+      throw new Error("The disk is full");
+    });
+
+    await expect(Files.create(root, "a.js", "a")).rejects.toThrow("The disk is full");
+    expect(seen).toHaveLength(1);
+    expect(seen.every(Files.reserved)).toBe(true);
+    expect(await files()).toEqual({});
   });
 });

@@ -1779,11 +1779,8 @@ stdin probe and a bearer-only submission that must fail it.
   children's.
 - A command's backend call runs to its end once decided, so a backend that never answers
   holds its notebook, and the notebook's removal and the host's shutdown wait for the call.
-- A store compares a file's identity and then removes it by name, in two steps, so a
-  program outside the host that replaces the file between them loses its file. A deletion
-  through a store-owned retired name would close that gap.
-- A store that refuses a deletion for good keeps one retry for each refused deletion until
-  the host closes, every five seconds once the backoff reaches its cap.
+- A store that refuses a deletion is asked again for about a quarter of an hour. After that
+  the file stays, and the host logs `mori.store.delete_abandoned`.
 - `makeHostContract` derives event identifiers by capitalizing the kind, so `mori.composite`
   becomes `Mori.compositeMessage` in OpenAPI. An explicit identifier on `ObjectDefinition`
   would be a small upstream proposal.

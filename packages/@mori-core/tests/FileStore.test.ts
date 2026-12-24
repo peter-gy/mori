@@ -1,0 +1,281 @@
+/**
+ * Documents and their files through a host that keeps one file per document, while
+ * clients change one document at once and other programs change the directory: the
+ * interleavings `specs/FileStore.tla.ts` models. The file system is real.
+ */
+import * as NodeFs from "node:fs/promises";
+import * as NodeOs from "node:os";
+import * as NodePath from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { describe as group, expect, it } from "@effect/vitest";
+import { Effect, Exit, Fiber, Stream } from "effect";
+import * as Backend from "../src/Backend.ts";
+import * as CellFile from "../src/CellFile.ts";
+import * as FileHost from "../src/FileHost.ts";
+import * as Host from "../src/Host.ts";
+import type * as Protocol from "../src/Protocol.ts";
+import { body, cell, cellId, lockOf, projectId } from "./fixtures.ts";
+import * as MockBackend from "./MockBackend.ts";
+
+const { encode, decode } = CellFile.make("#");
+const format: FileHost.Format = { encode, decode, extension: ".calc" };
+const textOf = (code: string) =>
+  format.encode({ cells: [{ ...cell("a", code), name: "a" }], appConfig: {} });
+
+const directory = Effect.acquireRelease(
+  Effect.promise(async () =>
+    NodeFs.realpath(
+      await NodeFs.mkdtemp(NodePath.join(NodeOs.tmpdir(), "mori-store-")),
+    ),
+  ),
+  (root) => Effect.promise(() => NodeFs.rm(root, { recursive: true, force: true })),
+);
+
+/** Serves `root`, with `make` in place of the mock engine when given. */
+const serve = Effect.fnUntraced(function* (
+  root: string,
+  make?: (save: NonNullable<Backend.Backend["save"]>) => Backend.Make,
+) {
+  const host = yield* Host.make();
+
+  yield* FileHost.serve({
+    host,
+    project: projectId,
+    root,
+    formats: [format],
+    cells: [{ ...cell("a", "new"), name: "a" }],
+    backend: (context, save) =>
+      (make?.(save) ?? MockBackend.make({ save }).backend)(context),
+  });
+
+  const text = (path: string) =>
+    Effect.promise(() =>
+      NodeFs.readFile(NodePath.join(root, path), "utf8").catch(() => null),
+    );
+
+  return {
+    host,
+    text,
+    create: (path: string) =>
+      host.create({ key: null, body: { project_id: projectId, path } }),
+    /** Replaces the document's one cell and saves it. */
+    write: (notebookId: string, code: string, decisions?: Record<string, string>) =>
+      Effect.andThen(
+        host.edit({
+          key: null,
+          notebookId,
+          body: {
+            changes: [
+              {
+                kind: "replace_cell",
+                base_etag: "*",
+                cell: { ...cell("a", code), name: "a" },
+              },
+            ],
+          },
+        }),
+        host.save({ key: null, notebookId, body: { decisions } }),
+      ),
+    save: (notebookId: string) => host.save({ key: null, notebookId, body: {} }),
+    delete: (notebookId: string) => host.delete({ key: null, notebookId, body: {} }),
+    update: (notebookId: string, body: { path?: string; name?: string }) =>
+      host.update({ key: null, notebookId, body }),
+  };
+});
+
+/** A document whose file another program removed, and a newer one at its path. */
+const sharedPath = Effect.gen(function* () {
+  const root = yield* directory;
+  const served = yield* serve(root);
+  const older = yield* served.create("a.calc");
+
+  yield* Effect.promise(() => NodeFs.rm(NodePath.join(root, "a.calc")));
+  const newer = yield* served.create("a.calc");
+  yield* served.write(newer.id, "newer");
+
+  return { ...served, older, newer };
+});
+
+group("two documents that name one path", () => {
+  it.live("a save of the older one asks before it replaces the newer one's file", () =>
+    Effect.gen(function* () {
+      const { older, newer, text, write } = yield* sharedPath;
+
+      expect((yield* Effect.flip(write(older.id, "older")))._tag).toBe(
+        "DecisionRequiredProblem",
+      );
+      expect(yield* text("a.calc")).toBe(textOf("newer"));
+
+      yield* write(older.id, "older", { file: "overwrite" });
+      expect(yield* text("a.calc")).toBe(textOf("older"));
+      expect((yield* Effect.flip(write(newer.id, "newer again")))._tag).toBe(
+        "DecisionRequiredProblem",
+      );
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("deleting the older one leaves the newer one's file", () =>
+    Effect.gen(function* () {
+      const served = yield* sharedPath;
+
+      yield* served.delete(served.older.id);
+      expect(yield* served.text("a.calc")).toBe(textOf("newer"));
+      yield* served.delete(served.newer.id);
+      expect(yield* served.text("a.calc")).toBeNull();
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("moving the older one moves nothing", () =>
+    Effect.gen(function* () {
+      const { older, text, update } = yield* sharedPath;
+
+      expect((yield* Effect.flip(update(older.id, { path: "b.calc" })))._tag).toBe(
+        "ConflictProblem",
+      );
+      expect(yield* text("a.calc")).toBe(textOf("newer"));
+      expect(yield* text("b.calc")).toBeNull();
+    }).pipe(Effect.scoped),
+  );
+});
+
+group("a save that waits while its document is deleted", () => {
+  it.live("does not write the file again", () =>
+    Effect.gen(function* () {
+      const root = yield* directory;
+      const { host, save, ...served } = yield* serve(root);
+      const { id } = yield* served.create("a.calc");
+      const lock = lockOf(yield* host.notebook(id));
+
+      const saving = yield* Effect.forkChild(Effect.exit(save(id)));
+      const deleting = yield* Effect.forkChild(served.delete(id));
+      const waiting = yield* Effect.forkChild(Effect.exit(save(id)));
+
+      // A busy document keeps its lock while the store removes the file, so the catalog
+      // still lists the document when the waiting save gets its turn.
+      yield* Effect.yieldNow;
+      yield* lock.withPermits(1)(
+        Effect.promise(async () => {
+          while ((await NodeFs.readdir(root)).includes("a.calc")) {
+            await delay(1);
+          }
+          await delay(30);
+        }),
+      );
+      yield* Fiber.join(saving);
+      yield* Fiber.join(deleting);
+      expect(Exit.isFailure(yield* Fiber.join(waiting))).toBe(true);
+      expect(yield* Effect.promise(() => NodeFs.readdir(root))).toEqual([]);
+    }).pipe(Effect.scoped),
+  );
+});
+
+group("a document whose engine does not load", () => {
+  it.live("leaves no file, so creating it again works", () =>
+    Effect.gen(function* () {
+      const root = yield* directory;
+      let broken = true;
+      const served = yield* serve(
+        root,
+        (save) => (context) =>
+          broken
+            ? Effect.fail(
+                new Backend.BackendError({ message: "The engine is missing" }),
+              )
+            : MockBackend.make({ save }).backend(context),
+      );
+
+      expect(yield* Effect.flip(served.create("a.calc"))).toMatchObject({
+        _tag: "InternalProblem",
+        detail: "The engine is missing",
+      });
+      expect(yield* Effect.promise(() => NodeFs.readdir(root))).toEqual([]);
+      broken = false;
+      expect((yield* served.create("a.calc")).path).toBe("a.calc");
+    }).pipe(Effect.scoped),
+  );
+});
+
+group("the name and path of a document", () => {
+  it.live("stay as they are when a move names the path the document has", () =>
+    Effect.gen(function* () {
+      const { create, update } = yield* serve(yield* directory);
+      const { id } = yield* create("a.calc");
+
+      expect(yield* update(id, { path: "./a.calc" })).toMatchObject({
+        name: "a.calc",
+        path: "a.calc",
+      });
+    }).pipe(Effect.scoped),
+  );
+});
+
+/** The documents a new client sees in the catalog, and its project. */
+const listed = Effect.fnUntraced(function* (host: Host.Interface) {
+  const entries = yield* Effect.flatMap(host.events({}), (stream) =>
+    Stream.runCollect(Stream.takeUntil(stream, ({ event }) => event === "ready")),
+  );
+  const of = (kind: string) => entries.filter(({ event }) => event === kind);
+
+  return {
+    notebooks: of("notebook").map(body<Protocol.NotebookRecord>),
+    projects: of("project").map(body<Protocol.Project>),
+  };
+});
+
+group("serving a directory", () => {
+  it.live("lists what it can read beside a directory it may not open", () =>
+    Effect.gen(function* () {
+      const root = yield* directory;
+      const closed = NodePath.join(root, "closed");
+
+      yield* Effect.promise(() =>
+        NodeFs.writeFile(NodePath.join(root, "a.calc"), textOf("a")),
+      );
+      yield* Effect.promise(() => NodeFs.mkdir(closed));
+      yield* Effect.acquireRelease(
+        Effect.promise(() => NodeFs.chmod(closed, 0)),
+        () => Effect.promise(() => NodeFs.chmod(closed, 0o700)),
+      );
+      const { host } = yield* serve(root);
+      const { notebooks, projects } = yield* listed(host);
+
+      expect(notebooks.map(({ path }) => path)).toEqual(["a.calc"]);
+      expect(projects).toMatchObject([
+        { status: "partial", message: expect.stringContaining("closed: ") },
+      ]);
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("keeps a file's permissions through a save", () =>
+    Effect.gen(function* () {
+      const root = yield* directory;
+      const file = NodePath.join(root, "a.calc");
+
+      yield* Effect.promise(() => NodeFs.writeFile(file, textOf("a")));
+      yield* Effect.promise(() => NodeFs.chmod(file, 0o755));
+      const { host, text } = yield* serve(root);
+      const { notebooks } = yield* listed(host);
+      const id = notebooks[0]?.id ?? "";
+      const order = (yield* (yield* host.notebook(id)).document).cells.keys().toArray();
+
+      yield* host.edit({
+        key: null,
+        notebookId: id,
+        body: {
+          changes: [
+            {
+              kind: "replace_cell",
+              base_etag: "*",
+              cell: { id: cellId(order[0] ?? ""), name: "a", code: "b" },
+            },
+          ],
+        },
+      });
+      yield* host.save({ key: null, notebookId: id, body: {} });
+
+      expect(yield* text("a.calc")).toBe(textOf("b"));
+      const { mode } = yield* Effect.promise(() => NodeFs.stat(file));
+      expect(mode & 0o777).toBe(0o755);
+    }).pipe(Effect.scoped),
+  );
+});

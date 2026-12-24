@@ -63,7 +63,7 @@ const changed = Effect.gen(function* () {
     backend,
   });
   const found = yield* Effect.promise(() => Files.read(root, "a.py"));
-  store.own("a.py", found!.text, found!.file);
+  store.own(n1, { path: "a.py", ...found! });
   yield* Effect.promise(() => NodeFs.writeFile(file, textOf("theirs")));
 
   return { host, notebook, file, root, text, read, answer };

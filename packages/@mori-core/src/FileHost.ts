@@ -43,6 +43,7 @@ import type * as Document from "./Document.ts";
 import * as Files from "./Files.ts";
 import * as FileStore from "./FileStore.ts";
 import type * as Host from "./Host.ts";
+import * as Ids from "./Ids.ts";
 import * as Protocol from "./Protocol.ts";
 
 /**
@@ -86,8 +87,8 @@ const internal = (cause: unknown) =>
   new Protocol.Problems.InternalProblem({ detail: message(cause) });
 
 /**
- * Every document under `root` with the text and file it held when found, the files it
- * could not read, and whether the scan stopped early.
+ * Every document under `root` with the text and file it held when found, the files and
+ * directories it could not read, and whether the scan stopped early.
  */
 async function discover(root: string, formatOf: (path: string) => Format | undefined) {
   const found: Array<{
@@ -106,7 +107,16 @@ async function discover(root: string, formatOf: (path: string) => Format | undef
       return;
     }
 
-    const entries = await NodeFs.readdir(directory, { withFileTypes: true });
+    const entries = await NodeFs.readdir(directory, { withFileTypes: true }).catch(
+      (error: unknown) => {
+        if (directory === root) {
+          throw error;
+        }
+        failures.push(`${NodePath.relative(root, directory)}: ${message(error)}`);
+
+        return [];
+      },
+    );
 
     for (const entry of entries.toSorted((a, b) => a.name.localeCompare(b.name))) {
       if (
@@ -196,14 +206,18 @@ export const serve = Effect.fnUntraced(function* (options: Options) {
     file: Files.Identity,
   ) {
     const format = found(relative) ?? first;
+    const id = Ids.notebook();
     const contents = yield* Effect.try({
       try: () => format.decode(text),
       catch: (cause) => internal(relative + ": " + message(cause)),
     });
 
+    // The store holds the file before anyone can save, move or delete the document.
+    storeOf(relative).own(id, { path: relative, text, file });
     yield* host
       .registerNotebook({
         projectId,
+        id,
         name: NodePath.basename(relative),
         path: relative,
         saved: true,
@@ -223,7 +237,6 @@ export const serve = Effect.fnUntraced(function* (options: Options) {
           ),
         ),
       );
-    storeOf(relative).own(relative, text, file);
   });
 
   const project: Protocol.Project = {

@@ -16,15 +16,12 @@
  * control over name resolution while an operation runs.
  *
  * A store records the {@link Identity} of each file it creates, reads, or replaces,
- * from the handle it used, in its {@link Ledger}, so a later deletion acts only on that
- * file:
+ * from the handle it used, so a later deletion acts only on that file:
  *
  * ```ts
- * const ledger = Files.ledger();
- *
- * ledger.own("model.js", await Files.create(root, "model.js", text));
+ * const file = await Files.create(root, "model.js", text);
  * // ...
- * await ledger.delete(root, notebookId, "model.js"); // removes nothing once another file took the name
+ * await Files.remove(root, "model.js", file); // removes nothing once another file took the name
  * ```
  *
  * @module
@@ -90,19 +87,15 @@ const absent = (error: unknown) => {
 };
 
 /**
- * Opens `path` with `flags`, refusing a symbolic link, and answers the handle once
- * the path, resolved again, still names the regular file it opened. A file replaced
- * meanwhile, as by a save that races the open, is opened again, eight times at most. A
- * file this open created is never replaced, so a mismatch then fails at once.
+ * Opens `path` to read, refusing a symbolic link, and answers the handle once the path,
+ * resolved again, still names the regular file it opened. A file replaced meanwhile, as
+ * by a save that races the open, is opened again, eight times at most.
  */
-async function openVerified(root: string, path: string, flags: number) {
-  const retries = (flags & O_CREAT) === 0 ? 8 : 0;
-
+async function openVerified(root: string, path: string) {
   for (let attempt = 0; ; attempt++) {
     const handle = await NodeFs.open(
       await target(root, path),
-      flags | O_NOFOLLOW,
-      0o600,
+      O_RDONLY | O_NOFOLLOW,
     ).catch((error: unknown) => {
       throw errorCode(error) === "ELOOP"
         ? new Error(path + " is a symbolic link, which the host does not write through")
@@ -130,7 +123,7 @@ async function openVerified(root: string, path: string, flags: number) {
 
     await handle.close();
 
-    if (attempt >= retries) {
+    if (attempt >= 8) {
       throw new Error("The document's file kept changing while the host opened it");
     }
   }
@@ -149,7 +142,7 @@ export async function read(
   accept?: (head: string) => boolean,
   headBytes = 64,
 ): Promise<Revision | null> {
-  const handle = await openVerified(root, path, O_RDONLY).catch(absent);
+  const handle = await openVerified(root, path).catch(absent);
 
   if (handle === null) {
     return null;
@@ -194,23 +187,27 @@ async function overwrite(handle: NodeFs.FileHandle, text: string) {
  * Writes a new file at `path` and answers its identity. Fails with code `EEXIST` when
  * a file is already there, and with an error {@link isReservedName} accepts when the
  * path names a {@link reserved} file or directory.
+ *
+ * The file takes its name with its whole text, so a create that fails or a process that
+ * stops halfway leaves nothing at the path.
  */
 export async function create(
   root: string,
   path: string,
   text: string,
 ): Promise<Identity> {
-  refuseReserved(root, await target(root, path));
-  const handle = await openVerified(root, path, O_RDWR | O_CREAT | O_EXCL);
+  const full = await target(root, path);
 
-  try {
-    await overwrite(handle, text);
-    await handle.sync();
+  refuseReserved(root, full);
 
-    return await identity(handle);
-  } finally {
-    await handle.close();
-  }
+  return writeReplacement(full, text, (prepared) =>
+    Names.locked([NodePath.dirname(full)], async () => {
+      if ((await target(root, path)) !== full) {
+        throw new Error("The document's directory changed while the host created it");
+      }
+      await Names.renameExclusive(prepared.name, full);
+    }),
+  );
 }
 
 /**
@@ -331,6 +328,8 @@ interface Prepared {
   readonly name: string;
   readonly file: Identity;
   readonly text: string;
+  /** Gives the file the permissions of the one it replaces. */
+  readonly permit: (mode: number) => Promise<void>;
 }
 
 /**
@@ -352,11 +351,11 @@ async function writeReplacement(
     await overwrite(handle, text);
     await handle.sync();
     file = await identity(handle);
-    await commit({ name, file, text });
+    await commit({ name, file, text, permit: (mode) => handle.chmod(mode) });
     return file;
   } finally {
     await handle.close();
-    if (file === undefined || (await holds(name, { name, file, text }))) {
+    if (file === undefined || (await holds(name, { file, text }))) {
       await NodeFs.rm(name, { force: true });
     }
   }
@@ -399,7 +398,7 @@ async function contents(handle: NodeFs.FileHandle) {
 }
 
 /** Whether `name` names the prepared file, still holding the text the save wrote. */
-async function holds(name: string, prepared: Prepared) {
+async function holds(name: string, prepared: Pick<Prepared, "file" | "text">) {
   const handle = await NodeFs.open(name, O_RDONLY | O_NOFOLLOW).catch(() => null);
 
   if (handle === null) {
@@ -430,6 +429,21 @@ async function keepCopy(name: string, full: string) {
 }
 
 /**
+ * Renames the entry at `name` back to `full`, whatever its type. When another entry took
+ * `full` meanwhile, it keeps the returned one as a conflict copy and answers its path.
+ */
+const giveBack = (name: string, full: string): Promise<ReadonlyArray<string>> =>
+  Names.renameExclusive(name, full).then(
+    () => [],
+    async (error: unknown) => {
+      if (errorCode(error) !== "EEXIST") {
+        throw error;
+      }
+      return [await keepCopy(name, full)];
+    },
+  );
+
+/**
  * Installs `prepared` at `full` only while the file there is `base`, and keeps every
  * version another program writes meanwhile. Fails with {@link FileChanged} on any
  * outcome other than a clean install.
@@ -438,7 +452,7 @@ async function keepCopy(name: string, full: string) {
  * there take turns, and acts in four steps, each one system call:
  *
  * 1. It opens the file at `full` and checks its text, and its identity when `base` names
- *    one.
+ *    one. The prepared file takes the permissions of that file.
  * 2. It exchanges the prepared file with the entry at `full`. The path now holds the
  *    prepared file, and the private name holds whatever the path held, which is the
  *    checked file unless another program renamed its own over the path since the check.
@@ -495,6 +509,7 @@ async function commitOver(
     ) {
       throw new FileChanged(false);
     }
+    await prepared.permit(Number(found.mode & 0o777n));
 
     await Names.exchange(prepared.name, full).catch((error: unknown) => {
       throw errorCode(error) === "ENOENT" ? new FileChanged(true) : error;
@@ -688,139 +703,61 @@ export async function move(
         return { kind: "moved" };
       }
 
-      const copies = await Names.renameExclusive(destination, source).then(
-        () => [],
-        async (error: unknown) => {
-          if (errorCode(error) !== "EEXIST") {
-            throw error;
-          }
-          return [NodePath.relative(root, await keepCopy(destination, source))];
-        },
-      );
+      const copies = await giveBack(destination, source);
 
-      return { kind: "conflict", gone: false, copies };
+      return {
+        kind: "conflict",
+        gone: false,
+        copies: copies.map((copy) => NodePath.relative(root, copy)),
+      };
     },
   );
 }
 
 /**
- * Removes the file at `path` while it is still the file `file` names, without
- * following a symbolic link. Answers false, removing nothing, when the path names no
- * file or another one, as after the file went and a new one took its name.
+ * Removes the file at `path` while it is still the file `file` names, without following a
+ * symbolic link. It removes nothing when the path names no file or another one, as after
+ * the file went and a new one took its name.
+ *
+ * The removal holds the lock of the file's directory, so it takes turns with mori's own
+ * saves and moves there. It first renames the entry to a private name and checks what it
+ * took, so a file another program renamed over the path just before is given back. When
+ * yet another entry took the path meanwhile, the one it took stays beside it as a
+ * conflict copy, whose path inside `root` it answers. A file it could not remove goes
+ * back to its path.
  */
-export async function remove(root: string, path: string, file: Identity) {
+export async function remove(
+  root: string,
+  path: string,
+  file: Identity,
+): Promise<ReadonlyArray<string>> {
   const full = await target(root, path).catch(absent);
 
   if (full === null) {
-    return false;
+    return [];
   }
 
-  const found = await NodeFs.lstat(full, { bigint: true }).catch(absent);
+  const copies = await Names.locked([NodePath.dirname(full)], async () => {
+    const found = await NodeFs.lstat(full, { bigint: true }).catch(absent);
 
-  if (found === null || !same(file, found)) {
-    return false;
-  }
+    if (found === null || !same(file, found)) {
+      return [];
+    }
+    const name = privateName(full);
 
-  await NodeFs.unlink(full).catch((error: unknown) => {
-    if (errorCode(error) !== "ENOENT") {
+    await Names.renameExclusive(full, name);
+
+    if (!same(await NodeFs.lstat(name, { bigint: true }), file)) {
+      return giveBack(name, full);
+    }
+    try {
+      await NodeFs.unlink(name);
+    } catch (error) {
+      await giveBack(name, full);
       throw error;
     }
-  });
+    return [];
+  }).catch(absent);
 
-  return true;
-}
-
-/**
- * The files a store gave its notebooks, by path, and the deletions it still owes, by
- * notebook id.
- *
- * Each handout of a path gets a token of its own, so a deletion of one notebook never
- * acts on a later notebook at the same path. A path leaves the ledger once its
- * deletion settles or its file moves, so the ledger holds only what the store holds.
- */
-export interface Ledger {
-  /** Records `file` as a new handout of `path`. */
-  readonly own: (path: string, file: Identity) => void;
-  /** Records `file` as the file at `path`, which the store wrote or read again. */
-  readonly refresh: (path: string, file: Identity) => void;
-  /** Hands the file at `from` out again at `to`, which it moved to keeping its identity. */
-  readonly move: (from: string, to: string) => void;
-  /**
-   * Deletes the file the store recorded for `notebookId`, and answers the path the
-   * deletion released, or null when it released none.
-   *
-   * `path` is the notebook's path while the catalog lists it, and null once it left.
-   * An attempt with a path records what the deletion owes: the path, its handout, and the
-   * file there now, which a save or a move may have changed since an earlier attempt.
-   * One without a path acts on what the last such attempt recorded. An attempt removes
-   * the file while the path still belongs to that handout and still names that file, and
-   * once another notebook took the path, or the file went or was replaced, it removes
-   * nothing. An attempt that fails leaves the deletion owed.
-   */
-  readonly delete: (
-    root: string,
-    notebookId: string,
-    path: string | null,
-  ) => Promise<string | null>;
-}
-
-/** Makes an empty {@link Ledger}. */
-export function ledger(): Ledger {
-  const owned = new Map<string, { readonly token: number; file: Identity }>();
-  const owed = new Map<
-    string,
-    { readonly path: string; readonly token: number; readonly file: Identity }
-  >();
-  let handouts = 0;
-
-  const own = (path: string, file: Identity) => {
-    handouts += 1;
-    owned.set(path, { token: handouts, file });
-  };
-
-  return {
-    own,
-    refresh: (path, file) => {
-      const entry = owned.get(path);
-
-      if (entry === undefined) {
-        own(path, file);
-      } else {
-        entry.file = file;
-      }
-    },
-    move: (from, to) => {
-      const moved = owned.get(from);
-
-      owned.delete(from);
-
-      if (moved !== undefined) {
-        own(to, moved.file);
-      }
-    },
-    delete: async (root, notebookId, path) => {
-      let obligation = owed.get(notebookId);
-      const entry = path === null ? undefined : owned.get(path);
-
-      if (path !== null && entry !== undefined) {
-        obligation = { path, token: entry.token, file: entry.file };
-        owed.set(notebookId, obligation);
-      }
-
-      if (obligation === undefined) {
-        return null;
-      }
-
-      const settled = obligation;
-      const released = owned.get(settled.path)?.token === settled.token;
-
-      if (released) {
-        await remove(root, settled.path, settled.file);
-        owned.delete(settled.path);
-      }
-      owed.delete(notebookId);
-
-      return released ? settled.path : null;
-    },
-  };
+  return (copies ?? []).map((copy) => NodePath.relative(root, copy));
 }

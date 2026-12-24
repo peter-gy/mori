@@ -132,9 +132,15 @@ export interface ProjectOptions {
   /** Builds the backend of notebooks created in or forked into the project. */
   readonly backend: Backend.Make;
   readonly fingerprint?: Document.Fingerprint | undefined;
-  /** Creates the stored notebook for `notebook.create`. */
+  /**
+   * Creates the stored notebook for `notebook.create`, which the catalog lists under `id`.
+   *
+   * When the notebook cannot be registered afterwards, as when its engine fails to load,
+   * the host hands `delete` its record, so a failed creation leaves nothing stored.
+   */
   readonly create?:
     | ((request: {
+        readonly id: Protocol.NotebookId;
         readonly path?: string | undefined;
         readonly name?: string | undefined;
       }) => Effect.Effect<Seed, StoreProblem>)
@@ -755,6 +761,21 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
     );
   };
 
+  /** Has the store delete what it holds for `record`, and asks it again when it refuses. */
+  const discard = (record: Protocol.NotebookRecord) => {
+    const remove = projects.get(record.project_id)?.delete;
+
+    return remove === undefined
+      ? Effect.void
+      : remove(record).pipe(
+          Effect.catchCause((refused) =>
+            Effect.asVoid(
+              retryDeletion(record, refused, remove).pipe(Effect.forkIn(scope)),
+            ),
+          ),
+        );
+  };
+
   /**
    * Removes `listed`, the entry the caller found under `id` before any store work, and
    * only that entry: a notebook registered under the id meanwhile is another one and
@@ -1055,39 +1076,71 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
             });
           }
 
-          let seed: Seed;
+          const id = Ids.notebook();
+          const store = projectOptions.create;
+          const { name, path } = body;
+          const seeded: Effect.Effect<Seed, StoreProblem> =
+            store !== undefined
+              ? store({ id, path, name })
+              : target.root !== null
+                ? Effect.fail(
+                    new Problems.ConflictProblem({
+                      detail: `Project ${target.id} does not create files`,
+                    }),
+                  )
+                : path !== undefined
+                  ? Effect.fail(
+                      new Problems.InvalidRequestProblem({
+                        detail: "A project without a root has no paths",
+                      }),
+                    )
+                  : name === undefined || name === ""
+                    ? Effect.fail(
+                        new Problems.InvalidRequestProblem({
+                          detail: "A project without a root requires a name",
+                        }),
+                      )
+                    : Effect.succeed({ path: null, name });
 
-          if (projectOptions.create) {
-            seed = yield* projectOptions.create({ path: body.path, name: body.name });
-          } else if (target.root !== null) {
-            return yield* new Problems.ConflictProblem({
-              detail: `Project ${target.id} does not create files`,
-            });
-          } else if (body.path !== undefined) {
-            return yield* new Problems.InvalidRequestProblem({
-              detail: "A project without a root has no paths",
-            });
-          } else if (body.name === undefined || body.name === "") {
-            return yield* new Problems.InvalidRequestProblem({
-              detail: "A project without a root requires a name",
-            });
-          } else {
-            seed = { path: null, name: body.name };
-          }
+          // Once the store made the notebook, the catalog lists it or the store takes it
+          // back.
+          const created = yield* Effect.uninterruptibleMask((restore) =>
+            Effect.gen(function* () {
+              const seed = yield* seeded;
 
-          const created = yield* register(
-            {
-              projectId: target.id,
-              name: seed.name,
-              path: seed.path,
-              cells: seed.cells,
-              appConfig: seed.appConfig,
-              saved: seed.saved ?? projectOptions.create !== undefined,
-              operations: seed.operations,
-              fingerprint: projectOptions.fingerprint,
-              backend: projectOptions.backend,
-            },
-            key,
+              return yield* restore(
+                register(
+                  {
+                    projectId: target.id,
+                    id,
+                    name: seed.name,
+                    path: seed.path,
+                    cells: seed.cells,
+                    appConfig: seed.appConfig,
+                    saved: seed.saved ?? store !== undefined,
+                    operations: seed.operations,
+                    fingerprint: projectOptions.fingerprint,
+                    backend: projectOptions.backend,
+                  },
+                  key,
+                ),
+              ).pipe(
+                Effect.onError(() =>
+                  Effect.suspend(() =>
+                    store === undefined || notebooks.has(id)
+                      ? Effect.void
+                      : discard({
+                          id,
+                          project_id: target.id,
+                          path: seed.path,
+                          name: seed.name,
+                          operations: [],
+                          modified_at: null,
+                        }),
+                  ),
+                ),
+              );
+            }),
           ).pipe(
             Effect.catchTag("@mori/core/BackendError", (error) =>
               Effect.fail(new Problems.InternalProblem({ detail: error.message })),
