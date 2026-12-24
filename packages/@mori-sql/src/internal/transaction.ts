@@ -16,13 +16,15 @@ export type Control =
   | { readonly kind: "begin" | "commit" | "rollback" }
   | { readonly kind: "savepoint" | "release" | "rollback-to"; readonly name: string };
 
+export type State = "none" | "open" | "aborted";
+
 /** A statement once the engine is done with it, whatever became of its caller. */
 export interface Settled {
   readonly control: Control | null;
   /** `unknown` for a statement that was interrupted, which may have finished before. */
   readonly outcome: "succeeded" | "failed" | "unknown";
-  /** Whether the session holds a transaction now, including an aborted one. */
-  readonly open: boolean;
+  /** The session's transaction now. An aborted one refuses all but its rollback. */
+  readonly state: State;
   /** The names whose values the statement changed, or may have. */
   readonly wrote: ReadonlyArray<string>;
 }
@@ -116,13 +118,13 @@ const extend = <Cell, Views>(
  */
 export const settle = <Cell, Views>(
   transaction: Transaction<Cell, Views>,
-  { control, outcome, open, wrote }: Settled,
+  { control, outcome, state, wrote }: Settled,
   views: Views,
 ): Step<Cell, Views> => {
   const nothing = { undone: null, written: [] };
   const done = outcome === "succeeded";
 
-  if (!open) {
+  if (state === "none") {
     if (transaction.length === 0) {
       return { ...nothing, transaction, written: wrote };
     }
@@ -138,6 +140,15 @@ export const settle = <Cell, Views>(
           written: unpublished(transaction),
         }
       : { ...nothing, transaction: [], undone };
+  }
+  if (state === "aborted") {
+    const undone = undo(transaction, views);
+    // Its changes are lost already, and its rollback brings the views back.
+    return {
+      ...nothing,
+      transaction: [frame(null, undone.views[0] ?? views)],
+      undone,
+    };
   }
   if (done && control?.kind === "savepoint") {
     return { ...nothing, transaction: [...transaction, frame(control.name, views)] };

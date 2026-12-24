@@ -251,44 +251,46 @@ export async function interruptible<A>(
   }
 }
 
-/** Binds aggregate and page parameters and interrupts native reads on disconnect. */
+/** Binds aggregate and page parameters and reads until the signal aborts. */
+export const reader =
+  (db: DuckDBConnection, signal: AbortSignal): Read =>
+  async (sql, parameters, encoding, fits) => {
+    signal.throwIfAborted();
+    const statement = await db.prepare(sql);
+    try {
+      statement.bind(parameters);
+      signal.throwIfAborted();
+      const result = await statement.start().getResult();
+      if (encoding === undefined && fits === undefined) {
+        return await result.getRows();
+      }
+      const rows: Array<ReadonlyArray<string | null>> = [];
+      const types = result.columnTypes();
+      for await (const chunk of result) {
+        signal.throwIfAborted();
+        const readers = Array.from({ length: chunk.columnCount }, (_, i) =>
+          jsonColumn(chunk.getColumnVector(i), types[i]),
+        );
+        for (let row = 0; row < chunk.rowCount; row++) {
+          const values =
+            encoding === undefined
+              ? chunk.getRowValues(row).map(text)
+              : readers.map((read) => read(row));
+          if (fits && !fits(values)) {
+            return rows;
+          }
+          rows.push(values);
+        }
+      }
+      return rows;
+    } finally {
+      statement.destroySync();
+    }
+  };
+
+/** Reads as {@link reader} does and interrupts the native read on disconnect. */
 export const withRead = <A>(
   db: DuckDBConnection,
   signal: AbortSignal,
   work: (read: Read) => Promise<A>,
-) =>
-  interruptible(db, signal, () =>
-    work(async (sql, parameters, encoding, fits) => {
-      signal.throwIfAborted();
-      const statement = await db.prepare(sql);
-      try {
-        statement.bind(parameters);
-        signal.throwIfAborted();
-        const result = await statement.start().getResult();
-        if (encoding === undefined && fits === undefined) {
-          return await result.getRows();
-        }
-        const rows: Array<ReadonlyArray<string | null>> = [];
-        const types = result.columnTypes();
-        for await (const chunk of result) {
-          signal.throwIfAborted();
-          const readers = Array.from({ length: chunk.columnCount }, (_, i) =>
-            jsonColumn(chunk.getColumnVector(i), types[i]),
-          );
-          for (let row = 0; row < chunk.rowCount; row++) {
-            const values =
-              encoding === undefined
-                ? chunk.getRowValues(row).map(text)
-                : readers.map((read) => read(row));
-            if (fits && !fits(values)) {
-              return rows;
-            }
-            rows.push(values);
-          }
-        }
-        return rows;
-      } finally {
-        statement.destroySync();
-      }
-    }),
-  );
+) => interruptible(db, signal, () => work(reader(db, signal)));

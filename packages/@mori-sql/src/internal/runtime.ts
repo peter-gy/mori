@@ -216,8 +216,9 @@ export const makeRuntime = Effect.fnUntraced(function* (
 
   yield* driver.watchSession((event) => {
     bindings.follow(event);
-    // A statement's changes wait for the end of its cell, which may still undo them.
-    if (event.kind === "lost") {
+    // A statement's changes wait for the end of its cell, which may still undo them. No
+    // cell ends for a read that aborted the transaction from beside the run.
+    if (event.kind === "lost" || !holdsSession) {
       Effect.runSync(publish());
     }
   });
@@ -934,8 +935,10 @@ export const makeRuntime = Effect.fnUntraced(function* (
         return work(signal);
       }).pipe(
         Effect.ensuring(
-          Effect.sync(() => {
+          // A run can end before a cell accounts for what dropping its views left.
+          Effect.suspend(() => {
             holdsSession = false;
+            return publish();
           }),
         ),
         permit.withPermits(1),

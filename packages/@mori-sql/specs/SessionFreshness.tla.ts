@@ -14,10 +14,13 @@
  *
  * @covers packages/@mori-sql/src/internal/bindings.ts#make.apply ac9490a3df7e6a2f
  * @covers packages/@mori-sql/src/internal/bindings.ts#make.publish e709276b3ba9dda3
- * @covers packages/@mori-sql/src/internal/transaction.ts f8f6580a7392af4b
+ * @covers packages/@mori-sql/src/internal/transaction.ts c9060c99ba805013
  * @covers packages/@mori-sql/src/internal/runtime.ts#makeRuntime.publish dc49f2f54f17b45a
  * @covers packages/@mori-sql/src/internal/runtime.ts#makeRuntime.account 919d6b1893dc9e85
  * @covers packages/@mori-sql/src/internal/runtime.ts#makeRuntime.discard 8ba77298f77a9c09
+ * @covers packages/@mori-sql/src/DuckDbBackend.ts#open.statement 328943e1e2ea4b12
+ * @covers packages/@mori-sql/src/DuckDbBackend.ts#open.guarded c447b60898f8b0f1
+ * @covers packages/@mori-sql/src/DuckDbBackend.ts#open.reading 55a8c4527005a003
  * @covers packages/@mori-sql/src/internal/session.ts#evaluate e8a991ee298c745a
  * @bounds one table and one reader, one change of its rows, or two with `--full`, and one savepoint at a time
  *   in any number of transactions
@@ -26,7 +29,9 @@
  * @mutation ignoresFailures currentReaderSawTheRows a statement that fails and keeps rows goes untold
  * @mutation trustsInterrupts currentReaderSawTheRows an interrupted statement counts as undone
  * @mutation forgetsCancelled currentReaderSawTheRows a cancelled cell publishes nothing
- * @mutation trustsCommit undoneScriptOutdatesNothing a COMMIT of an aborted transaction counts as one
+ * @mutation trustsCommit successMeansKept a COMMIT asks whether the transaction was aborted
+ * @mutation readsUntold heldResultHasItsView a client's read that aborts the transaction is told
+ * @mutation rollbackYields failedCellLeavesNoTransaction no interrupt stops a ROLLBACK
  * @mutation missesRollback heldResultHasItsView a rollback forgets no result
  * @mutation missesSavepoint heldResultHasItsView a return to a savepoint forgets no result
  * @mutation forgetsPublished currentReaderSawTheRows a rollback leaves the names it changed back as they were
@@ -44,6 +49,8 @@ const variant = "none" as
   | "trustsInterrupts"
   | "forgetsCancelled"
   | "trustsCommit"
+  | "readsUntold"
+  | "rollbackYields"
   | "missesRollback"
   | "missesSavepoint"
   | "forgetsPublished"
@@ -95,6 +102,7 @@ let opened = false;
 let watching = false;
 let outdatedForNothing = false;
 let leftOpen = false;
+let lostSilently = false;
 
 const readerIsCurrent = () => result === "current";
 
@@ -131,8 +139,10 @@ const tell = (
   outcome: Transaction.Settled["outcome"],
   wrote: ReadonlyArray<"t"> = [],
 ) => {
-  const open = snapshots.length > 0;
-  follow(Transaction.settle(transaction, { control, outcome, open, wrote }, knowsView));
+  const state = aborted ? "aborted" : snapshots.length > 0 ? "open" : "none";
+  follow(
+    Transaction.settle(transaction, { control, outcome, state, wrote }, knowsView),
+  );
 };
 
 /** Puts the engine back to where the frame at `from` opened. */
@@ -144,6 +154,17 @@ const restore = (from: number) => {
     snapshots = snapshots.slice(0, from);
   }
   aborted = false;
+};
+
+// An error in DuckDB aborts the transaction. Its changes are lost from here on, though
+// it stays open until something ends it.
+const abort = () => {
+  const [snapshot] = snapshots;
+  if (snapshot !== undefined) {
+    aborted = true;
+    rows = snapshot.rows;
+    view = snapshot.view;
+  }
 };
 
 const undoAll = () => {
@@ -200,7 +221,8 @@ export const change = (fate: Fate) => {
   // A statement that fails and undoes itself matters only where it aborts a transaction.
   if (fate === "fails") {
     if (engine === "duckdb" && snapshots.length > 0) {
-      aborted = true;
+      watching = watching && opened;
+      abort();
       tell(null, "failed");
     }
     return;
@@ -243,14 +265,16 @@ export const commit = () => {
     return;
   }
   watching = watching && opened;
-  if (aborted) {
-    // DuckDB answers success and keeps nothing, which the driver reports as a failure.
+  // DuckDB answers success for an aborted transaction and keeps nothing.
+  const lost = aborted;
+  const outcome = lost && variant !== "trustsCommit" ? "failed" : "succeeded";
+  if (lost) {
     restore(0);
-    tell({ kind: "commit" }, variant === "trustsCommit" ? "succeeded" : "failed");
-    return;
+  } else {
+    snapshots = [];
   }
-  snapshots = [];
-  tell({ kind: "commit" }, "succeeded");
+  lostSilently = lostSilently || (lost && outcome === "succeeded");
+  tell({ kind: "commit" }, outcome);
 };
 
 // The interrupt of a COMMIT leaves open whether DuckDB kept the changes.
@@ -265,6 +289,20 @@ export const interruptCommit = (kept: boolean) => {
     restore(0);
   }
   tell({ kind: "commit" }, "unknown");
+};
+
+// A client reads a value or a page of a view between the cells, and the read fails. No
+// cell ends then, so the driver's word is published at once. A client that leaves its
+// read interrupts nothing.
+export const failRead = () => {
+  if (cell === "running" || engine !== "duckdb" || snapshots.length === 0 || aborted) {
+    return;
+  }
+  abort();
+  if (variant !== "readsUntold") {
+    tell(null, "failed");
+    publish();
+  }
 };
 
 export const rollback = () => {
@@ -303,12 +341,17 @@ export const rollbackTo = () => {
 };
 
 // The cell ends. `evaluate` rolls back the transaction a failed or cancelled cell opened.
-export const endCell = (outcome: "succeeded" | "failed" | "cancelled") => {
+export const endCell = (
+  outcome: "succeeded" | "failed" | "cancelled",
+  interruptedAgain: boolean,
+) => {
   if (cell === "idle") {
     return;
   }
   if (outcome !== "succeeded" && transaction.length > 0 && opened) {
-    if (variant !== "leavesOpen") {
+    // Someone presses Interrupt again while the ROLLBACK runs.
+    const stops = interruptedAgain && variant === "rollbackYields";
+    if (variant !== "leavesOpen" && !stops) {
       undoAll();
     }
     leftOpen = leftOpen || snapshots.length > 0;
@@ -383,3 +426,6 @@ export const everyViewIsKnown = () => !view || knowsView;
 export const undoneScriptOutdatesNothing = () => !outdatedForNothing;
 
 export const failedCellLeavesNoTransaction = () => !leftOpen;
+
+// A COMMIT that lost its transaction's changes does not succeed.
+export const successMeansKept = () => !lostSilently;

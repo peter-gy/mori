@@ -68,7 +68,8 @@ type Reply<A> = Effect.Effect<A, Backend.BackendError>;
  *
  * Every effect settles before it returns, so an interrupted call leaves no native work
  * behind. Interrupting a call never costs the session its state. `interrupt` may, and
- * then the driver tells {@link Driver.watchSession}. The caller runs one session call at
+ * then the driver tells {@link Driver.watchSession}. A read that a caller leaves keeps an
+ * open transaction as it is. The caller runs one session call at
  * a time: `inspectTemporary`, `selectionSources`, `stableFunctions`, `readTable`,
  * `execute`, `bind`, `materialize`, `discard`, and `queryCatalog` of a
  * temporary relation.
@@ -124,7 +125,7 @@ export interface Driver {
   readonly reset: Reply<void>;
   /**
    * Tells `listener` about every statement that may have changed the database or the
-   * transaction, also one that failed or whose caller went away, and about a session the
+   * transaction, also a read that aborted it, one that failed or whose caller went away, and about a session the
    * engine lost. A `reset` is not a loss.
    */
   readonly watchSession: (

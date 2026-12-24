@@ -7,7 +7,7 @@ import * as Os from "node:os";
 import * as Path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "@effect/vitest";
-import { Arbitrary, Effect, Schema } from "effect";
+import { Arbitrary, Effect, Fiber, Schema } from "effect";
 import type { Driver } from "../src/internal/driver.ts";
 import { start } from "./session.ts";
 
@@ -519,6 +519,94 @@ describe("a DuckDB transaction that an error aborted", () => {
 
       expect(s.current("reader")).toBe(false);
       expect(yield* count(s)).toBe("0");
+    }).pipe(Effect.scoped),
+  );
+});
+
+describe("a DuckDB transaction that a cell left open", () => {
+  const page = { kind: "page", offset: 0, limit: 10 } as const;
+  type Read = (s: Session, name: string) => Effect.Effect<unknown, unknown>;
+  const reads: ReadonlyArray<readonly [string, Read]> = [
+    ["value", (s, name) => s.read(name)],
+    [
+      "Database pane page",
+      (s, name) =>
+        Effect.gen(function* () {
+          const temporary = yield* s.driver.inspectTemporary;
+          const relation = temporary.find((item) => item.name === name);
+          if (relation === undefined) {
+            throw new Error(`No relation ${name}`);
+          }
+          return yield* s.driver.queryCatalog(relation, page);
+        }),
+    ],
+  ];
+  const made = "CREATE TABLE t(x VARCHAR)";
+  const reader = "SELECT count(*) AS n FROM t";
+
+  it.live.each(reads)("outlives a client that leaves a %s", ([, read]) =>
+    Effect.gen(function* () {
+      const codes = { made, reader, sorted: "SELECT md5(x) AS m FROM t ORDER BY m" };
+      const s = yield* start("duckdb", codes);
+      yield* s.run("made");
+      s.edit({
+        ...codes,
+        open: "BEGIN; INSERT INTO t SELECT i FROM range(400000) r(i)",
+      });
+      yield* s.run("open");
+      yield* s.run("reader");
+
+      for (const wait of [0, 5, 40]) {
+        const reading = yield* Effect.forkChild(read(s, "sorted"));
+        yield* Effect.sleep(wait);
+        yield* Fiber.interrupt(reading);
+      }
+      s.edit({ ...codes, commit: "COMMIT" });
+      expect((yield* s.run("commit")).outcome).toBe("succeeded");
+
+      expect(s.current("reader")).toBe(true);
+      expect((yield* s.read("reader"))?.first).toBe("400000");
+    }).pipe(Effect.scoped),
+  );
+
+  it.live.each(reads)(
+    "takes its readers along when a %s fails and aborts it",
+    ([, read]) =>
+      Effect.gen(function* () {
+        const codes = { made, reader, cast: "SELECT CAST(x AS INTEGER) AS n FROM t" };
+        const s = yield* start("duckdb", codes);
+        yield* s.run("made");
+        // The reader of `cast` sees no rows yet, so the conversion fails for the client.
+        s.edit({ ...codes, open: "BEGIN; INSERT INTO t VALUES ('one')" });
+        yield* s.run("open");
+        yield* s.run("reader");
+        expect(s.current("reader")).toBe(true);
+        expect((yield* Effect.result(read(s, "cast")))._tag).toBe("Failure");
+
+        expect(s.current("reader")).toBe(false);
+        s.edit({ ...codes, commit: "COMMIT" });
+        expect((yield* s.run("commit")).outcome).toBe("failed");
+        s.edit(codes);
+        yield* s.run("reader");
+        expect((yield* s.read("reader"))?.first).toBe("0");
+      }).pipe(Effect.scoped),
+  );
+
+  it.live("outlives a copy of its database file, which holds what was committed", () =>
+    Effect.gen(function* () {
+      const path = Path.join(yield* directory, "shop.duckdb");
+      const s = yield* start("duckdb", { made, reader }, { path });
+      yield* s.run("made");
+      yield* s.execute("INSERT INTO t VALUES ('kept')");
+      s.edit({ made, reader, open: "BEGIN; INSERT INTO t VALUES ('open')" });
+      yield* s.run("open");
+      yield* s.driver.copy(path + ".copy");
+      s.edit({ made, reader, commit: "COMMIT" });
+
+      expect((yield* s.run("commit")).outcome).toBe("succeeded");
+      const copied = yield* start("duckdb", { reader }, { path: path + ".copy" });
+      yield* copied.run("reader");
+      expect((yield* copied.read("reader"))?.first).toBe("1");
     }).pipe(Effect.scoped),
   );
 });

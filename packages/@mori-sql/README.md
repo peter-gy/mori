@@ -41,7 +41,7 @@ A cell or scratch query that changes a table outdates the results that read it, 
 
 A cell can also leave a transaction open with `BEGIN`, and later cells then run inside it. In DuckDB and in an in-memory SQLite database their results stay current when a later cell runs `COMMIT`. In a SQLite database file the `COMMIT` outdates them, because SQLite counts it like the commit of another program. When the transaction is rolled back, or the session ends with it open, Mori unbinds the names those cells bound and outdates the results that read what changed. `ROLLBACK TO` a SQLite savepoint does the same for the cells that ran since the savepoint.
 
-In DuckDB an error or a cancellation inside an open transaction aborts it, and every statement fails until a cell runs `ROLLBACK`. A cell that runs `COMMIT` at that point fails too, because DuckDB rolls the transaction back.
+In DuckDB an error or a cancellation inside an open transaction aborts it, and every statement fails until a cell runs `ROLLBACK`. A cell that runs `COMMIT` at that point fails too, because DuckDB rolls the transaction back. A read of a `temp` relation from the **Database** pane or another client runs inside the same transaction, so a read that fails, as on a value it cannot convert, aborts it as well. The results that read its changes become outdated at once. A client that leaves a read keeps the transaction, and the read ends with its next rows.
 
 ## Data sources
 

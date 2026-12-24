@@ -34,7 +34,7 @@ function settled(failed: boolean): Session["settled"] {
   const rows = writes.rows.size > 0 && rowsChanged() !== rowsBefore ? writes.rows : [];
   return {
     outcome: failed ? "failed" : "succeeded",
-    open: db.isTransaction,
+    state: db.isTransaction ? "open" : "none",
     wrote: [...rows, ...(failed ? [] : writes.definition)],
   };
 }

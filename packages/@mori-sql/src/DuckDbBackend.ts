@@ -213,9 +213,6 @@ export const open = Effect.fnUntraced(function* (
   const meta = yield* settled(() => inspect(analysis));
   const results = yield* Results.open(retain);
 
-  /** Runs session work, whose statement an interrupted caller stops. */
-  const session = <A>(work: (signal: AbortSignal) => Promise<A>) =>
-    settled((signal) => Relations.interruptible(execution, signal, () => work(signal)));
   const stream = async (sql: string, signal: AbortSignal, starts?: () => void) => {
     signal.throwIfAborted();
     const prepared = await execution.prepare(sql);
@@ -275,6 +272,58 @@ export const open = Effect.fnUntraced(function* (
    */
   let settling = false;
 
+  /** Asks for the transaction's state, which no interrupt may stop. */
+  const refresh = async () => {
+    settling = true;
+    try {
+      state = await transactionState();
+    } finally {
+      settling = false;
+    }
+  };
+
+  const tell = (told: Partial<Settled>) =>
+    listener?.({
+      kind: "settled",
+      control: null,
+      outcome: "succeeded",
+      wrote: [],
+      ...told,
+      state,
+    });
+
+  /** Fails with `work`, once the listener knows whether that aborted the transaction. */
+  const guarded = async <A>(work: () => Promise<A>) => {
+    try {
+      return await work();
+    } catch (error) {
+      if (state === "open") {
+        await refresh();
+        if (state !== "open") {
+          tell({ outcome: "failed" });
+        }
+      }
+      throw error;
+    }
+  };
+
+  /** Runs session work, whose statement an interrupted caller stops. */
+  const session = <A>(work: (signal: AbortSignal) => Promise<A>) =>
+    settled((signal) =>
+      guarded(() => Relations.interruptible(execution, signal, () => work(signal))),
+    );
+
+  /**
+   * Runs a read that someone beside the running cell asked for. An interrupt would abort
+   * an open transaction, so a read that is abandoned inside one ends between two chunks.
+   */
+  const reading = <A>(work: (signal: AbortSignal) => Promise<A>) =>
+    Effect.suspend(() =>
+      state === "none"
+        ? session(work)
+        : settled((signal) => guarded(() => work(signal))),
+    );
+
   /**
    * Runs one statement and tells the listener what it left. DuckDB undoes a statement
    * that fails, and such a failure aborts an open transaction. One that was interrupted
@@ -289,14 +338,18 @@ export const open = Effect.fnUntraced(function* (
     const control = parsed ? transactionControl(parsed) : null;
     let outcome: Settled["outcome"] = "failed";
     let started = false;
-    settling = control?.kind === "rollback";
     try {
+      if (control?.kind === "commit" && state !== "none") {
+        await refresh();
+      }
+      const aborted = state === "aborted";
+      settling = control?.kind === "rollback";
       const result = await stream(sql, signal, () => {
         started = true;
       });
       const value = await read(result);
       // DuckDB answers a COMMIT of an aborted transaction as a success.
-      if (control?.kind === "commit" && state === "aborted") {
+      if (control?.kind === "commit" && aborted) {
         throw new Error(
           "An earlier error aborted the transaction, so COMMIT rolled back its changes.",
         );
@@ -310,32 +363,19 @@ export const open = Effect.fnUntraced(function* (
       }
       throw error;
     } finally {
-      settling = true;
-      try {
-        if (control !== null || (outcome !== "succeeded" && state !== "none")) {
-          state = await transactionState();
-        }
-      } finally {
-        settling = false;
+      settling = false;
+      if (control !== null || (outcome !== "succeeded" && state !== "none")) {
+        await refresh();
       }
-      listener?.({
-        kind: "settled",
+      tell({
         control,
         outcome,
-        open: state !== "none",
         wrote: outcome === "failed" ? [] : analyzeCell(sql, "duckdb").writes,
       });
     }
   };
 
-  const bound = (name: string) =>
-    listener?.({
-      kind: "settled",
-      control: null,
-      outcome: "succeeded",
-      open: state !== "none",
-      wrote: [qualified(["temp", name])],
-    });
+  const bound = (name: string) => tell({ wrote: [qualified(["temp", name])] });
 
   /** The names `materialize` stored as tables, where a rollback can put a view back. */
   const materialized = new Set<string>();
@@ -364,8 +404,8 @@ export const open = Effect.fnUntraced(function* (
         connection.closeSync();
       }
     }),
-    inspectTemporary: session(() => inspectRelations(execution, [], true)),
-    selectionSources: session(async () =>
+    inspectTemporary: reading(() => inspectRelations(execution, [], true)),
+    selectionSources: reading(async () =>
       (await definitions(execution, databaseFilter(names, true)))
         .getRowObjectsJson()
         .map((object) => ({
@@ -379,7 +419,7 @@ export const open = Effect.fnUntraced(function* (
     // hold within a query, such as now() and current_date, read the clock. A user's
     // macro can shadow a built-in name, so the catalog is read on each check.
     stableFunctions: (names) =>
-      session(async () => {
+      reading(async () => {
         const result = await execution.runAndReadAll(
           "SELECT function_name FROM duckdb_functions() WHERE lower(function_name) IN (SELECT unnest(CAST(? AS VARCHAR[]))) GROUP BY function_name HAVING bool_and(internal AND stability IS NOT NULL AND stability <> 'VOLATILE') AND bool_or(stability = 'CONSISTENT')",
           [listValue(names)],
@@ -389,7 +429,7 @@ export const open = Effect.fnUntraced(function* (
           .map((row) => text(row.function_name).toLowerCase());
       }),
     readTable: (name) =>
-      session(async (signal) =>
+      reading(async (signal) =>
         Results.table(await stream("SELECT * FROM " + quote(name), signal), signal),
       ),
     execute: (sql, revision) =>
@@ -401,22 +441,26 @@ export const open = Effect.fnUntraced(function* (
         ),
       ),
     queryCatalog: (relation, request) =>
-      settled(async (signal) => {
-        const temporary = relation.schema === "temp" && relation.database === undefined;
-        const db = temporary ? execution : await instance.connect();
-        try {
-          if (!temporary) {
-            await db.run("BEGIN TRANSACTION");
-          }
-          return await Relations.withRead(db, signal, (read) =>
-            queryCatalog("duckdb", relation, request, read),
-          );
-        } finally {
-          if (!temporary) {
-            db.closeSync();
-          }
-        }
-      }),
+      relation.schema === "temp" && relation.database === undefined
+        ? reading((signal) =>
+            queryCatalog(
+              "duckdb",
+              relation,
+              request,
+              Relations.reader(execution, signal),
+            ),
+          )
+        : settled(async (signal) => {
+            const db = await instance.connect();
+            try {
+              await db.run("BEGIN TRANSACTION");
+              return await Relations.withRead(db, signal, (read) =>
+                queryCatalog("duckdb", relation, request, read),
+              );
+            } finally {
+              db.closeSync();
+            }
+          }),
     previewSqlDraft: Preview.preview(instance),
     queryRelation: (relation, request) =>
       settled((signal) => results.query(relation, request, signal)),
@@ -509,7 +553,9 @@ export const open = Effect.fnUntraced(function* (
           throw new Error("Fork a file-backed DuckDB database.");
         }
 
-        if (readWrite) {
+        // An open transaction refuses the checkpoint and is aborted by it. The write-ahead
+        // log holds what was committed.
+        if (readWrite && state === "none") {
           await execution.run("CHECKPOINT");
         }
         await Fs.copyFile(path, target, Fs.constants.COPYFILE_EXCL);
