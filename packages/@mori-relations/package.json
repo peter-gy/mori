@@ -8,7 +8,8 @@
     "./Query": "./src/Query.ts",
     "./Inline": "./src/Inline.ts",
     "./Arrow": "./src/Arrow.ts",
-    "./Json": "./src/Json.ts"
+    "./Json": "./src/Json.ts",
+    "./Text": "./src/Text.ts"
   },
   "dependencies": {
     "@mori/protocol": "workspace:*",

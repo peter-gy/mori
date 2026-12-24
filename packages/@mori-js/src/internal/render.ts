@@ -11,7 +11,8 @@
 import * as Bundle from "@mori/protocol/Bundle";
 import * as Rows from "@mori/relations";
 import * as ArrowRows from "@mori/relations/Arrow";
-import { formatNumber, renderTable, unviewed } from "@mori/relations/Html";
+import { renderTable, unviewed } from "@mori/relations/Html";
+import * as Text from "@mori/relations/Text";
 import * as Arrow from "apache-arrow";
 import * as Util from "node:util";
 import { Predicate, Schema } from "effect";
@@ -162,11 +163,17 @@ function toJson(value: unknown, depth: number, seen: Set<object>): Json {
     return value;
   }
 
-  if (Predicate.isNumber(value)) {
-    return Number.isFinite(value) ? value : String(value);
+  const special = Text.special(value);
+
+  if (special !== undefined) {
+    return special;
   }
 
-  if (Predicate.isBigInt(value) || Predicate.isSymbol(value)) {
+  if (Predicate.isNumber(value) || Predicate.isBigInt(value)) {
+    return Number(value);
+  }
+
+  if (Predicate.isSymbol(value)) {
     return value.toString();
   }
 
@@ -196,8 +203,6 @@ function toJson(value: unknown, depth: number, seen: Set<object>): Json {
         .map((item: unknown) => toJson(item, depth - 1, seen)),
       ...left(value.length),
     ];
-  } else if (Predicate.isDate(value)) {
-    json = Number.isNaN(value.getTime()) ? "Invalid Date" : value.toISOString();
   } else {
     const entries = Object.entries(value);
     const fields: ReadonlyArray<readonly [string, Json]> = [
@@ -217,21 +222,16 @@ function toJson(value: unknown, depth: number, seen: Set<object>): Json {
   return json;
 }
 
-function formatJsCell(value: unknown) {
-  if (Predicate.isNumber(value)) {
-    return { text: formatNumber(value) };
-  }
-
-  if (Predicate.isString(value)) {
-    return { text: value };
-  }
-
-  if (value === null || value === undefined) {
-    return { text: "" };
-  }
-
-  return isHtml(value) ? { text: markup(value), html: true } : { text: preview(value) };
-}
+/** Shows markup as markup, and values that JSON has no form for as a cell shows them. */
+const formatJsCell = (value: unknown) =>
+  isHtml(value)
+    ? { text: markup(value), html: true }
+    : Predicate.isObjectKeyword(value) &&
+        !Array.isArray(value) &&
+        !isPlain(value) &&
+        Text.special(value) === undefined
+      ? { text: preview(value) }
+      : undefined;
 
 /** Renders rows of plain objects as an HTML table of the first 50 rows. */
 const table = (rows: ReadonlyArray<Row>): string =>

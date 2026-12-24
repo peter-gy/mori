@@ -3,13 +3,14 @@
  * mount the interactive relation viewer.
  *
  * Shows at most {@link maxRows} rows and {@link maxColumns} columns, right-aligns
- * numeric columns (including columns with missing or null values), truncates cell text
- * at {@link maxCellChars} characters with an ellipsis, and appends a dimension summary.
+ * numeric columns (including columns with missing or null values), spells values as
+ * `Text` does, and appends a dimension summary.
  *
  * @module
  */
 import { Predicate } from "effect";
 import * as Rows from "./Rows.ts";
+import * as Text from "./Text.ts";
 
 /** Maximum rows included in the HTML fallback table. */
 export const maxRows = 50;
@@ -17,13 +18,13 @@ export const maxRows = 50;
 /** Maximum columns included in the HTML fallback table. */
 export const maxColumns = 20;
 
-/** Maximum character length of one rendered cell before truncation. */
-export const maxCellChars = 1024;
+/** The longest markup of one cell. Longer markup shows as clipped text. */
+const maxHtmlChars = 1024;
 
 /** A formatted cell value for {@link renderTable}. */
 export interface FormattedCell {
   readonly text: string;
-  /** When true and within {@link maxCellChars}, `text` is inserted as pre-sanitized HTML. */
+  /** When true, `text` is inserted as pre-sanitized HTML. */
   readonly html?: boolean | undefined;
 }
 
@@ -31,8 +32,8 @@ export interface FormattedCell {
 export interface Options<Value = unknown> {
   /** Explicit column order. Defaults to keys seen across the first {@link maxRows} rows. */
   readonly columns?: ReadonlyArray<string> | undefined;
-  /** Custom value formatter for host-specific values (such as JS `html` values). */
-  readonly formatCell?: ((value: Value) => FormattedCell) | undefined;
+  /** Formats host-specific values, such as JS `html` values, and answers undefined for others. */
+  readonly formatCell?: ((value: Value) => FormattedCell | undefined) | undefined;
 }
 
 const escapeHtml = (text: string) =>
@@ -43,49 +44,16 @@ const escapeHtml = (text: string) =>
       char,
   );
 
-/**
- * Spells a number for reading, to three decimals, one from 100, and none for an integer.
- * A number below one keeps three significant digits instead, so it never reads as 0.
- */
-export function formatNumber(value: number): string {
-  const size = Math.abs(value);
-
-  if (!Number.isFinite(value)) {
-    return String(value);
-  }
-  if (size !== 0 && size < 1e-6) {
-    return value.toExponential(2);
-  }
-  return value.toLocaleString(
-    "en-US",
-    size !== 0 && size < 1
-      ? { maximumSignificantDigits: 3 }
-      : { maximumFractionDigits: Number.isInteger(value) ? 0 : size >= 100 ? 1 : 3 },
-  );
-}
-
-/** Spells a number from JSON text, whole when it is an integer JavaScript would round. */
-function formatText({ text }: Rows.NumberText) {
-  const value = Number(text);
-
-  return Number.isInteger(value) && !Number.isSafeInteger(value)
-    ? text
-    : formatNumber(value);
-}
-
 const isNumeric = (value: unknown) =>
   Predicate.isNumber(value) || Rows.isNumberText(value);
 
-const defaultFormatCell = (value: unknown): FormattedCell => ({
-  text:
-    value === undefined || value === null
-      ? ""
-      : Predicate.isNumber(value)
-        ? formatNumber(value)
-        : Rows.isNumberText(value)
-          ? formatText(value)
-          : (Rows.cell(value) ?? ""),
-});
+const defaultFormatCell = (value: unknown): FormattedCell => {
+  const text = Rows.cell(value);
+
+  return text === null
+    ? { text: `<i style="opacity:0.6">${Text.missing}</i>`, html: true }
+    : { text };
+};
 
 const cellBorder =
   "padding:3px 14px 3px 0;border-bottom:1px solid color-mix(in srgb,currentColor 14%,transparent);";
@@ -120,7 +88,9 @@ export function renderTable<Value>(
     ...new Set(rows.flatMap((row) => Object.keys(row))),
   ];
   const shown = columns.slice(0, maxColumns);
-  const format = options.formatCell ?? defaultFormatCell;
+  const format = (value: Value | undefined) =>
+    (value === undefined ? undefined : options.formatCell?.(value)) ??
+    defaultFormatCell(value);
 
   const numeric = new Set(
     shown.filter((column) =>
@@ -148,11 +118,9 @@ export function renderTable<Value>(
           .map((column) => {
             const cell = format(row[column]);
             const rendered =
-              cell.text.length > maxCellChars
-                ? `${escapeHtml(cell.text.slice(0, maxCellChars))}…`
-                : cell.html === true
-                  ? cell.text
-                  : escapeHtml(cell.text);
+              cell.html === true && cell.text.length <= maxHtmlChars
+                ? cell.text
+                : escapeHtml(Text.clip(cell.text));
 
             return `<td style="${cellBorder}${align(column)}">${rendered}</td>`;
           })

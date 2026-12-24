@@ -1,6 +1,7 @@
 /** Encodes DuckDB vectors as JSON cells while retaining native precision. @module */
 import * as DuckDB from "@duckdb/node-api";
 import { jsonCell } from "@mori/relations";
+import * as Text from "@mori/relations/Text";
 import { Schema } from "effect";
 
 const isList = Schema.is(Schema.instanceOf(DuckDB.DuckDBListValue));
@@ -11,7 +12,19 @@ const isUnion = Schema.is(Schema.instanceOf(DuckDB.DuckDBUnionValue));
 const isVariant = Schema.is(Schema.instanceOf(DuckDB.DuckDBVariantValue));
 const isDecimal = Schema.is(Schema.instanceOf(DuckDB.DuckDBDecimalValue));
 const isBlob = Schema.is(Schema.instanceOf(DuckDB.DuckDBBlobValue));
+const isInstant = Schema.is(Schema.instanceOf(DuckDB.DuckDBTimestampTZValue));
 const isGeometry = Schema.is(Schema.instanceOf(DuckDB.DuckDBGeometryValue));
+
+/**
+ * A value with the digits and the instant that `Text` spells: a single-precision number as
+ * its shortest double, and a time with a zone in UTC instead of the session's zone.
+ */
+export function plain(value: DuckDB.DuckDBValue, type: DuckDB.DuckDBType) {
+  if (typeof value === "number" && type.typeId === DuckDB.DuckDBTypeId.FLOAT) {
+    return Text.single(value);
+  }
+  return isInstant(value) ? Text.moment(value.micros, 1_000_000, true) : value;
+}
 
 const nested = (value: DuckDB.DuckDBValue, type: DuckDB.DuckDBType) =>
   jsonValue(value, type) ?? "null";
@@ -84,7 +97,8 @@ function jsonValue(value: DuckDB.DuckDBValue, type: DuckDB.DuckDBType): string |
   if (isBlob(value) || isGeometry(value)) {
     return jsonCell(value.bytes);
   }
-  return jsonCell(typeof value === "object" ? value.toString() : value);
+  const exact = plain(value, type);
+  return jsonCell(typeof exact === "object" ? exact?.toString() : exact);
 }
 
 const isStructVector = Schema.is(Schema.instanceOf(DuckDB.DuckDBStructVector));

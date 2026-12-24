@@ -78,13 +78,16 @@ local({
 .mori_mark <- Sys.getenv("MORI_R_MARK")
 Sys.unsetenv("MORI_R_MARK")
 
+# Enough digits for a double to read back. `NA` would keep fifteen and round the rest.
+.mori_digits <- I(17)
+
 .mori_encode <- function(payload) {
   as.character(jsonlite::toJSON(
     payload,
     auto_unbox = TRUE,
     null = "null",
     na = "null",
-    digits = NA,
+    digits = .mori_digits,
     force = TRUE
   ))
 }
@@ -407,16 +410,37 @@ scale_fill_mori <- function(...) {
 
 `%||%` <- function(a, b) if (is.null(a)) b else a
 
+# Spells instants, dates, and bytes as @mori/relations/Text does.
+.mori_instant <- function(v) {
+  # A double holds a moment to about a microsecond.
+  micros <- round(as.numeric(as.POSIXct(v)) * 1e6)
+  whole <- floor(micros / 1e6)
+  fraction <- sub("0+$", "", sprintf("%06.0f", micros - whole * 1e6))
+  text <- format(as.POSIXct(whole, origin = "1970-01-01", tz = "UTC"), "%Y-%m-%dT%H:%M:%S", tz = "UTC")
+  ifelse(is.na(micros), NA_character_, paste0(text, ifelse(nzchar(fraction), ".", ""), fraction, "Z"))
+}
+
+.mori_normalize <- function(v) {
+  if (inherits(v, "POSIXt")) return(.mori_instant(v))
+  if (inherits(v, "Date")) return(ifelse(is.na(v), NA_character_, format(v, "%Y-%m-%d")))
+  if (is.factor(v)) return(as.character(v))
+  if (is.raw(v)) return(paste0("0x", paste(as.character(v), collapse = "")))
+  if (is.data.frame(v)) return(.mori_normalize_df(v))
+  if (is.list(v)) {
+    v[] <- lapply(v, function(item) if (is.null(item)) NULL else .mori_normalize(item))
+    return(v)
+  }
+  v
+}
+
 .mori_normalize_df <- function(df) {
   out <- as.data.frame(df, stringsAsFactors = FALSE)
   for (col in names(out)) {
     v <- out[[col]]
-    if (inherits(v, "POSIXt")) {
-      out[[col]] <- ifelse(is.na(v), NA_character_, format(v, "%Y-%m-%dT%H:%M:%SZ", tz = "UTC"))
-    } else if (inherits(v, "Date")) {
-      out[[col]] <- ifelse(is.na(v), NA_character_, format(v, "%Y-%m-%d"))
-    } else if (is.factor(v)) {
-      out[[col]] <- as.character(v)
+    if (is.raw(v)) {
+      out[[col]] <- paste0("0x", as.character(v))
+    } else if (inherits(v, "POSIXt") || inherits(v, "Date") || is.factor(v)) {
+      out[[col]] <- .mori_normalize(v)
     } else if (is.numeric(v)) {
       v[!is.finite(v)] <- NA_real_
       out[[col]] <- v
@@ -528,9 +552,9 @@ scale_fill_mori <- function(...) {
   }
   is_df <- is.data.frame(val)
   encoded <- if (is_df) {
-    jsonlite::toJSON(.mori_normalize_df(val), dataframe = "rows", auto_unbox = TRUE, na = "null", null = "null", digits = NA)
+    jsonlite::toJSON(.mori_normalize_df(val), dataframe = "rows", auto_unbox = TRUE, na = "null", null = "null", digits = .mori_digits)
   } else {
-    jsonlite::toJSON(val, auto_unbox = TRUE, na = "null", null = "null", digits = NA)
+    jsonlite::toJSON(.mori_normalize(val), auto_unbox = TRUE, na = "null", null = "null", digits = .mori_digits)
   }
   list(status = "succeeded", json = as.character(encoded), isDataFrame = is_df, variables = list())
 }

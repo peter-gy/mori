@@ -252,7 +252,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       readonly capturedAt: string;
       readonly pins: Set<string>;
       records?: {
-        readonly policy: "records-v1";
+        readonly policy: "records-v2";
         readonly json: string;
         readonly bytes: number;
       };
@@ -573,7 +573,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
         });
         const bytes = Buffer.byteLength(json);
         yield* reserve(bytes);
-        blob.records = { policy: "records-v1", json, bytes };
+        blob.records = { policy: "records-v2", json, bytes };
         return json;
       }),
     );

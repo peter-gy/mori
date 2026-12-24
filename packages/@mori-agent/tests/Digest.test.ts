@@ -34,10 +34,10 @@ it("reads each value of a table as the notebook shows it", () => {
     {
       price: "12.34",
       day: "2024-01-05",
-      at: "2024-01-05T10:00:00.123456Z",
+      at: "2024-01-05 10:00:00.123456",
       id: "9007199254740993",
       constructor: "x",
-      bytes: "<3 bytes>",
+      bytes: "0x000000",
       rate: 0.5,
     },
     {

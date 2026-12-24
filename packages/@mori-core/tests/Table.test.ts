@@ -23,9 +23,9 @@ it("preserves all six timestamp digits for records outside the safe integer rang
   b.append([null]);
   b.append([-1n]);
   expect(JSON.parse(Table.toRecords(b.finish().chunks, 512))).toEqual([
-    { stamp: "2255-06-05T23:47:34.740993Z" },
+    { stamp: "2255-06-05 23:47:34.740993" },
     { stamp: null },
-    { stamp: "1969-12-31T23:59:59.999999Z" },
+    { stamp: "1969-12-31 23:59:59.999999" },
   ]);
 });
 it("bounds Arrow output and the JSON representation of a table independently", () => {
@@ -81,7 +81,7 @@ it("keeps the order of columns whose names are numbers", () => {
 it.each([
   ["DATE", Date.UTC(-43, 2, 15), Date.UTC(12_000, 0, 1)],
   ["TIMESTAMP", BigInt(Date.UTC(-43, 2, 15)) * 1000n, 9_223_372_036_854_775_807n],
-])("refuses a %s outside the years 0 to 9999 by name", (type, early, late) => {
+])("refuses a %s outside the years 1 to 9999 by name", (type, early, late) => {
   const table = (value: number | bigint) => {
     const b = new Table.Builder([{ name: "day", type: Table.sqlType(type) }]);
     b.append([value]);
@@ -92,7 +92,7 @@ it.each([
     Table.toRecords(table(type === "DATE" ? year : BigInt(year) * 1000n), 1024),
   ).toContain("2024-02-29");
   for (const value of [early, late]) {
-    const refusal = /day .*years 0 to 9999.*VARCHAR/;
+    const refusal = /day .*years 1 to 9999.*VARCHAR/;
     expect(() => Table.toRecords(table(value), 1024)).toThrow(refusal);
     expect(() => Table.sqlRelation(table(value), 1024, "duckdb")).toThrow(refusal);
     expect(() => Table.sqlRelation(table(value), 1024, "sqlite")).toThrow(refusal);
@@ -114,6 +114,6 @@ it("keeps nanosecond timestamps in a list within their millisecond", () => {
   const bytes = Arrow.tableToIPC(new Arrow.Table({ seen: list }), "stream");
 
   expect(Table.toRecords([bytes], 1024)).toBe(
-    '[{"seen":["2024-01-01T00:00:00.123999Z"]}]',
+    '[{"seen":["2024-01-01T00:00:00.12399975Z"]}]',
   );
 });

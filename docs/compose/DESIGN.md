@@ -1359,21 +1359,22 @@ table.
 From slice 4, tables cross as Arrow, and the consumer's table mode decides what they become.
 `records`, the only mode until a mode setting earns its place in the fingerprint, gives
 Python a `list[dict]` and JavaScript an array of plain objects. Records conversion follows
-the versioned policy `records-v1`:
+the versioned policy `records-v2`:
 
-| Arrow type                                                       | Records value                                                                                                    |
-| ---------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| integers within ±(2⁵³ − 1)                                       | number                                                                                                           |
-| larger integers, decimals                                        | refused, naming the column and a cast such as `::DOUBLE` or `::VARCHAR`                                          |
-| floating point                                                   | number, with NaN and infinities refused                                                                          |
-| boolean, utf8                                                    | boolean, string                                                                                                  |
-| date                                                             | `"YYYY-MM-DD"`                                                                                                   |
-| timestamp                                                        | RFC 3339 with microseconds in UTC, such as `"2024-03-01T12:00:00.000000Z"`. Zone-less timestamps are read as UTC |
-| list, struct                                                     | array, object                                                                                                    |
-| duplicate column names, intervals, unions, maps, extension types | refused                                                                                                          |
-| dictionary columns                                               | the decoded values                                                                                               |
-| nulls, including nested nulls                                    | null                                                                                                             |
-| zero rows                                                        | `[]`, which carries no schema                                                                                    |
+| Arrow type                                                       | Records value                                                                                           |
+| ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| integers within ±(2⁵³ − 1)                                       | number                                                                                                  |
+| larger integers, decimals                                        | refused, naming the column and a cast such as `::DOUBLE` or `::VARCHAR`                                 |
+| floating point                                                   | number, with NaN and infinities refused                                                                 |
+| boolean, utf8                                                    | boolean, string                                                                                         |
+| date                                                             | `"YYYY-MM-DD"`                                                                                          |
+| timestamp with a zone                                            | the instant in UTC, such as `"2024-03-01T12:00:00.5Z"`                                                  |
+| timestamp without a zone                                         | the clock time, such as `"2024-03-01 12:00:00.5"`, with no zone, since nobody said which instant it was |
+| list, struct                                                     | array, object                                                                                           |
+| duplicate column names, intervals, unions, maps, extension types | refused                                                                                                 |
+| dictionary columns                                               | the decoded values                                                                                      |
+| nulls, including nested nulls                                    | null                                                                                                    |
+| zero rows                                                        | `[]`, which carries no schema                                                                           |
 
 A converted blob is a separate artifact keyed by the producer blob's digest and the policy
 version, so a policy change never serves an old conversion.
@@ -1683,8 +1684,8 @@ export const Api = HostApi.prefix(basePath);
 - `schedules a link reaction behind client runs already queued`
 - `reports unresolved for a link to a host without a grant`
 - `never submits scratch to a source whose grant lacks runtime.execute`
-- `refuses integers beyond the safe range, decimals, and duplicate columns in records-v1`
-- `converts nullable and dictionary columns, uneven batches, and zero rows in records-v1`
+- `refuses integers beyond the safe range, decimals, and duplicate columns in records-v2`
+- `converts nullable and dictionary columns, uneven batches, and zero rows in records-v2`
 - `fails a conversion whose output exceeds its budget`
 
 ### 6.2 Fault injection
@@ -1814,7 +1815,7 @@ stdin probe and a bearer-only submission that must fail it.
   suite catch drift.
 - Two projections per engine double the private notebooks and the analysis work per edit.
   The benchmarks size it, and analysis of unchanged cells is cached by every engine.
-- Values change shape at engine boundaries. The JSON contract and `records-v1` refuse what
+- Values change shape at engine boundaries. The JSON contract and `records-v2` refuse what
   they cannot carry exactly, so a pipeline can fail where a looser conversion would run.
 - The coordinator keeps a second account of each child's state. Records arrive in log
   order, an attempt ends only on its own child run's completion or the confirmed end of its

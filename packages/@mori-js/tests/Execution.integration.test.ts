@@ -52,7 +52,7 @@ describe("evaluation", () => {
       (await evaluate("object", "({ base, nested: { list: [1, 2n] } })")).output,
     ).toEqual({
       mimetype: "application/json",
-      data: '{"base":10,"nested":{"list":[1,"2"]}}',
+      data: '{"base":10,"nested":{"list":[1,2]}}',
     });
     expect((await evaluate("map", "new Map([[1, 'one']])")).output).toEqual({
       mimetype: "text/plain",
@@ -70,7 +70,7 @@ describe("evaluation", () => {
     expect(table.output?.mimetype).toBe("text/html");
     expect(table.output?.data).toContain(">share</th>");
     expect(table.output?.data).toContain("&lt;b&gt;3</td>");
-    expect(table.output?.data).toContain("0.429</td>");
+    expect(table.output?.data).toContain("0.42857142857142855</td>");
     expect(table.output?.data).toContain("60 rows × 3 columns, showing the first 50");
     expect(table.output?.data.match(/<tr>/g)).toHaveLength(51);
   });

@@ -4,7 +4,8 @@ import { isUint8Array } from "node:util/types";
 import type { StatementSync, SQLOutputValue } from "node:sqlite";
 import * as Relations from "@mori/protocol/Relations";
 import { jsonCell } from "@mori/relations";
-import { PREVIEW_LIMIT, previewValue } from "../Render.ts";
+import * as Text from "@mori/relations/Text";
+import { PREVIEW_LIMIT } from "../Render.ts";
 import type { Result } from "../Render.ts";
 import { field, query } from "./relationQuery.ts";
 import type { Read } from "./relationQuery.ts";
@@ -69,7 +70,7 @@ export function consume(statement: StatementSync, destination?: Destination): Re
   using db =
     destination && columns.length ? new DatabaseSync(destination.path) : undefined;
   const staged = db && stage(db, columns.length);
-  const rows: Array<Array<unknown>> = [];
+  const rows: Array<Array<string | null>> = [];
   let count = 0;
   let bytes = 0;
   let truncated = false;
@@ -86,7 +87,7 @@ export function consume(statement: StatementSync, destination?: Destination): Re
       bytes += staged.append(values);
     }
     if (rows.length < PREVIEW_LIMIT) {
-      rows.push(values.map((value) => (value === null ? null : previewValue(value))));
+      rows.push(values.map((value) => (value === null ? null : Text.preview(value))));
     }
     for (const i of undeclared) {
       if (values[i] !== null && inferred[i] !== "MIXED") {
@@ -118,17 +119,6 @@ export function consume(statement: StatementSync, destination?: Destination): Re
   return { columns, rows, count };
 }
 
-/** The text the viewer shows for a value. */
-function text(value: SQLOutputValue) {
-  if (value === null) {
-    return null;
-  }
-  if (isUint8Array(value)) {
-    return "0x" + Buffer.from(value).toString("hex");
-  }
-  return String(value);
-}
-
 /**
  * Registers `mori_contains`, which searches the text the viewer shows without regard to
  * case. SQLite folds the case of ASCII letters alone and spells a real differently, so
@@ -139,7 +129,10 @@ export function registerSearch(db: DatabaseSync) {
     "mori_contains",
     { deterministic: true, useBigIntArguments: true },
     (value, term) =>
-      Number(text(value)?.toLowerCase().includes(String(term).toLowerCase()) ?? false),
+      Number(
+        value !== null &&
+          Text.scalar(value).toLowerCase().includes(String(term).toLowerCase()),
+      ),
   );
 }
 
@@ -174,7 +167,7 @@ export async function read(
 /** Encodes a value exactly for clients that ask for JSON, and as shown text otherwise. */
 function encode(value: SQLOutputValue, encoding: "json" | undefined) {
   if (encoding === undefined) {
-    return text(value);
+    return value === null ? null : Text.scalar(value);
   }
   // SQLite can store INTEGER and integral REAL values in the same column.
   if (typeof value === "number" && Number.isInteger(value)) {

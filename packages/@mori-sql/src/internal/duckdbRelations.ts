@@ -8,9 +8,10 @@ import type {
   DuckDBType,
 } from "@duckdb/node-api";
 import * as Relations from "@mori/protocol/Relations";
-import { jsonColumn } from "./duckdbJson.ts";
+import * as Text from "@mori/relations/Text";
+import { jsonColumn, plain } from "./duckdbJson.ts";
 import { quote } from "@mori/sql-language/Lexer";
-import { PREVIEW_LIMIT, previewValue } from "../Render.ts";
+import { PREVIEW_LIMIT } from "../Render.ts";
 import type { Result } from "../Render.ts";
 import { field, query } from "./relationQuery.ts";
 import type { Read } from "./relationQuery.ts";
@@ -66,7 +67,7 @@ function describe(result: DuckDBResult) {
 function preview(
   chunk: DuckDBDataChunk,
   types: ReadonlyArray<DuckDBType>,
-  rows: Array<Array<unknown>>,
+  rows: Array<Array<string | null>>,
 ) {
   const shown = Math.min(chunk.rowCount, PREVIEW_LIMIT - rows.length);
   for (let i = 0; i < shown; i++) {
@@ -80,9 +81,10 @@ function preview(
           "bytes" in value &&
           types[index].typeId === DuckDBTypeId.BLOB
         ) {
-          return previewValue(value.bytes);
+          return Text.preview(value.bytes);
         }
-        return previewValue(value);
+        const exact = plain(value, types[index]);
+        return Text.preview(typeof exact === "object" ? String(exact) : exact);
       }),
     );
   }
@@ -93,7 +95,7 @@ export async function consume(
   signal: AbortSignal,
 ): Promise<Result> {
   const { types, columns } = describe(result);
-  const rows: Array<Array<unknown>> = [];
+  const rows: Array<Array<string | null>> = [];
   let count = 0;
 
   for await (const chunk of result) {
@@ -141,7 +143,7 @@ export async function capture(
       const fields = types.map((type, i) => field(i) + " " + typeName(type));
       await db.run("CREATE TABLE data(" + fields.join(", ") + ")");
       const appender = await db.createAppender("data");
-      const rows: Array<Array<unknown>> = [];
+      const rows: Array<Array<string | null>> = [];
       let count = 0;
       let size = 0;
       let pending = 0;

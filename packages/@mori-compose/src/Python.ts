@@ -16,7 +16,7 @@
  * `_mime_`. An import opens the installed blob
  * without following a link, requires a regular file the user owns whose bytes match
  * the digest, and decodes it. A table arrives as an Arrow IPC stream, which the import
- * reads with pyarrow and turns into a list of dicts under `records-v1`: dates and
+ * reads with pyarrow and turns into a list of dicts under `records-v2`: dates and
  * timestamps become ISO strings, timestamps in UTC, and a decimal, an integer beyond
  * ±(2⁵³ − 1), or a duplicate column name is refused with the cast that fixes it.
  *
@@ -177,7 +177,7 @@ const reader = `def _read(path, digest, handle):
         raise RuntimeError(f"The bytes of {handle} do not match its digest")
     return data`;
 
-/** Turns an Arrow table into records under `records-v1`. */
+/** Turns an Arrow table into records under `records-v2`. */
 const records = `def _records(batches, name, byte_limit, row_limit=100_000):
     columns = batches.schema.names
     if len(set(columns)) != len(columns):
@@ -212,15 +212,17 @@ const records = `def _records(batches, name, byte_limit, row_limit=100_000):
             _pyarrow.types.is_integer, _pyarrow.types.is_floating, _pyarrow.types.is_date,
             _pyarrow.types.is_timestamp,
         )):
-            raise ValueError(f"{path} has Arrow type {kind}, which records-v1 refuses; cast it with ::DOUBLE or ::VARCHAR")
+            raise ValueError(f"{path} has Arrow type {kind}, which records-v2 refuses; cast it with ::DOUBLE or ::VARCHAR")
         value = scalar.as_py()
         if isinstance(value, int) and abs(value) > 9007199254740991:
             raise ValueError(f"{path} is outside ±(2**53 - 1); cast it with ::DOUBLE or ::VARCHAR")
         if isinstance(value, float) and not _math.isfinite(value):
-            raise ValueError(f"{path} is {value}, which records-v1 refuses")
+            raise ValueError(f"{path} is {value}, which records-v2 refuses")
         if isinstance(value, _datetime.datetime):
-            moment = value if value.tzinfo is None else value.astimezone(_datetime.timezone.utc)
-            value = moment.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+            instant = value.tzinfo is not None
+            moment = value.astimezone(_datetime.timezone.utc) if instant else value
+            fraction = moment.strftime(".%f").rstrip("0").rstrip(".")
+            value = moment.strftime("%Y-%m-%dT%H:%M:%S" if instant else "%Y-%m-%d %H:%M:%S").zfill(19) + fraction + ("Z" if instant else "")
         elif isinstance(value, _datetime.date):
             value = value.isoformat()
         charge(json_size(value), path)

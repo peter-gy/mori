@@ -14,6 +14,7 @@ import { selectionSql } from "./relationQuery.ts";
 import { Cause, Context, Effect, Exit, Fiber, Result, Scope, Semaphore } from "effect";
 import * as Analysis from "../SqlAnalysis.ts";
 import * as Cell from "../SqlCell.ts";
+import * as Text from "@mori/relations/Text";
 import * as Render from "../Render.ts";
 import { qualified, quote } from "@mori/sql-language/Lexer";
 
@@ -737,7 +738,7 @@ export const makeRuntime = Effect.fnUntraced(function* (
             type,
             preview:
               literal !== undefined
-                ? Render.previewValue(literal.preview)
+                ? Text.clip(literal.preview)
                 : type +
                   " (" +
                   count.toLocaleString("en-US") +

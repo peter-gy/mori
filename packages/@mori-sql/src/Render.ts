@@ -1,10 +1,10 @@
 /** Media displayed by stock notebook output renderers. @module */
-import { isUint8Array } from "node:util/types";
 import * as Path from "node:path";
 import { escapeHtml as escape, markdown } from "./internal/markdown.ts";
 import type * as Protocol from "@mori/core/Protocol";
 import * as Bundle from "@mori/protocol/Bundle";
 import type { Descriptor } from "@mori/protocol/Relations";
+import * as Text from "@mori/relations/Text";
 
 /** A result column and its database constraints. */
 export interface Column {
@@ -18,7 +18,8 @@ export interface Column {
 /** A preview and its row count. A truncated count is a lower bound. */
 export interface Result {
   columns: Array<Column>;
-  rows: Array<Array<unknown>>;
+  /** Each value as `Text.preview` spells it, or null for a missing one. */
+  rows: Array<Array<string | null>>;
   count: number;
   truncated?: boolean;
   relation?: Descriptor;
@@ -58,36 +59,8 @@ export interface Catalog {
 /** Maximum number of rows displayed per result. */
 export const PREVIEW_LIMIT = 100;
 
-/** Bounds cell values before rendering or sending them across a worker channel. */
-export function previewValue(v: unknown): string {
-  if (isUint8Array(v)) {
-    return (
-      "0x" + Buffer.from(v.subarray(0, 64)).toString("hex") + (v.length > 64 ? "…" : "")
-    );
-  }
-  const text = String(v);
-
-  if (text.length <= 256) {
-    return text;
-  }
-
-  return text.slice(0, /[\uD800-\uDBFF]/.test(text[255]) ? 255 : 256) + "…";
-}
-
-function display(v: unknown) {
-  if (v === null || v === undefined) {
-    return '<i style="opacity:.6">NULL</i>';
-  }
-
-  const value =
-    typeof v === "object" && !isUint8Array(v)
-      ? JSON.stringify(v, (_key, child: unknown) =>
-          typeof child === "bigint" ? String(child) : child,
-        )
-      : v;
-
-  return escape(previewValue(value));
-}
+const display = (value: string | null) =>
+  value === null ? `<i style="opacity:.6">${Text.missing}</i>` : escape(value);
 
 /**
  * Renders a Markdown cell as HTML for stock notebook clients, with its source beside

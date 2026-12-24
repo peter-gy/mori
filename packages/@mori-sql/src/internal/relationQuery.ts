@@ -28,12 +28,46 @@ export const field = (ordinal: number) => `c${ordinal}`;
 
 const hexadecimal = (value: string) => `('0x' || lower(hex(${value})))`;
 
-/** Spells a value as text. The SQLite reader spells values itself, by storage class. */
+/**
+ * A double's shortest text without DuckDB's `.0`, `nan`, and padded exponents, and with an
+ * exponent only below 1e-6 and from 1e21.
+ */
+function digits(value: string) {
+  const text = `CAST(${value} AS VARCHAR)`;
+  const exponent = `CAST(split_part(${text}, 'e', 2) AS INTEGER)`;
+  const written = `replace(split_part(ltrim(${text}, '-'), 'e', 1), '.', '')`;
+  const sign = `CASE WHEN ${value} < 0 THEN '-' ELSE '' END`;
+  return `CASE WHEN isnan(${value}) THEN 'NaN'
+    WHEN isinf(${value}) THEN ${sign} || 'Infinity'
+    WHEN ${text} NOT LIKE '%e%' THEN regexp_replace(${text}, '\\.0$', '')
+    WHEN ${exponent} BETWEEN -6 AND -1 THEN ${sign} || '0.' || repeat('0', -1 - ${exponent}) || ${written}
+    WHEN ${exponent} BETWEEN 0 AND 20 THEN ${sign} || rpad(${written}, ${exponent} + 1, '0')
+    ELSE regexp_replace(${text}, 'e([+-])0*', 'e\\1') END`;
+}
+
+/** An instant in UTC, whatever the session's zone. */
+const instant = (value: string) =>
+  `CASE WHEN isfinite(${value}) THEN regexp_replace(CAST(make_timestamp(epoch_us(${value})) AS VARCHAR), ' ([^ ]*)$', 'T\\1') || 'Z' ELSE CAST(${value} AS VARCHAR) END`;
+
+/**
+ * Spells a value as `@mori/relations/Text` does. DuckDB's own text for the other types
+ * follows that rule. The SQLite reader spells values itself, by storage class.
+ */
 function display(engine: Engine, type: string, value: string) {
   if (engine === "sqlite") {
     return value;
   }
-  return type === "BLOB" ? hexadecimal(value) : `CAST(${value} AS VARCHAR)`;
+  switch (type) {
+    case "BLOB":
+      return hexadecimal(value);
+    case "FLOAT":
+    case "DOUBLE":
+      return digits(value);
+    case "TIMESTAMP WITH TIME ZONE":
+      return instant(value);
+    default:
+      return `CAST(${value} AS VARCHAR)`;
+  }
 }
 
 function contains(engine: Engine, type: string, value: string) {

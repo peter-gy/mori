@@ -2,6 +2,7 @@
  * a value as Arrow when it holds records and as JSON otherwise.
  * @module
  */
+import * as ArrowRows from "@mori/relations/Arrow";
 import * as Arrow from "apache-arrow";
 import * as Transfer from "./Transfer.ts";
 import { Predicate, Result, Schema } from "effect";
@@ -439,13 +440,19 @@ export function sqlType(name: string): ColumnType | undefined {
   if (name === "DATE") {
     return new Arrow.DateDay();
   }
-  if (name === "TIMESTAMP" || name === "TIMESTAMP WITH TIME ZONE") {
+  if (name === "TIMESTAMP") {
+    return new Arrow.TimestampMicrosecond();
+  }
+  if (name === "TIMESTAMP WITH TIME ZONE") {
     return new Arrow.TimestampMicrosecond("UTC");
   }
   if (/^(?:U?(?:TINY|SMALL|BIG)?INT(?:EGER)?|INT[248])$/i.test(name)) {
     return "integer";
   }
-  if (/^(?:REAL|FLOAT|DOUBLE(?: PRECISION)?)$/i.test(name)) {
+  if (/^(?:REAL|FLOAT)$/i.test(name)) {
+    return new Arrow.Float32();
+  }
+  if (/^DOUBLE(?: PRECISION)?$/i.test(name)) {
     return "float";
   }
   if (/^(?:TEXT|CHAR|VARCHAR|STRING)/i.test(name)) {
@@ -498,7 +505,7 @@ export function validate(chunks: ReadonlyArray<Uint8Array>) {
   }
 }
 
-/** Decodes an IPC stream as JSON records under the records-v1 conversion policy. */
+/** Decodes an IPC stream as JSON records under the records-v2 conversion policy. */
 export function toRecords(bytes: ReadonlyArray<Uint8Array>, limit: number): string {
   const table = Arrow.tableFromIPC(bytes);
   const names = table.schema.fields.map((field) => field.name);
@@ -510,7 +517,7 @@ export function toRecords(bytes: ReadonlyArray<Uint8Array>, limit: number): stri
     if (!vector || field.metadata.has("ARROW:extension:name")) {
       throw new Error("Cast " + field.name + " to a records column");
     }
-    return { field, vector };
+    return { field, read: ArrowRows.vectorReader(vector) };
   });
   if (limit < 2) {
     throw new Error("Records exceed the conversion budget");
@@ -519,9 +526,9 @@ export function toRecords(bytes: ReadonlyArray<Uint8Array>, limit: number): stri
   const rows: Array<string> = [];
   for (let index = 0; index < table.numRows; index++) {
     const record = Object.fromEntries(
-      columns.map(({ field, vector }) => [
+      columns.map(({ field, read }) => [
         field.name,
-        recordsField(field.name, vector, index),
+        recordValue(field.name, field.type, read(index)),
       ]),
     );
     const json = Transfer.encode(record, remaining);
@@ -534,59 +541,8 @@ export function toRecords(bytes: ReadonlyArray<Uint8Array>, limit: number): stri
   return "[" + rows.join(",") + "]";
 }
 
-/** Spells milliseconds since 1970 in ISO 8601, whose four-digit years end at 9999. */
-function instant(name: string, millis: number): string {
-  const date = new Date(millis);
-  const year = date.getUTCFullYear();
-  if (!(year >= 0 && year <= 9999)) {
-    throw new Error(
-      name +
-        " holds a date outside the years 0 to 9999. Cast it to VARCHAR before transferring it",
-    );
-  }
-  return date.toISOString();
-}
-
-function recordsField(name: string, vector: Arrow.Vector, index: number): Schema.Json {
-  const type: unknown = vector.type;
-  if (Arrow.DataType.isTimestamp(type) && vector.isValid(index)) {
-    let i = index;
-    for (const batch of vector.data) {
-      if (i >= batch.length) {
-        i -= batch.length;
-        continue;
-      }
-      const values: unknown = batch.values;
-      if (
-        !ArrayBuffer.isView(values) ||
-        !("length" in values) ||
-        !Predicate.hasProperty(values, i)
-      ) {
-        throw new Error("Invalid timestamp data");
-      }
-      const raw: unknown = values[i];
-      if (typeof raw !== "bigint") {
-        throw new Error("Invalid timestamp in " + name);
-      }
-      const micros =
-        type.unit === Arrow.TimeUnit.SECOND
-          ? raw * 1_000_000n
-          : type.unit === Arrow.TimeUnit.MILLISECOND
-            ? raw * 1000n
-            : type.unit === Arrow.TimeUnit.NANOSECOND
-              ? raw / 1000n
-              : raw;
-      const sub = ((micros % 1000n) + 1000n) % 1000n;
-      return (
-        instant(name, Number((micros - sub) / 1000n)).slice(0, -1) +
-        String(sub).padStart(3, "0") +
-        "Z"
-      );
-    }
-  }
-  return recordValue(name, type, vector.get(index));
-}
-function recordValue(name: string, type: unknown, value: unknown): Schema.Json {
+/** A column's value as records carry it, or a refusal that names the column. */
+function recordValue(name: string, type: unknown, value: ArrowRows.Value): Schema.Json {
   if (value === null) {
     return null;
   }
@@ -596,16 +552,17 @@ function recordValue(name: string, type: unknown, value: unknown): Schema.Json {
   if (Arrow.DataType.isDictionary(type)) {
     return recordValue(name, type.dictionary, value);
   }
-  if (Arrow.DataType.isDate(type) && typeof value === "number") {
-    return instant(name, value).slice(0, 10);
-  }
-  if (Arrow.DataType.isTimestamp(type) && typeof value === "number") {
-    const millis = Math.floor(value);
-    return (
-      instant(name, millis).slice(0, -1) +
-      String(Math.min(999, Math.round((value - millis) * 1000))).padStart(3, "0") +
-      "Z"
-    );
+  if (
+    (Arrow.DataType.isDate(type) || Arrow.DataType.isTimestamp(type)) &&
+    typeof value === "string"
+  ) {
+    if (!/^\d{4}-\d{2}-\d{2}(?:$|[ T]\d)/.test(value)) {
+      throw new Error(
+        name +
+          " holds a date outside the years 1 to 9999. Cast it to VARCHAR before transferring it",
+      );
+    }
+    return value;
   }
   if (typeof value === "bigint" && Number.isSafeInteger(Number(value))) {
     return Number(value);
@@ -617,11 +574,14 @@ function recordValue(name: string, type: unknown, value: unknown): Schema.Json {
   ) {
     return value;
   }
-  if (typeof value === "string" || typeof value === "boolean") {
+  if (isText(type) && typeof value === "string") {
     return value;
   }
-  if (Arrow.DataType.isList(type) && Predicate.isIterable(value)) {
-    return Array.from(value, (item: unknown) =>
+  if (typeof value === "boolean") {
+    return value;
+  }
+  if (Arrow.DataType.isList(type) && Array.isArray(value)) {
+    return value.map((item: ArrowRows.Value) =>
       recordValue(name, type.valueType, item),
     );
   }
@@ -629,7 +589,7 @@ function recordValue(name: string, type: unknown, value: unknown): Schema.Json {
     return Object.fromEntries(
       type.children.map((field) => [
         field.name,
-        recordValue(name + "." + field.name, field.type, value[field.name]),
+        recordValue(name + "." + field.name, field.type, value[field.name] ?? null),
       ]),
     );
   }
@@ -637,6 +597,11 @@ function recordValue(name: string, type: unknown, value: unknown): Schema.Json {
     "Cast column " + name + " to DOUBLE or VARCHAR before transferring it as records",
   );
 }
+
+const isText = (type: Arrow.DataType) =>
+  Arrow.DataType.isUtf8(type) ||
+  Arrow.DataType.isLargeUtf8(type) ||
+  Arrow.DataType.isUtf8View(type);
 
 const quoted = (name: string) => '"' + name.replaceAll('"', '""') + '"';
 const string = (text: string) => "'" + text.replaceAll("'", "''") + "'";
@@ -662,16 +627,12 @@ function columnType(type: Arrow.DataType): string | undefined {
     return (type.isSigned ? "" : "U") + integer;
   }
   if (Arrow.DataType.isFloat(type)) {
-    return "DOUBLE";
+    return type.precision === Arrow.Precision.DOUBLE ? "DOUBLE" : "FLOAT";
   }
   if (Arrow.DataType.isBool(type)) {
     return "BOOLEAN";
   }
-  if (
-    Arrow.DataType.isUtf8(type) ||
-    Arrow.DataType.isLargeUtf8(type) ||
-    Arrow.DataType.isUtf8View(type)
-  ) {
+  if (isText(type)) {
     return "VARCHAR";
   }
   if (Arrow.DataType.isBinary(type) || Arrow.DataType.isLargeBinary(type)) {
@@ -681,38 +642,33 @@ function columnType(type: Arrow.DataType): string | undefined {
     return "DATE";
   }
   if (Arrow.DataType.isTimestamp(type)) {
-    return "TIMESTAMP";
+    return type.timezone ? "TIMESTAMP WITH TIME ZONE" : "TIMESTAMP";
   }
   return undefined;
 }
 
 /** Reads one value of a bridged column, with dates, times, and decimals as text. */
-function scalar(name: string, type: Arrow.DataType, vector: Arrow.Vector, i: number) {
-  if (Arrow.DataType.isTimestamp(type) && vector.isValid(i)) {
-    const text = recordsField(name, vector, i);
-    if (typeof text !== "string") {
-      throw new Error("Invalid timestamp in " + name);
-    }
-    // Both engines spell a wall-clock time this way.
-    return text.replace("T", " ").replace(/\.?0*Z$/, "");
-  }
-  const value: unknown = vector.get(i);
-  if (value === null || Predicate.isUint8Array(value) || typeof value === "bigint") {
-    return value;
+function scalar(
+  name: string,
+  type: Arrow.DataType,
+  vector: Arrow.Vector,
+  read: (row: number) => ArrowRows.Value,
+  i: number,
+) {
+  if (Arrow.DataType.isBinary(type) || Arrow.DataType.isLargeBinary(type)) {
+    const bytes: unknown = vector.get(i);
+    return Predicate.isUint8Array(bytes) ? bytes : null;
   }
   if (Arrow.DataType.isStruct(type) || Arrow.DataType.isList(type)) {
     throw new Error("Cast " + name + " to a SQL scalar before importing");
   }
-  if (Arrow.DataType.isDecimal(type)) {
-    const raw = String(value);
-    if (!/^-?\d+$/.test(raw)) {
-      throw new Error("Invalid decimal in " + name);
-    }
-    const digits = raw.replace("-", "").padStart(type.scale + 1, "0");
-    const scaled = type.scale
-      ? digits.slice(0, -type.scale) + "." + digits.slice(-type.scale)
-      : digits;
-    return (raw.startsWith("-") ? "-" : "") + scaled;
+  const value = read(i);
+  if (
+    value === null ||
+    typeof value === "bigint" ||
+    (Arrow.DataType.isDecimal(type) && typeof value === "string")
+  ) {
+    return value;
   }
   const item = recordValue(name, type, value);
   if (
@@ -761,9 +717,8 @@ const dialects = {
  * Builds a SQL relation for a staged Arrow stream, in the SQL of the engine that reads
  * it, with exact decimal and int64 values.
  *
- * In DuckDB each column keeps its Arrow type. A timestamp becomes a `TIMESTAMP` holding
- * its UTC wall-clock time. The SQL host stages a zoneless timestamp as a UTC instant, so
- * the relation reads back the source's own values whatever the session's time zone.
+ * In DuckDB each column keeps its Arrow type: a timestamp with a zone becomes the same
+ * instant, and one without a zone the same clock time, whatever the session's zone.
  */
 export function sqlRelation(
   bytes: ReadonlyArray<Uint8Array>,
@@ -780,7 +735,7 @@ export function sqlRelation(
     const type = Schema.decodeUnknownSync(Schema.instanceOf(Arrow.DataType))(
       vector.type,
     );
-    return { name: field.name, type, vector };
+    return { name: field.name, type, vector, read: ArrowRows.vectorReader(vector) };
   });
   if (!columns.length) {
     throw new Error("A SQL relation needs at least one column");
@@ -791,8 +746,8 @@ export function sqlRelation(
     const row =
       "(" +
       columns
-        .map(({ name, type, vector }) => {
-          const value = scalar(name, type, vector, i);
+        .map(({ name, type, vector, read }) => {
+          const value = scalar(name, type, vector, read, i);
           return value === null ? "NULL" : literal(value);
         })
         .join(",") +

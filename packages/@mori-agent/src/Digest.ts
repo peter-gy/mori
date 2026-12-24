@@ -9,6 +9,7 @@
  * @module
  */
 import * as ArrowRows from "@mori/relations/Arrow";
+import * as Text from "@mori/relations/Text";
 import * as Arrow from "apache-arrow";
 import { Schema } from "effect";
 import * as Freshness from "@mori/clients/Freshness";
@@ -702,11 +703,12 @@ const isList = (value: ArrowRows.Value): value is ReadonlyArray<ArrowRows.Value>
 
 /** A value of an Arrow table as JSON: a number only when JSON holds it exactly. */
 const cellJson = (value: ArrowRows.Value): Schema.Json => {
-  if (typeof value === "bigint") {
-    return Number.isSafeInteger(Number(value)) ? Number(value) : value.toString();
+  const special = Text.special(value);
+  if (special !== undefined) {
+    return special;
   }
-  if (typeof value === "number") {
-    return Number.isFinite(value) ? value : String(value);
+  if (typeof value === "bigint") {
+    return Number(value);
   }
   if (value === null || typeof value !== "object") {
     return value;
@@ -725,18 +727,10 @@ export function arrow(bytes: Uint8Array, offset: number, limit: number) {
   const columns = fields.map((field, index) => {
     const vector = table.getChildAt<Arrow.DataType>(index);
     const read = vector === null ? () => null : ArrowRows.vectorReader(vector);
-    const isBinary =
-      Arrow.DataType.isBinary(field.type) || Arrow.DataType.isLargeBinary(field.type);
-    // The reader spells bytes in hex, two digits each.
-    return (row: number): readonly [string, Schema.Json] => {
-      const value = read(row);
-      return [
-        field.name,
-        isBinary && typeof value === "string"
-          ? `<${value.length / 2} bytes>`
-          : cellJson(value),
-      ];
-    };
+    return (row: number): readonly [string, Schema.Json] => [
+      field.name,
+      cellJson(read(row)),
+    ];
   });
   const end = Math.max(offset, Math.min(table.numRows, offset + limit));
   return {

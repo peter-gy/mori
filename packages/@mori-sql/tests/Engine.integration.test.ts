@@ -87,7 +87,7 @@ it.each(["sqlite", "duckdb"] as const)(
           const result = yield* Effect.promise(() => run(db.execute(sql)));
           expect(result.rows[0]).toEqual([
             "x".repeat(256) + "…",
-            "0x" + (engine === "duckdb" ? "ff" : "00").repeat(64) + "…",
+            "0x" + (engine === "duckdb" ? "ff" : "00").repeat(127) + "…",
           ]);
         }),
       ),

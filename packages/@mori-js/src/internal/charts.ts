@@ -11,7 +11,6 @@
  */
 import { Predicate, Schema } from "effect";
 import * as Chart from "@mori/design/Chart";
-import { formatNumber } from "@mori/relations/Html";
 import * as Render from "./render.ts";
 
 const { axis, grid, ink, muted } = Chart.light;
@@ -44,6 +43,27 @@ function decode(kind: string, rows: unknown, options: unknown) {
   }
 
   return { rows: decodedRows.value, options: decodedOptions.value };
+}
+
+/**
+ * Rounds a number for a label, which nobody copies, to three decimals, one from 100, and none for an integer.
+ * A number below one keeps three significant digits instead, so it never reads as 0.
+ */
+function formatNumber(value: number): string {
+  const size = Math.abs(value);
+
+  if (!Number.isFinite(value)) {
+    return String(value);
+  }
+  if (size !== 0 && size < 1e-6) {
+    return value.toExponential(2);
+  }
+  return value.toLocaleString(
+    "en-US",
+    size !== 0 && size < 1
+      ? { maximumSignificantDigits: 3 }
+      : { maximumFractionDigits: Number.isInteger(value) ? 0 : size >= 100 ? 1 : 3 },
+  );
 }
 
 /** Rounds a step to 1, 2, or 5 times a power of ten. */

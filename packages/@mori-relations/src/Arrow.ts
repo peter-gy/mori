@@ -2,8 +2,9 @@
 import * as Arrow from "apache-arrow";
 import { Predicate, Schema } from "effect";
 import * as Rows from "./Rows.ts";
+import * as Text from "./Text.ts";
 
-/** A value of an Arrow column: decimals, dates, and timestamps as text, bytes as hex. */
+/** A value of an Arrow column: decimals, dates, times, and bytes as `Text` spells them. */
 export type Value =
   | string
   | boolean
@@ -51,18 +52,12 @@ function decimal(value: string, scale: number) {
   return (negative ? "-" : "") + digits.slice(0, -scale) + "." + digits.slice(-scale);
 }
 
-function timestamp(raw: bigint, unit: Arrow.TimeUnit) {
-  const scale = [1n, 1000n, 1_000_000n, 1_000_000_000n][unit];
-  const fraction = ((raw % scale) + scale) % scale;
-  const date = new Date(Number((raw - fraction) / scale) * 1000);
-  if (Number.isNaN(date.getTime())) {
-    return String(raw);
-  }
-  const whole = date.toISOString().slice(0, -5);
-  return unit === Arrow.TimeUnit.SECOND
-    ? whole + "Z"
-    : whole + "." + fraction.toString().padStart(unit * 3, "0") + "Z";
-}
+const units: Record<Arrow.TimeUnit, Text.Unit> = {
+  [Arrow.TimeUnit.SECOND]: 1,
+  [Arrow.TimeUnit.MILLISECOND]: 1000,
+  [Arrow.TimeUnit.MICROSECOND]: 1_000_000,
+  [Arrow.TimeUnit.NANOSECOND]: 1_000_000_000,
+};
 
 function rawIndex(buffer: unknown, index: number) {
   if (ArrayBuffer.isView(buffer) && Predicate.hasProperty(buffer, index)) {
@@ -78,7 +73,8 @@ function readData(data: Arrow.Data<Arrow.DataType>): Read {
   const { type } = data;
   const values: unknown = data.values;
   if (Arrow.DataType.isTimestamp(type) && isTicks(values)) {
-    return (i) => timestamp(values[i], type.unit);
+    // Arrow counts a time without a zone as if its clock showed UTC.
+    return (i) => Text.moment(values[i], units[type.unit], Boolean(type.timezone));
   }
   if (Arrow.DataType.isDate(type)) {
     return (i) => {
@@ -89,9 +85,11 @@ function readData(data: Arrow.Data<Arrow.DataType>): Read {
       if (Number.isNaN(date.getTime())) {
         return String(value);
       }
-      const iso = date.toISOString();
-      return type.unit === Arrow.DateUnit.DAY ? iso.slice(0, -14) : iso;
+      return Text.day(date);
     };
+  }
+  if (Arrow.DataType.isTime(type)) {
+    return (i) => Text.time(BigInt(rawIndex(values, i)), units[type.unit]);
   }
   if (Arrow.DataType.isDictionary(type) && data.dictionary) {
     const read = vectorReader(data.dictionary);
@@ -139,8 +137,13 @@ function readData(data: Arrow.Data<Arrow.DataType>): Read {
   if (Arrow.DataType.isDecimal(type)) {
     return (i) => decimal(String(vector.get(i)), type.scale);
   }
+  const isSingle =
+    Arrow.DataType.isFloat(type) && type.precision !== Arrow.Precision.DOUBLE;
   return (i) => {
     const value: unknown = vector.get(i);
+    if (isSingle && typeof value === "number") {
+      return Text.single(value);
+    }
     if (Predicate.isUint8Array(value)) {
       return Rows.cell(value);
     }

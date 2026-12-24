@@ -1,6 +1,7 @@
 /** Capture immutable rows for a retained output or an inline data resource. @module */
 import * as Relations from "@mori/protocol/Relations";
 import { Predicate, Schema } from "effect";
+import * as Text from "./Text.ts";
 
 const Cell = Schema.NullOr(Schema.String);
 export const Snapshot = Schema.Struct({
@@ -102,13 +103,11 @@ function kind(value: unknown): string {
   }
 }
 
-function hex(bytes: Uint8Array) {
-  return typeof bytes.toHex === "function"
-    ? bytes.toHex()
-    : Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
-}
+/** The date or other value a JSON replacer was called for, before `toJSON` spelled it. */
+const original = <A>(holder: unknown, key: string, field: A) =>
+  typeof field === "string" && Predicate.hasProperty(holder, key) ? holder[key] : field;
 
-/** Convert a scalar to wire text, retaining integers, binary bytes and explicit nulls. */
+/** The text of a value, as `Text` spells it, or null for a missing one. */
 export function cell(value: unknown): string | null {
   if (value === null || value === undefined) {
     return null;
@@ -116,33 +115,33 @@ export function cell(value: unknown): string | null {
   if (isNumberText(value)) {
     return value.text;
   }
-  if (Predicate.isDate(value)) {
-    return Number.isNaN(value.getTime()) ? "Invalid Date" : value.toISOString();
+  if (Predicate.isUint8Array(value) && value.length > maxCellBytes / 2) {
+    throw new RangeError("Table value exceeds 1 MiB");
   }
-  if (Predicate.isUint8Array(value)) {
-    if (value.length > maxCellBytes / 2) {
-      throw new RangeError("Table value exceeds 1 MiB");
-    }
-    return hex(value);
+  const special = Text.special(value);
+  if (special !== undefined) {
+    return special;
   }
   if (typeof value === "object") {
     return (
-      JSON.stringify(value, (_key, field: unknown) => {
-        if (
-          typeof field === "bigint" ||
-          (typeof field === "number" && !Number.isFinite(field))
-        ) {
-          return String(field);
+      JSON.stringify(value, function (this: unknown, key, field: unknown) {
+        const held = original(this, key, field);
+        const text = Text.special(held);
+        if (text !== undefined) {
+          return text;
         }
-        if (isNumberText(field)) {
-          return JSON.rawJSON(field.text);
+        if (typeof held === "bigint") {
+          return Number(held);
         }
-        return field;
+        return isNumberText(held) ? JSON.rawJSON(held.text) : field;
       }) ?? null
     );
   }
-  return Object.is(value, -0) ? "-0" : String(value);
+  return typeof value === "number" ? Text.number(value) : String(value);
 }
+
+/** Bytes in hexadecimal, which typed JSON marks as bytes beside them. */
+const hex = (value: Uint8Array) => Text.bytes(value).slice(2);
 
 /** Encode a value before its native type is flattened into display text. */
 export function jsonCell(value: unknown): string | null {
@@ -153,7 +152,11 @@ export function jsonCell(value: unknown): string | null {
     return JSON.stringify({ $mori: "bytes", value: hex(value) });
   }
   return (
-    JSON.stringify(value, (_key, field: unknown) => {
+    JSON.stringify(value, function (this: unknown, key, written: unknown) {
+      const field = original(this, key, written);
+      if (Predicate.isDate(field)) {
+        return Text.instant(field);
+      }
       if (isNumberText(field)) {
         const token = field.text;
         if (/^-?\d+$/.test(token) && !Number.isSafeInteger(Number(token))) {
