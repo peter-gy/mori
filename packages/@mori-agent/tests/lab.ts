@@ -49,6 +49,8 @@ interface Options {
   readonly intercept?: (
     path: string,
   ) => Response | undefined | Promise<Response | undefined>;
+  /** Whether the host never answers one of the agent's reads. */
+  readonly silent?: (path: string) => boolean;
   /** Runs once the host answered one of the agent's requests, before the agent hears it. */
   readonly answered?: (path: string) => Promise<void> | undefined;
 }
@@ -156,6 +158,9 @@ export const open = (options: Options = {}) =>
             if (answer !== undefined) {
               return answer;
             }
+          }
+          if (agent && options.silent?.(path) === true) {
+            return new Promise(() => {});
           }
           const response = await app.handler(request, {
             remoteAddress: "127.0.0.1",

@@ -137,7 +137,8 @@ const ask = <A, P>(send: Send<A, P>) =>
     ),
   );
 
-const read = <A, E>(effect: Effect.Effect<A, E>) => Effect.mapError(effect, unread);
+const read = <A, E>(effect: Effect.Effect<A, E>) =>
+  Runs.answered(Effect.mapError(effect, unread), () => Failure.unreachable(late()));
 
 /** Reads an answer whose body is no JSON reply, such as a file. */
 const body = <E>(effect: Effect.Effect<Response, E>) =>

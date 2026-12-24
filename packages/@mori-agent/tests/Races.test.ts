@@ -197,6 +197,22 @@ describe("a call's budget", () => {
     }).pipe(Effect.scoped),
   );
 
+  it.live("covers a read the host never answers", () =>
+    Effect.gen(function* () {
+      const { refused } = yield* open({
+        patience: 500,
+        silent: (path) => path.includes("/outputs/"),
+      });
+      const failure = yield* refused("notebook_read", {
+        view: { kind: "output", output_id: "o1", revision: "1" },
+      });
+      expect(failure).toMatchObject({
+        outcome: "refused",
+        problem: { title: "The host did not answer" },
+      });
+    }).pipe(Effect.scoped),
+  );
+
   it.live("is not spent on a run the host no longer keeps", () =>
     Effect.gen(function* () {
       const { call, person, restart } = yield* open({ patience: 4500 });
