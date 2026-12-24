@@ -407,6 +407,36 @@ describe("a SQLite reader", () => {
     }).pipe(Effect.scoped),
   );
 
+  it.live("sees another program's change that lands right after a cell's COMMIT", () =>
+    Effect.gen(function* () {
+      const path = Path.join(yield* directory, "notes.db");
+      using other = new DatabaseSync(path);
+      const s = yield* start("sqlite", cells, {
+        path,
+        wrap: (driver) => ({
+          ...driver,
+          execute: (sql, revision) =>
+            driver.execute(sql, revision).pipe(
+              Effect.tap(() =>
+                Effect.sync(() => {
+                  if (sql === "COMMIT") {
+                    other.exec("INSERT INTO t VALUES (2)");
+                  }
+                }),
+              ),
+            ),
+        }),
+      });
+      yield* s.run("made");
+      yield* runs(s, "opening", "BEGIN; INSERT INTO t VALUES (1)");
+      expect(yield* count(s)).toBe("1");
+      expect(yield* runs(s, "commit", "COMMIT")).toBe("succeeded");
+
+      expect(s.current("reader")).toBe(false);
+      expect(yield* count(s)).toBe("2");
+    }).pipe(Effect.scoped),
+  );
+
   it.live("keeps a writer outdated by another program's change to what it read", () =>
     Effect.gen(function* () {
       const path = Path.join(yield* directory, "notes.db");

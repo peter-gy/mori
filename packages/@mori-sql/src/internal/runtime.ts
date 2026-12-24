@@ -192,25 +192,25 @@ export const makeRuntime = Effect.fnUntraced(function* (
 
   /**
    * Tells clients which names hold other values than their readers saw. `cell` made the
-   * changes, so its result stays current. Answers the names it wrote or committed.
+   * changes, so its result stays current. Answers the names it changed.
    */
   const publish = (cell?: Protocol.CellId) =>
     Effect.suspend(() => {
-      const { updated, unbound, own } = bindings.publish();
+      const { updated, unbound } = bindings.publish();
       const runtimeId = current;
       if (!live || runtimeId === null) {
-        return Effect.succeed(own);
+        return Effect.succeed(updated);
       }
       return Effect.forEach(
         [
           ...unbound.map((name) => Backend.Event.VariableUnbound({ runtimeId, name })),
-          ...updated.map((name) =>
+          ...[...updated].map((name) =>
             Backend.Event.VariableUpdated({ runtimeId, name, exemptCell: cell }),
           ),
         ],
         report,
         { discard: true },
-      ).pipe(Effect.as(own));
+      ).pipe(Effect.as(updated));
     });
 
   yield* driver.watchSession((event) => {
@@ -276,7 +276,7 @@ export const makeRuntime = Effect.fnUntraced(function* (
       if (generation !== sampled) {
         return;
       }
-      // The cell that just ran published its own writes.
+      // The cell that just ran published these a moment ago, and nobody read them since.
       if (!own.has(name)) {
         yield* update(name);
       }

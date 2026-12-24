@@ -12,10 +12,10 @@
  * writes the table over several statements, and the reader is another cell that runs
  * between them.
  *
- * @covers packages/@mori-sql/src/internal/bindings.ts#make.apply cf6e441bfac4a605
- * @covers packages/@mori-sql/src/internal/bindings.ts#make.publish f984947728fe915d
- * @covers packages/@mori-sql/src/internal/transaction.ts 5308c2864b37a45f
- * @covers packages/@mori-sql/src/internal/runtime.ts#makeRuntime.publish cc0c243e8b44d680
+ * @covers packages/@mori-sql/src/internal/bindings.ts#make.apply ac9490a3df7e6a2f
+ * @covers packages/@mori-sql/src/internal/bindings.ts#make.publish e709276b3ba9dda3
+ * @covers packages/@mori-sql/src/internal/transaction.ts f8f6580a7392af4b
+ * @covers packages/@mori-sql/src/internal/runtime.ts#makeRuntime.publish dc49f2f54f17b45a
  * @covers packages/@mori-sql/src/internal/runtime.ts#makeRuntime.account 919d6b1893dc9e85
  * @covers packages/@mori-sql/src/internal/runtime.ts#makeRuntime.discard 8ba77298f77a9c09
  * @covers packages/@mori-sql/src/internal/session.ts#evaluate e8a991ee298c745a

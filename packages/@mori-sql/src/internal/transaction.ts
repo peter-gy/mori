@@ -56,8 +56,6 @@ export interface Step<Cell, Views> {
   readonly undone: Undone<Cell, Views> | null;
   /** The unpublished names whose change is in the database for good. */
   readonly written: ReadonlyArray<string>;
-  /** The published names whose change was committed. */
-  readonly committed: ReadonlyArray<string>;
 }
 
 const frame = <Cell, Views>(
@@ -121,7 +119,7 @@ export const settle = <Cell, Views>(
   { control, outcome, open, wrote }: Settled,
   views: Views,
 ): Step<Cell, Views> => {
-  const nothing = { undone: null, written: [], committed: [] };
+  const nothing = { undone: null, written: [] };
   const done = outcome === "succeeded";
 
   if (!open) {
@@ -129,12 +127,7 @@ export const settle = <Cell, Views>(
       return { ...nothing, transaction, written: wrote };
     }
     if (done && keeps(control)) {
-      return {
-        transaction: [],
-        undone: null,
-        written: unpublished(transaction),
-        committed: published(transaction),
-      };
+      return { transaction: [], undone: null, written: unpublished(transaction) };
     }
     const undone = undo(transaction, views);
     return outcome === "unknown" && keeps(control)
@@ -195,7 +188,6 @@ export const lose = <Cell, Views>(
     unsettled !== null && (transaction.length === 0 || keeps(unsettled.control))
       ? [...unpublished(transaction), ...unsettled.wrote]
       : [],
-  committed: [],
 });
 
 /** Records a cell that succeeded, whose work an open transaction holds. */

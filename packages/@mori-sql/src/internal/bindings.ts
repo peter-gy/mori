@@ -31,12 +31,10 @@ const sameRelation = (a: string, b: string) => {
 
 /** What the cells and scratch code of a run did to names that others bound. */
 export interface Published {
-  /** The bound names whose values changed. */
-  readonly updated: ReadonlyArray<string>;
+  /** The bound names whose values changed, which the cell that ran wrote. */
+  readonly updated: ReadonlySet<string>;
   /** The names whose values left the session. */
   readonly unbound: ReadonlyArray<string>;
-  /** Every bound name the statements since the last call wrote or committed. */
-  readonly own: ReadonlySet<string>;
 }
 
 export const make = () => {
@@ -70,7 +68,6 @@ export const make = () => {
   let opened = 0;
   /** What the next {@link Published} tells. */
   const changed = new Set<string>();
-  const committed = new Set<string>();
   const unbound = new Set<string>();
 
   const revision = (name: string) => names.get(name)?.revision ?? null;
@@ -109,7 +106,6 @@ export const make = () => {
   const apply = ({
     undone,
     written,
-    committed: kept,
     transaction: next,
   }: Transaction.Step<Protocol.CellId, ReadonlyMap<string, Protocol.CellId>>) => {
     if (transaction.length === 0 && next.length > 0) {
@@ -118,9 +114,6 @@ export const make = () => {
     transaction = next;
     for (const name of written) {
       changed.add(name);
-    }
-    for (const name of kept) {
-      committed.add(name);
     }
     if (undone !== null) {
       views.clear();
@@ -269,17 +262,15 @@ export const make = () => {
     /** Advances the names whose values changed and answers what clients have to hear. */
     publish(): Published {
       const { names: written, transaction: next } = Transaction.publish(transaction);
-      const updated = [...new Set([...changed, ...written])].filter((name) =>
-        names.has(name),
+      const updated = new Set(
+        [...changed, ...written].filter((name) => names.has(name)),
       );
       const told = {
         updated,
         unbound: [...unbound].filter((name) => !names.has(name)),
-        own: new Set([...updated, ...committed]),
       };
       transaction = next;
       changed.clear();
-      committed.clear();
       unbound.clear();
       for (const name of updated) {
         this.update(name);
@@ -287,15 +278,7 @@ export const make = () => {
       return told;
     },
     clear() {
-      for (const held of [
-        names,
-        parameters,
-        views,
-        results,
-        changed,
-        committed,
-        unbound,
-      ]) {
+      for (const held of [names, parameters, views, results, changed, unbound]) {
         held.clear();
       }
       transaction = [];
