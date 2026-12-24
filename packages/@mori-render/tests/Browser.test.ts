@@ -5,9 +5,10 @@
  * own is launched again.
  */
 import { describe, expect, it, vi } from "@effect/vitest";
-import { Arbitrary, Deferred, Effect, Fiber, Schema } from "effect";
+import { Arbitrary, Deferred, Effect, Exit, Fiber, Schema, Scope } from "effect";
 import { TestClock } from "effect/testing";
 import * as Browser from "../src/Browser.ts";
+import { RenderProblem } from "../src/Problem.ts";
 import type * as Raster from "../src/Raster.ts";
 
 type Render = "r1" | "r2" | "r3";
@@ -30,13 +31,19 @@ const options: Raster.Options = { width: 720, scale: 2, theme: "light", offset: 
  * test lets them finish, and whose browsers the test can make exit.
  */
 const fake = Effect.sync(() => {
-  const counts = { installs: 0, launches: 0, closes: 0, stopped: 0 };
+  const counts = { installs: 0, abandoned: 0, launches: 0, closes: 0, stopped: 0 };
   let installed = false;
+  let installing: Deferred.Deferred<void> | undefined;
   const captures: Array<Deferred.Deferred<void>> = [];
   const exits: Array<Deferred.Deferred<void>> = [];
   const driver: Browser.Driver = {
-    install: Effect.sync(() => {
+    install: Effect.gen(function* () {
       counts.installs += 1;
+      if (installing !== undefined) {
+        yield* Deferred.await(installing).pipe(
+          Effect.onInterrupt(() => Effect.sync(() => (counts.abandoned += 1))),
+        );
+      }
       installed = true;
     }),
     launch: Effect.gen(function* () {
@@ -71,6 +78,12 @@ const fake = Effect.sync(() => {
   return {
     driver,
     counts,
+    /** Makes installs wait until the effect it answers runs. */
+    slowInstall: Effect.sync(() => {
+      const gate = Deferred.makeUnsafe<void>();
+      installing = gate;
+      return Deferred.succeed(gate, undefined);
+    }),
     /** Lets the oldest waiting capture finish. */
     finish: Effect.suspend(() => {
       const next = captures.shift();
@@ -236,6 +249,110 @@ describe("the shared browser", () => {
       expect((yield* Fiber.join(late)).title).toBe("The render took too long");
       expect(counts.stopped).toBe(1);
       expect((yield* browser.status).users).toBe(0);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect(
+    "lets a render leave while the browser installs, and keeps installing",
+    () =>
+      Effect.gen(function* () {
+        const { driver, counts, finish, slowInstall } = yield* fake;
+        const installed = yield* slowInstall;
+        const browser = yield* Browser.make(driver, { pages: 1, queue: 0 });
+        const first = yield* Effect.forkChild(browser.page(page, options));
+        yield* settle;
+        const leaving = yield* Effect.forkChild(Fiber.interrupt(first));
+        yield* settle;
+        expect(leaving.pollUnsafe()).toBeDefined();
+        // Its place is free, and the next render joins the same install.
+        const second = yield* Effect.forkChild(browser.page(page, options));
+        yield* settle;
+        yield* installed;
+        yield* settle;
+        yield* finish;
+        expect(yield* Fiber.join(second)).toBe(image);
+        expect(counts).toMatchObject({ installs: 1, abandoned: 0, launches: 1 });
+      }).pipe(Effect.scoped),
+  );
+
+  it.effect("closes a browser whose renders all left before it launched", () =>
+    Effect.gen(function* () {
+      const { driver, counts, slowInstall } = yield* fake;
+      const installed = yield* slowInstall;
+      const browser = yield* Browser.make(driver, { idle: "60 seconds" });
+      const only = yield* Effect.forkChild(browser.page(page, options));
+      yield* settle;
+      yield* Effect.forkChild(Fiber.interrupt(only));
+      yield* settle;
+      yield* installed;
+      yield* settle;
+      expect(yield* browser.status).toMatchObject({ phase: "open", users: 0 });
+      yield* TestClock.adjust("61 seconds");
+      yield* settle;
+      expect((yield* browser.status).phase).toBe("closed");
+      expect(counts.closes).toBe(1);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("stops an install when its scope closes", () =>
+    Effect.gen(function* () {
+      const { driver, counts, slowInstall } = yield* fake;
+      const installed = yield* slowInstall;
+      const scope = yield* Scope.make();
+      const browser = yield* Browser.make(driver).pipe(Scope.provide(scope));
+      const render = yield* Effect.forkChild(Effect.exit(browser.page(page, options)));
+      yield* settle;
+      const closing = yield* Effect.forkChild(Scope.close(scope, Exit.void));
+      yield* settle;
+      const closed = closing.pollUnsafe() !== undefined;
+      yield* installed;
+      expect(closed).toBe(true);
+      expect(Exit.isFailure(yield* Fiber.join(render))).toBe(true);
+      expect(counts).toMatchObject({ abandoned: 1, launches: 0 });
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("launches no browser once its scope closed", () =>
+    Effect.gen(function* () {
+      const { driver, counts, finish } = yield* fake;
+      const scope = yield* Scope.make();
+      const browser = yield* Browser.make(driver).pipe(Scope.provide(scope));
+      yield* Scope.close(scope, Exit.void);
+      const late = yield* Effect.forkChild(Effect.exit(browser.page(page, options)));
+      yield* settle;
+      yield* finish;
+      expect(Exit.isFailure(yield* Fiber.join(late))).toBe(true);
+      expect(counts.launches).toBe(0);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("fails every render that waits for a launch that failed", () =>
+    Effect.gen(function* () {
+      const { driver, counts, finish } = yield* fake;
+      const failure = new RenderProblem({ title: "No", detail: "no", next: "no" });
+      let broken = true;
+      const browser = yield* Browser.make({
+        ...driver,
+        launch: Effect.suspend(() =>
+          broken ? Effect.andThen(Effect.sleep("1 second"), failure) : driver.launch,
+        ),
+      });
+      const renders = yield* Effect.forkChild(
+        Effect.all(
+          [1, 2, 3].map(() => Effect.flip(browser.page(page, options))),
+          { concurrency: "unbounded" },
+        ),
+      );
+      yield* settle;
+      yield* TestClock.adjust("1 second");
+      yield* settle;
+      expect(renders.pollUnsafe()).toEqual(Exit.succeed([failure, failure, failure]));
+      broken = false;
+      const next = yield* Effect.forkChild(browser.page(page, options));
+      yield* settle;
+      yield* finish;
+      expect(yield* Fiber.join(next)).toBe(image);
+      expect(counts.launches).toBe(1);
     }).pipe(Effect.scoped),
   );
 

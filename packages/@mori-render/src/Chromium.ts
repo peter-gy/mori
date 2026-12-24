@@ -142,7 +142,7 @@ function driver(
   });
 
   const install = Effect.tryPromise({
-    try: () =>
+    try: (signal) =>
       new Promise<void>((resolve, reject) => {
         options.onInstall?.(browsers);
         const cli = NodePath.join(
@@ -156,6 +156,8 @@ function driver(
             env: { ...process.env, PLAYWRIGHT_BROWSERS_PATH: browsers },
             stdio: ["ignore", "ignore", "pipe"],
             timeout: installTimeout,
+            // Closing the renderer ends an install under way.
+            signal,
           },
         );
         let errors = "";
@@ -212,8 +214,18 @@ function driver(
   const launch = Effect.gen(function* () {
     const { chromium } = yield* playwright;
     const browser = yield* Effect.tryPromise({
-      // Playwright turns Chromium's sandbox off by default, and renders keep it on.
-      try: () => chromium.launch({ headless: true, chromiumSandbox: true, args }),
+      try: async (signal) => {
+        const launched = await chromium.launch({
+          headless: true,
+          // Playwright turns Chromium's sandbox off by default, and renders keep it on.
+          chromiumSandbox: true,
+          args,
+        });
+        if (signal.aborted) {
+          await launched.close();
+        }
+        return launched;
+      },
       catch: (cause) =>
         missing(cause)
           ? new Browser.Missing({ detail: String(cause) })
@@ -228,6 +240,10 @@ function driver(
       close: Effect.promise(() => browser.close().catch(() => undefined)),
       exited: Effect.callback<void>((resume) => {
         browser.once("disconnected", () => resume(Effect.void));
+        // One that exited right after its launch sends no event any more.
+        if (!browser.isConnected()) {
+          resume(Effect.void);
+        }
       }),
     } satisfies Browser.Instance;
   });

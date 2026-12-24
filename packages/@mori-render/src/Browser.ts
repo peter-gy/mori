@@ -2,20 +2,20 @@
  * One headless browser per process, started on the first render that needs it,
  * shared by every render after, and closed once no render has used it for a while.
  *
- * The browser's lifecycle runs under one lock. The first render takes it to launch the
- * browser, and installs it first when the {@link Driver} reports it missing, so renders
- * that arrive together share one install and one launch. Each render then holds the
- * browser until its capture ends, and at most {@link Options.pages} captures run at
- * once. At most {@link Options.queue} more wait, for {@link Options.wait} each, and a
- * render past either bound fails with a problem that says the renderer is busy. An
- * interrupted render gives up its place or its page. When the last render lets go, a
- * timer closes the browser after
- * {@link Options.idle}, unless a render took it again in between. A browser that exits
- * on its own is forgotten, and the next render launches a new one.
+ * The first render opens the browser: it launches it, and installs it first when the
+ * {@link Driver} reports it missing. Renders that arrive meanwhile wait for the same
+ * browser, and all of them fail when it does not open. Opening belongs to the scope and
+ * not to a render, so a render that leaves gives up its place at once, and an install
+ * that outlasts its callers is there for the next one. At most {@link Options.pages}
+ * captures run at once. At most {@link Options.queue} renders more are let in, each waits
+ * for {@link Options.wait} once the browser is open, and a render past either bound fails
+ * with a problem that says the renderer is busy. When the last render lets go, a timer
+ * closes the browser after {@link Options.idle}, unless a render took it again in between.
+ * A browser that exits on its own is forgotten, and the next render opens a new one.
  *
  * @module
  */
-import { Duration, Effect, FiberHandle, Schema, SynchronizedRef } from "effect";
+import { Deferred, Duration, Effect, Exit, FiberHandle, Schema } from "effect";
 import type * as Raster from "./Raster.ts";
 import * as Turns from "./internal/turns.ts";
 import { RenderProblem } from "./Problem.ts";
@@ -76,14 +76,22 @@ export interface Options {
   readonly deadline?: Duration.Input | undefined;
 }
 
-type State =
-  | { readonly phase: "closed"; readonly generation: number }
-  | {
-      readonly phase: "open";
-      readonly generation: number;
-      readonly instance: Instance;
-      readonly users: number;
-    };
+/** The browser that renders share, from the moment the first one asks for it. */
+interface Shared {
+  /** The browser once it is open, or why it did not open. */
+  readonly opened: Deferred.Deferred<Instance, RenderProblem>;
+  /** The open browser. */
+  instance: Instance | undefined;
+  /** Renders that wait for it or hold it. */
+  users: number;
+}
+
+const closed = new RenderProblem({
+  title: "The renderer is closed",
+  detail: "The process that draws is shutting down.",
+  next: "Render again once it is back.",
+  status: 503,
+});
 
 /** Builds the lifecycle over `driver`. Closing the scope closes the browser. */
 export const make = Effect.fnUntraced(function* (
@@ -100,29 +108,43 @@ export const make = Effect.fnUntraced(function* (
     wait: options.wait ?? "60 seconds",
   });
   const idleTimer = yield* FiberHandle.make<void>();
-  const state = yield* SynchronizedRef.make<State>({ phase: "closed", generation: 0 });
   const counts = { launches: 0, installs: 0 };
+  let current: Shared | undefined;
 
-  // closeIdle(): only a browser no render holds closes, and only the one the timer was
-  // armed for, so a render that took it again keeps it.
-  const closeIdle = (generation: number) =>
-    SynchronizedRef.updateEffect(state, (current) =>
-      current.phase === "open" &&
-      current.generation === generation &&
-      current.users === 0
-        ? Effect.as(current.instance.close, {
-            phase: "closed" as const,
-            generation: current.generation,
-          })
-        : Effect.succeed(current),
-    );
+  // forget(): the next render opens another browser, unless one already did.
+  const forget = (shared: Shared) => {
+    if (current === shared) {
+      current = undefined;
+    }
+  };
 
-  // exited(): a browser that exits on its own is forgotten, if it is still the current one.
-  const exited = (generation: number) =>
-    SynchronizedRef.update(state, (current) =>
-      current.phase === "open" && current.generation === generation
-        ? { phase: "closed" as const, generation }
-        : current,
+  // close(): takes the browser from the next render, then closes it.
+  const close = (shared: Shared) =>
+    Effect.suspend(() => {
+      forget(shared);
+      return shared.instance?.close ?? Effect.void;
+    });
+
+  // arm(): closes a browser that no render takes again within the idle time. Arming
+  // replaces the earlier timer, so each idle time starts at the last render's end. The
+  // close has a fiber of its own, so a new timer does not cut it off.
+  const arm = (shared: Shared) =>
+    FiberHandle.run(
+      idleTimer,
+      Effect.sleep(idle).pipe(
+        Effect.andThen(
+          Effect.suspend(() =>
+            current === shared && shared.users === 0
+              ? Effect.asVoid(
+                  Effect.forkIn(close(shared), scope, {
+                    startImmediately: true,
+                    uninterruptible: true,
+                  }),
+                )
+              : Effect.void,
+          ),
+        ),
+      ),
     );
 
   // launch(): installs once when the driver reports the browser missing.
@@ -147,68 +169,74 @@ export const make = Effect.fnUntraced(function* (
     Effect.tap(() => Effect.sync(() => (counts.launches += 1))),
   );
 
-  // acquire(): the first render launches, later ones join, all under the lock.
-  // Any armed idle timer is cancelled so the next idle period starts fresh on release.
-  const acquire = SynchronizedRef.modifyEffect(state, (current) =>
-    current.phase === "open"
-      ? Effect.as(FiberHandle.clear(idleTimer), [
-          { instance: current.instance, generation: current.generation },
-          { ...current, users: current.users + 1 },
-        ] as const)
-      : Effect.gen(function* () {
-          yield* FiberHandle.clear(idleTimer);
-          const instance = yield* launch;
-          const generation = current.generation + 1;
-          yield* Effect.forkIn(
-            Effect.andThen(instance.exited, exited(generation)),
-            scope,
-          );
-          return [
-            { instance, generation },
-            { phase: "open" as const, generation, instance, users: 1 },
-          ] as const;
-        }),
-  );
-
-  // release(): the last render out arms one idle timer for this browser, replacing any
-  // earlier timer so warm browsers stay open for the full idle window.
-  const release = (generation: number) =>
-    SynchronizedRef.updateEffect(state, (current) => {
-      if (current.phase !== "open" || current.generation !== generation) {
-        return Effect.succeed(current);
+  // open(): launches the browser for every render that waits on it. It cannot be cut off
+  // between a launch and keeping what it launched, so the scope closes any browser.
+  const open = (shared: Shared) =>
+    Effect.gen(function* () {
+      const exit = yield* Effect.exit(Effect.interruptible(launch));
+      if (Exit.isSuccess(exit)) {
+        shared.instance = exit.value;
+        yield* Effect.forkIn(
+          Effect.andThen(
+            exit.value.exited,
+            Effect.sync(() => forget(shared)),
+          ),
+          scope,
+        );
+        // Every render that asked for it may have left while it opened.
+        if (shared.users === 0) {
+          yield* arm(shared);
+        }
+      } else {
+        forget(shared);
       }
-      const users = current.users - 1;
-      return Effect.as(
-        users === 0
-          ? FiberHandle.run(
-              idleTimer,
-              Effect.andThen(Effect.sleep(idle), closeIdle(generation)),
-            )
-          : Effect.void,
-        { ...current, users },
-      );
+      yield* Deferred.done(shared.opened, exit);
+    });
+
+  // acquire(): the first render opens the browser, and later ones join it.
+  const acquire = Effect.suspend((): Effect.Effect<Shared, RenderProblem> => {
+    if (scope.state._tag === "Closed") {
+      return Effect.fail(closed);
+    }
+    if (current !== undefined) {
+      current.users += 1;
+      return Effect.succeed(current);
+    }
+    const shared: Shared = {
+      opened: Deferred.makeUnsafe(),
+      instance: undefined,
+      users: 1,
+    };
+    current = shared;
+    return Effect.as(
+      Effect.forkIn(open(shared), scope, { uninterruptible: true }),
+      shared,
+    );
+  });
+
+  // release(): the last render out of an open browser arms its idle timer.
+  const release = (shared: Shared) =>
+    Effect.suspend(() => {
+      shared.users -= 1;
+      return shared.users === 0 && shared.instance !== undefined && current === shared
+        ? Effect.asVoid(arm(shared))
+        : Effect.void;
     });
 
   yield* Effect.addFinalizer(() =>
-    SynchronizedRef.updateEffect(state, (current) =>
-      current.phase === "open"
-        ? Effect.as(current.instance.close, {
-            phase: "closed" as const,
-            generation: current.generation,
-          })
-        : Effect.succeed(current),
-    ),
+    Effect.suspend(() => (current === undefined ? Effect.void : close(current))),
   );
 
-  // capture(): waits for a page, then draws in it. The scope returns the page however
-  // the capture ends.
+  // capture(): waits for the browser and a page, then draws in it. The scope returns the
+  // page however the capture ends.
   const capture = (
     turn: Turns.Turn,
-    instance: Instance,
+    shared: Shared,
     rendered: Raster.Page,
     drawing: Raster.Options,
   ) =>
     Effect.gen(function* () {
+      const instance = yield* Deferred.await(shared.opened);
       yield* turn;
       return yield* instance.capture(rendered, drawing).pipe(
         Effect.timeoutOrElse({
@@ -229,16 +257,19 @@ export const make = Effect.fnUntraced(function* (
     pages.admit((turn) =>
       Effect.acquireUseRelease(
         acquire,
-        ({ instance }) => capture(turn, instance, rendered, drawing),
-        ({ generation }) => release(generation),
+        (shared) => capture(turn, shared, rendered, drawing),
+        release,
       ),
     );
 
-  const status = Effect.map(SynchronizedRef.get(state), (current) => ({
-    phase: current.phase,
-    users: current.phase === "open" ? current.users : 0,
-    ...counts,
-  }));
+  const status = Effect.sync((): Status => {
+    const open = current?.instance === undefined ? undefined : current;
+    return {
+      phase: open === undefined ? "closed" : "open",
+      users: open?.users ?? 0,
+      ...counts,
+    };
+  });
 
   const browser: Interface = { page, status };
 
