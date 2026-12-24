@@ -23,16 +23,16 @@
  * @bounds one engine a run starts, two runtimes, two runs per runtime, faults of this engine and of another at any time
  * @omits what a second engine's child does, because each engine's start registers and settles on its own and a fault of one reaches the others as `otherEngineFaults`
  * @omits the preparation that starts an engine before the runtime is public, which Preparation.tla.ts in @mori/core covers and whose release halts a child as a run does
- * @mutation startRunsToItsEnd cancelledRunEnds a fence no longer interrupts the start a run waits for
- * @mutation stopKeepsRun stopEnds a stop no longer fences its runs
- * @mutation cancelLeavesChildRun cancelledRunEnds a cancellation no longer cancels the child run
- * @mutation haltKeepsStart deadlock a start given up never settles, so the shutdown waits for it
- * @mutation skipsStarts stoppedLeavesNoChild a shutdown no longer waits for a start under way
- * @mutation leavesStarted stoppedLeavesNoChild a start given up is not stopped
- * @mutation reusesChild freshRuntimeStartsItsOwn a runtime no longer waits for earlier shutdowns
- * @mutation admitsFenced fencedRunAdmitsNothing an admission no longer checks the fence
- * @mutation stopChecksOutside endedStaysEnded a stop checks the phase before it takes the lock
- * @mutation faultKeepsRun faultedRunEnds a fault no longer fences its runs
+ * @mutation startRunsToItsEnd cancelledRunEnds a fence interrupts the start a run waits for
+ * @mutation stopKeepsRun stopEnds a stop fences its runs
+ * @mutation cancelLeavesChildRun cancelledRunEnds a cancellation cancels the child run
+ * @mutation haltKeepsStart deadlock a start given up settles, so the shutdown goes on
+ * @mutation skipsStarts stoppedLeavesNoChild a shutdown waits for a start under way
+ * @mutation leavesStarted stoppedLeavesNoChild a start given up is stopped
+ * @mutation reusesChild freshRuntimeStartsItsOwn a runtime waits for earlier shutdowns
+ * @mutation admitsFenced fencedRunAdmitsNothing an admission checks the fence
+ * @mutation stopChecksOutside endedStaysEnded a stop checks the phase under the lock
+ * @mutation faultKeepsRun faultedRunEnds a fault fences its runs
  * @module
  */
 const variant = "none" as
@@ -322,6 +322,15 @@ export const stopEnds = () => phase === "stopping";
 
 /** @leadsTo idle */
 export const faultedRunEnds = () => phase === "ended" && run === "starting";
+
+/** What the coordinator and the engine show, for the property test that drives both. */
+export const observe = () => ({
+  live: phase === "live",
+  ended: phase === "ended" && shutdown === "none",
+  running: run !== "none",
+  child,
+  childRun: attempt === "running",
+});
 
 export const settles = () => {
   if (run === "none" && shutdown === "none" && !stopWaits) {

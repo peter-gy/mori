@@ -5,12 +5,15 @@ import type * as Engines from "../src/internal/engines.ts";
 
 /**
  * A child that keeps a document and a runtime, analyzes every document as cells without
- * names, and runs nothing. It takes its calls from `calls` when given.
+ * names, and runs nothing. It takes its calls from `calls` when given, which can deliver
+ * records of the child's log to its owner.
  */
 export const child = Effect.fnUntraced(function* (
   options: Child.Options,
   forms: Engines.Forms,
-  calls: Partial<Child.Child> = {},
+  calls:
+    | Partial<Child.Child>
+    | ((deliver: (entry: Child.Entry) => void) => Partial<Child.Child>) = {},
 ) {
   const records = yield* Child.inbox(options);
   const contents: Child.Contents = { cells: new Map(), etag: "e", orderEtag: "o" };
@@ -38,7 +41,7 @@ export const child = Effect.fnUntraced(function* (
     analysis: records.analysis,
     drain: records.drain,
     lost: records.lost,
-    ...calls,
+    ...(typeof calls === "function" ? calls(records.deliver) : calls),
   };
 
   return scripted;

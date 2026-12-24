@@ -23,12 +23,12 @@
  * @bounds two processes, two documents that each open and close one child at a time, one interruption, one crash
  * @omits what a child does once it is open, whose document ChildDocument.tla.ts covers and whose runs CompositeRuntime.tla.ts covers
  * @omits the retry of an opening that lost its process, because the document asks again here, which is the same step
- * @mutation tellsAfterAnswer lostProcessLosesItsChildren a child is told of a retirement only once its notebook was created
- * @mutation leavesProbed processHasOwner an interrupted probe no longer retires its process
- * @mutation forgetsCreation removedDocumentLeavesNothing a creation nobody waits for is no longer removed
- * @mutation stopsAtOnce nextRunFindsProcessGone a stop answers before the retired process exited
- * @mutation ignoresExit deadProcessIsReplaced nobody notices a process that exits while no child is open
- * @mutation neverRetires deadlock a lost answer no longer retires the process
+ * @mutation tellsAfterAnswer lostProcessLosesItsChildren a child registers before it asks for a notebook
+ * @mutation leavesProbed processHasOwner an interrupted probe retires its process
+ * @mutation forgetsCreation removedDocumentLeavesNothing a creation nobody waits for is removed
+ * @mutation stopsAtOnce nextRunFindsProcessGone a stop waits until the retired process exited
+ * @mutation ignoresExit deadProcessIsReplaced an exit retires the process while no child is open
+ * @mutation neverRetires deadlock a lost answer retires the process
  * @module
  */
 const variant = "none" as

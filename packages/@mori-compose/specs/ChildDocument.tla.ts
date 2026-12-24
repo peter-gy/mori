@@ -20,9 +20,9 @@
  * @bounds two writers, four edits, two interruptions
  * @omits what the edits change, because an edit replaces the whole projection and only the revision it names can make it fail
  * @omits a lost answer, which retires the process and its child, as PythonProcess.tla.ts covers
- * @mutation dropsAnswer keptIsTheProcess an interrupted writer takes the answer to its edit along
- * @mutation readsEarly neverRefused a writer reads the kept document while an earlier edit is on its way
- * @mutation skipsCheck runKeepsItsCells a prune no longer looks for a run once it has the turn
+ * @mutation dropsAnswer keptIsTheProcess an edit is noted though its writer was interrupted
+ * @mutation readsEarly neverRefused a writer reads the kept document once no edit is on its way
+ * @mutation skipsCheck runKeepsItsCells a prune looks for a run once it has the turn
  * @module
  */
 const variant = "none" as "none" | "dropsAnswer" | "readsEarly" | "skipsCheck";
