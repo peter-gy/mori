@@ -125,7 +125,7 @@ export function tokenize(sql: string, dialect?: Dialect) {
       c === "'" ||
       c === '"' ||
       c === "`" ||
-      (c === "[" && dialect !== "duckdb")
+      (c === "[" && dialect === "sqlite")
     ) {
       const delimiter = c === "[" ? "]" : c;
       let closed = false;
