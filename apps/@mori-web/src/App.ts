@@ -184,6 +184,8 @@ const root = <R, Services>(
     props: Schema.Struct({ route: WorkspaceRoute }),
     model: Found,
     message: WorkspaceLinkMessage,
+    // The host may have started again since, so the notebook is looked up anew.
+    restore: false,
   }).make({
     init: ($) => $.set(Found.Opening()).run(resolve($.props.route)),
     update: {

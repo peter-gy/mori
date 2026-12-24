@@ -1,5 +1,5 @@
 /** Browse the current outputs of the cells in a notebook. @module */
-import { UiSchema } from "effect/ui";
+import { Command, Component, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { sx } from "@mori/design/sx";
 import { colors, radii, space, text, tones } from "@mori/design/tokens.stylex";
@@ -9,6 +9,11 @@ import * as stylex from "@stylexjs/stylex";
 import { Schema } from "effect";
 import { AsyncResult } from "effect/reactivity";
 import { CellOutputView } from "@mori/render/Media";
+import {
+  SaveDecisionProvider,
+  decide,
+  overtaken,
+} from "../../components/SaveDecision.ts";
 import "./results.css";
 
 const styles = stylex.create({
@@ -47,6 +52,9 @@ const styles = stylex.create({
 
 const ResultsViewMessage = UiSchema.TaggedEnum({
   SelectedResult: { cell: Schema.String },
+  /** A table's query became a cell of its own. */
+  AddedQuery: { cell: Schema.String, accepted: Notebook.Accepted },
+  FailedSave: { etag: Schema.String, error: Notebook.OperationFailed },
 });
 
 /** Displays the selected cell's output, or the last output in document order. */
@@ -67,6 +75,24 @@ export const ResultsView = Html.component({
   init: () => null,
   update: {
     SelectedResult: ($, { cell }) => $.emit(View.Events.Selected({ cell })),
+    AddedQuery: ($, { cell, accepted: { document: etag } }) => {
+      const step = $.emit(View.Events.Selected({ cell }));
+      const snapshot = Notebook.ready($.queries.notebook);
+      return snapshot === undefined || !View.permits(snapshot, "notebook.save")
+        ? step
+        : step.run(
+            Notebook.Save.make({ target: View.target($.props), etag }).pipe(
+              Command.match({
+                onSuccess: () => Component.noop,
+                onFailure: (error) => ResultsViewMessage.FailedSave({ etag, error }),
+              }),
+            ),
+          );
+    },
+    FailedSave: ($, { etag, error }) =>
+      overtaken(error)
+        ? $.model
+        : $.send(SaveDecisionProvider, decide(View.target($.props), etag, error)),
   },
   view: (h) =>
     AsyncResult.match(h.queries.notebook, {
@@ -107,7 +133,7 @@ export const ResultsView = Html.component({
             View.target(h.props),
             result,
             snapshot.operations,
-            ({ cell }) => ResultsViewMessage.SelectedResult({ cell }),
+            (added) => ResultsViewMessage.AddedQuery(added),
           ),
         );
       },

@@ -160,6 +160,23 @@ describe("dragging a cell", () => {
         .toExist();
     }),
   );
+
+  it.effect("ends when a peer deletes every other cell", () =>
+    Effect.gen(function* () {
+      const { scene: s } = yield* openNotebook(props);
+      s.loaded("notebook", live)
+        .mounted(sorting, { _tag: "Lifted", cell: "growth" })
+        .loaded("notebook", reordered(["growth"], "order-2"))
+        // A menu opens only while no cell is up.
+        .childEmit(
+          Menu,
+          "menu-growth",
+          MenuEvents.RequestedOpen({ reason: "trigger-press", triggerId: null }),
+        )
+        .expect(article(1, "growth"))
+        .toHaveAttribute("data-menu", "");
+    }),
+  );
 });
 
 describe("moving a cell from the keyboard", () => {

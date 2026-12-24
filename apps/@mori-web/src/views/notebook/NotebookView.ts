@@ -1052,6 +1052,8 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
           lifted:
             lifted !== null &&
             CellOrder.host(snapshot) !== undefined &&
+            // A cell on its own has no handle, so nothing would end its lift.
+            snapshot.cells.length > 1 &&
             Snapshot.cell(snapshot, lifted.cell) !== undefined
               ? lifted
               : null,

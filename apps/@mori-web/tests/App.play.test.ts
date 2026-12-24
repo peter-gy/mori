@@ -11,6 +11,7 @@ import { assert, it } from "@effect/vitest";
 import { Effect, Layer, Queue, Schema, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import * as App from "../src/App.ts";
+import { AppRoute } from "../src/routes.ts";
 import {
   database,
   graph,
@@ -496,6 +497,26 @@ it.layer(blinking.layer, { buildPerTest: true })("A connection that drops", (it)
       yield* TestClock.adjust("10 seconds");
       yield* play.expect(status("Live · 3 cells")).toExist();
       assert.deepStrictEqual(blinking.followed(), ["py"]);
+    }),
+  );
+});
+
+const moved = restarting();
+it.layer(moved.layer, { buildPerTest: true })("A host that moved meanwhile", (it) => {
+  it.effect("is found again when someone comes back to its document", () =>
+    Effect.gen(function* () {
+      const play = yield* HtmlPlay.make(DraftingWeb, props);
+      const router = yield* Router.Router;
+      yield* play.type(editor, "growth = 0.5");
+      yield* router.push(AppRoute.Launcher());
+      yield* play.expect(HtmlLocator.role("link", { name: /^forecast/ })).toExist();
+      yield* TestClock.adjust("5 seconds");
+      moved.answers.link = { host: "py2", notebook: "n7", source };
+      yield* router.back;
+
+      yield* play.expect(status("Live · 3 cells")).toExist();
+      yield* play.expect(editor).toHaveValue("growth = 0.5");
+      assert.strictEqual(moved.followed().at(-1), "py2");
     }),
   );
 });
