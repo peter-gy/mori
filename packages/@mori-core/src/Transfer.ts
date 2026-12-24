@@ -120,7 +120,7 @@ const numberText = (value: number): string =>
     : JSON.stringify(value);
 
 /** Revives each JSON integer that a double may not hold exactly as a bigint. */
-const integers = (_: string, item: unknown, { source }: { source?: string }) =>
+export const integers = (_: string, item: unknown, { source }: { source?: string }) =>
   typeof item === "number" &&
   !Number.isSafeInteger(item) &&
   source !== undefined &&

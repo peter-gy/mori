@@ -164,6 +164,9 @@ function inferred(text: string) {
   if (text === "null") {
     return null;
   }
+  if (/^-?\d+$/.test(text) && !Number.isSafeInteger(Number(text))) {
+    return BigInt(text);
+  }
   return text.trim() !== "" && Number.isFinite(Number(text)) ? Number(text) : text;
 }
 

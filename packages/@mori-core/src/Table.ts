@@ -2,6 +2,7 @@
  * a value as Arrow when it holds records and as JSON otherwise.
  * @module
  */
+import type * as Rows from "@mori/relations";
 import * as ArrowRows from "@mori/relations/Arrow";
 import * as Arrow from "apache-arrow";
 import * as Transfer from "./Transfer.ts";
@@ -399,6 +400,39 @@ export function records(rows: ReadonlyArray<unknown>, limit = arrowLimit) {
     );
   }
   return builder.finish();
+}
+
+/**
+ * Records whose columns of integers are bigints throughout when one of them needs it, as
+ * a reader of JSON or of Lua leaves them. A column that holds anything else beside a bigint
+ * stays as it is, which {@link records} refuses.
+ */
+export function widened(
+  rows: ReadonlyArray<Rows.RecordRow>,
+): ReadonlyArray<Rows.RecordRow> {
+  const columns = new Set(
+    rows.flatMap((row) =>
+      Object.keys(row).filter((column) => typeof row[column] === "bigint"),
+    ),
+  );
+  const wide = [...columns].filter((column) =>
+    rows.every((row) => {
+      const field = row[column] ?? null;
+
+      return field === null || typeof field === "bigint" || Number.isSafeInteger(field);
+    }),
+  );
+
+  return wide.length === 0
+    ? rows
+    : rows.map((row) => ({
+        ...row,
+        ...Object.fromEntries(
+          wide.flatMap((column) =>
+            typeof row[column] === "number" ? [[column, BigInt(row[column])]] : [],
+          ),
+        ),
+      }));
 }
 
 /**

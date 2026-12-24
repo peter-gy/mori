@@ -37,8 +37,11 @@ import type { Duration, Redacted, Schema } from "effect";
 
 /** What a Hurl host's cells may reach and read. */
 export interface Settings {
-  /** Values every cell reads by name, such as `github` for the base URL of GitHub's API. */
-  readonly variables?: Readonly<Record<string, Schema.Json>> | undefined;
+  /**
+   * Values every cell reads by name, such as `github` for the base URL of GitHub's API.
+   * A bigint keeps every digit of an integer that a JavaScript number would round.
+   */
+  readonly variables?: Readonly<Record<string, Schema.Json | bigint>> | undefined;
   /** Secret values every cell reads by name, which mori never shows. */
   readonly secrets?: Readonly<Record<string, Redacted.Redacted<string>>> | undefined;
   /**

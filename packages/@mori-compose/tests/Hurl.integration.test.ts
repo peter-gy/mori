@@ -188,7 +188,7 @@ const refused = (message: string) => ({
   error: { message: expect.stringContaining(message) },
 });
 
-it("refuses an integer that a double would round, whichever engine read it as text", async () => {
+it("refuses an integer that a double would round outside a table, whichever engine read it", async () => {
   const api = NodeHttp.createServer((_request, response) => {
     response.writeHead(200, { "content-type": "application/json" });
     response.end('{"id":9007199254740993,"rows":[{"id":9007199254740993}]}');
@@ -212,6 +212,7 @@ it("refuses an integer that a double would round, whichever engine read it as te
         ...Object.fromEntries(
           names.map((name) => [`read_${name}`, `%%js\nconst read_${name} = ${name};`]),
         ),
+        held: "%%sql\nSELECT 'id ' || id AS held FROM rows",
       }),
     },
     { engines: [Engines.sql, Engines.js, Engines.malloy, Engines.hurl] },
@@ -230,12 +231,17 @@ it("refuses an integer that a double would round, whichever engine read it as te
     expect(
       names.map((name) => latest(stream.state, `read_${name}`).outcome),
     ).toMatchObject([
-      refused("id holds a whole number beyond ±(2⁵³ − 1)"),
-      refused("rows holds a whole number beyond ±(2⁵³ − 1)"),
+      refused("$ is an integer beyond ±(2⁵³ − 1)"),
+      refused("Cast column id to DOUBLE or VARCHAR"),
       refused("$ is an integer beyond ±(2⁵³ − 1)"),
       refused("low has a default that no other engine can read"),
       refused("since has a default that no other engine can read"),
     ]);
+    // SQL reads the table with its 64-bit integers.
+    await until(() => latest(stream.state, "held").outcome !== undefined);
+    expect(JSON.stringify(latest(stream.state, "held"))).toContain(
+      "id 9007199254740993",
+    );
   } finally {
     stream.close();
     await source.close();

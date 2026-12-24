@@ -53,7 +53,7 @@ export async function open(
         ? options({ github: github.url, js: js?.url })
         : options;
     const secrets = new Map(Object.entries(chosen.secrets ?? {}));
-    const variables = new Map<string, Schema.Json>([
+    const variables = new Map<string, Schema.Json | bigint>([
       ["github", github.url],
       ["github_auth", ""],
     ]);

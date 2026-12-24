@@ -31,6 +31,7 @@ import * as NodePlatformPath from "@effect/platform-node-shared/NodePath";
 import * as NodeChildProcessSpawner from "@effect/platform-node-shared/NodeChildProcessSpawner";
 import { Duration, Effect, FileSystem, Layer, Schema, Stream } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import * as Transfer from "@mori/core/Transfer";
 
 /** Hurl is not installed where mori looks for it. */
 class HurlMissing extends Schema.TaggedError<HurlMissing>()("@mori/hurl/HurlMissing", {
@@ -373,11 +374,45 @@ export const Call = Schema.Struct({
 });
 export type Call = typeof Call.Type;
 
+/**
+ * A value Hurl reads as a variable. An integer that a JavaScript number would round is a
+ * bigint, since Hurl holds and sends every digit of it.
+ */
+export type Json =
+  | string
+  | number
+  | bigint
+  | boolean
+  | null
+  | ReadonlyArray<Json>
+  | { readonly [name: string]: Json };
+const Json: Schema.Codec<Json> = Schema.Union([
+  Schema.String,
+  Schema.Number,
+  Schema.BigInt,
+  Schema.Boolean,
+  Schema.Null,
+  Schema.Array(Schema.suspend(() => Json)),
+  Schema.Record(
+    Schema.String,
+    Schema.suspend(() => Json),
+  ),
+]);
+
+/** Whether a value is one Hurl reads as a variable. */
+export const isJson = Schema.is(Json);
+
+/** The JSON text of a value, with every digit of its integers. */
+export const jsonText = (value: Json): string =>
+  JSON.stringify(value, (_, item: unknown) =>
+    typeof item === "bigint" ? JSON.rawJSON(String(item)) : item,
+  );
+
 /** One entry's result. */
 const EntryResult = Schema.Struct({
   index: Schema.Number,
   calls: Schema.Array(Call),
-  captures: Schema.Array(Schema.Struct({ name: Schema.String, value: Schema.Json })),
+  captures: Schema.Array(Schema.Struct({ name: Schema.String, value: Json })),
   asserts: Schema.Array(
     Schema.Struct({
       line: Schema.Number,
@@ -389,14 +424,17 @@ const EntryResult = Schema.Struct({
 });
 type EntryResult = typeof EntryResult.Type;
 
-const decodeReport = Schema.decodeUnknownEffect(
-  Schema.fromJsonString(
-    Schema.Array(Schema.Struct({ entries: Schema.Array(EntryResult) })),
-  ),
+const decodeEntryResults = Schema.decodeUnknownEffect(
+  Schema.Array(Schema.Struct({ entries: Schema.Array(EntryResult) })),
 );
-
-/** A value Hurl reads as a variable. */
-export type Json = Schema.Json;
+const decodeReport = (text: string) =>
+  Effect.flatMap(
+    Effect.try({
+      try: () => JSON.parse(text, Transfer.integers) as unknown,
+      catch: (error) => new HurlError({ message: String(error) }),
+    }),
+    decodeEntryResults,
+  );
 
 /** What one run of a cell needs. */
 export interface Request {
@@ -436,10 +474,18 @@ function variableText(value: Json): string {
   if (typeof value === "string") {
     return '"' + value + '"';
   }
-  if (typeof value === "number" || typeof value === "boolean" || value === null) {
+  if (
+    typeof value === "number" &&
+    Number.isInteger(value) &&
+    !Number.isSafeInteger(value)
+  ) {
+    // Hurl would send the exponent as it is, and writes a double this large in full.
+    return BigInt(value) + ".0";
+  }
+  if (value === null || typeof value !== "object") {
     return String(value);
   }
-  return '"' + JSON.stringify(value) + '"';
+  return '"' + jsonText(value) + '"';
 }
 
 /** Runs a cell's entries, sharing the runtime's cookie jar. */

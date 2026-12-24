@@ -34,6 +34,7 @@ import * as Runner from "@mori/core/Runner";
 import * as Table from "@mori/core/Table";
 import * as Transfer from "@mori/core/Transfer";
 import * as Bundle from "@mori/protocol/Bundle";
+import * as Rows from "@mori/relations";
 import { Cause, Effect, Fiber, FileSystem, Result, Schema, Scope } from "effect";
 import type { Context, Duration, Path } from "effect";
 import type { ChildProcessSpawner } from "effect/process";
@@ -140,7 +141,9 @@ const typeOf = (value: Hurl.Json) =>
         : "list"
       : typeof value === "object"
         ? "object"
-        : typeof value;
+        : typeof value === "bigint"
+          ? "number"
+          : typeof value;
 
 /** A short JSON preview of a value. */
 const previewOf = (value: Hurl.Json) => {
@@ -149,7 +152,7 @@ const previewOf = (value: Hurl.Json) => {
       value.length.toLocaleString("en-US") + (value.length === 1 ? " item" : " items")
     );
   }
-  const text = JSON.stringify(value);
+  const text = Hurl.jsonText(value);
 
   return text.length > 120 ? text.slice(0, 119) + "…" : text;
 };
@@ -164,6 +167,9 @@ function inferred(text: string): Hurl.Json {
   }
   if (text === "null") {
     return null;
+  }
+  if (/^-?\d+$/.test(text)) {
+    return Number.isSafeInteger(Number(text)) ? Number(text) : BigInt(text);
   }
   if (/^-?\d+(\.\d+)?([eE][-+]?\d+)?$/.test(text) && Number.isFinite(Number(text))) {
     return Number(text);
@@ -184,25 +190,11 @@ const render = (text: string, known: (name: string) => Hurl.Json | undefined) =>
       ? "\u0000"
       : typeof value === "string"
         ? value
-        : JSON.stringify(value);
+        : Hurl.jsonText(value);
   });
 
 const refused = (error: Transfer.TransferError) =>
   fail("TransferError", "transfer", error.message);
-
-const isJson = Schema.is(Schema.Json);
-
-/** Why a value cannot be handed on, when reading its JSON may have rounded an integer. */
-function rounded(name: string, value: Hurl.Json): string | undefined {
-  const holds = (item: Hurl.Json): boolean =>
-    typeof item === "number"
-      ? Number.isInteger(item) && !Number.isSafeInteger(item)
-      : item !== null && typeof item === "object" && Object.values(item).some(holds);
-
-  return holds(value)
-    ? `${name} holds a whole number beyond ±(2⁵³ − 1), whose last digits Hurl may have lost, so have the server send it as a string`
-    : undefined;
-}
 
 /**
  * What Hurl's functions write, in a URL mori checks: a UUID and a date of the shapes
@@ -606,7 +598,7 @@ export const make = (options: Options): Backend.Make =>
         }
         const value = decoded.success;
 
-        if (!isJson(value)) {
+        if (!Hurl.isJson(value)) {
           return yield* fail("TransferError", "transfer", "The value is not JSON");
         }
 
@@ -627,17 +619,12 @@ export const make = (options: Options): Backend.Make =>
           form.name + " is not bound in hurl",
         );
       }
-      const problem = rounded(form.name, value);
-
-      if (problem !== undefined) {
-        return yield* fail("TransferError", "transfer", problem);
-      }
       const target = { notebookId: ctx.notebookId, name: form.name };
       let receipt: Effect.Effect<Protocol.Media, Transfer.TransferError>;
 
-      if (Table.isRecords(value) && spool.captureTable !== undefined) {
+      if (Rows.isRecordArray(value) && spool.captureTable !== undefined) {
         const chunks = yield* Effect.try({
-          try: () => Table.records(value).chunks,
+          try: () => Table.records(Table.widened(value)).chunks,
           catch: (error) => fail("TransferError", "transfer", String(error)),
         });
 
@@ -973,12 +960,10 @@ export const make = (options: Options): Backend.Make =>
             ) {
               return null;
             }
-            const problem = rounded(name, value);
-
-            if (problem !== undefined) {
-              throw new Error(problem);
-            }
-            return Table.sample(value, accept);
+            return Table.sample(
+              Rows.isRecordArray(value) ? Table.widened(value) : value,
+              accept,
+            );
           },
           catch: (error) =>
             new Backend.BackendError({
