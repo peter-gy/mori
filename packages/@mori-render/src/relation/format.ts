@@ -101,6 +101,13 @@ export type Display = {
   readonly tone?: "null" | "empty" | "true" | "false";
 };
 
+/**
+ * The day an ISO date or timestamp starts with, or undefined for other text, such as
+ * `infinity` or a year past 9999.
+ */
+export const dayOf = (text: string) =>
+  /^(\d{4}-\d{2}-\d{2})(?:$|[ T]\d)/.exec(text)?.[1];
+
 /** A cell's text for display. Copy, export and filters keep the original value. */
 export function display(cell: string | null, kind: Kind, name: string): Display {
   if (cell === null) {
@@ -125,7 +132,7 @@ export function display(cell: string | null, kind: Kind, name: string): Display 
     return { text: float(line) };
   }
   if (kind === "date") {
-    return { text: line.slice(0, 10) };
+    return { text: dayOf(line) ?? line };
   }
   if (kind === "time") {
     const split = /^(\d{4}-\d{2}-\d{2})([ T].*)$/.exec(line);
@@ -167,7 +174,10 @@ export function columnLabels(columns: ReadonlyArray<Relations.Column>) {
   );
 }
 
-/** A value with its line breaks and JSON layout, for the row inspector. */
+/**
+ * A value with its line breaks and JSON layout, for the row inspector. Numbers keep the
+ * digits the value has, since a JavaScript number would round a large id.
+ */
 export function fullValue(cell: string | null) {
   if (cell === null) {
     return null;
@@ -175,7 +185,16 @@ export function fullValue(cell: string | null) {
   const trimmed = cell.trimStart();
   if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
     try {
-      return JSON.stringify(JSON.parse(cell), null, 2);
+      const value: unknown = JSON.parse(cell, (_key, field: unknown, context) => {
+        if (typeof field !== "number") {
+          return field;
+        }
+        if (context?.source === undefined) {
+          throw new TypeError("The browser cannot preserve JSON number precision");
+        }
+        return JSON.rawJSON(context.source);
+      });
+      return JSON.stringify(value, null, 2);
     } catch {
       return cell;
     }

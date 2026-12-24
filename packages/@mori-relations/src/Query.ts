@@ -207,7 +207,10 @@ function profile(
     if (!Number.isFinite(number) || compare(value, String(number)) !== 0) {
       return result;
     }
-    bins[Math.max(0, Math.min(9, Math.floor((number - low) / step)))].count += count;
+    // Compared with the edges as a filter compares them, so filtering by a bin selects
+    // the rows it counts.
+    const index = bins.findLastIndex((bin) => compare(value, bin.low) >= 0);
+    bins[Math.max(0, index)].count += count;
   }
   return { ...result, bins };
 }

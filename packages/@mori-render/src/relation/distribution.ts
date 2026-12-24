@@ -5,7 +5,7 @@ import type * as Relations from "@mori/protocol/Relations";
 import { Effect, Queue, Stream } from "effect";
 import { applied } from "./filters.ts";
 import type { Kind } from "./format.ts";
-import { count, labelled, numeric, summaryValue } from "./format.ts";
+import { count, dayOf, labelled, numeric, summaryValue } from "./format.ts";
 
 /** Reports the columns whose header cells are on screen, so only they load summaries. */
 export const ObserveColumns = Mount.makeStream(
@@ -104,7 +104,7 @@ function bound(value: string, kind: Kind, name: string) {
   ) {
     return compact.format(number);
   }
-  return kind === "time" ? value.slice(0, 10) : summaryValue(value, kind, name);
+  return kind === "time" ? (dayOf(value) ?? value) : summaryValue(value, kind, name);
 }
 
 const months = [
@@ -126,7 +126,10 @@ const day = (date: string) =>
 
 /** A date range short enough for a date column: `Apr 1 – Jun 30` within a year, else `2023 – 2025`. */
 function dates(min: string, max: string) {
-  const [low, high] = [min.slice(0, 10), max.slice(0, 10)];
+  const [low, high] = [dayOf(min), dayOf(max)];
+  if (low === undefined || high === undefined) {
+    return min === max ? min : `${min} – ${max}`;
+  }
   if (low === high) {
     return low;
   }
@@ -157,9 +160,10 @@ export function caption(profile: Relations.Profile, kind: Kind, name: string) {
           ? bound(min, kind, name)
           : `${bound(min, kind, name)} – ${bound(max, kind, name)}`;
   const share = profile.total === 0 ? 0 : profile.nulls / profile.total;
-  return share === 0
-    ? range
-    : `${range} · ${share < 0.01 ? "<1" : Math.round(share * 100)}% null`;
+  // Rounding never says that all or none of the values are null when some are.
+  const percent =
+    share < 0.01 ? "<1" : share > 0.99 && share < 1 ? ">99" : Math.round(share * 100);
+  return share === 0 ? range : `${range} · ${percent}% null`;
 }
 
 /**

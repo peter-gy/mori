@@ -223,3 +223,36 @@ it("reads the scalars marimo's JSON output keeps typed as strings", () => {
     ],
   });
 });
+
+it("counts in each bin the rows that filtering by its edges selects", () => {
+  const columns = [
+    Array.from({ length: 11 }, (_, i) => i / 10),
+    Array.from({ length: 40 }, (_, i) => i * 0.07 - 1),
+    [1, 2, 3, 5, 8, 13, 21, 34, 55],
+    [0.1 + 0.2, 0.3, 1.2],
+  ];
+
+  for (const values of columns) {
+    const table = Inline.decode({
+      mimetype: "application/json",
+      data: JSON.stringify(values.map((x) => ({ x }))),
+    });
+    const profile = table?.query({ kind: "profile", column: 0 });
+    const bins = profile?.kind === "profile" ? (profile.bins ?? []) : [];
+
+    expect(bins).toHaveLength(10);
+    expect(bins.map(({ count }) => count)).toEqual(
+      bins.map(({ low, high }, index) => {
+        const filtered = table?.query({
+          ...page,
+          filters: [
+            { column: 0, op: "gte", value: low },
+            { column: 0, op: index === 9 ? "lte" : "lt", value: high },
+          ],
+        });
+
+        return filtered?.kind === "page" ? filtered.total : undefined;
+      }),
+    );
+  }
+});

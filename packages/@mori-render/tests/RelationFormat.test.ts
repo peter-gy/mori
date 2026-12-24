@@ -1,7 +1,24 @@
 import { describe, expect, it } from "@effect/vitest";
 import { bars, caption } from "../src/relation/distribution.ts";
 import { chips } from "../src/relation/filters.ts";
-import { columnKind, columnLayout, display, fit } from "../src/relation/format.ts";
+import {
+  columnKind,
+  columnLayout,
+  display,
+  fit,
+  fullValue,
+} from "../src/relation/format.ts";
+
+const empty = {
+  kind: "profile",
+  column: 0,
+  total: 0,
+  distinct: 0,
+  nulls: 0,
+  min: null,
+  max: null,
+  top: [],
+} as const;
 
 describe("relation column kinds", () => {
   it.each([
@@ -195,6 +212,39 @@ describe("relation filter chips", () => {
     ).toEqual([
       { label: "department = Apparel", indices: [0] },
       { label: "metric 850 – 1000", indices: [1, 2] },
+    ]);
+  });
+});
+
+describe("values a shorter form would change", () => {
+  it("shows a JSON value with the digits it has", () => {
+    expect(fullValue('{"id":12345678901234567890,"x":1.10}')).toBe(
+      '{\n  "id": 12345678901234567890,\n  "x": 1.10\n}',
+    );
+  });
+
+  it("shows a date past the year 9999 or before the common era whole", () => {
+    expect(display("2024-01-05T00:00:00Z", "date", "day").text).toBe("2024-01-05");
+    for (const day of ["12024-01-05", "0044-03-15 (BC)", "infinity"]) {
+      expect(display(day, "date", "day").text).toBe(day);
+    }
+    const dates = { ...empty, total: 2, distinct: 2, min: "2024-01-05" };
+
+    expect(caption({ ...dates, max: "12024-02-01" }, "date", "day")).toBe(
+      "2024-01-05 – 12024-02-01",
+    );
+  });
+
+  it("never rounds a share of nulls to all of the values", () => {
+    const shares = [1, 5, 995, 1000].map((nulls) =>
+      caption({ ...empty, total: 1000, nulls, distinct: 1 }, "text", "name"),
+    );
+
+    expect(shares).toEqual([
+      "1 value · <1% null",
+      "1 value · <1% null",
+      "1 value · >99% null",
+      "1 value · 100% null",
     ]);
   });
 });
