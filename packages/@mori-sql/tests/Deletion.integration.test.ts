@@ -10,7 +10,7 @@ import { TestClock } from "effect/testing";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { setup } from "./host.ts";
 
-/** Whether the disk refuses to delete scratch files, as one that holds them busy does. */
+/** Whether the disk refuses to delete scratch files under any name, as when they are busy. */
 const disk = vi.hoisted(() => ({ busy: false, refused: 0 }));
 
 // The fault ledger outlives a case, so every case starts and ends with it clear.
@@ -24,7 +24,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   return {
     ...actual,
     unlink: async (...args: Parameters<typeof actual.unlink>) => {
-      if (disk.busy && String(args[0]).endsWith("scratch.py")) {
+      if (disk.busy && String(args[0]).includes("scratch.py")) {
         disk.refused += 1;
         throw Object.assign(new Error("EBUSY: resource busy or locked"), {
           code: "EBUSY",
