@@ -4,10 +4,12 @@
  * request's output with a mark on both streams, and the engine settles an answer only
  * once it read both.
  *
+ * @covers packages/@mori-r/src/internal/prelude.R 653c92681ac3463d
  * @covers packages/@mori-r/src/internal/engine.ts#splitter f3735fc42bccd88e
+ * @covers packages/@mori-r/src/internal/engine.ts#spawn.pump 0c740cbb4ea004fd
  * @covers packages/@mori-r/src/internal/engine.ts#spawn.settle 542b60eb369b3a9d
+ * @covers packages/@mori-r/src/internal/engine.ts#spawn.handleLine 73461be33402e10c
  * @covers packages/@mori-r/src/internal/engine.ts#spawn.listen 4ac7cb9be2be4a30
- * @covers packages/@mori-r/src/internal/engine.ts#spawn.handleLine c94c846dda9fed99
  * @bounds Two requests, each of which prints at most once to each stream.
  * @omits How writes split into chunks, which the property in `Output.test.ts` covers.
  * @omits A worker that exits, whose streams end and count as marked.

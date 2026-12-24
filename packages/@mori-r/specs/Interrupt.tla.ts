@@ -1,23 +1,33 @@
 /**
  * Interrupts of an R worker: the engine sends `SIGINT` to a process whose requests and
  * answers travel through pipes, so a signal can arrive after the request it was meant
- * for. The spec runs the engine's `turn.ts` against a model of `prelude.R`.
+ * for. A worker that does not react in time is killed, and its values are lost. The spec
+ * runs the engine's `turn.ts` against a model of `prelude.R`.
  *
  * @covers packages/@mori-r/src/internal/turn.ts 3a4f1f3fcd8e494e
+ * @covers packages/@mori-r/src/internal/prelude.R 653c92681ac3463d
+ * @covers packages/@mori-r/src/internal/engine.ts#commands 6bdc57c5dc0af162
  * @covers packages/@mori-r/src/internal/engine.ts#spawn.clearTimer d6067104aa21b339
+ * @covers packages/@mori-r/src/internal/engine.ts#spawn.end c5c6035977c41831
  * @covers packages/@mori-r/src/internal/engine.ts#spawn.pump 0c740cbb4ea004fd
- * @covers packages/@mori-r/src/internal/engine.ts#spawn.armGrace 1fc90fb2468451ae
- * @covers packages/@mori-r/src/internal/engine.ts#spawn.handleDone 61e2f3e4b92e622e
- * @covers packages/@mori-r/src/internal/engine.ts#spawn.handleLine c94c846dda9fed99
- * @covers packages/@mori-r/src/internal/prelude.R 9959566919b1aba8
- * @bounds Two requests, each one either interruptible or waiting in `system()`, and two client interrupts.
- * @omits Output marks: an answer waits for them and nothing is sent or signalled by them.
- * @omits The grace timer: it ends the worker, so it only shortens what is modelled here.
+ * @covers packages/@mori-r/src/internal/engine.ts#spawn.armGrace 71061db265446dd2
+ * @covers packages/@mori-r/src/internal/engine.ts#spawn.handleDone a774277e6b5dbfa5
+ * @covers packages/@mori-r/src/internal/engine.ts#spawn.settle 542b60eb369b3a9d
+ * @covers packages/@mori-r/src/internal/engine.ts#spawn.handleLine 73461be33402e10c
+ * @covers packages/@mori-r/src/internal/engine.ts#spawn.receive 241760dedbf41ca6
+ * @bounds Two requests, whose cells may wait in `system()`, hold interrupts off, or catch one and go on, and two client interrupts.
+ * @omits Output marks, which `Output.tla.ts` checks.
+ * @omits How long a step takes: the grace timer may end while the worker is in one that does not take interrupts, or whose answer is still arriving, and never while the worker is about to react.
  * @omits Delivery delay: `kill` returns once the signal is pending in the process, which handles it before it reads on.
- * @mutation skipsSync interruptEndsOnlyItsRequest The engine sends the next request right after a signalled answer.
- * @mutation unmasked deadlock The worker takes interrupts between reading a request and answering it, and loses the request.
- * @mutation signalsOnce interruptEnds The engine sends one signal, which R ignores while `system()` waits.
- * @mutation trustsAnswer interruptedIsNoResult The engine reports what a cell made of a command its interrupt ended.
+ * @mutation skipsSync interruptEndsOnlyItsRequest The engine uses a late signal up before it sends the next request.
+ * @mutation unmasked interruptKeepsNamespace The worker holds interrupts off between reading a request and evaluating it, so none loses the request.
+ * @mutation signalsOnce interruptKeepsNamespace The engine repeats the signal for a cell that caught one and went on.
+ * @mutation missesInSystem interruptEnds R looks for the interrupt as each command returns, since it ignores the signal while `system()` waits.
+ * @mutation encodesHeld interruptKeepsNamespace The worker takes interrupts while it encodes an answer.
+ * @mutation killsMidAnswer interruptKeepsNamespace The grace timer waits for an answer that is arriving.
+ * @mutation keepsTimer interruptEndsOnlyItsRequest An answer ends the grace timer.
+ * @mutation neverKills interruptEnds The grace timer ends a cell that holds interrupts off.
+ * @mutation trustsAnswer interruptedIsNoResult What a cell made of a command its interrupt ended is no result.
  *
  * @module
  */
@@ -28,10 +38,14 @@ const variant = "none" as
   | "skipsSync"
   | "unmasked"
   | "signalsOnce"
+  | "missesInSystem"
+  | "encodesHeld"
+  | "killsMidAnswer"
+  | "keepsTimer"
+  | "neverKills"
   | "trustsAnswer";
 
 type Outcome = "waiting" | "succeeded" | "cancelled";
-type Reply = "succeeded" | "cancelled" | "synced";
 
 const requests = 2;
 
@@ -44,23 +58,34 @@ let outcomes: Array<Outcome> = [];
 /** Requests a client interrupted. */
 let interrupted: Array<boolean> = [];
 let interrupts = 0;
+/** Whether a cell caught an interrupt, which one that does so forever is killed for. */
+let caught = false;
 /** Whether the engine goes on signalling. */
 let repeating = false;
+/** Whether the grace timer runs. */
+let armed = false;
+/** Whether the engine killed the worker, and whether the cell had held interrupts off. */
+let killed: "no" | "held" | "lost" = "no";
 
 // The pipes, which hold one message each because the engine waits for every answer.
 
 let command: "none" | "request" | "sync" = "none";
-let reply: "none" | Reply = "none";
+let reply: "none" | "succeeded" | "cancelled" | "synced" = "none";
+/** Whether all of the reply arrived. A large one takes a while. */
+let whole = false;
 
 // The worker
 
-let worker: "reading" | "read" | "evaluating" | "system" | "stopped" = "reading";
+let worker: "reading" | "read" | "evaluating" | "system" | "holding" | "encoding" =
+  "reading";
 /** Whether a signal waits until the worker lets interrupts in. */
 let pending = false;
 
+const running = () => killed === "no";
+
 /** `pump` */
 export const send = () => {
-  if (!Turn.free(turn) || sent === requests) {
+  if (!running() || !Turn.free(turn) || sent === requests) {
     return;
   }
   sent += 1;
@@ -75,9 +100,11 @@ const signal = () => {
     return;
   }
   turn = Turn.signal(turn);
-  // C's `system()` ignores the signal, which ends the command it waits for instead.
+  // C's `system()` ignores the signal, which ends the command it waits for instead. The
+  // file the engine left then tells R.
   if (worker === "system") {
     worker = "evaluating";
+    pending = variant !== "missesInSystem";
   } else {
     pending = true;
   }
@@ -85,12 +112,13 @@ const signal = () => {
 
 /** `interrupt` and `cancel`, through `armGrace` */
 export const interrupt = () => {
-  if (turn._tag !== "Busy" || interrupts === 2 || repeating) {
+  if (!running() || turn._tag !== "Busy" || interrupts === 2 || armed) {
     return;
   }
   interrupts += 1;
   interrupted = interrupted.map((was, index) => was || index === sent - 1);
   repeating = variant !== "signalsOnce";
+  armed = true;
   signal();
 };
 
@@ -100,9 +128,34 @@ export const interrupt = () => {
  * @fair
  */
 export const repeat = () => {
-  if (repeating && !pending) {
+  if (running() && repeating && !pending) {
     signal();
   }
+};
+
+/** Whether the worker takes the signal that is pending or is about to be sent again. */
+const reacts = () =>
+  (pending || repeating) &&
+  (command === "request" ||
+    worker === "read" ||
+    worker === "evaluating" ||
+    worker === "system" ||
+    (worker === "encoding" && variant !== "encodesHeld"));
+
+/**
+ * `expire` in `armGrace`
+ *
+ * @fair
+ */
+export const expire = () => {
+  if (!running() || !armed || variant === "neverKills" || turn._tag !== "Busy") {
+    return;
+  }
+  if (reply === "none" ? reacts() : whole || variant !== "killsMidAnswer") {
+    return;
+  }
+  killed = worker === "holding" ? "held" : "lost";
+  outcomes = outcomes.map((was) => (was === "waiting" ? "cancelled" : was));
 };
 
 /**
@@ -111,7 +164,7 @@ export const repeat = () => {
  * @fair
  */
 export const read = () => {
-  if (worker !== "reading" || command !== "request") {
+  if (!running() || worker !== "reading" || command !== "request") {
     return;
   }
   command = "none";
@@ -124,12 +177,13 @@ export const read = () => {
  * @fair
  */
 export const sync = () => {
-  if (worker !== "reading" || command !== "sync") {
+  if (!running() || worker !== "reading" || command !== "sync") {
     return;
   }
   command = "none";
   pending = false;
   reply = "synced";
+  whole = true;
 };
 
 /**
@@ -138,7 +192,7 @@ export const sync = () => {
  * @fair
  */
 export const evaluate = () => {
-  if (worker !== "read") {
+  if (!running() || worker !== "read") {
     return;
   }
   if (variant === "unmasked" && pending) {
@@ -150,41 +204,77 @@ export const evaluate = () => {
   worker = "evaluating";
 };
 
-/** The cell waits for a command, which may take forever. */
-export const callsSystem = () => {
-  if (worker === "evaluating" && !pending && !interrupted[sent - 1]) {
-    worker = "system";
+/** The cell waits for a command, or in code that takes no interrupt, maybe forever. */
+export const waits = (where: "system" | "holding") => {
+  if (running() && worker === "evaluating" && !pending) {
+    worker = where;
   }
 };
 
-/** The command a cell waits for ends on its own. */
-export const systemEnds = () => {
-  if (worker === "system") {
+/** The cell catches the interrupt and goes on. */
+export const catches = () => {
+  if (!running() || worker !== "evaluating" || !pending || caught) {
+    return;
+  }
+  caught = true;
+  pending = false;
+};
+
+/** What the cell waits for ends on its own. */
+export const goesOn = () => {
+  if (running() && (worker === "system" || worker === "holding")) {
     worker = "evaluating";
   }
 };
 
 /**
- * The cell unwinds
+ * An interrupt ends what `.mori_interruptible` evaluates
  *
  * @fair
  */
 export const unwind = () => {
-  if (worker !== "evaluating" || !pending) {
+  if (!running() || !pending) {
+    return;
+  }
+  if (worker !== "evaluating" && (worker !== "encoding" || variant === "encodesHeld")) {
     return;
   }
   pending = false;
   worker = "reading";
   reply = "cancelled";
+  whole = true;
 };
 
 /** The cell ends. It may also run on forever, until it is interrupted. */
 export const finish = () => {
-  if (worker !== "evaluating" || pending) {
+  if (running() && worker === "evaluating") {
+    worker = "encoding";
+  }
+};
+
+/**
+ * `.mori_reply` encoded the answer and writes it
+ *
+ * @fair
+ */
+export const encoded = () => {
+  if (!running() || worker !== "encoding") {
     return;
   }
   worker = "reading";
   reply = "succeeded";
+  whole = false;
+};
+
+/**
+ * The rest of the answer arrives
+ *
+ * @fair
+ */
+export const arrives = () => {
+  if (running() && reply !== "none") {
+    whole = true;
+  }
 };
 
 /**
@@ -193,12 +283,13 @@ export const finish = () => {
  * @fair
  */
 export const receive = () => {
-  if (reply === "none") {
+  if (!running() || reply === "none" || !whole) {
     return;
   }
   const event = reply;
 
   reply = "none";
+  whole = false;
   if (event === "synced") {
     turn = Turn.synced(turn);
     return;
@@ -210,15 +301,16 @@ export const receive = () => {
 
   outcomes = outcomes.map((was, index) => (index === sent - 1 ? outcome : was));
   repeating = false;
+  armed = variant === "keepsTimer" && armed;
   turn = variant === "skipsSync" ? Turn.idle : Turn.answer(turn);
   if (turn._tag === "Syncing") {
     command = "sync";
   }
 };
 
-/** The runtime stops once every request was answered. */
+/** The runtime stops once every request was answered, or is replaced after a kill. */
 export const stops = () => {
-  if (sent === requests && Turn.free(turn)) {
+  if (!running() || (sent === requests && Turn.free(turn))) {
     process.exit();
   }
 };
@@ -228,6 +320,9 @@ export const stops = () => {
 /** A run nobody interrupted never ends cancelled. */
 export const interruptEndsOnlyItsRequest = () =>
   outcomes.every((outcome, index) => outcome !== "cancelled" || interrupted[index]);
+
+/** An interrupt costs the values of other cells only when the cell held it off. */
+export const interruptKeepsNamespace = () => killed !== "lost";
 
 /** What an interrupted run leaves is never shown as its result. */
 export const interruptedIsNoResult = () =>

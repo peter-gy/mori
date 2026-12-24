@@ -4,19 +4,25 @@
  * then submits the run, which the host refuses before the runtime is ready.
  *
  * @covers packages/@mori-r/src/internal/engine.ts#spawn.failAll 018939c2816af073
- * @covers packages/@mori-r/src/internal/engine.ts#spawn.handleLine c94c846dda9fed99
+ * @covers packages/@mori-r/src/internal/engine.ts#spawn.handleLine 73461be33402e10c
  * @covers packages/@mori-r/src/internal/session.ts#launch 2c21d94b1f69c60b
+ * @covers packages/@mori-core/src/internal/cells.ts#make.shutdown d4aeb8223ee4e34e
+ * @covers packages/@mori-core/src/internal/cells.ts#make.launch 6298be4275330d31
  * @covers packages/@mori-clients/src/Session.ts#until b8769c736e261304
+ * @covers packages/@mori-clients/src/Session.ts#changing e5d8265d1f355c80
  * @covers packages/@mori-clients/src/Session.ts#readyRuntime cc1d957a853d346e
- * @bounds One click, one stop, one dropped event stream, and a wait that times out at any moment.
+ * @covers packages/@mori-clients/src/Client.ts#follow 51e9f107810d5ed1
+ * @covers packages/@mori-view/src/Notebook.ts#runWithRuntime 63c80673bc3f892c
+ * @bounds One click on a document whose last runtime ended, one stop, one dropped event stream, and a wait that times out at any moment.
  * @omits The run's dispatch once the host accepted it, which `RunDispatch.tla.ts` checks.
- * @omits Lost replies to the start and run requests, which the page reports as failures.
- * @mutation givesUp failsOnlyOnceEnded The page stops waiting after a fixed time though the worker still starts.
- * @mutation submitsEarly submittedRunRuns The page submits the run before the runtime is ready, and the host refuses it.
- * @mutation startsAgain clickedRunRuns The page starts another runtime for each one that ends, and never says why.
- * @mutation missesReady deadlock The page waits for the next event without looking at the state it has.
- * @mutation forgetsReplay deadlock A new event stream begins without the runtime as it is now.
- * @mutation stopWaits stopEnds A stop waits until the worker is ready.
+ * @omits Lost replies and a second client's start, which `readyRuntime` joins through the same wait.
+ * @mutation givesUp failsOnlyWithReason The page goes on waiting as long as the host shows the runtime on its way.
+ * @mutation readsLast failsOnlyWithReason The page tells the end of the last runtime from the end of the one it started.
+ * @mutation submitsEarly submittedRunRuns The page submits the run only once the runtime is ready, since the host refuses it before.
+ * @mutation startsAgain clickedRunRuns The page starts one runtime for a click, and says why it ended.
+ * @mutation missesReady clickedRunRuns The page looks at the state it has before it waits for the next event.
+ * @mutation forgetsReplay clickedRunRuns A new event stream begins with the runtime as it is now.
+ * @mutation stopWaits stopEnds A stop ends a worker that is not ready.
  *
  * @module
  */
@@ -24,26 +30,29 @@
 const variant = "none" as
   | "none"
   | "givesUp"
+  | "readsLast"
   | "startsAgain"
   | "submitsEarly"
   | "missesReady"
   | "forgetsReplay"
   | "stopWaits";
 
-type Status = "none" | "starting" | "ready" | "ended";
+/** `last` is the runtime before, which ended. */
+type Status = "last" | "starting" | "ready" | "stopping" | "ended";
 
 let page: "idle" | "started" | "waiting" | "submitted" | "failed" = "idle";
 let worker: "none" | "attaching" | "hanging" | "announced" | "gone" = "none";
 /** The runtime as the host holds it. */
-let runtime: Status = "none";
+let runtime: Status = "last";
 /** The runtime as the page's session shows it. */
-let seen: Status = "none";
+let seen: Status = "last";
 /** Whether the session has an event it was not woken for yet. */
 let event = false;
 let stream: "open" | "dropped" | "reopened" = "open";
-let stopping = false;
-/** Whether the page waited longer than one timeout. */
-let overdue = false;
+/** Whether the page saw the runtime on its way since its wait last began. */
+let news = false;
+/** Whether the page gave up because it heard nothing. */
+let unheard = false;
 let ran = false;
 
 const publish = (status: Status) => {
@@ -73,7 +82,7 @@ export const wait = () => {
   }
   page = "waiting";
   if (variant !== "missesReady") {
-    settle();
+    look();
   }
 };
 
@@ -97,7 +106,7 @@ export const hang = () => {
 
 /** The worker exits before it is ready. */
 export const die = () => {
-  if (worker !== "attaching" || stopping) {
+  if (worker !== "attaching" || runtime !== "starting") {
     return;
   }
   worker = "gone";
@@ -110,17 +119,17 @@ export const die = () => {
  * @fair
  */
 export const ready = () => {
-  if (worker === "announced" && runtime === "starting" && !stopping) {
+  if (worker === "announced" && runtime === "starting") {
     publish("ready");
   }
 };
 
 /** The person stops the runtime. */
 export const stop = () => {
-  if (stopping || (runtime !== "starting" && runtime !== "ready")) {
+  if (runtime !== "starting" && runtime !== "ready") {
     return;
   }
-  stopping = true;
+  publish("stopping");
 };
 
 /**
@@ -129,7 +138,7 @@ export const stop = () => {
  * @fair
  */
 export const stopped = () => {
-  if (!stopping || runtime === "ended") {
+  if (runtime !== "stopping") {
     return;
   }
   if (variant === "stopWaits" && worker !== "announced") {
@@ -139,12 +148,20 @@ export const stopped = () => {
   publish("ended");
 };
 
+/** `changing`, which holds only while the session is connected */
+const changing = () =>
+  stream !== "dropped" && (seen === "starting" || seen === "stopping");
+
 /** What a wait does with the state it reads, and the run the host accepts or refuses. */
-const settle = () => {
-  if (seen === "ended" && variant === "startsAgain" && !stopping) {
+const look = () => {
+  if (stream === "dropped") {
+    return;
+  }
+  news ||= changing();
+  if (seen === "ended" && variant === "startsAgain") {
     worker = "attaching";
     publish("starting");
-  } else if (seen === "ended") {
+  } else if (seen === "ended" || (seen === "last" && variant === "readsLast")) {
     page = "failed";
   } else if (seen === "ready" || variant === "submitsEarly") {
     page = "submitted";
@@ -164,7 +181,7 @@ export const deliver = () => {
   event = false;
   seen = runtime;
   if (page === "waiting") {
-    settle();
+    look();
   }
 };
 
@@ -189,15 +206,17 @@ export const reopen = () => {
   event = variant !== "forgetsReplay";
 };
 
-/** `waitFor` times out, and `readyRuntime` goes on while the session shows `starting` */
+/** `waitFor` times out, and `readyRuntime` waits again after news. */
 export const timeout = () => {
-  if (page !== "waiting" || overdue || seen !== "starting") {
+  if (page !== "waiting") {
     return;
   }
-  overdue = true;
-  if (variant === "givesUp") {
-    page = "failed";
+  if (news && variant !== "givesUp") {
+    news = changing();
+    return;
   }
+  page = "failed";
+  unheard = !news;
 };
 
 /** Nothing happens any more, or only the person can end a worker that hangs. */
@@ -209,8 +228,9 @@ export const rests = () => {
 
 // Rules
 
-/** The page gives a click up only for a runtime that ended. */
-export const failsOnlyOnceEnded = () => page !== "failed" || runtime === "ended";
+/** The page gives a click up only for a runtime that ended, or without news of it. */
+export const failsOnlyWithReason = () =>
+  page !== "failed" || runtime === "ended" || unheard;
 
 const answered = () =>
   page === "submitted" || page === "failed" || worker === "hanging";
@@ -223,7 +243,8 @@ const answered = () =>
 export const clickedRunRuns = () => page !== "idle" && !answered();
 
 /** A submitted run reaches the runtime unless that was stopped. */
-export const submittedRunRuns = () => page !== "submitted" || ran || stopping;
+export const submittedRunRuns = () =>
+  page !== "submitted" || ran || runtime === "stopping" || runtime === "ended";
 
 const isEnded = () => runtime === "ended";
 
@@ -232,4 +253,4 @@ const isEnded = () => runtime === "ended";
  *
  * @leadsTo isEnded
  */
-export const stopEnds = () => stopping && !isEnded();
+export const stopEnds = () => runtime === "stopping";

@@ -98,31 +98,39 @@ it("never cancels the run after the one a late interrupt was meant for", async (
   }
 });
 
-it("interrupts a cell that waits for a command, ends the command, and keeps the namespace", async () => {
-  const sleep = nap();
+it.each([
+  ["system()", (command: string) => `status <- system("${command}")`],
+  // R is hardly ever outside `system()` here, where it could take the signal.
+  ["repeated system()", (command: string) => `repeat status <- system("${command}")`],
+  ["pipe()", (command: string) => `status <- readLines(pipe("${command}"))`],
+])(
+  "interrupts a cell that waits for a %s command, ends the command, and keeps the namespace",
+  async (_kind, wait) => {
+    const sleep = nap();
 
-  await started(
-    {
-      kept: "kept <- 41",
-      wait: `status <- system("${sleep}")`,
-      next: "kept + 1",
-    },
-    async (notebook) => {
-      await notebook.run("kept");
-      const runtime = (await notebook.runtime())?.id;
-      const ended = await interrupted(notebook, "wait", async () => runs(sleep));
+    await started(
+      {
+        kept: "kept <- 41",
+        wait: wait(sleep),
+        next: 'kept + length(system("echo", intern = TRUE))',
+      },
+      async (notebook) => {
+        await notebook.run("kept");
+        const runtime = (await notebook.runtime())?.id;
+        const ended = await interrupted(notebook, "wait", async () => runs(sleep));
 
-      expect(ended).toMatchObject({ outcome: { kind: "cancelled" } });
-      expect(runs(sleep)).toBe(false);
-      await notebook.run("next");
-      const state = await notebook.state();
+        expect(ended).toMatchObject({ outcome: { kind: "cancelled" } });
+        expect(runs(sleep)).toBe(false);
+        await notebook.run("next");
+        const state = await notebook.state();
 
-      expect((await notebook.runtime())?.id).toBe(runtime);
-      expect(state.variables.map(({ name }) => name)).toEqual(["kept"]);
-      expect(result(state, "next").output?.data).toBe("42");
-    },
-  );
-});
+        expect((await notebook.runtime())?.id).toBe(runtime);
+        expect(state.variables.map(({ name }) => name)).toEqual(["kept"]);
+        expect(result(state, "next").output?.data).toBe("42");
+      },
+    );
+  },
+);
 
 it("leaves no temporary files or commands of a runtime behind", async () => {
   const sleep = nap();
@@ -201,4 +209,45 @@ it("fails a cell whose value cannot be shown and keeps the runtime", async () =>
       expect(result(state, "next").output?.data).toBe("2");
     },
   );
+});
+
+it("keeps the namespace when an interrupt comes while a large table is encoded", async () => {
+  let resets = 0;
+  const engine = await Engine.spawn(
+    {
+      console: () => undefined,
+      reset: () => {
+        resets += 1;
+      },
+      exit: () => undefined,
+    },
+    [],
+  );
+  let serial = 0;
+  const run = (source: string, inputs: Array<string>, outputs: Array<string>) =>
+    engine.run({
+      kind: "run",
+      executionId: `ex-${++serial}`,
+      run: serial,
+      source,
+      inputs,
+      outputs,
+      track: [],
+    });
+
+  try {
+    await run("kept <- 41", [], ["kept"]);
+    // Reading the rows takes R a fraction of a second, and encoding them several.
+    const shown = run("data.frame(a = seq_len(40000), b = runif(40000))", [], []);
+
+    await NodeTimers.setTimeout(1500);
+    engine.interrupt();
+    expect((await shown).result.status).toBe("cancelled");
+    expect(resets).toBe(0);
+    expect((await run("kept + 1", ["kept"], [])).result).toMatchObject({
+      output: { data: "42" },
+    });
+  } finally {
+    await engine.stop();
+  }
 });

@@ -11,15 +11,19 @@
  * `Console.Budget` but drops the text, and settles an execution only after both streams
  * carried the mark that `prelude.R` writes behind the execution's output.
  *
- * The worker leads a process group, which the commands its cells start join. An
- * interrupt or cancellation sends the group `SIGINT`, which ends those commands and
- * unwinds the cell while the process and its namespace stay alive. The worker holds
+ * The worker leads a process group, which the commands its cells start join, apart from
+ * those of `pipe()`, which lead groups of their own. An interrupt or cancellation sends
+ * them all `SIGINT`, which ends the commands and unwinds the cell while the process and
+ * its namespace stay alive. The worker holds
  * signals off outside cell code, and `turn.ts` keeps one from reaching the next request.
- * R ignores `SIGINT` while `system()` waits for a command, so the engine repeats it until
- * the worker reports that it unwinds. If the execution has not ended {@link grace}
+ * R ignores `SIGINT` while `system()` waits for a command, so the engine also leaves a file
+ * that `prelude.R` looks for as the command returns. It repeats the signal until the worker
+ * reports that it unwinds, for a cell that catches one and goes on. If the execution has not ended {@link grace}
  * milliseconds after the interrupt, as when it waits in native code or under
- * `suspendInterrupts()`, the engine kills the group with `SIGKILL` and calls
- * {@link Handlers.reset}.
+ * `suspendInterrupts()`, the engine ends the worker and calls {@link Handlers.reset}.
+ *
+ * Closing descriptor 3 ends a worker. The relay in `prelude.R` then kills it with its
+ * commands, also when this process was killed and the system closed the descriptor.
  *
  * The engine owns the directory R puts its temporary files in and removes it once the
  * process ended, since R only does so itself when it quits on its own.
@@ -175,6 +179,27 @@ export function splitter(
   };
 }
 
+/** The groups led by commands that `pipe()` started in process `worker`. */
+const commands = (worker: number | undefined) =>
+  new Promise<ReadonlyArray<number>>((resolve) => {
+    NodeChildProcess.execFile(
+      "ps",
+      ["-axo", "pid=,ppid=,pgid="],
+      { timeout: grace },
+      (_error, stdout) => {
+        const rows = stdout
+          .split("\n")
+          .map((line) => line.trim().split(/\s+/).map(Number));
+
+        resolve(
+          rows.flatMap(([pid, parent, group]) =>
+            pid !== undefined && pid === group && parent === worker ? [pid] : [],
+          ),
+        );
+      },
+    );
+  });
+
 type QueuedTask =
   | {
       readonly id: number;
@@ -226,6 +251,7 @@ export function spawn(
         env: {
           ...process.env,
           TMPDIR: temporary,
+          MORI_R_TEMPORARY: temporary,
           MORI_CHART_THEME: JSON.stringify(Chart.light),
           MORI_R_ATTACH: packages.join("\n"),
           MORI_R_MARK: mark,
@@ -237,13 +263,13 @@ export function spawn(
       },
     );
 
-    /** Signals the worker and the commands its cells started. */
-    const kill = (name: NodeJS.Signals) => {
-      if (child.pid === undefined) {
+    /** Signals a process group, by default the worker's. */
+    const kill = (name: NodeJS.Signals, group = child.pid) => {
+      if (group === undefined) {
         return;
       }
       try {
-        process.kill(-child.pid, name);
+        process.kill(-group, name);
       } catch {
         // Every process of the group ended.
       }
@@ -264,6 +290,8 @@ export function spawn(
         }
       });
     });
+    /** Exists while the request in flight is interrupted. */
+    const told = NodePath.join(temporary, "interrupted");
     const ctrl = child.stdio[3];
     const { stdout, stderr } = child;
 
@@ -293,7 +321,8 @@ export function spawn(
     /** An answer that waits for its request's output. */
     let answer: Extract<Messages.WireEvent, { kind: "done" }> | null = null;
     const entries = Console.merge(handlers.console);
-    let lineBuf = "";
+    /** The chunks of a line whose end has not arrived. */
+    let partial: Array<string> = [];
 
     const clearTimer = () => {
       clearInterval(repeating);
@@ -301,6 +330,14 @@ export function spawn(
         clearTimeout(timer);
         timer = null;
       }
+    };
+
+    /** Ends the worker and its commands through the relay, or by itself when that is stuck. */
+    const end = () => {
+      ctrl.end();
+      const fallback = setTimeout(() => kill("SIGKILL"), 500);
+
+      void gone.then(() => clearTimeout(fallback));
     };
 
     const sendLine = (command: Messages.Command) => {
@@ -404,16 +441,33 @@ export function spawn(
         }
       };
 
-      signal();
-      repeating = setInterval(signal, repeat);
-      timer = setTimeout(() => {
+      const expire = () => {
+        // The worker answered, and a large answer takes its time to arrive.
+        if (answer !== null || partial.length > 0) {
+          timer = setTimeout(expire, grace);
+          return;
+        }
         clearTimer();
         if (alive && inflight !== null) {
           alive = false;
-          kill("SIGKILL");
+          end();
           failAll(true, "R worker did not respond to SIGINT within grace period");
         }
-      }, grace);
+      };
+
+      // Written before the signal, whose command may return at once. It fails when a cell
+      // removed the directory, and the signals remain.
+      Result.try(() => NodeFs.writeFileSync(told, ""));
+      signal();
+      void commands(child.pid).then((groups) => {
+        if (Turn.holds(turn, id)) {
+          for (const group of groups) {
+            kill("SIGINT", group);
+          }
+        }
+      });
+      repeating = setInterval(signal, repeat);
+      timer = setTimeout(expire, grace);
     };
 
     const handleDone = (event: Extract<Messages.WireEvent, { kind: "done" }>) => {
@@ -430,6 +484,7 @@ export function spawn(
       turn = Turn.answer(turn);
 
       if (!Turn.free(turn)) {
+        NodeFs.rmSync(told, { force: true });
         sendLine({ kind: "sync" });
       }
 
@@ -583,7 +638,7 @@ export function spawn(
       try {
         event = decodeEvent(line);
       } catch (error) {
-        kill("SIGKILL");
+        end();
         failAll(false, `Invalid R worker message: ${String(error)}`);
         return;
       }
@@ -691,11 +746,9 @@ export function spawn(
                 return gone;
               }
               failAll(false, "The runtime stopped");
-              ctrl.end();
-              kill("SIGTERM");
-              const killTimer = setTimeout(() => kill("SIGKILL"), 500);
+              end();
 
-              return gone.finally(() => clearTimeout(killTimer));
+              return gone;
             },
           });
           break;
@@ -714,6 +767,19 @@ export function spawn(
       }
     };
 
+    /** Puts the lines of descriptor 3 together. */
+    const receive = (chunk: string) => {
+      const [first = "", ...lines] = chunk.split("\n");
+
+      partial.push(first);
+      for (const next of lines) {
+        const line = partial.join("");
+
+        partial = next === "" ? [] : [next];
+        handleLine(line);
+      }
+    };
+
     signal?.addEventListener("abort", () => {
       // The caller also drops a worker that became ready as it gave up.
       if (alive) {
@@ -725,18 +791,7 @@ export function spawn(
     // A write to a worker that just died fails, and its exit reports the reason.
     ctrl.on("error", () => undefined);
     ctrl.setEncoding("utf8");
-    ctrl.on("data", (chunk: string) => {
-      lineBuf += chunk;
-      let idx = lineBuf.indexOf("\n");
-
-      while (idx !== -1) {
-        const line = lineBuf.slice(0, idx);
-
-        lineBuf = lineBuf.slice(idx + 1);
-        handleLine(line);
-        idx = lineBuf.indexOf("\n");
-      }
-    });
+    ctrl.on("data", receive);
 
     const listen = (stream: Console.Stream, source: NodeStream.Readable) => {
       const output = splitter(

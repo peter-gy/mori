@@ -9,8 +9,10 @@
 #
 # SIGINT interrupts the running cell without terminating the R process. The request loop
 # runs under `suspendInterrupts()`, and only `.mori_interruptible` lets an interrupt in,
-# so none can cut short the read of a request, a binding, or a reply. One that arrives
-# too late stays pending until the host's `sync` request uses it up.
+# so none can cut short the read of a request, a binding, or a reply. Whatever takes long
+# has to run inside it, since the host kills a worker that holds an interrupt off, and its
+# values with it. One that arrives too late stays pending until the host's `sync` request
+# uses it up.
 #
 # What a cell prints and the messages it writes go straight to stdout and stderr, which
 # the host reads while the cell runs, so R holds none of it. Both streams carry a mark
@@ -28,9 +30,47 @@ options(
   cli.num_colors = 1L
 )
 
-# The host signals the whole process group, which the relays outlive.
+# The host interrupts the commands that cells wait for, and the relays outlive that.
+#
+# The relay of the commands reads to the end once the host closed its side, as it does to
+# end the worker and as the system does when the host was killed. A busy R would not
+# notice, so the relay ends its process group and the groups that `pipe()` gives the
+# commands it starts, then removes R's temporary files.
 .mori_ctrl <- pipe("trap '' INT; exec cat >&3", open = "wb")
-.mori_commands <- pipe("trap '' INT; exec cat <&3", open = "r")
+.mori_commands <- pipe(
+  r"(
+    trap '' INT
+    cat <&3
+    set -- "-$PPID"
+    for group in $(ps -axo ppid=,pgid= | sed -n "s/^ *$PPID  *//p"); do
+      [ "$group" = "$$" ] || set -- "$@" "-$group"
+    done
+    kill -KILL "$@" 2>/dev/null
+    [ -z "$MORI_R_TEMPORARY" ] || rm -rf -- "$MORI_R_TEMPORARY"
+  )",
+  open = "r"
+)
+.mori_told <- file.path(Sys.getenv("MORI_R_TEMPORARY"), "interrupted")
+Sys.unsetenv("MORI_R_TEMPORARY")
+
+# R ignores `SIGINT` while it waits in `system()`, so a cell that runs one command after
+# another could miss every one. The host also leaves a file for as long as an interrupted
+# request goes on, and `system()` looks for it as each command returns.
+local({
+  checked <- base::system
+  body(checked) <- bquote({
+    returned <- withVisible(.(body(checked)))
+    if (file.exists(.(.mori_told))) {
+      tools::pskill(Sys.getpid(), tools::SIGINT)
+      # A loop this long checks for an interrupt.
+      for (i in 1:5000) NULL
+    }
+    if (returned$visible) returned$value else invisible(returned$value)
+  })
+  unlockBinding("system", baseenv())
+  assign("system", checked, envir = baseenv())
+  lockBinding("system", baseenv())
+})
 .mori_ns <- new.env(parent = emptyenv())
 .mori_default_width <- 7.5
 .mori_default_height <- 4.5
@@ -38,18 +78,23 @@ options(
 .mori_mark <- Sys.getenv("MORI_R_MARK")
 Sys.unsetenv("MORI_R_MARK")
 
-.mori_send <- function(payload) {
-  line <- jsonlite::toJSON(
+.mori_encode <- function(payload) {
+  as.character(jsonlite::toJSON(
     payload,
     auto_unbox = TRUE,
     null = "null",
     na = "null",
     digits = NA,
     force = TRUE
-  )
+  ))
+}
+
+.mori_write <- function(line) {
   writeLines(line, con = .mori_ctrl, useBytes = TRUE)
   flush(.mori_ctrl)
 }
+
+.mori_send <- function(payload) .mori_write(.mori_encode(payload))
 
 # Ends any sink a cell left open, so later output reaches the process streams.
 .mori_unsink <- function() {
@@ -73,19 +118,41 @@ Sys.unsetenv("MORI_R_MARK")
   )
 }
 .mori_is_stopped <- function(value) inherits(value, "mori_stopped")
-.mori_cancelled <- list(status = "cancelled", updated = list())
 
-# Answers a request once both output streams carry the mark that ends its output.
+# Answers a request, and binds `reply$bind`, the values it leaves in the namespace.
+#
+# A large table takes seconds to encode, so an interrupt can end that. The answer is then
+# `cancelled` and binds nothing.
 .mori_reply <- function(id, reply) {
+  if (.mori_is_stopped(reply)) {
+    reply <- list(status = "cancelled")
+  }
+  bind <- reply$bind
+  reply$bind <- NULL
+  encode <- function(reply) .mori_encode(c(reply, list(kind = "done", id = id)))
+  line <- .mori_interruptible(tryCatch(encode(reply), error = identity))
+
+  if (is.character(line)) {
+    for (nm in names(bind)) {
+      assign(nm, bind[[nm]], envir = .mori_ns)
+    }
+  } else {
+    other <- if (.mori_is_stopped(line)) {
+      list(status = "cancelled")
+    } else {
+      .mori_failed(class(line)[1], paste(conditionMessage(line), collapse = "\n"))
+    }
+    line <- encode(c(other, list(updated = reply$updated %||% list())))
+  }
+
+  # Both output streams carry the mark that ends the request's output before the answer.
   .mori_unsink()
   mark <- paste0(.mori_mark, id, "\n")
   cat(mark, file = stdout())
   flush(stdout())
   cat(mark, file = stderr())
   flush(stderr())
-  reply$kind <- "done"
-  reply$id <- id
-  .mori_send(reply)
+  .mori_write(line)
 }
 
 .mori_load_theme <- function() {
@@ -480,8 +547,13 @@ scale_fill_mori <- function(...) {
     msg <- paste0("Failed to decode JSON for ", name, ": ", val$message)
     return(list(status = "failed", name = "TransferError", message = msg, traceback = msg, line = NULL))
   }
-  assign(name, val, envir = .mori_ns)
-  list(status = "succeeded", output = NULL, variables = list(.mori_describe(name, val)))
+  described <- .mori_interruptible(.mori_describe(name, val))
+  if (.mori_is_stopped(described)) {
+    return(described)
+  }
+  bind <- list()
+  bind[name] <- list(val)
+  list(status = "succeeded", output = NULL, variables = list(described), bind = bind)
 }
 
 .mori_run_cell <- function(req) {
@@ -579,14 +651,6 @@ scale_fill_mori <- function(...) {
   # Close sinks and the base graphics device before reading what it drew.
   cleanup()
 
-  base_svg <- NULL
-  if (!is.null(base_svg_file)) {
-    if (file.exists(base_svg_file) && file.info(base_svg_file)$size > 0) {
-      base_svg <- paste(readLines(base_svg_file, warn = FALSE), collapse = "\n")
-    }
-    unlink(base_svg_file)
-  }
-
   # Track mutations to existing namespace bindings (used by scratch execute).
   updated <- list()
   for (nm in track) {
@@ -594,7 +658,13 @@ scale_fill_mori <- function(...) {
       new_val <- get(nm, envir = env, inherits = FALSE)
       if (!identical(new_val, snapshots[[nm]])) {
         assign(nm, new_val, envir = .mori_ns)
-        updated[[length(updated) + 1L]] <- .mori_describe(nm, new_val)
+        described <- .mori_interruptible(.mori_describe(nm, new_val))
+        if (.mori_is_stopped(described)) {
+          # The host sends no further signal, so the rest is reported as it is.
+          evaluated <- described
+          described <- list(name = nm, type = class(new_val)[1], preview = "")
+        }
+        updated[[length(updated) + 1L]] <- described
       }
     }
   }
@@ -614,8 +684,8 @@ scale_fill_mori <- function(...) {
     ))
   }
 
-  # The values are described and shown before any of them is bound, so an interrupt
-  # leaves the namespace as it was.
+  # The values are described and shown before `.mori_reply` binds any of them, so an
+  # interrupt leaves the namespace as it was.
   values <- list()
   for (nm in outputs) {
     if (exists(nm, envir = env, inherits = FALSE)) {
@@ -629,7 +699,7 @@ scale_fill_mori <- function(...) {
   presented <- .mori_interruptible(tryCatch(
     list(
       variables = unname(Map(.mori_describe, names(values), values)),
-      shown = .mori_present(last_val, last_vis, base_svg)
+      shown = .mori_present(last_val, last_vis, base_svg_file)
     ),
     error = function(e) {
       list(shown = .mori_failed(class(e)[1], paste(conditionMessage(e), collapse = "\n")))
@@ -643,14 +713,10 @@ scale_fill_mori <- function(...) {
   if (!is.null(presented$shown$status)) {
     return(c(presented$shown, list(updated = updated)))
   }
-  for (nm in names(values)) {
-    assign(nm, values[[nm]], envir = .mori_ns)
-  }
-
   c(
     list(status = "succeeded"),
     presented$shown,
-    list(variables = presented$variables, updated = updated)
+    list(variables = presented$variables, updated = updated, bind = values)
   )
 }
 
@@ -665,7 +731,9 @@ scale_fill_mori <- function(...) {
 }
 
 # What a cell shows of its last value: media, an SVG, a table, or a failed status.
-.mori_present <- function(last_val, last_vis, base_svg) {
+#
+# `drawn` is the file that base graphics drew to, or NULL.
+.mori_present <- function(last_val, last_vis, drawn) {
   # Format visible output, plot, data.frame, or media.
   output_media <- NULL
   output_svg <- NULL
@@ -715,8 +783,8 @@ scale_fill_mori <- function(...) {
         output_media <- list(mimetype = "text/plain", data = printed)
       }
     }
-  } else if (!is.null(base_svg)) {
-    output_svg <- base_svg
+  } else if (!is.null(drawn) && file.exists(drawn) && file.info(drawn)$size > 0) {
+    output_svg <- paste(readLines(drawn, warn = FALSE), collapse = "\n")
   }
 
   list(output = output_media, svg = output_svg, alt = output_alt, table = output_table)
@@ -806,7 +874,7 @@ local({
     }
   )
 
-  .mori_reply(req$id, if (.mori_is_stopped(reply)) .mori_cancelled else reply)
+  .mori_reply(req$id, reply)
   TRUE
 }
 
