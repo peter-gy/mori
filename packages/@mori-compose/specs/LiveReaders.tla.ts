@@ -10,7 +10,7 @@
  * after it. Everything else the coordinator does here is fair, and so is an analysis,
  * unless the engine hangs.
  *
- * @covers packages/@mori-compose/src/Coordinator.ts#make.rerun bc410f2b643032c8
+ * @covers packages/@mori-compose/src/Coordinator.ts#make.rerun 29fda89e9a280b64
  * @covers packages/@mori-compose/src/Coordinator.ts#make.backend 4d34a8935438a183
  * @bounds two commits, two edits, one engine that hangs from any step on, a first edit whose analysis fails from any step on, one stop
  * @omits which cells read the value, because a run of all of them stands for each

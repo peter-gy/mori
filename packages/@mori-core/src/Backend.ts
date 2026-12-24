@@ -564,14 +564,15 @@ export interface Context {
    * Queues a runtime-origin run while the runtime and accepted document are current.
    *
    * Answers the run the notebook accepted, with a way to wait for its completion, or
-   * null when it declined: the runtime is no longer the ready one, the document's etag
-   * moved, no cells were named, or the runtime stopped taking runs. A request for the
+   * null when it declined: the runtime is no longer the ready one, the document has
+   * another version, no cells were named, or the runtime stopped taking runs. An edit
+   * that is taken back leaves the same etag and another version. A request for the
    * same cells of the same document as a scheduled run that the backend has yet to
    * receive answers with that run, which reads what changed until it begins.
    */
   readonly schedule?: (
     runtimeId: Protocol.RuntimeId,
-    etag: Protocol.Etag,
+    version: Document.State["version"],
     cells: ReadonlyArray<Protocol.CellId>,
   ) => Effect.Effect<Scheduled | null>;
   readonly notebookId: Protocol.NotebookId;

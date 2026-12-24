@@ -583,23 +583,24 @@ export const make = Effect.fnUntraced(function* (options: Options) {
           yield* publishChanged(previous, applied, null);
         }),
       ),
-    schedule: (runtimeId, etag, cellIds) =>
+    schedule: (runtimeId, version, cellIds) =>
       locked(
         Effect.gen(function* () {
           const current = yield* Ref.get(document);
           if (
             state._tag !== "Ready" ||
             state.runtime.id !== runtimeId ||
-            current.etag !== etag ||
+            current.version !== version ||
             !cellIds.length
           ) {
             return null;
           }
           const { pending } = state.resources.runner;
-          const asked = JSON.stringify([etag, cellIds]);
+          const asked = JSON.stringify([version, cellIds]);
 
           // A run that has yet to begin reads what its cells hold by then, so it serves
-          // a later request for the same cells too.
+          // a later request for the same cells too. It keeps the revision it was accepted
+          // with, whose cells an edit and its undo replace with others of the same etag.
           for (const [runId, held] of pending) {
             const waiting = held === asked ? executions.run(runId) : undefined;
 

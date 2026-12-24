@@ -703,7 +703,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     }
     const scheduled = yield* schedule(
       link.runtime,
-      options.document().etag,
+      options.document().version,
       request.cells.map((cell) => Protocol.Schemas.CellId.make(cell)),
     ).pipe(
       Effect.onExit((exit) =>

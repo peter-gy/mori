@@ -475,4 +475,38 @@ group("a live value", () => {
       expect(s.ran).toEqual(["1 pick=0", "1 b pick=0", "1 b pick=1", "1 b pick=20"]);
     }).pipe(Effect.scoped),
   );
+
+  it.live(
+    "reruns a reader that was deleted and brought back while its rerun waited",
+    () =>
+      Effect.gen(function* () {
+        const long = gate();
+        const s = yield* setup(
+          { a: "live pick 0", c: "z <-", b: "y <- pick" },
+          { running: (label) => (label === "c" ? long.pass : Effect.void) },
+        );
+
+        yield* s.finish("a");
+        const { etag } = yield* s.notebook.document;
+        yield* s.run("c");
+        yield* long.entered;
+        yield* s.commit("pick", 1);
+        yield* s.edit([deleteCell("b")]);
+        yield* s.edit([{ kind: "create_cell", cell: cell("b", "y <- pick") }]);
+        // The document reads as it did, so only its version tells the two apart.
+        expect((yield* s.notebook.document).etag).toBe(etag);
+        yield* s.commit("pick", 2);
+        yield* long.open;
+        yield* quiet;
+
+        const read = records<Protocol.Execution>(yield* s.snapshot, "execution").find(
+          (item) => item.cell_id === "b",
+        );
+
+        expect(read?.state).toMatchObject({
+          outcome: { kind: "succeeded" },
+          depends_on: { pick: { update: 2 } },
+        });
+      }).pipe(Effect.scoped),
+  );
 });

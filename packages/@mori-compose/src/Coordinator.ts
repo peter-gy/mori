@@ -808,7 +808,7 @@ export const make =
             const document = latest();
             const analysis = yield* Effect.option(analyzer.latest(document));
 
-            if (latest().etag !== document.etag) {
+            if (latest().version !== document.version) {
               continue;
             }
 
@@ -825,8 +825,8 @@ export const make =
             current.changed.clear();
 
             if (
-              (yield* schedule(current.id, document.etag, readers)) === null &&
-              latest().etag !== document.etag
+              (yield* schedule(current.id, document.version, readers)) === null &&
+              latest().version !== document.version
             ) {
               for (const id of changed) {
                 current.changed.add(id);

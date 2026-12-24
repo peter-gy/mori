@@ -10,12 +10,16 @@
  * itself takes the name out of the namespace and loads the value again, which takes the
  * worker a while.
  *
+ * An edit can be taken back. The document then reads as it did, under another version. If
+ * it deleted the reader, the reader that came back is another cell, which shows no result
+ * of a run that was accepted before.
+ *
  * @covers packages/@mori-core/src/internal/cells.ts#backend.commitBinding 0a3f7db56484e511
- * @covers packages/@mori-core/src/internal/cells.ts#rerun 9a0572e0eb37ae87
+ * @covers packages/@mori-core/src/internal/cells.ts#rerun 127c3b839e66853c
  * @covers packages/@mori-core/src/internal/cells.ts#evaluate a6938a55be1d333f
- * @covers packages/@mori-core/src/Notebook.ts#reserve bb819bfad099d4e1
- * @covers packages/@mori-core/src/Notebook.ts#schedule 31c34b93700cdf62
- * @bounds one live value with one reader, two commits, one edit of another cell, one rerun of the live cell
+ * @covers packages/@mori-core/src/Notebook.ts#reserve 37c568c37ba661b3
+ * @covers packages/@mori-core/src/Notebook.ts#schedule 31ec4fc05f0ff39a
+ * @bounds one live value with one reader, two commits, one edit that changes another cell or deletes the reader, its undo, one rerun of the live cell
  * @omits cancelled and failed runs, which leave the reader without a current result, and the binding's own revision, which `BindingCommit` checks
  * @mutation updatesFirst currentReaderReadTheValue the revision advances before the namespace holds the value
  * @mutation asksOnce lastValueReachesItsReader a run the notebook declined is not asked for again
@@ -23,6 +27,7 @@
  * @mutation loadsOnce lastValueReachesItsReader a load does not compare what it loaded with the value there is
  * @mutation alwaysQueues waitingReadersRunOnce every commit queues a run of its own
  * @mutation keepsDocument commitsSettle a declined run is asked for again with the document that was replaced
+ * @mutation comparesContent lastValueReachesItsReader documents are the same when they read the same, whatever happened in between
  * @module
  */
 const variant = "none" as
@@ -32,17 +37,29 @@ const variant = "none" as
   | "sharesBegunRun"
   | "loadsOnce"
   | "alwaysQueues"
-  | "keepsDocument";
+  | "keepsDocument"
+  | "comparesContent";
 
 /** A run by the cells it evaluates and the document it was accepted with. */
 interface Run {
   readonly cells: "live" | "reader";
-  readonly etag: number;
+  readonly document: Revision;
 }
+
+/** A document: its version, what it holds, and the version its reader was created at. */
+interface Revision {
+  readonly version: number;
+  readonly content: "original" | "edited" | "deleted";
+  readonly reader: number;
+}
+
+/** `Document.State.version`, which no edit gives twice. An etag names the content. */
+const same = (a: Revision, b: Revision) =>
+  variant === "comparesContent" ? a.content === b.content : a.version === b.version;
 
 const commits = 2;
 
-let etag = 0;
+let document: Revision = { version: 0, content: "original", reader: 0 };
 let liveRuns = 0;
 // The binding's value, which counts the commits, and what the namespace holds under the
 // name at which revision. A revision is never given twice.
@@ -50,11 +67,16 @@ let value = 0;
 let bound = true;
 let held = 0;
 let revision = 0;
-// The reader's last result: the value it read and the revision it recorded.
-let result = { value: 0, revision: 0 };
-// The commit that holds control, by the step it takes next, and the etag it asks with.
+// The result the reader shows: the value it read and the revision it recorded. A reader
+// that was deleted shows none, and owes one again once a commit reached it.
+let result: { readonly value: number; readonly revision: number } | "none" = {
+  value: 0,
+  revision: 0,
+};
+let owed = false;
+// The commit that holds control, by the step it takes next, and the document it asks for.
 let commit: "none" | "assign" | "update" | "ask" | "schedule" = "none";
-let asked = 0;
+let asked: Revision = document;
 // Accepted runs the engine has not received, oldest first, and the one it works on.
 let pending: ReadonlyArray<Run> = [];
 let active: Run | "none" = "none";
@@ -69,7 +91,7 @@ export const begin = () => {
     return;
   }
   value += 1;
-  asked = etag;
+  asked = document;
   if (!bound) {
     return;
   }
@@ -111,9 +133,11 @@ export const ask = () => {
     return;
   }
   if (variant !== "keepsDocument") {
-    asked = etag;
+    asked = document;
   }
-  commit = "schedule";
+  // A document without the reader names no cell, and the notebook declines that.
+  owed = asked.content !== "deleted";
+  commit = owed ? "schedule" : "none";
 };
 
 /** Notebook.schedule under the lock. @fair */
@@ -121,26 +145,38 @@ export const schedule = () => {
   if (commit !== "schedule") {
     return;
   }
-  if (asked !== etag) {
+  if (!same(asked, document)) {
     commit = variant === "asksOnce" ? "none" : "ask";
     return;
   }
-  const same = (run: Run) => run.cells === "reader" && run.etag === asked;
+  const serves = (run: Run) => run.cells === "reader" && same(run.document, asked);
   const waits =
-    pending.some(same) ||
-    (variant === "sharesBegunRun" && active !== "none" && same(active));
+    pending.some(serves) ||
+    (variant === "sharesBegunRun" && active !== "none" && serves(active));
   if (!waits || variant === "alwaysQueues") {
-    pending = [...pending, { cells: "reader", etag: asked }];
+    pending = [...pending, { cells: "reader", document }];
   }
   commit = "none";
 };
 
-// An edit of a cell that neither binds nor reads the value.
-export const edit = () => {
-  if (etag === 1) {
+export const edit = (content: "edited" | "deleted") => {
+  if (document.version !== 0) {
     return;
   }
-  etag = 1;
+  document = { ...document, version: 1, content };
+  if (content === "deleted") {
+    result = "none";
+    owed = false;
+  }
+};
+
+// The edit is taken back, which creates a deleted reader again.
+export const undo = () => {
+  if (document.version !== 1) {
+    return;
+  }
+  const reader = document.content === "deleted" ? 2 : document.reader;
+  document = { version: 2, content: "original", reader };
 };
 
 export const rerunLiveCell = () => {
@@ -148,7 +184,7 @@ export const rerunLiveCell = () => {
     return;
   }
   liveRuns += 1;
-  pending = [...pending, { cells: "live", etag }];
+  pending = [...pending, { cells: "live", document }];
 };
 
 /** reserve and send, under control: a run of the live cell unbinds its name. @fair */
@@ -204,7 +240,10 @@ export const finish = () => {
   if (active === "none" || step !== "reading") {
     return;
   }
-  result = { value: loaded, revision: recorded };
+  // Executions.plan: no cell keeps the result of one deleted since the run was accepted.
+  if (document.content !== "deleted" && active.document.reader === document.reader) {
+    result = { value: loaded, revision: recorded };
+  }
   active = "none";
 };
 
@@ -214,17 +253,26 @@ const quiet = () => commit === "none" && active === "none" && pending.length ===
 
 /** Between commits, a result that shows current read the value there is. */
 export const currentReaderReadTheValue = () =>
-  commit !== "none" || !bound || result.revision !== revision || result.value === held;
+  commit !== "none" ||
+  !bound ||
+  result === "none" ||
+  result.revision !== revision ||
+  result.value === held;
 
-/** Once nothing is under way, the reader shows the last value committed. */
-export const lastValueReachesItsReader = () => !quiet() || result.value === value;
+/**
+ * Once nothing is under way, the reader shows the last value committed. One that came back
+ * after the last commit has not run.
+ */
+export const lastValueReachesItsReader = () =>
+  !quiet() || (result === "none" ? !owed : result.value === value);
 
 /** Commits that arrive while the readers wait to run add no further run of them. */
 export const waitingReadersRunOnce = () =>
-  [0, 1].every(
-    (document) =>
-      pending.filter((run) => run.cells === "reader" && run.etag === document).length <=
-      1,
+  [0, 1, 2].every(
+    (version) =>
+      pending.filter(
+        (run) => run.cells === "reader" && run.document.version === version,
+      ).length <= 1,
   );
 
 /**

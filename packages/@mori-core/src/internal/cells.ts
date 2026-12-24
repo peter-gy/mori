@@ -715,9 +715,10 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
         return ctx.schedule === undefined || current !== runtime
           ? Effect.void
           : Effect.flatMap(
-              ctx.schedule(runtime.id, document.etag, readers),
+              ctx.schedule(runtime.id, document.version, readers),
               (scheduled) =>
-                scheduled === null && ctx.currentDocument?.().etag !== document.etag
+                scheduled === null &&
+                ctx.currentDocument?.().version !== document.version
                   ? rerun(runtime, name)
                   : Effect.void,
             );

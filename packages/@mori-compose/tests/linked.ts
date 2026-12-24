@@ -84,7 +84,7 @@ export async function linked(
   const state = { admitting: false };
   const context: Pick<Backend.Context, "notebookId" | "schedule"> = {
     notebookId,
-    schedule: (_runtime, _etag, cells) =>
+    schedule: (_runtime, _version, cells) =>
       Effect.sync(() => {
         const run = state.admitting ? Ids.run() : null;
         const names = Object.values(links.state(document).link?.names ?? {});

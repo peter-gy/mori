@@ -38,7 +38,7 @@ const setup = Effect.fnUntraced(function* (
             yield* duringCommit;
             writes.push(value);
             if (runDependent && generation && schedule && currentDocument) {
-              yield* schedule(generation, currentDocument().etag, [cellId("scene")]);
+              yield* schedule(generation, currentDocument().version, [cellId("scene")]);
             }
           }),
         runCells: ({ runId }) =>

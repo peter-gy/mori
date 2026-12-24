@@ -5,23 +5,23 @@
  * The transitions are the shipped reducer in `src/internal/rerun.ts`, which keeps two
  * wants per link. Each refresh of the link that finds the source's revision of the name
  * unheld wants the link's cell run for that revision and asks the notebook to schedule
- * it against the document's etag. Once the link holds a sample, a refresh that finds a
+ * it against the document's version. Once the link holds a sample, a refresh that finds a
  * newer revision commits it as a new sample, and that commit alone wants the reader
  * cells run, so a later refresh only asks for what is still owed. A refresh asks for the
  * reader run the commit wanted, then for the link run, then for an owed reader run, one
  * request at a time.
  *
- * The notebook declines when an edit moved the etag in between, and every edit wakes
+ * The notebook declines when an edit moved the version in between, and every edit wakes
  * the links, so a declined want is asked for again. An admitted link run either executes
  * the link, which then holds the revision the source has at that moment, or is
  * cancelled before it gets there. Either way the run completes and the link learns it.
  *
  * @covers packages/@mori-compose/src/internal/rerun.ts#step 1a41af8d9d8e5c4c
  * @covers packages/@mori-compose/src/internal/rerun.ts#merge 1d7081acb6d25068
- * @covers packages/@mori-compose/src/Links.ts#make.ask 55e5df861d0fd59b
+ * @covers packages/@mori-compose/src/Links.ts#make.ask 36dc20c36d693305
  * @covers packages/@mori-compose/src/Links.ts#refresh b304de70ff3b083b
  * @covers packages/@mori-compose/src/Links.ts#upToDate 4557a22bafd570f9
- * @covers packages/@mori-core/src/Notebook.ts#schedule 31c34b93700cdf62
+ * @covers packages/@mori-core/src/Notebook.ts#schedule 31ec4fc05f0ff39a
  * @bounds one link, one name, one reader cell, three source revisions, two edits, one cancellation
  * @omits what a read of the source does, which `LinkCommit` checks, and a request that the
  * notebook answers with a run that waits already, which needs a second link: a link asks
@@ -52,9 +52,9 @@ let held = 0;
 let demand: Rerun.State = Rerun.initial;
 // The link's demand that the cells reading its sample run, as the reducer keeps it.
 let readers: Rerun.State = Rerun.initial;
-// The document's etag, as an edit count, and the want and etag an outstanding request
-// carries.
-let etag = 0;
+// The document's version, as an edit count, and the want and version an
+// outstanding request carries.
+let version = 0;
 let asking: number | "none" = "none";
 let askingFor: "link" | "readers" = "link";
 // The link run and the reader run the notebook admitted and has yet to complete.
@@ -91,12 +91,12 @@ export const sourcePublishes = () => {
   publishedAfterCancel = cancelled > 0;
 };
 
-// An unrelated edit moves the etag, and its analysis wakes the links.
+// An unrelated edit moves the version, and its analysis wakes the links.
 export const edit = () => {
-  if (etag === 2) {
+  if (version === 2) {
     return;
   }
-  etag += 1;
+  version += 1;
   woken = true;
 };
 
@@ -113,7 +113,7 @@ const ask = (which: "link" | "readers", want: Rerun.Want | null) => {
     readers = next;
   }
   if (request !== null) {
-    asking = etag;
+    asking = version;
     askingFor = which;
   }
 };
@@ -169,14 +169,14 @@ export const refreshReaders = () => {
   ask("readers", null);
 };
 
-/** Notebook.schedule under the host lock: admits while the etag is the one asked for. @fair */
+/** Notebook.schedule under the host lock: admits while the version is the one asked for. @fair */
 export const decide = () => {
   if (asking === "none") {
     return;
   }
   const state = askingFor === "link" ? demand : readers;
   let run: string | null = null;
-  if (asking === etag) {
+  if (asking === version) {
     runs += 1;
     run = "run" + String(runs);
     if (askingFor === "link") {
@@ -260,7 +260,7 @@ export const cancel = () => {
 
 const settled = () =>
   revision === 3 &&
-  etag === 2 &&
+  version === 2 &&
   !woken &&
   pass === "idle" &&
   asking === "none" &&
