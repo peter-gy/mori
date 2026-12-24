@@ -1216,7 +1216,12 @@ export function permits(state: NotebookState, operation: string): boolean {
 export interface RuntimeOptions {
   /** Start a missing runtime. Defaults to true. */
   readonly start?: boolean;
-  /** Wait for a ready runtime for this many milliseconds. Defaults to 10 seconds. */
+  /**
+   * Wait for a ready runtime for this many milliseconds.
+   *
+   * Defaults to 10 seconds without news of it. A runtime that the host shows `starting`
+   * is then waited for until it is ready or ends, however long its engine takes.
+   */
   readonly timeout?: number;
   /** Answers a decision with option ids, or leaves it to the caller by returning undefined. */
   readonly decide?: (
@@ -1256,9 +1261,27 @@ export const readyRuntime = Effect.fnUntraced(function* (
   options: RuntimeOptions = {},
 ) {
   const timeout = options.timeout ?? 10_000;
-  const wait = (check: (state: NotebookState) => boolean) =>
+  /** Waits for `check`, and past the default timeout while `goesOn` holds. */
+  const wait = (
+    check: (state: NotebookState) => boolean,
+    goesOn: (state: NotebookState) => boolean = () => false,
+  ) =>
     Effect.tryPromise({
-      try: () => session.waitFor(check, timeout),
+      try: async (signal) => {
+        for (;;) {
+          try {
+            return await session.waitFor(check, timeout, signal);
+          } catch (error) {
+            if (
+              options.timeout !== undefined ||
+              !Schema.is(SessionTimeout)(error) ||
+              !goesOn(session.state)
+            ) {
+              throw error;
+            }
+          }
+        }
+      },
       catch: (error) =>
         runtimeFailure(
           `Could not confirm runtime readiness. ${error instanceof Error ? error.message : String(error)}`,
@@ -1322,6 +1345,7 @@ export const readyRuntime = Effect.fnUntraced(function* (
       observed(state) &&
       (state.runtime?.state.status === "ready" ||
         (state.runtime?.id === runtimeId && state.runtime?.state.status === "ended")),
+    (state) => observed(state) && state.runtime?.state.status === "starting",
   );
 
   if (runtime?.state.status !== "ready") {
