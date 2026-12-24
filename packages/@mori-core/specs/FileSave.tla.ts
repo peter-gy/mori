@@ -32,15 +32,15 @@
  * @covers packages/@mori-core/src/internal/names.ts#exchange 898885be69f6f1ed
  * @bounds one save, one program that opens the path twice, writes twice, and renames over or removes the path twice
  * @omits creating a file without a base, one exclusive rename that tests/FileSave.test.ts covers
- * @mutation renamesAside pathAlwaysNamesAFile the save would take the file away before it installs its own
- * @mutation skipsInspection noLostWrites the save would remove what it took without looking at it
- * @mutation keepsItsVersion conflictLeavesTheirVersion a save that answers conflict would leave its own text at the path
- * @mutation keepsEveryCopy yieldingLeavesNoTraceOfTheSave a save that gave way would keep a copy of its own text
- * @mutation copiesInsteadOfExchanging inPlaceWriteKeepsIdentity a bookmark would lose a file that was only written in place
- * @mutation answersSaved savedRemovedOnlyTheBase a client would be told its text is saved while their version stands
- * @mutation leavesPrivateFile settledLeavesNoPrivateFile their version would stay under a hidden name nobody is told of
- * @mutation answersGone goneOnlyWhenRemoved a client would be told that a changed file was deleted
- * @mutation skipsLook theirNewestFileStaysAtPath the exchange back would move their newest file off the path
+ * @mutation renamesAside pathAlwaysNamesAFile the save exchanges its file with the old one in one step
+ * @mutation skipsInspection noLostWrites the save looks at what it took before it removes it
+ * @mutation keepsItsVersion conflictLeavesTheirVersion a save that answers conflict gives the path back
+ * @mutation keepsEveryCopy yieldingLeavesNoTraceOfTheSave a save that gave way removes its own unchanged file
+ * @mutation copiesInsteadOfExchanging inPlaceWriteKeepsIdentity their file goes back itself, so a bookmark still finds it
+ * @mutation answersSaved savedRemovedOnlyTheBase a save that gave way answers conflict or gone
+ * @mutation leavesPrivateFile settledLeavesNoPrivateFile their version gets a visible name that the answer tells
+ * @mutation answersGone goneOnlyWhenRemoved only a missing file counts as deleted
+ * @mutation skipsLook theirNewestFileStaysAtPath the save looks at the path before it exchanges back, and leaves their newest file there
  * @module
  */
 const variant = "none" as

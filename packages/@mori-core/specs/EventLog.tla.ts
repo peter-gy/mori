@@ -16,11 +16,11 @@
  * @covers packages/@mori-core/src/Records.ts#make.records.open 900a100830e3d63f
  * @bounds one object, three writes, a history of one event, a backlog of two, one lost connection, one restart
  * @omits filters, owners and more than one notebook, which tests/Resume.test.ts plays at random
- * @mutation joinsLate readyMeansCurrent a write between the snapshot and the first live event would be lost
- * @mutation resumesTooOld customsArriveOrReset a reader older than the history would miss what it no longer holds without being told
- * @mutation ignoresEpoch readyMeansCurrent a cursor of an earlier host would resume in the middle of another log
- * @mutation dropsWhenBehind readyMeansCurrent a slow reader would skip an event and stay connected
- * @mutation skipsCustom customsArriveOrReset a resumed reader would miss an announcement without being told
+ * @mutation joinsLate readyMeansCurrent reading the snapshot and joining the live events are one step
+ * @mutation resumesTooOld customsArriveOrReset a reader older than the history is sent a reset
+ * @mutation ignoresEpoch readyMeansCurrent a cursor of an earlier host is sent a reset
+ * @mutation dropsWhenBehind readyMeansCurrent a slow reader is cut off, so it resumes and misses nothing
+ * @mutation skipsCustom customsArriveOrReset a resume replays the custom events since the cursor
  * @module
  */
 const variant = "none" as

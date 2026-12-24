@@ -18,10 +18,10 @@
  * @covers packages/@mori-core/src/Host.ts#make.removeEntry 2c1d01a09fea5cd0
  * @bounds two documents, two paths, one other program that removes and replaces one file, one refused deletion
  * @omits reloading, which writes no file and is covered by tests/Reload.test.ts
- * @mutation holdsByPath neverTouchesAnothersFile a document would own whatever file its path names
- * @mutation savesDeleted leavesNothingBehind a save that waited for the deletion would write the file again
- * @mutation keepsFailedCreate leavesNothingBehind a document whose engine failed to load would leave its file
- * @mutation forgetsRefused leavesNothingBehind a deletion the disk refused would never be asked again
+ * @mutation holdsByPath neverTouchesAnothersFile a document changes only the file it holds, whatever its path names now
+ * @mutation savesDeleted leavesNothingBehind a save that waited for the deletion fails and writes nothing
+ * @mutation keepsFailedCreate leavesNothingBehind the store takes back the file of a document whose engine failed to load
+ * @mutation forgetsRefused leavesNothingBehind a deletion the disk refused is asked for again
  * @module
  */
 const variant = "none" as

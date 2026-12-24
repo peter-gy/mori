@@ -20,12 +20,12 @@
  * @covers packages/@mori-clients/src/Mutations.ts#make.mutate 9f2c1a9c463b3a71
  * @bounds one change sent twice and asked for once more, one client that writes the cell once and puts it back twice, one stop
  * @omits a key reused with another body, one comparison of fingerprints that tests/Idempotency.test.ts covers
- * @mutation hidesSuperseded acceptedMeansMade a client would read an old answer as the change it asked for now
- * @mutation leavesWithCaller workIsDoneOncePerKey a caller that disconnects would take the receipt with it
- * @mutation expiresEarly workIsDoneOncePerKey the receipt would end while the client still sends the key
- * @mutation keepsFailures refusalsAreFresh a request that failed would go on failing after its cause is gone
- * @mutation strandsLate nobodyWaitsForAStoppedHost a request that arrives as the host stops would never be answered
- * @mutation strandsWaiting nobodyWaitsForAStoppedHost a request the stop cut short would never be answered
+ * @mutation hidesSuperseded acceptedMeansMade the host marks a replayed answer whose change is gone, and the client asks again
+ * @mutation leavesWithCaller workIsDoneOncePerKey the work and its receipt outlive a caller that disconnects
+ * @mutation expiresEarly workIsDoneOncePerKey the receipt outlives the client's use of the key
+ * @mutation keepsFailures refusalsAreFresh a failure frees its key at once
+ * @mutation strandsLate nobodyWaitsForAStoppedHost a request that arrives as the host stops is interrupted
+ * @mutation strandsWaiting nobodyWaitsForAStoppedHost stopping the host interrupts everyone who waits
  * @module
  */
 const variant = "none" as

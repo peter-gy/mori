@@ -12,7 +12,7 @@
  * @covers packages/@mori-agent/src/Reads.ts#digest 76167c1ae3a10f07
  * @bounds one edit by the agent, two by the person
  * @omits the undo, which names the list the agent's stream showed before the request
- * @mutation skipsCheck replacesOnlyWhatItRead the agent would write over any list, however old its read
+ * @mutation skipsCheck replacesOnlyWhatItRead the agent refuses to replace a list that differs from the one it read
  * @finding writesBetween replacesOnlyWhatItRead marimo's replace takes no precondition, so a list set while the request is on its way is lost
  * @module
  */

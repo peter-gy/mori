@@ -21,13 +21,13 @@
  * @covers packages/@mori-core/src/internal/names.ts#locked 3e960269bd6e19d6
  * @bounds one move or removal, one program that renames over the old name once and creates an entry at either name once
  * @omits a program that writes through a descriptor it opened before, whose write stays with the file it opened
- * @mutation replacesTheNewName noEntryLost the rename would replace an entry at the new name
- * @mutation replacesTheOldName noEntryLost giving an entry back would replace one that took the old name
- * @mutation unlinksUnchecked noEntryLost a removal would unlink whatever it took
- * @mutation movesThroughAPrivateName notebookAlwaysNamed a process stopped during a move would leave the notebook under a private name
- * @mutation skipsRecheck answersForTheCheckedFile a move would answer moved for a file that replaced the notebook
- * @mutation keepsWhatItTook unmovedLeavesTheNewNameAsFound a refused move would leave their entry at the new name
- * @mutation dropsRefusedUnlink refusedRemovalKeepsTheFile a refused removal would leave the file under its private name
+ * @mutation replacesTheNewName noEntryLost the rename fails when the new name holds an entry
+ * @mutation replacesTheOldName noEntryLost an entry that cannot go back to a taken name becomes a conflict copy
+ * @mutation unlinksUnchecked noEntryLost a removal looks at what it took before it unlinks it
+ * @mutation movesThroughAPrivateName notebookAlwaysNamed one rename moves the notebook, so a process stopped halfway leaves it visible
+ * @mutation skipsRecheck answersForTheCheckedFile a move answers moved only for the file it checked
+ * @mutation keepsWhatItTook unmovedLeavesTheNewNameAsFound a refused move gives their entry back
+ * @mutation dropsRefusedUnlink refusedRemovalKeepsTheFile a removal the disk refuses gives the file back
  * @module
  */
 const variant = "none" as
