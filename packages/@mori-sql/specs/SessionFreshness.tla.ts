@@ -12,9 +12,9 @@
  * writes the table over several statements, and the reader is another cell that runs
  * between them.
  *
- * @covers packages/@mori-sql/src/internal/bindings.ts#make.apply 41e93d6def90e42c
+ * @covers packages/@mori-sql/src/internal/bindings.ts#make.apply cf6e441bfac4a605
  * @covers packages/@mori-sql/src/internal/bindings.ts#make.publish f984947728fe915d
- * @covers packages/@mori-sql/src/internal/transaction.ts 7b0f86720ef6f057
+ * @covers packages/@mori-sql/src/internal/transaction.ts 5308c2864b37a45f
  * @covers packages/@mori-sql/src/internal/runtime.ts#makeRuntime.publish cc0c243e8b44d680
  * @covers packages/@mori-sql/src/internal/runtime.ts#makeRuntime.account 919d6b1893dc9e85
  * @covers packages/@mori-sql/src/internal/runtime.ts#makeRuntime.discard 8ba77298f77a9c09
@@ -24,6 +24,7 @@
  * @omits changes by other programs, which arrive as updates of the same names. Reads of
  *   other tables, which no statement here touches.
  * @mutation ignoresFailures currentReaderSawTheRows a statement that fails and keeps rows goes untold
+ * @mutation trustsInterrupts currentReaderSawTheRows an interrupted statement counts as undone
  * @mutation forgetsCancelled currentReaderSawTheRows a cancelled cell publishes nothing
  * @mutation trustsCommit undoneScriptOutdatesNothing a COMMIT of an aborted transaction counts as one
  * @mutation missesRollback heldResultHasItsView a rollback forgets no result
@@ -40,6 +41,7 @@ import * as Transaction from "../src/internal/transaction.ts";
 const variant = "none" as
   | "none"
   | "ignoresFailures"
+  | "trustsInterrupts"
   | "forgetsCancelled"
   | "trustsCommit"
   | "missesRollback"
@@ -63,7 +65,7 @@ interface Snapshot {
 }
 
 /** What the engine does with a statement that changes the table. */
-type Fate = "succeeds" | "fails" | "keepsRows" | "rollsBack";
+type Fate = "succeeds" | "fails" | "keepsRows" | "rollsBack" | "isInterrupted";
 
 // The engine's session: the table's rows, whether the reader's view exists, and what
 // each open frame restores.
@@ -114,7 +116,7 @@ const follow = (step: Transaction.Step<"reader" | "writer", boolean>) => {
   changed = changed || step.written.length > 0;
   const missed = step.transaction.length > 0 ? "missesSavepoint" : "missesRollback";
   if (step.undone !== null && variant !== missed) {
-    knowsView = step.undone.views;
+    knowsView = step.undone.views.includes(true);
     held = held && !step.undone.cells.includes("reader");
     changed =
       changed || (step.undone.published.length > 0 && variant !== "forgetsPublished");
@@ -126,11 +128,11 @@ const follow = (step: Transaction.Step<"reader" | "writer", boolean>) => {
 
 const tell = (
   control: Transaction.Control | null,
-  failed: boolean,
+  outcome: Transaction.Settled["outcome"],
   wrote: ReadonlyArray<"t"> = [],
 ) => {
   const open = snapshots.length > 0;
-  follow(Transaction.settle(transaction, { control, failed, open, wrote }, knowsView));
+  follow(Transaction.settle(transaction, { control, outcome, open, wrote }, knowsView));
 };
 
 /** Puts the engine back to where the frame at `from` opened. */
@@ -146,7 +148,7 @@ const restore = (from: number) => {
 
 const undoAll = () => {
   restore(0);
-  tell({ kind: "rollback" }, false);
+  tell({ kind: "rollback" }, "succeeded");
 };
 
 const endCellState = () => {
@@ -187,6 +189,11 @@ export const change = (fate: Fate) => {
   if (engine === "duckdb" && (fate === "keepsRows" || fate === "rollsBack")) {
     return;
   }
+  // DuckDB can commit a statement and answer the interrupt that came as it did. Killing
+  // SQLite takes the session along.
+  if (fate === "isInterrupted" && (engine === "sqlite" || snapshots.length > 0)) {
+    return;
+  }
   if (fate === "rollsBack" && snapshots.length === 0) {
     return;
   }
@@ -194,7 +201,7 @@ export const change = (fate: Fate) => {
   if (fate === "fails") {
     if (engine === "duckdb" && snapshots.length > 0) {
       aborted = true;
-      tell(null, true);
+      tell(null, "failed");
     }
     return;
   }
@@ -205,16 +212,20 @@ export const change = (fate: Fate) => {
   switch (fate) {
     case "succeeds":
       rows = changes === 1 ? 1 : 2;
-      tell(null, false, ["t"]);
+      tell(null, "succeeded", ["t"]);
       return;
     case "keepsRows":
       rows = changes === 1 ? 1 : 2;
-      tell(null, true, variant === "ignoresFailures" ? [] : ["t"]);
+      tell(null, "failed", variant === "ignoresFailures" ? [] : ["t"]);
+      return;
+    case "isInterrupted":
+      rows = changes === 1 ? 1 : 2;
+      tell(null, "unknown", variant === "trustsInterrupts" ? [] : ["t"]);
       return;
     case "rollsBack":
       watching = watching && opened;
       restore(0);
-      tell(null, true);
+      tell(null, "failed");
   }
 };
 
@@ -224,7 +235,7 @@ export const begin = () => {
   }
   opened = true;
   snapshots = [{ savepoint: false, rows, view }];
-  tell({ kind: "begin" }, false);
+  tell({ kind: "begin" }, "succeeded");
 };
 
 export const commit = () => {
@@ -235,11 +246,25 @@ export const commit = () => {
   if (aborted) {
     // DuckDB answers success and keeps nothing, which the driver reports as a failure.
     restore(0);
-    tell({ kind: "commit" }, variant !== "trustsCommit");
+    tell({ kind: "commit" }, variant === "trustsCommit" ? "succeeded" : "failed");
     return;
   }
   snapshots = [];
-  tell({ kind: "commit" }, false);
+  tell({ kind: "commit" }, "succeeded");
+};
+
+// The interrupt of a COMMIT leaves open whether DuckDB kept the changes.
+export const interruptCommit = (kept: boolean) => {
+  if (cell === "idle" || engine === "sqlite" || snapshots.length === 0 || aborted) {
+    return;
+  }
+  watching = false;
+  if (kept) {
+    snapshots = [];
+  } else {
+    restore(0);
+  }
+  tell({ kind: "commit" }, "unknown");
 };
 
 export const rollback = () => {
@@ -255,7 +280,7 @@ export const savepoint = () => {
     return;
   }
   snapshots = [...snapshots, { savepoint: true, rows, view }];
-  tell({ kind: "savepoint", name: "s" }, false);
+  tell({ kind: "savepoint", name: "s" }, "succeeded");
 };
 
 export const release = () => {
@@ -263,7 +288,7 @@ export const release = () => {
     return;
   }
   snapshots = snapshots.slice(0, 1);
-  tell({ kind: "release", name: "s" }, false);
+  tell({ kind: "release", name: "s" }, "succeeded");
 };
 
 export const rollbackTo = () => {
@@ -274,7 +299,7 @@ export const rollbackTo = () => {
   watching = watching && opened;
   restore(1);
   snapshots = [...snapshots, inner];
-  tell({ kind: "rollback-to", name: "s" }, false);
+  tell({ kind: "rollback-to", name: "s" }, "succeeded");
 };
 
 // The cell ends. `evaluate` rolls back the transaction a failed or cancelled cell opened.

@@ -33,7 +33,7 @@ function settled(failed: boolean): Session["settled"] {
   // A statement that fails keeps rows under `OR FAIL` alone, and never a definition.
   const rows = writes.rows.size > 0 && rowsChanged() !== rowsBefore ? writes.rows : [];
   return {
-    failed,
+    outcome: failed ? "failed" : "succeeded",
     open: db.isTransaction,
     wrote: [...rows, ...(failed ? [] : writes.definition)],
   };

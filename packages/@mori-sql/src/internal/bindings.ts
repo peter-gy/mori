@@ -124,7 +124,7 @@ export const make = () => {
     }
     if (undone !== null) {
       views.clear();
-      for (const [name, cell] of undone.views) {
+      for (const [name, cell] of undone.views.flatMap((held) => [...held])) {
         views.set(name, cell);
       }
       forget(new Set(undone.cells));

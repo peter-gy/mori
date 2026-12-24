@@ -18,6 +18,7 @@ import { attempt, settled } from "./internal/driver.ts";
 import type { Driver, SessionEvent } from "./internal/driver.ts";
 import type * as RelationFiles from "./internal/relationFiles.ts";
 import * as Relations from "./internal/duckdbRelations.ts";
+import type { Settled } from "./internal/transaction.ts";
 import * as Preview from "./internal/duckdbPreview.ts";
 import { queryCatalog } from "./internal/relationQuery.ts";
 
@@ -213,7 +214,7 @@ export const open = Effect.fnUntraced(function* (
   /** Runs session work, whose statement an interrupted caller stops. */
   const session = <A>(work: (signal: AbortSignal) => Promise<A>) =>
     settled((signal) => Relations.interruptible(execution, signal, () => work(signal)));
-  const stream = async (sql: string, signal: AbortSignal) => {
+  const stream = async (sql: string, signal: AbortSignal, starts?: () => void) => {
     signal.throwIfAborted();
     const prepared = await execution.prepare(sql);
     try {
@@ -226,6 +227,7 @@ export const open = Effect.fnUntraced(function* (
       ) {
         throw new Error("The joined document's attachments are fixed.");
       }
+      starts?.();
       return await prepared.startStream().getResult();
     } finally {
       prepared.destroySync();
@@ -273,7 +275,8 @@ export const open = Effect.fnUntraced(function* (
 
   /**
    * Runs one statement and tells the listener what it left. DuckDB undoes a statement
-   * that fails or is interrupted, and such a failure aborts an open transaction.
+   * that fails, and such a failure aborts an open transaction. One that was interrupted
+   * may have committed before the interrupt reached it.
    */
   const statement = async <A>(
     sql: string,
@@ -282,22 +285,32 @@ export const open = Effect.fnUntraced(function* (
   ) => {
     const [parsed] = splitStatements(sql, "duckdb");
     const control = parsed ? transactionControl(parsed) : null;
-    let failed = true;
+    let outcome: Settled["outcome"] = "failed";
+    let started = false;
     settling = control?.kind === "rollback";
     try {
-      const value = await read(await stream(sql, signal));
+      const result = await stream(sql, signal, () => {
+        started = true;
+      });
+      const value = await read(result);
       // DuckDB answers a COMMIT of an aborted transaction as a success.
       if (control?.kind === "commit" && state === "aborted") {
         throw new Error(
           "An earlier error aborted the transaction, so COMMIT rolled back its changes.",
         );
       }
-      failed = false;
+      outcome = "succeeded";
       return value;
+    } catch (error) {
+      const interrupted = error instanceof Error && /^INTERRUPT/i.test(error.message);
+      if (started && (interrupted || signal.aborted)) {
+        outcome = "unknown";
+      }
+      throw error;
     } finally {
       settling = true;
       try {
-        if (control !== null || (failed && state !== "none")) {
+        if (control !== null || (outcome !== "succeeded" && state !== "none")) {
           state = await transactionState();
         }
       } finally {
@@ -306,9 +319,9 @@ export const open = Effect.fnUntraced(function* (
       listener?.({
         kind: "settled",
         control,
-        failed,
+        outcome,
         open: state !== "none",
-        wrote: failed ? [] : analyzeCell(sql, "duckdb").writes,
+        wrote: outcome === "failed" ? [] : analyzeCell(sql, "duckdb").writes,
       });
     }
   };
@@ -317,7 +330,7 @@ export const open = Effect.fnUntraced(function* (
     listener?.({
       kind: "settled",
       control: null,
-      failed: false,
+      outcome: "succeeded",
       open: state !== "none",
       wrote: [qualified(["temp", name])],
     });

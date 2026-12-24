@@ -19,10 +19,11 @@ export type Control =
 /** A statement once the engine is done with it, whatever became of its caller. */
 export interface Settled {
   readonly control: Control | null;
-  readonly failed: boolean;
+  /** `unknown` for a statement that was interrupted, which may have finished before. */
+  readonly outcome: "succeeded" | "failed" | "unknown";
   /** Whether the session holds a transaction now, including an aborted one. */
   readonly open: boolean;
-  /** The names whose values the statement changed. */
+  /** The names whose values the statement changed, or may have. */
   readonly wrote: ReadonlyArray<string>;
 }
 
@@ -42,7 +43,8 @@ export type Transaction<Cell, Views> = ReadonlyArray<Frame<Cell, Views>>;
 
 /** What a rollback took out of the session. */
 export interface Undone<Cell, Views> {
-  readonly views: Views;
+  /** The views the session holds now. An interrupted COMMIT leaves two possibilities. */
+  readonly views: ReadonlyArray<Views>;
   readonly cells: ReadonlyArray<Cell>;
   /** The names other cells may have read since they changed, which changed back. */
   readonly published: ReadonlyArray<string>;
@@ -78,7 +80,7 @@ const undo = <Cell, Views>(
   frames: Transaction<Cell, Views>,
   views: Views,
 ): Undone<Cell, Views> => ({
-  views: frames[0]?.views ?? views,
+  views: [frames[0]?.views ?? views],
   cells: frames.flatMap((item) => item.cells),
   published: published(frames),
 });
@@ -111,29 +113,40 @@ const extend = <Cell, Views>(
 /**
  * Follows one statement. A transaction that is gone was committed only by a COMMIT or
  * the RELEASE of its first savepoint that succeeded. Anything else that ends it, such
- * as an `INSERT OR ROLLBACK` that fails, rolled it back.
+ * as an `INSERT OR ROLLBACK` that fails, rolled it back. An interrupted COMMIT may have
+ * done either, so it takes the cells' results back and publishes what they wrote.
  */
 export const settle = <Cell, Views>(
   transaction: Transaction<Cell, Views>,
-  { control, failed, open, wrote }: Settled,
+  { control, outcome, open, wrote }: Settled,
   views: Views,
 ): Step<Cell, Views> => {
   const nothing = { undone: null, written: [], committed: [] };
+  const done = outcome === "succeeded";
 
   if (!open) {
     if (transaction.length === 0) {
       return { ...nothing, transaction, written: wrote };
     }
-    return !failed && keeps(control)
+    if (done && keeps(control)) {
+      return {
+        transaction: [],
+        undone: null,
+        written: unpublished(transaction),
+        committed: published(transaction),
+      };
+    }
+    const undone = undo(transaction, views);
+    return outcome === "unknown" && keeps(control)
       ? {
+          ...nothing,
           transaction: [],
-          undone: null,
+          undone: { ...undone, views: [...undone.views, views] },
           written: unpublished(transaction),
-          committed: published(transaction),
         }
-      : { ...nothing, transaction: [], undone: undo(transaction, views) };
+      : { ...nothing, transaction: [], undone };
   }
-  if (!failed && control?.kind === "savepoint") {
+  if (done && control?.kind === "savepoint") {
     return { ...nothing, transaction: [...transaction, frame(control.name, views)] };
   }
   if (transaction.length === 0) {
@@ -142,7 +155,7 @@ export const settle = <Cell, Views>(
       transaction: extend([frame(null, views)], { unpublished: wrote }),
     };
   }
-  if (!failed && (control?.kind === "release" || control?.kind === "rollback-to")) {
+  if (done && (control?.kind === "release" || control?.kind === "rollback-to")) {
     const at = transaction.findLastIndex((item) => item.savepoint === control.name);
     const inner = transaction.slice(Math.max(at, 0));
     const outer = transaction.slice(0, Math.max(at, 0));
@@ -151,7 +164,7 @@ export const settle = <Cell, Views>(
       const undone = undo(inner, views);
       return {
         ...nothing,
-        transaction: [...outer, frame(control.name, undone.views)],
+        transaction: [...outer, frame(control.name, transaction[at]?.views ?? views)],
         undone,
       };
     }

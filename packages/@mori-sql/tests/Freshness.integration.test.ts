@@ -7,7 +7,7 @@ import * as Os from "node:os";
 import * as Path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "@effect/vitest";
-import { Effect } from "effect";
+import { Arbitrary, Effect, Schema } from "effect";
 import type { Driver } from "../src/internal/driver.ts";
 import { start } from "./session.ts";
 
@@ -214,6 +214,93 @@ describe.each(["sqlite", "duckdb"] as const)("a %s reader", (engine) => {
       expect(s.current("reader")).toBe(false);
       expect(yield* count(s)).toBe("1");
     }).pipe(Effect.scoped),
+  );
+});
+
+const shared = [
+  "INSERT INTO t SELECT coalesce(max(x), 0) + 1 FROM t",
+  "INSERT INTO t SELECT max(x) FROM t",
+  "DELETE FROM t WHERE x = 1",
+  "SELECT no",
+  "BEGIN",
+  "COMMIT",
+  "ROLLBACK",
+];
+const statements = {
+  duckdb: shared,
+  sqlite: [
+    ...shared,
+    "INSERT OR FAIL INTO t SELECT max(x) + column1 FROM t, (VALUES (1), (2), (2)) GROUP BY rowid",
+    "INSERT OR ROLLBACK INTO t SELECT max(x) FROM t",
+    "SAVEPOINT here",
+    "ROLLBACK TO here",
+    "RELEASE here",
+  ],
+};
+const below = (count: number) =>
+  Arbitrary.schema(
+    Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: count - 1 })),
+  );
+
+/**
+ * Cells of `specs/SessionFreshness.tla.ts` against the engines themselves: what a client
+ * reads as current is what the session answers.
+ */
+describe.each(["sqlite", "duckdb"] as const)("any %s cells", (engine) => {
+  const choices = statements[engine];
+  const cell = Arbitrary.all({
+    code: Arbitrary.array(below(choices.length), { minLength: 1, maxLength: 4 }),
+    scratch: below(4),
+    /** Milliseconds until the run is cancelled, or 4 and more for never. */
+    patience: below(12),
+  });
+
+  it.effect.prop(
+    "outdate a reader exactly when they may have changed its table",
+    { cells: Arbitrary.array(cell, { minLength: 2, maxLength: 9 }) },
+    ({ cells: writers }) =>
+      Effect.promise(() =>
+        Effect.runPromise(
+          Effect.gen(function* () {
+            const s = yield* start(engine, cells);
+            yield* s.run("made");
+            // An aborted transaction answers nothing, and no result can be compared.
+            const rows = Effect.map(
+              Effect.result(s.driver.execute("SELECT x FROM t ORDER BY x")),
+              (result) =>
+                result._tag === "Success" ? JSON.stringify(result.success.rows) : null,
+            );
+            let saw = yield* rows;
+
+            for (const { code, scratch, patience } of writers) {
+              const sql = code.map((i) => choices[i] ?? "SELECT 1").join("; ");
+              if (scratch === 0) {
+                yield* s.execute(sql);
+              } else {
+                s.edit({ ...cells, writer: sql });
+                const run = yield* s.submit("writer");
+                if (patience < 4) {
+                  yield* Effect.sleep(patience);
+                  yield* s.backend.cancel(run.runId);
+                }
+                yield* run.done;
+              }
+              const now = yield* rows;
+              if (now === null) {
+                continue;
+              }
+              if (s.current("reader")) {
+                expect(now, sql).toBe(saw);
+              }
+              s.edit(cells);
+              expect((yield* s.run("reader")).outcome).toBe("succeeded");
+              saw = yield* rows;
+              expect(s.current("reader")).toBe(true);
+            }
+          }).pipe(Effect.scoped),
+        ),
+      ),
+    { timeout: 120_000, arbitrary: { runs: 15, seed: 5, maxShrinks: 30 } },
   );
 });
 
