@@ -2,14 +2,13 @@
  * The render endpoint a gateway serves at `POST /api/hosts/<id>/render`.
  *
  * The body names a notebook and a {@link Api.Request}, and the reply carries the
- * render's {@link Api.Metadata} and its bytes in base64. The endpoint opens the
- * notebook's stream on the host with the host's own credentials, renders the state
- * the stream shows, and reads table rows through the same connection, so a render
- * needs nothing from the caller but the request. Streams stay open between renders
- * of the same notebook for {@link idle}, so a run of renders shares one. A render waits a
- * moment for a stream that broke off, and otherwise says that the host does not answer
- * rather than draw what the notebook held before. A request whose
- * caller leaves stops waiting, and its render stops with the last request that wants it.
+ * render's {@link Api.Metadata} and its bytes in base64. For each request, the endpoint
+ * finds the notebook in the host's catalog, opens its stream, and renders the snapshot
+ * the stream starts with, so a picture shows what the host held after the request
+ * arrived, with every edit and run the host confirmed before. A stream kept from an
+ * earlier render could still be behind. A host that does not answer fails the render. A
+ * request whose caller leaves stops waiting, and its render stops with the last request
+ * that wants it.
  *
  * @example
  * ```sh
@@ -20,27 +19,25 @@
  *
  * @module
  */
+import { StreamRefused } from "@mori/clients/Client";
 import * as Session from "@mori/clients/Session";
 import type * as Canvas from "@mori/protocol/Canvas";
 import * as Gateway from "@mori/view/Gateway";
 import * as Snapshot from "@mori/view/Snapshot";
-import { Cause, Data, Duration, Effect, Exit, Option, RcMap, Schema } from "effect";
-import type { Scope } from "effect";
+import { Cause, Duration, Effect, Exit, Option, Schema } from "effect";
 import * as Api from "./Api.ts";
 import * as Render from "./Render.ts";
 import { RenderProblem } from "./Render.ts";
 
-/** How long a notebook's stream stays open after its last render. */
-export const idle = Duration.seconds(30);
+/** How long the host may take to show its catalog, and then the notebook. */
+const patience = Duration.seconds(5);
 
-/** How long a render waits for a stream that broke off to catch up again. */
-const recovery = Duration.seconds(3);
-
-/** The host a request renders on, with the credentials the gateway holds for it. */
+/** The host a request renders on. */
 export interface Host {
   readonly id: string;
   readonly url: string;
-  readonly token: string;
+  /** Sends a request to the host's API with the credentials the gateway holds for it. */
+  readonly fetch: typeof globalThis.fetch;
   /**
    * Reads the canvas file of the notebook with this id, for a host that keeps no canvas
    * in its notebooks. Answers null for a notebook with no such file to read, and rejects
@@ -82,51 +79,62 @@ const problem = (status: number, failure: RenderProblem): Answer => ({
   },
 });
 
-const unreachable = (detail: string) =>
-  new RenderProblem({
-    title: "The notebook stream did not open",
-    detail,
-    next: "Check the host is still running, then render again.",
-  });
-
-/** A stream opened for an earlier render no longer follows its host. */
-const stale = () =>
-  new RenderProblem({
-    title: "The host does not answer",
-    detail: `The document's stream ended and did not come back within ${Duration.format(recovery)}.`,
-    next: "Check the host is still running, then render again.",
-    status: 503,
-  });
-
 const reasonOf = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
 
-interface Opened {
-  readonly client: ReturnType<typeof Session.connect>;
-  readonly session: Session.NotebookSession;
-}
+/** Why the document could not be read: the host refused the token, or did not answer. */
+const unread = (cause: unknown) =>
+  Schema.is(StreamRefused)(cause) && (cause.status === 401 || cause.status === 403)
+    ? new RenderProblem({
+        title: "The host refused the token",
+        detail: `The document could not be read: ${reasonOf(cause)}`,
+        next: "Add the host again with its current token, then render again.",
+        status: 422,
+      })
+    : new RenderProblem({
+        title: "The host does not answer",
+        detail: `The document could not be read: ${reasonOf(cause)}`,
+        next: "Check the host is still running, then render again.",
+        status: 503,
+      });
 
-/** Structural key for one notebook stream: the host, the notebook, and who attaches. */
-class StreamKey extends Data.Class<{
-  readonly hostId: string;
-  readonly url: string;
-  readonly token: string;
-  readonly notebook: string;
-  readonly kind: Attachment["kind"];
-  readonly name: Attachment["name"];
-  readonly identity: Attachment["identity"];
-}> {}
+/** The state of the notebook `reference` names on the host, read anew. */
+const read = Effect.fnUntraced(function* (
+  client: ReturnType<typeof Session.connect>,
+  host: string,
+  reference: string,
+) {
+  const timeout = Duration.toMillis(patience);
+  const { notebooks } = yield* Effect.acquireUseRelease(
+    Effect.sync(() => new Session.HostSession(client)),
+    (catalog) =>
+      Effect.tryPromise({
+        try: () => catalog.waitFor((state) => state.phase === "live", timeout),
+        catch: unread,
+      }),
+    (catalog) => Effect.sync(() => catalog.close()),
+  );
+  const record = Session.notebookNamed(notebooks.values(), reference);
 
-const keyOf = (host: Host, notebook: string, attachment: Attachment) =>
-  new StreamKey({
-    hostId: host.id,
-    url: host.url,
-    token: host.token,
-    notebook,
-    kind: attachment.kind,
-    name: attachment.name,
-    identity: attachment.identity,
-  });
+  if (record === undefined) {
+    return yield* new RenderProblem({
+      title: "Unknown notebook",
+      detail: `Host ${host} has no notebook ${reference}.`,
+      next: "List the host's notebooks and name one by its id, path, or name.",
+      status: 404,
+    });
+  }
+
+  return yield* Effect.acquireUseRelease(
+    Effect.sync(() => new Session.NotebookSession(client.notebook(record.id))),
+    (session) =>
+      Effect.tryPromise({
+        try: () => session.waitFor((state) => state.phase === "live", timeout),
+        catch: unread,
+      }),
+    (session) => Effect.sync(() => session.close()),
+  );
+});
 
 /** `snapshot` with the canvas its layout file holds, when the notebook keeps none itself. */
 const placed = (
@@ -149,104 +157,11 @@ const placed = (
         Effect.map((canvas) => (canvas === null ? snapshot : { ...snapshot, canvas })),
       );
 
-/**
- * Builds the handler. It renders with the {@link Render.Service} in context, and
- * closes the streams it holds when the scope closes.
- */
-export const make: Effect.Effect<Handler, never, Render.Service | Scope.Scope> =
-  Effect.gen(function* () {
+/** Builds the handler. It renders with the {@link Render.Service} in context. */
+export const make: Effect.Effect<Handler, never, Render.Service> = Effect.gen(
+  function* () {
     const renderer = yield* Render.Service;
     const context = yield* Effect.context<never>();
-
-    const streams = yield* RcMap.make({
-      lookup: (key: StreamKey) =>
-        Effect.acquireRelease(
-          Effect.gen(function* () {
-            const attachment: Attachment =
-              key.identity === undefined
-                ? { kind: key.kind, name: key.name }
-                : { kind: key.kind, name: key.name, identity: key.identity };
-            const client = Session.connect({
-              url: key.url,
-              token: key.token,
-              attachment,
-            });
-            const record = yield* Effect.acquireUseRelease(
-              Effect.sync(() => new Session.HostSession(client)),
-              (catalog) =>
-                Effect.tryPromise({
-                  try: async () => {
-                    await catalog.waitFor((state) => state.phase === "live");
-                    return Session.notebookNamed(
-                      catalog.state.notebooks.values(),
-                      key.notebook,
-                    );
-                  },
-                  catch: (cause) => unreachable(String(cause)),
-                }).pipe(Effect.onInterrupt(() => Effect.sync(() => catalog.close()))),
-              (catalog) => Effect.sync(() => catalog.close()),
-            );
-            if (record === undefined) {
-              return yield* new RenderProblem({
-                title: "Unknown notebook",
-                detail: `Host ${key.hostId} has no notebook ${key.notebook}.`,
-                next: "List the host's notebooks and name one by its id, path, or name.",
-                status: 404,
-              });
-            }
-            const session = new Session.NotebookSession(client.notebook(record.id));
-            yield* Effect.tryPromise({
-              try: () =>
-                session.waitFor(
-                  (state) => state.status === "connected" && state.phase === "live",
-                ),
-              catch: (cause) => unreachable(String(cause)),
-            }).pipe(
-              Effect.onError(() => Effect.sync(() => session.close())),
-              Effect.onInterrupt(() => Effect.sync(() => session.close())),
-            );
-            return { client, session } satisfies Opened;
-          }),
-          (opened) =>
-            Effect.sync(() => {
-              opened.session.close();
-            }),
-        ),
-      idleTimeToLive: idle,
-    });
-
-    /** The stream of `key`, once it shows what the notebook holds now. */
-    const followed = (key: StreamKey) =>
-      RcMap.get(streams, key).pipe(
-        Effect.tap(({ session }) =>
-          Effect.tryPromise({
-            try: (signal) =>
-              session.waitFor(
-                (state) => state.status === "connected" && state.phase === "live",
-                Duration.toMillis(recovery),
-                signal,
-              ),
-            catch: stale,
-          }),
-        ),
-      );
-
-    /** Opens the stream anew when it ended, as for a host that came back with new ids. */
-    const current = (key: StreamKey) =>
-      followed(key).pipe(
-        Effect.catch((error) =>
-          Effect.gen(function* () {
-            const { session } = yield* RcMap.get(streams, key);
-
-            if (session.state.status !== "closed") {
-              return yield* error;
-            }
-            yield* RcMap.invalidate(streams, key);
-
-            return yield* followed(key);
-          }),
-        ),
-      );
 
     const answer = Effect.fnUntraced(function* (
       host: Host,
@@ -263,65 +178,56 @@ export const make: Effect.Effect<Handler, never, Render.Service | Scope.Scope> =
             }),
         ),
       );
-      const { notebook, ...request } = body;
-      const key = keyOf(host, notebook, attachment);
-      return yield* Effect.scoped(
-        Effect.gen(function* () {
-          const opened = yield* current(key);
-          const snapshot = yield* placed(
-            host,
-            Snapshot.fromState(opened.session.state),
-            opened.session.state.notebook?.id ?? notebook,
-            request.show,
-          );
-          const gateway = Gateway.Service.of({
-            origin: host.url,
-            identity: attachment.identity ?? "mori-render",
-            client: () => opened.client,
-            observed: () => opened.client,
-            request: () =>
-              Effect.fail(
-                new Gateway.Unreachable({
-                  message: "A render reaches its host directly.",
-                }),
-              ),
-            authorize: () => {},
-          });
-          const rendered = yield* renderer
-            .render({
-              target: {
-                host: host.id,
-                notebook: opened.session.state.notebook?.id ?? notebook,
-              },
-              snapshot,
-              request,
-              relay: async (path, query, signal) => {
-                const response = await fetch(`${host.url}${path}`, {
-                  method: "POST",
-                  headers: {
-                    authorization: `Bearer ${host.token}`,
-                    "content-type": "application/json",
-                  },
-                  body: query,
-                  signal,
-                });
-                return {
-                  status: response.status,
-                  type: response.headers.get("content-type") ?? "application/json",
-                  body: await response.text(),
-                };
-              },
-            })
-            .pipe(Effect.provideService(Gateway.Service, gateway));
-          return {
-            status: 200,
-            body: {
-              render: rendered.metadata,
-              data: Buffer.from(rendered.data).toString("base64"),
-            } satisfies Api.Reply,
-          } satisfies Answer;
-        }),
+      const { notebook: reference, ...request } = body;
+      const client = Session.connect({ url: host.url, fetch: host.fetch, attachment });
+      const state = yield* read(client, host.id, reference);
+      const notebook = state.notebook?.id ?? reference;
+      const snapshot = yield* placed(
+        host,
+        Snapshot.fromState(state),
+        notebook,
+        request.show,
       );
+      const gateway = Gateway.Service.of({
+        origin: host.url,
+        identity: attachment.identity ?? "mori-render",
+        client: () => client,
+        observed: () => client,
+        request: () =>
+          Effect.fail(
+            new Gateway.Unreachable({
+              message: "A render reaches its host directly.",
+            }),
+          ),
+        authorize: () => {},
+      });
+      const rendered = yield* renderer
+        .render({
+          target: { host: host.id, notebook },
+          snapshot,
+          request,
+          relay: async (path, query, signal) => {
+            const response = await host.fetch(`${host.url}${path}`, {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: query,
+              signal,
+            });
+            return {
+              status: response.status,
+              type: response.headers.get("content-type") ?? "application/json",
+              body: await response.text(),
+            };
+          },
+        })
+        .pipe(Effect.provideService(Gateway.Service, gateway));
+      return {
+        status: 200,
+        body: {
+          render: rendered.metadata,
+          data: Buffer.from(rendered.data).toString("base64"),
+        } satisfies Api.Reply,
+      } satisfies Answer;
     });
 
     return (host, body, attachment, signal) =>
@@ -353,4 +259,5 @@ export const make: Effect.Effect<Handler, never, Render.Service | Scope.Scope> =
             )
           : problem(failure.status ?? 422, failure);
       });
-  });
+  },
+);

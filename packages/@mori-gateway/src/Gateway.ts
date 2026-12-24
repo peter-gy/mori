@@ -23,7 +23,8 @@
  *
  * With a {@link Options.render} function, the gateway also serves `POST
  * /api/hosts/<id>/render`, which renders a notebook's cell, frame or canvas as an
- * image or markup with the host's credentials, for the web app, agents and checks.
+ * image or markup, for the web app, agents and checks. The function reaches the host
+ * through the gateway, which keeps the token.
  *
  * @example
  * ```ts
@@ -94,11 +95,16 @@ export interface Options {
   readonly render?: Render | undefined;
 }
 
-/** A host a render reaches, with the credentials the gateway holds for it. */
+/** A host a render reaches. */
 export interface RenderHost {
   readonly id: string;
   readonly url: string;
-  readonly token: string;
+  /**
+   * Sends a request to the host's API with the host's token. Each request looks the host
+   * up again, and one to a host that stopped is answered as the proxy answers it, so no
+   * other program at its address receives the token.
+   */
+  readonly fetch: typeof globalThis.fetch;
   /** Reads a notebook's canvas file, null without one, as {@link Layouts.canvas} does. */
   readonly layout: (
     notebook: string,
@@ -457,6 +463,29 @@ function createHandler(options: Serving) {
         .pipe(Effect.catch((error) => Effect.succeed(Connections.refused(error)))),
       { signal },
     );
+
+  /** Sends a render's requests to the host with an id, as {@link RenderHost.fetch} says. */
+  const reach =
+    (id: string): RenderHost["fetch"] =>
+    async (input, init) => {
+      const signal = init?.signal ?? new AbortController().signal;
+      const found = await resolve(id, "read", signal);
+
+      if ("status" in found) {
+        return Response.json(found.body, { status: found.status });
+      }
+      const headers = new Headers(init?.headers);
+      headers.set("authorization", `Bearer ${found.token}`);
+
+      try {
+        return await fetch(input, { ...init, headers, redirect: "error" });
+      } catch (error) {
+        if (!signal.aborted) {
+          connections.doubt();
+        }
+        throw error;
+      }
+    };
 
   async function proxy(
     request: NodeHttp.IncomingMessage,
@@ -874,7 +903,7 @@ function createHandler(options: Serving) {
         {
           id: host.summary.id,
           url: host.summary.url,
-          token: host.token,
+          fetch: reach(host.summary.id),
           layout: (notebook, stopped) =>
             run(Layouts.canvas(connections, { host: host.summary.id, notebook }), {
               signal: stopped,

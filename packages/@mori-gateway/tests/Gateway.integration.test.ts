@@ -268,7 +268,7 @@ describe("Gateway.serve", () => {
     ]);
   });
 
-  it("renders on a host with its credentials and the caller's attachment", async () => {
+  it("renders on a host with the caller's attachment, and keeps the token to itself", async () => {
     const calls: Array<{
       host: Gateway.RenderHost;
       body: string;
@@ -305,7 +305,7 @@ describe("Gateway.serve", () => {
         host: {
           id: "lab",
           url: "http://127.0.0.1:9/api",
-          token: "secret",
+          fetch: expect.any(Function),
           layout: expect.any(Function),
         },
         body: '{"notebook":"n1","show":{"kind":"canvas"}}',
