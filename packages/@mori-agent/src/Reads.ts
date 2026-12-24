@@ -230,8 +230,10 @@ export function after(read: Read, { state, changes, sent, response }: Accepted):
       continue;
     }
     const asked = changes[index];
+    // The reply to a parameter's change holds the cell's code as it was, as its undo.
     const wrote =
       asked?.kind === "create_cell" ||
+      asked?.kind === "set_parameter" ||
       (asked?.kind === "replace_cell" && asked.cell.code !== undefined);
     const before = state.cells.get(id)?.etag;
     const etag = response.cells[id]?.etag;

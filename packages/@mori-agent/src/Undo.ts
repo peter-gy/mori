@@ -9,7 +9,7 @@
  * @module
  */
 import type * as CellEdit from "@mori/clients/Edit";
-import * as Session from "@mori/clients/Session";
+import type * as Session from "@mori/clients/Session";
 import * as Canvas from "@mori/protocol/Canvas";
 import type { Change } from "@mori/protocol/Schemas";
 import type { Schema } from "effect";
@@ -19,11 +19,12 @@ type State = Session.NotebookState;
 /**
  * Undoes `changes`, which the host took as `sent`, in the notebook `state` shows.
  *
- * A deleted cell comes back with its id beside the cell it followed. Code a host
- * withholds cannot come back.
+ * A deleted cell comes back with its id beside the cell it followed. A parameter comes
+ * back as the code it was in, since a literal can lose its form with its value: `4` set
+ * to `4.5` and back would read `4.0`. Code a host withholds cannot come back.
  */
 export function cells(
-  state: Pick<State, "cells" | "document" | "syntax">,
+  state: Pick<State, "cells" | "document">,
   changes: ReadonlyArray<CellEdit.Change>,
   sent: ReadonlyArray<Change>,
 ): ReadonlyArray<CellEdit.Change> {
@@ -34,7 +35,6 @@ export function cells(
       change.kind === "delete_cell" ? [change.id] : [],
     ),
   );
-  const described = Session.describe(state);
 
   const undone = changes.flatMap((change, index): ReadonlyArray<CellEdit.Change> => {
     switch (change.kind) {
@@ -62,32 +62,26 @@ export function cells(
             ];
       }
       case "set_parameter": {
-        const was = described
-          .get(change.cell)
-          ?.parameters.find((parameter) => parameter.name === change.name);
-        return was === undefined
+        const was = state.cells.get(change.cell);
+        return was === undefined || was.code === null
           ? []
-          : [
-              {
-                kind: "set_parameter",
-                cell: change.cell,
-                name: change.name,
-                value: was.literal.value,
-              },
-            ];
+          : [{ kind: "replace_cell", cell: { id: was.id, code: was.code } }];
       }
       default:
         return [];
     }
   });
 
+  /** Whether the undone notebook holds a cell, so another one can go beside it. */
+  const holds = (id: string) =>
+    !deleted.has(id) || typeof state.cells.get(id)?.code === "string";
   const kept = order.find((id) => !deleted.has(id));
   const restored = order.flatMap((id, index): ReadonlyArray<CellEdit.Change> => {
     const was = state.cells.get(id);
     if (!deleted.has(id) || was === undefined || was.code === null) {
       return [];
     }
-    const previous = order[index - 1];
+    const previous = order.slice(0, index).findLast(holds);
     const cell = { id, code: was.code, name: was.name, config: was.config };
     if (previous !== undefined && !reordered) {
       return [{ kind: "create_cell", cell, after: previous }];
@@ -100,11 +94,16 @@ export function cells(
   return [
     ...undone,
     ...restored,
-    ...(reordered ? [{ kind: "set_order" as const, order: [...order] }] : []),
+    ...(reordered ? [{ kind: "set_order" as const, order: order.filter(holds) }] : []),
   ];
 }
 
-/** Undoes `patch` on the canvas it was applied to. */
+/**
+ * Undoes `patch` on the canvas it was applied to.
+ *
+ * A frame the patch removed comes back after the others, since a patch gives no order and
+ * replacing the frames that followed it would undo what someone else did to them.
+ */
 export function canvas(before: Canvas.Canvas, patch: Canvas.Patch): Canvas.Patch {
   const { positions = {}, frames = [], remove_frames: removed = [] } = patch;
   const touched = new Set([...frames.map((frame) => frame.id), ...removed]);
@@ -113,14 +112,14 @@ export function canvas(before: Canvas.Canvas, patch: Canvas.Patch): Canvas.Patch
   const added = [...touched].filter((id) => !known.has(id));
   const places = [
     ...Object.keys(positions),
-    ...removed.map((id) => Canvas.nodeOf(id)).filter((node) => !(node in positions)),
+    ...removed.map(Canvas.nodeOf).filter((node) => !Object.hasOwn(positions, node)),
   ];
+  const placeOf = (node: string) =>
+    Object.hasOwn(before.positions, node) ? (before.positions[node] ?? null) : null;
   return {
     ...(patch.arrangement !== undefined && { arrangement: before.arrangement }),
     ...(places.length > 0 && {
-      positions: Object.fromEntries(
-        places.map((node) => [node, before.positions[node] ?? null]),
-      ),
+      positions: Object.fromEntries(places.map((node) => [node, placeOf(node)])),
     }),
     ...(earlier.length > 0 && { frames: earlier }),
     ...(added.length > 0 && { remove_frames: added }),
