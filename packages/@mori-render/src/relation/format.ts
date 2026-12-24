@@ -1,5 +1,6 @@
 /** How the relation table reads a column's type and displays its values. @module */
 import type * as Relations from "@mori/protocol/Relations";
+import * as Json from "@mori/relations/Json";
 import { Schema } from "effect";
 
 export const Kind = Schema.Literals([
@@ -185,16 +186,7 @@ export function fullValue(cell: string | null) {
   const trimmed = cell.trimStart();
   if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
     try {
-      const value: unknown = JSON.parse(cell, (_key, field: unknown, context) => {
-        if (typeof field !== "number") {
-          return field;
-        }
-        if (context?.source === undefined) {
-          throw new TypeError("The browser cannot preserve JSON number precision");
-        }
-        return JSON.rawJSON(context.source);
-      });
-      return JSON.stringify(value, null, 2);
+      return Json.pretty(cell);
     } catch {
       return cell;
     }

@@ -96,3 +96,14 @@ it("shows a response whose lifetime ends past every date", () => {
     "9999-12-31T23:59:59.999Z",
   );
 });
+
+it("keeps the digits of an id that a JavaScript number would round", () => {
+  const id = "1234567890123456789";
+  const object = show("application/json", `{"id":${id}}`);
+  const table = show("application/json", `[{"id":${id},"p":0.00002}]`);
+
+  expect(object.media.data).toContain(id);
+  expect(JSON.stringify(table.media)).toContain(id);
+  expect(JSON.stringify(table.media)).toContain("0.00002");
+  expect(table.rows?.data).toEqual([[id, "0.00002"]]);
+});

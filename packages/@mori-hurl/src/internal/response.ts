@@ -17,7 +17,7 @@ import * as Http from "@mori/protocol/Http";
 import { Schemas } from "@mori/protocol/Schemas";
 import * as Rows from "@mori/relations";
 import { renderTable, unviewed } from "@mori/relations/Html";
-import { Option, Schema } from "effect";
+import * as Json from "@mori/relations/Json";
 import type * as Hurl from "../Hurl.ts";
 
 /** The bytes of a body an output shows. */
@@ -117,9 +117,6 @@ function exchange(
   };
 }
 
-const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Json));
-const isRecords = Schema.is(Schema.Array(Schema.Record(Schema.String, Schema.Json)));
-
 const reasons = new Map([
   [200, "OK"],
   [201, "Created"],
@@ -191,12 +188,14 @@ const whole = (
 
 /** A JSON body as a table when it is one, and as text otherwise. */
 function structured(text: string): Presented {
-  const value = Option.getOrUndefined(decodeJson(text));
+  let value: ReturnType<typeof Json.records>;
 
-  if (value === undefined) {
+  try {
+    value = Json.records(text);
+  } catch {
     return { media: plain(text) };
   }
-  if (isRecords(value) && value.length > 0) {
+  if (value !== undefined) {
     try {
       const rows = Rows.fromRecords(value);
       const columns = rows.columns.map((column) => column.name);
@@ -212,7 +211,7 @@ function structured(text: string): Presented {
       };
     }
   }
-  const shown = JSON.stringify(value, null, 2);
+  const shown = Json.pretty(text);
 
   return {
     media:

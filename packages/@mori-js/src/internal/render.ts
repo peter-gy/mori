@@ -11,7 +11,7 @@
 import * as Bundle from "@mori/protocol/Bundle";
 import * as Rows from "@mori/relations";
 import * as ArrowRows from "@mori/relations/Arrow";
-import { renderTable, unviewed } from "@mori/relations/Html";
+import { formatNumber, renderTable, unviewed } from "@mori/relations/Html";
 import * as Arrow from "apache-arrow";
 import * as Util from "node:util";
 import { Predicate, Schema } from "effect";
@@ -144,17 +144,6 @@ export function preview(value: unknown): string {
   return text.length + suffix.length > 100
     ? text.slice(0, 99 - suffix.length) + "…" + suffix
     : text + suffix;
-}
-
-/** Formats a number for a table cell or chart label. */
-export function formatNumber(value: number): string {
-  if (!Number.isFinite(value)) {
-    return String(value);
-  }
-
-  return value.toLocaleString("en-US", {
-    maximumFractionDigits: Number.isInteger(value) ? 0 : Math.abs(value) >= 100 ? 1 : 3,
-  });
 }
 
 /** A JSON value standing for `value`, cut off at `depth` levels and 200 items. */

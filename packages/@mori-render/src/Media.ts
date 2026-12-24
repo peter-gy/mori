@@ -23,6 +23,7 @@ import { Effect, Schema, Stream } from "effect";
 import type { Scope } from "effect";
 import * as Bundle from "@mori/protocol/Bundle";
 import * as Http from "@mori/protocol/Http";
+import * as Json from "@mori/relations/Json";
 import type { Html } from "effect/ui/html";
 import { Markdown, MarkdownParser } from "effect/ui/html";
 import type { Accepted, Target } from "@mori/view/Notebook";
@@ -143,12 +144,20 @@ export function imageSize(mimetype: string, data: string): Size {
   }
 }
 
-const pretty = (data: string) => {
-  try {
-    return JSON.stringify(JSON.parse(data), null, 2);
-  } catch {
-    return data;
+const laidOut = new WeakMap<Snapshot.Media, string>();
+
+/** JSON media over indented lines, or as it came when it is not JSON. */
+const pretty = (media: Snapshot.Media) => {
+  let text = laidOut.get(media);
+  if (text === undefined) {
+    try {
+      text = Json.pretty(media.data);
+    } catch {
+      text = media.data;
+    }
+    laidOut.set(media, text);
   }
+  return text;
 };
 
 /** Whether Markdown source parses, which it doesn't when it holds raw HTML. */
@@ -292,7 +301,7 @@ export const Kinds: ReadonlyArray<Kind> = [
         ? h.div
             .class("media media-vega")
             .onMount(RenderVega({ mimetype: media.mimetype, data: media.data }))
-        : h.pre.class("media media-json").children(pretty(media.data)),
+        : h.pre.class("media media-json").children(pretty(media)),
     raster: () => "browser",
   },
   {
@@ -314,7 +323,7 @@ export const Kinds: ReadonlyArray<Kind> = [
     id: "json",
     matches: ({ mimetype }) =>
       mimetype === "application/json" || mimetype.endsWith("+json"),
-    view: (h, { data }) => h.pre.class("media media-json").children(pretty(data)),
+    view: (h, media) => h.pre.class("media media-json").children(pretty(media)),
     raster: () => "browser",
   },
   {

@@ -65,33 +65,16 @@ const clip = (text: string, limit = textLimit) =>
     ? { text: `${head(text, limit)}…`, truncated: true }
     : { text, truncated: false };
 
-const entities = new Map([
-  ["amp", "&"],
-  ["lt", "<"],
-  ["gt", ">"],
-  ["quot", '"'],
-  ["apos", "'"],
-  ["nbsp", " "],
-]);
-
 /** HTML as the text a reader sees, with table rows and cells kept apart. */
 const htmlText = (html: string) =>
-  html
-    .replaceAll(/<(script|style)[\s\S]*?<\/\1>/gi, "")
-    .replaceAll(/<\/(tr|p|div|li|h[1-6]|br)\s*>|<br\s*\/?>/gi, "\n")
-    .replaceAll(/<\/t[dh]\s*>/gi, "\t")
-    .replaceAll(/<[^>]*>/g, "")
-    .replaceAll(
-      /&(?:#(\d{1,7})|#x([\da-f]{1,6})|(amp|lt|gt|quot|apos|nbsp));/gi,
-      (written, decimal?: string, hex?: string, name?: string) => {
-        const code = decimal === undefined ? Number.parseInt(hex ?? "", 16) : +decimal;
-        return name === undefined
-          ? code <= 0x10_ff_ff
-            ? String.fromCodePoint(code)
-            : written
-          : (entities.get(name.toLowerCase()) ?? "");
-      },
-    )
+  Svg.decodeText(
+    html
+      .replaceAll(/<(script|style)[\s\S]*?<\/\1>/gi, "")
+      .replaceAll(/<\/(tr|p|div|li|h[1-6]|br)\s*>|<br\s*\/?>/gi, "\n")
+      .replaceAll(/<\/t[dh]\s*>/gi, "\t")
+      .replaceAll(/<[^>]*>/g, ""),
+  )
+    .replaceAll("\u00A0", " ")
     .replaceAll(/[ \t]*\n[\s]*/g, "\n")
     .replaceAll(/[ ]{2,}/g, " ")
     .trim();

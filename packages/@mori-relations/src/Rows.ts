@@ -57,7 +57,8 @@ export class NumberText {
   }
 }
 
-const isNumberText = Schema.is(Schema.instanceOf(NumberText));
+/** Whether a value is a {@link NumberText}. */
+export const isNumberText = Schema.is(Schema.instanceOf(NumberText));
 
 /** Whether every entry is a record whose own enumerable fields are the table columns. */
 export function isRecordArray(value: unknown): value is ReadonlyArray<RecordRow> {

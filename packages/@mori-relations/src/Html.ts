@@ -9,6 +9,7 @@
  * @module
  */
 import { Predicate } from "effect";
+import * as Rows from "./Rows.ts";
 
 /** Maximum rows included in the HTML fallback table. */
 export const maxRows = 50;
@@ -42,15 +43,48 @@ const escapeHtml = (text: string) =>
       char,
   );
 
+/**
+ * Spells a number for reading, to three decimals, one from 100, and none for an integer.
+ * A number below one keeps three significant digits instead, so it never reads as 0.
+ */
+export function formatNumber(value: number): string {
+  const size = Math.abs(value);
+
+  if (!Number.isFinite(value)) {
+    return String(value);
+  }
+  if (size !== 0 && size < 1e-6) {
+    return value.toExponential(2);
+  }
+  return value.toLocaleString(
+    "en-US",
+    size !== 0 && size < 1
+      ? { maximumSignificantDigits: 3 }
+      : { maximumFractionDigits: Number.isInteger(value) ? 0 : size >= 100 ? 1 : 3 },
+  );
+}
+
+/** Spells a number from JSON text, whole when it is an integer JavaScript would round. */
+function formatText({ text }: Rows.NumberText) {
+  const value = Number(text);
+
+  return Number.isInteger(value) && !Number.isSafeInteger(value)
+    ? text
+    : formatNumber(value);
+}
+
+const isNumeric = (value: unknown) =>
+  Predicate.isNumber(value) || Rows.isNumberText(value);
+
 const defaultFormatCell = (value: unknown): FormattedCell => ({
   text:
     value === undefined || value === null
       ? ""
       : Predicate.isNumber(value)
-        ? value.toLocaleString("en-US", { maximumFractionDigits: 4 })
-        : Predicate.isString(value)
-          ? value
-          : JSON.stringify(value),
+        ? formatNumber(value)
+        : Rows.isNumberText(value)
+          ? formatText(value)
+          : (Rows.cell(value) ?? ""),
 });
 
 const cellBorder =
@@ -92,9 +126,7 @@ export function renderTable<Value>(
     shown.filter((column) =>
       rows.every(
         (row) =>
-          row[column] === undefined ||
-          row[column] === null ||
-          Predicate.isNumber(row[column]),
+          row[column] === undefined || row[column] === null || isNumeric(row[column]),
       ),
     ),
   );

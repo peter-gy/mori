@@ -11,6 +11,7 @@
  */
 import { Predicate, Schema } from "effect";
 import * as Chart from "@mori/design/Chart";
+import { formatNumber } from "@mori/relations/Html";
 import * as Render from "./render.ts";
 
 const { axis, grid, ink, muted } = Chart.light;
@@ -82,7 +83,7 @@ const compact = new Intl.NumberFormat("en-US", {
 });
 
 const label = (value: number) =>
-  Math.abs(value) >= 10_000 ? compact.format(value) : Render.formatNumber(value);
+  Math.abs(value) >= 10_000 ? compact.format(value) : formatNumber(value);
 
 function numberOf(value: unknown): number | null {
   if (Predicate.isNumber(value)) {
@@ -278,9 +279,7 @@ export function bar(rows: unknown, options: unknown): Render.Html {
             '" fill="' +
             colors[series % colors.length] +
             '"><title>' +
-            Render.escape(
-              textOf(row[decoded.options.x]) + ": " + Render.formatNumber(value),
-            ) +
+            Render.escape(textOf(row[decoded.options.x]) + ": " + formatNumber(value)) +
             "</title></rect>"
           );
         })
@@ -376,7 +375,7 @@ function plot(kind: "line" | "scatter", rows: unknown, options: unknown): Render
             '" r="3.5" fill="' +
             color +
             '" fill-opacity="0.75"><title>' +
-            Render.formatNumber(point.value) +
+            formatNumber(point.value) +
             "</title></circle>",
         )
         .join("");

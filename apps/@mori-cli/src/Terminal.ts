@@ -8,6 +8,7 @@
  */
 import * as NodeUtil from "node:util";
 import type { MediaOutput } from "@mori/protocol/Schemas";
+import * as Json from "@mori/relations/Json";
 
 /** Whether output carries ANSI colors. */
 export const color =
@@ -75,7 +76,7 @@ export function media(value: MediaOutput | null | undefined): string {
 
   if (mimetype === "application/json" || mimetype.endsWith("+json")) {
     try {
-      return JSON.stringify(JSON.parse(data), null, 2);
+      return Json.pretty(data);
     } catch {
       return terminalText(data);
     }

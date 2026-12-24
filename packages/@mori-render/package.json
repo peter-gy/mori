@@ -27,6 +27,7 @@
     "@mori/clients": "workspace:*",
     "@mori/design": "workspace:*",
     "@mori/protocol": "workspace:*",
+    "@mori/relations": "workspace:*",
     "@mori/view": "workspace:*",
     "@resvg/resvg-js": "2.6.2",
     "effect": "4.2.1",
