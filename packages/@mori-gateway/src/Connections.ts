@@ -20,6 +20,7 @@ import * as Session from "@mori/clients/Session";
 import type { HostRecordOutput } from "@mori/protocol/Schemas";
 import { discoverHosts } from "@marimo-team/client/node";
 import { Cause, Effect, Schema } from "effect";
+import * as Scans from "./internal/scans.ts";
 
 /** Where a host came from. */
 type Source = "managed" | "local" | "manual";
@@ -124,7 +125,8 @@ export interface Interface {
   readonly list: Effect.Effect<ReadonlyArray<HostSummary>, DiscoveryFailed>;
   /**
    * The host with an id. A `read` accepts a scan up to a second old, so reconnecting
-   * streams share one. A `write` scans again, so call it once the request's body arrived.
+   * streams share one. A `write` needs a scan that starts after it, so call it once the
+   * request's body arrived.
    */
   readonly resolve: (
     id: string,
@@ -145,8 +147,9 @@ export interface Interface {
     readonly name?: string | undefined;
   }) => Effect.Effect<HostSummary, CatalogUnavailable>;
   /**
-   * Makes the next request scan again, after a request to the host failed. A host that
-   * stopped drops out of that scan, and one that restarted its listener stays.
+   * Makes the next request scan again, after a request to the host failed. No scan that
+   * had already started vouches for a host any more. A host that stopped drops out of
+   * the new scan, and one that restarted its listener stays.
    */
   readonly doubt: () => void;
 }
@@ -277,9 +280,11 @@ export function make(options: Options): Interface {
   const managedUrls = new Set([...managed.values()].map(({ summary }) => summary.url));
   const manual = new Map<string, Connection>();
   let latest = nothing;
-  let scanning: Promise<Scan> | undefined;
+  let scans = Scans.none;
+  let scanning: Promise<unknown> | undefined;
 
-  const look = async (): Promise<Scan> => {
+  const look = async () => {
+    scans = Scans.start(scans);
     const at = Date.now();
     const hosts = new Map<string, Connection>();
     const urls = new Set<string>();
@@ -311,28 +316,54 @@ export function make(options: Options): Interface {
       });
     }
 
-    return (latest = { at, hosts, contested });
+    latest = { at, hosts, contested };
+    scans = Scans.finish(scans);
   };
 
-  // Requests that arrive during a scan share it.
-  const scan = Effect.tryPromise({
-    try: () =>
-      options.discover
-        ? (scanning ??= look().finally(() => {
-            scanning = undefined;
-          }))
-        : Promise.resolve(nothing),
-    catch: (cause) =>
-      new DiscoveryFailed({
-        message:
-          "Could not look for hosts on this machine, because its discovery records did not scan.",
-        cause,
-      }),
-  }).pipe(
-    Effect.tapError(({ cause }) =>
-      Effect.logWarning("mori.gateway.discovery_failed", Cause.fail(cause)),
-    ),
-  );
+  /**
+   * The first finished scan that vouches for a request that arrives now. One scan runs at
+   * a time, and the requests it is too old for share the next one.
+   */
+  const vouching = async (use: "read" | "write"): Promise<Scan> => {
+    if (!options.discover) {
+      return nothing;
+    }
+    const recent = Date.now() - latest.at < scanLifetime;
+    const needed = Scans.needed(scans, use, recent);
+
+    while (scans.finished < needed) {
+      scanning ??= look().finally(() => {
+        scanning = undefined;
+      });
+      const number = scans.started;
+
+      try {
+        await scanning;
+      } catch (error) {
+        // A scan that was too old to help is no reason to refuse the request.
+        if (number >= needed) {
+          throw error;
+        }
+      }
+    }
+
+    return latest;
+  };
+
+  const scan = (use: "read" | "write") =>
+    Effect.tryPromise({
+      try: () => vouching(use),
+      catch: (cause) =>
+        new DiscoveryFailed({
+          message:
+            "Could not look for hosts on this machine, because its discovery records did not scan.",
+          cause,
+        }),
+    }).pipe(
+      Effect.tapError(({ cause }) =>
+        Effect.logWarning("mori.gateway.discovery_failed", Cause.fail(cause)),
+      ),
+    );
 
   const trusted = (
     { contested }: Scan,
@@ -351,7 +382,7 @@ export function make(options: Options): Interface {
         : Effect.succeed(host);
 
   return {
-    list: Effect.map(scan, ({ hosts }) =>
+    list: Effect.map(scan("write"), ({ hosts }) =>
       [...managed.values(), ...hosts.values(), ...manual.values()].map(
         ({ summary }) => summary,
       ),
@@ -363,14 +394,13 @@ export function make(options: Options): Interface {
         if (kept !== undefined) {
           return Effect.succeed(kept);
         }
-        const recent = use === "read" && Date.now() - latest.at < scanLifetime;
 
-        return Effect.flatMap(recent ? Effect.succeed(latest) : scan, (found) =>
+        return Effect.flatMap(scan(use), (found) =>
           trusted(found, found.hosts.get(id)),
         );
       }),
     discovered: (matches) =>
-      Effect.flatMap(scan, (found) =>
+      Effect.flatMap(scan("write"), (found) =>
         trusted(
           found,
           [...found.hosts.values()].find(({ summary }) => matches(summary)),
@@ -398,7 +428,7 @@ export function make(options: Options): Interface {
       });
     },
     doubt: () => {
-      latest = nothing;
+      scans = Scans.doubt(scans);
     },
   };
 }
