@@ -44,6 +44,7 @@ import type {
   Problem,
 } from "./Client.ts";
 import * as Freshness from "./Freshness.ts";
+import * as Lost from "./internal/lost.ts";
 import * as Records from "./internal/records.ts";
 import * as MarimoSyntax from "./MarimoSyntax.ts";
 import { Effect, Schema } from "effect";
@@ -180,6 +181,12 @@ export class SessionTimeout extends Schema.TaggedError<SessionTimeout>()(
   "@mori/clients/SessionTimeout",
   { timeoutMs: Schema.Number, message: Schema.String },
 ) {}
+
+/** The host no longer keeps a run a caller waited for, so nobody learns its outcome. */
+export class RunLost extends Schema.TaggedError<RunLost>()("@mori/clients/RunLost", {
+  runId: Schema.String,
+  message: Schema.String,
+}) {}
 
 interface StreamFailure {
   readonly reason: unknown;
@@ -789,15 +796,24 @@ export class NotebookSession {
   /** The last refusal, until a connection opens. */
   #refusal: StreamRefused | undefined;
   #position = Records.from(undefined);
+  #ledger = Lost.empty;
+  /** Whether the stream carries runs, so that a missing one says something. */
+  readonly #followsRuns: boolean;
 
   constructor(client: NotebookClient, options: NotebookSessionOptions = {}) {
     this.client = client;
     this.#customLimit = options.customLimit ?? 200;
     this.#groups = options.kinds === undefined || options.kinds.includes("document");
+    this.#followsRuns =
+      options.runId === undefined &&
+      (options.kinds === undefined || options.kinds.includes("run"));
     this.#state = this.#view();
     this.#events = client.events({
       kinds: options.kinds,
       runId: options.runId,
+      onRequest: () => {
+        this.#ledger = Lost.request(this.#ledger);
+      },
       onStatus: (status) => this.#onStatus(status),
       onRefused: (refusal) => {
         this.#refusal = refusal;
@@ -805,6 +821,7 @@ export class NotebookSession {
     });
     this.#events.subscribe(
       (event) => {
+        const before = Records.shown(this.#records).runs;
         this.#records =
           event.event === "reset"
             ? Records.reset(this.#records, emptyNotebook)
@@ -813,6 +830,15 @@ export class NotebookSession {
                 reduceNotebook(this.#records.current, event, this.#customLimit),
               );
         this.#position = Records.after(this.#position, event);
+        if (event.event === "run.removed") {
+          this.#ledger = Lost.drop(this.#ledger, [event.data.id]);
+        } else if (event.event === "ready") {
+          this.#ledger = Lost.complete(
+            this.#ledger,
+            [...before.keys()],
+            [...this.#records.current.runs.keys()],
+          );
+        }
         this.#publish(event);
       },
       (error) => {
@@ -877,18 +903,42 @@ export class NotebookSession {
     );
   }
 
-  /** Waits until a run has completed and returns it. */
+  /**
+   * Waits until a run the host accepted has completed and returns it.
+   *
+   * Rejects with {@link RunLost} once the host no longer keeps the run, as when it
+   * restarted or another process took its address.
+   */
   async settled(runId: string, timeout = 30_000): Promise<Run> {
+    const dropped = this.dropped(runId);
     const state = await this.waitFor(
-      (current) => current.runs.get(runId)?.state.status === "completed",
+      (current) => current.runs.get(runId)?.state.status === "completed" || dropped(),
       timeout,
     );
 
     const run = state.runs.get(runId);
-    if (!run) {
-      throw new Error("Missing completed run " + runId);
+    if (run?.state.status !== "completed") {
+      throw new RunLost({
+        runId,
+        message: `The host no longer keeps run ${runId}, so its outcome is unknown`,
+      });
     }
     return run;
+  }
+
+  /**
+   * A check of whether the host dropped a run that it had accepted by this call.
+   *
+   * A reply can overtake the run's own events, so a run {@link NotebookState.runs}
+   * does not hold may still arrive. Once this holds, it never will.
+   */
+  dropped(runId: string): () => boolean {
+    const asked = this.#ledger.requested;
+
+    return () =>
+      this.#followsRuns &&
+      !Records.shown(this.#records).runs.has(runId) &&
+      Lost.lost(this.#ledger, runId, asked);
   }
 
   /** Whether `event` was echoed from a mutation sent by this session's client. */

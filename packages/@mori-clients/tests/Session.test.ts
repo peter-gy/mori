@@ -411,6 +411,127 @@ describe("requests", () => {
   );
 });
 
+const created = (id: string, cursor?: string) => frame("run", { run: run(id) }, cursor);
+const completed = (id: string, cursor?: string) =>
+  frame(
+    "run",
+    {
+      run: {
+        ...run(id),
+        state: {
+          status: "completed",
+          started_at: null,
+          completed_at: "2026-12-23T12:00:01Z",
+          outcome: { kind: "cancelled" },
+        },
+      },
+    },
+    cursor,
+  );
+
+/** What a wait came to, or `waiting`. */
+const outcome = (session: Session.NotebookSession, id: string) => {
+  const seen = { current: "waiting" };
+  session.settled(id, 2 ** 30).then(
+    (settled) => {
+      seen.current = settled.state.status;
+    },
+    (error: unknown) => {
+      seen.current = Schema.is(Session.RunLost)(error) ? "lost" : String(error);
+    },
+  );
+  return seen;
+};
+
+describe("a wait for a run", () => {
+  it.effect("goes on while the run's events are still to come", () =>
+    Effect.gen(function* () {
+      const { connections, session } = yield* open;
+      connections[0]?.send(ready("1"));
+      yield* flush;
+      const waited = outcome(session, "r1");
+      // A resync that was under way when the reply came may predate the run.
+      connections[0]?.send(frame("reset", {}), ready("2"));
+      yield* flush;
+      assert.strictEqual(waited.current, "waiting");
+      connections[0]?.send(created("r1", "3"), completed("r1", "4"));
+      yield* flush;
+      assert.strictEqual(waited.current, "completed");
+    }),
+  );
+
+  it.effect("ends once a restarted host shows that it lost the run", () =>
+    Effect.gen(function* () {
+      const { connections, session } = yield* open;
+      connections[0]?.send(ready("1"), created("r1", "2"));
+      yield* flush;
+      const waited = outcome(session, "r1");
+      connections[0]?.end();
+      yield* pass(1);
+      connections[1]?.send(frame("reset", {}), ...documentOf("a"));
+      yield* flush;
+      assert.strictEqual(waited.current, "waiting");
+      connections[1]?.send(ready("1"));
+      yield* flush;
+      assert.strictEqual(waited.current, "lost");
+    }),
+  );
+
+  it.effect("ends for a run whose events the stream never showed", () =>
+    Effect.gen(function* () {
+      const { connections, session } = yield* open;
+      connections[0]?.send(ready("1"));
+      yield* flush;
+      connections[0]?.end();
+      yield* flush;
+      const waited = outcome(session, "r1");
+      yield* pass(1);
+      connections[1]?.send(frame("reset", {}), ready("1"));
+      yield* flush;
+      assert.strictEqual(waited.current, "lost");
+    }),
+  );
+
+  it.effect("ends for a run the host removed before or during the wait", () =>
+    Effect.gen(function* () {
+      const { connections, session } = yield* open;
+      connections[0]?.send(
+        ready("1"),
+        created("r1", "2"),
+        completed("r1", "3"),
+        frame("run.removed", { id: "r1" }, "4"),
+        created("r2", "5"),
+      );
+      yield* flush;
+      const waits = [outcome(session, "r1"), outcome(session, "r2")];
+      connections[0]?.send(frame("run.removed", { id: "r2" }, "6"));
+      yield* flush;
+      assert.deepStrictEqual(
+        waits.map(({ current }) => current),
+        ["lost", "lost"],
+      );
+    }),
+  );
+
+  it.effect("says nothing of a run the session does not follow", () =>
+    Effect.gen(function* () {
+      const { client, connections } = yield* streaming;
+      const session = new Session.NotebookSession(client.notebook("n1"), {
+        kinds: ["document"],
+      });
+      yield* flush;
+      connections[0]?.send(ready("1"));
+      connections[0]?.end();
+      const waited = outcome(session, "r1");
+      yield* pass(1);
+      connections[1]?.send(ready("1"));
+      yield* flush;
+      assert.strictEqual(waited.current, "waiting");
+      session.close();
+    }),
+  );
+});
+
 describe("a host that took another's address", () => {
   it.effect("leaves nothing of the first one's syntax", () =>
     Effect.gen(function* () {

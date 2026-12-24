@@ -81,6 +81,8 @@ interface Follow {
   readonly onStatus?:
     | ((status: "connecting" | "connected" | "closed") => void)
     | undefined;
+  /** Called before each request for a connection. */
+  readonly onRequest?: (() => void) | undefined;
   /** Called with each refusal, after which the stream may connect again or end. */
   readonly onRefused?: ((refusal: StreamRefused) => void) | undefined;
 }
@@ -272,6 +274,7 @@ function follow<A, E>(
     onEvent: (event: A | UnknownEvent) => void,
   ): Effect.Effect<void, StreamEnd> =>
     Effect.gen(function* () {
+      options.onRequest?.();
       const response = yield* request(position.cursor).pipe(
         Effect.mapError(() => new Dropped()),
         Effect.timeoutOrElse({

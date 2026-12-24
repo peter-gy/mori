@@ -68,6 +68,8 @@ A stream reconnects after a lost connection, waiting 250 milliseconds at first a
 - `StreamRefused`, when the host refuses the stream, such as with a `401`, or answers `408`, `429` or `500` a fourth time in a row. Its `reason` is the problem type or the gateway's code.
 - `EventUnreadable`, when an event this version knows by name does not have its declared shape. The error names the event.
 
+`session.settled(runId)` waits until a run completes. It rejects with `RunLost` once the stream shows that the host no longer keeps the run, as after a restart, and with `SessionTimeout` when nothing is known in time. A caller with a condition of its own takes `session.dropped(runId)` when the host accepts the run, and asks it at each state.
+
 A client works with hosts newer than itself. An event name it does not know arrives as an `UnknownEvent`, and a kind of run origin or execution outcome it does not know as `{ kind: "unknown", name }`. `Events.kindOf` gives the name to show. Sessions fold `marimo.breakpoints` and `marimo.configuration` records into `NotebookState`.
 
 ## Freshness
