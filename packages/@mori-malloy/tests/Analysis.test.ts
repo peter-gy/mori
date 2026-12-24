@@ -1,6 +1,7 @@
 import { describe, expect, it } from "@effect/vitest";
 import * as Document from "@mori/core/Document";
 import * as Protocol from "@mori/core/Protocol";
+import * as Syntax from "@mori/protocol/Syntax";
 import * as Analysis from "../src/Analysis.ts";
 
 const document = (cells: Readonly<Record<string, string>>) =>
@@ -160,5 +161,13 @@ describe("syntax", () => {
       ],
     });
     expect(Analysis.describe(">>>markdown\n# Notes").language).toBe("markdown");
+  });
+
+  it("points at the end of a cell that stops too early", () => {
+    for (const code of ["given: \n", "source: a is \n\n", ">>>malloy\nquery: \n"]) {
+      const range = Analysis.parseCell(code).error?.range;
+
+      expect(range && Syntax.span(code, range)).toBeDefined();
+    }
   });
 });

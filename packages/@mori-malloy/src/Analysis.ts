@@ -371,7 +371,15 @@ function syntaxError(body: string, offset: number): Diagnostic | null {
     return null;
   }
 
-  const at = problem.at?.range;
+  const found = problem.at?.range;
+  // Malloy reports an error at the end of a cell from past its last line to the start of
+  // that line.
+  const isBackward =
+    found !== undefined &&
+    (found.end.line < found.start.line ||
+      (found.end.line === found.start.line &&
+        found.end.character < found.start.character));
+  const at = isBackward ? { start: found.end, end: found.end } : found;
 
   return {
     ...error("syntax-error", problem.message, at ? shift(at, offset) : null),

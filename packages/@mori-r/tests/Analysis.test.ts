@@ -1,6 +1,7 @@
 import * as Document from "@mori/core/Document";
 import * as Graph from "@mori/core/Graph";
 import * as Protocol from "@mori/core/Protocol";
+import * as Syntax from "@mori/protocol/Syntax";
 import { describe, expect, it } from "@effect/vitest";
 import * as Analysis from "../src/Analysis.ts";
 import { spec } from "../src/host.ts";
@@ -127,5 +128,36 @@ describe("R analysis", () => {
       ["label", "text", "control"],
       ["flag", "boolean", true],
     ]);
+  });
+});
+
+/** `code` with its first parameter set to `value`. */
+const rewritten = (code: string, value: number) => {
+  const [parameter] = Analysis.describe(code).parameters;
+
+  return parameter && Syntax.rewrite(code, parameter, value);
+};
+
+describe("R literals", () => {
+  it("keeps an integer an integer when a client changes it", () => {
+    expect(rewritten("n <- 5L\n", 6)).toBe("n <- 6L\n");
+    expect(rewritten("n <- -0x10L", -17)).toBe("n <- -17L");
+    expect(rewritten("n <- 1e3L", 1001)).toBe("n <- 1001L");
+    expect(rewritten("n <- 5", 6)).toBe("n <- 6");
+  });
+
+  it("reads octal escapes and points at a character Unicode does not have", () => {
+    expect(
+      Analysis.describe(String.raw`x <- "\101\60a"`).parameters[0]?.literal,
+    ).toEqual({
+      kind: "text",
+      value: "A0a",
+      quote: '"',
+    });
+    expect(Analysis.parseCell(String.raw`x <- "a\U{110000}"`).error).toMatchObject({
+      kind: "syntax-error",
+      message: "Unicode has no character 110000",
+      range: { start: { line: 0, character: 10 }, end: { line: 0, character: 16 } },
+    });
   });
 });

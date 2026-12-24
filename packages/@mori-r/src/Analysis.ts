@@ -561,8 +561,21 @@ function readRawString(code: string, start: number): Token | null {
   return { kind: "string", value, raw: code.slice(start, end), start, end };
 }
 
-function unescapeRString(raw: string): string {
+/** The text of a quoted token at `start`. Throws for a code point Unicode does not have. */
+function unescapeRString(raw: string, start: number): string {
   let out = "";
+  const character = (digits: string, at: number) => {
+    const code = Number.parseInt(digits, 16);
+
+    if (code > 0x10_ff_ff) {
+      throw new ParseError(
+        `Unicode has no character ${digits}`,
+        start + at,
+        start + at + digits.length,
+      );
+    }
+    return String.fromCodePoint(code);
+  };
 
   for (let i = 1; i < raw.length - 1; i++) {
     const ch = raw[i];
@@ -628,17 +641,25 @@ function unescapeRString(raw: string): string {
         const plain = /^[0-9a-fA-F]{1,8}/.exec(rest);
 
         if (braced !== null) {
-          out += String.fromCodePoint(Number.parseInt(braced[1], 16));
+          out += character(braced[1], i + 2);
           i += braced[0].length;
         } else if (plain !== null) {
-          out += String.fromCodePoint(Number.parseInt(plain[0], 16));
+          out += character(plain[0], i + 1);
           i += plain[0].length;
         }
         break;
       }
-      default:
-        out += next ?? "";
+      default: {
+        const octal = /^[0-7]{1,3}/.exec(raw.slice(i, -1))?.[0];
+
+        if (octal === undefined) {
+          out += next ?? "";
+        } else {
+          out += String.fromCodePoint(Number.parseInt(octal, 8));
+          i += octal.length - 1;
+        }
         break;
+      }
     }
   }
 
@@ -728,7 +749,7 @@ function tokenize(code: string): Array<Token> {
 
       tokens.push({
         kind: "string",
-        value: unescapeRString(raw),
+        value: unescapeRString(raw, start),
         raw,
         start,
         end: pos,
@@ -756,7 +777,7 @@ function tokenize(code: string): Array<Token> {
 
       tokens.push({
         kind: "ident",
-        value: unescapeRString(raw),
+        value: unescapeRString(raw, start),
         raw,
         start,
         end: pos,
@@ -2255,9 +2276,10 @@ function parameterLiteral(code: string, node: Expr): Syntax.Literal | undefined 
     return { kind: "text", value, quote: written.startsWith("'") ? "'" : '"' };
   }
   if (typeof value === "number" && (node.type === "Number" || node.type === "Unary")) {
-    const integer = /^-?\s*0[xX]/.test(written)
-      ? !/[.pP]/.test(written)
-      : !/[.eE]/.test(written);
+    // `L` makes any spelling an integer, as in `1e3L`.
+    const integer =
+      written.endsWith("L") ||
+      (/^-?\s*0[xX]/.test(written) ? !/[.pP]/.test(written) : !/[.eE]/.test(written));
 
     return !integer || Number.isSafeInteger(value)
       ? { kind: "number", value, integer }
@@ -2306,10 +2328,14 @@ export function describe(code: string): Syntax.Description {
     if (literal === undefined) {
       return description;
     }
+    // The `L` of an integer stays after the number a client writes, so `5L` becomes `6L`.
+    const suffix =
+      literal.kind === "number" && code.slice(0, stmt.right.end).endsWith("L") ? 1 : 0;
+
     names.add(stmt.left.name);
     parameters.push({
       name: stmt.left.name,
-      range: Syntax.range(code, stmt.right.start, stmt.right.end),
+      range: Syntax.range(code, stmt.right.start, stmt.right.end - suffix),
       literal,
     });
   }
