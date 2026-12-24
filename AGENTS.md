@@ -212,7 +212,7 @@ own root directory, notebook, and runtime, and stop what it started in a finaliz
 that also runs when an assertion fails. Assert on the output the contract names,
 such as a table's cells or a run's outcome, rather than on text anywhere on the page.
 
-CI runs Check, two shards of the models, the pure tests, host conformance, three
+CI runs Check, three shards of the models, the pure tests, host conformance, three
 integration shards and two browser shards on separate runners, and the `CI passed` job, which needs every other
 job, is the one status to require. It also checks across the integration shards that
 the live Python suite ran. `--shard` splits a project by the per-file durations in
@@ -310,14 +310,22 @@ something could not run, such as a spec that does not compile. CI requires 0.
 2. State each rule as a promise to whoever relies on it, such as
    `cancelledRunNeverReachesBackend`. Then write one action per indivisible step, with
    each guard copied from the code and the name of the function it comes from.
-3. Return early from an action that has nothing to do.
+3. Return early from an action that has nothing to do, and call `process.exit()` only in
+   an action that does nothing else. `@constraint` is refused, since it hides what lies
+   past it. Put the bound into a guard.
 4. Stay under about 10,000 states and 10 seconds with two actors and small bounds. A
    variable that no rule and no action reads can be left out of a `@view`.
 5. Give every guard a mutation. A mutation that breaks nothing means that the guard is
    redundant or that the spec cannot see what it is for. Find out which.
-6. Read the spec against the code once more and record the fingerprints with
+6. A rule that only its own mutation can break proves nothing. Compute each observation
+   from the state, outside the branch that `variant` guards, so that any other path that
+   breaks the rule is noticed too. `verify` refuses a rule whose text reads `variant`, or
+   a variable that only a variant changes.
+7. Cover every guard that a mutation names with a `@covers`. Drift reports no change to
+   code that no tag names.
+8. Read the spec against the code once more and record the fingerprints with
    `node scripts/verify.ts --sync <spec>`.
-7. Drive the real module and the spec with the same generated commands, using
+9. Drive the real module and the spec with the same generated commands, using
    `it.effect.prop` from `@effect/vitest`, and compare what both show after each step.
    Import the spec after `vi.resetModules()` so that each run starts afresh.
 

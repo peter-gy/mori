@@ -14,6 +14,7 @@ import {
 import * as Verify from "./verify.ts";
 import * as Covers from "./verify/covers.ts";
 import * as Pool from "./verify/pool.ts";
+import * as Shape from "./verify/shape.ts";
 import * as Spec from "./verify/spec.ts";
 
 const lamp = "scripts/fixtures/Lamp.tla.ts";
@@ -150,6 +151,102 @@ describe("a spec's module comment", () => {
       "the module comment has no @bounds: say how far the check looks",
       "the module comment has no @omits: say what the model leaves out and why that is safe",
     ]);
+  });
+});
+
+/** What a small spec with this rule could pass without proving. */
+const problems = (rule: string, ...lines: ReadonlyArray<string>) =>
+  Shape.problems(
+    [
+      'const variant = "none" as "none" | "bad";',
+      "let n = 0;",
+      "let wrong = false;",
+      'let phase: "on" | "off" | "lost" = "on";',
+      ...lines,
+      `export const rule = () => ${rule};`,
+    ].join("\n"),
+    ["rule"],
+  ).map((problem) => problem.split(", so ")[0]);
+/** An action of that spec. */
+const step = (...body: ReadonlyArray<string>) =>
+  `export /** An action of that spec. */
+const step = () => { ${body.join(" ")} };`;
+
+describe("a rule that only its mutation can break", () => {
+  it("is one that reads the variant", () => {
+    expect(problems('variant !== "bad" && n < 3', step("n += 1;"))).toEqual([
+      "rule reads `variant`",
+    ]);
+  });
+
+  it("is one that reads what only a variant writes, however it is written", () => {
+    const only = ["rule reads `wrong`, which only a variant changes"];
+
+    for (const body of [
+      ['if (variant === "bad") { wrong = true; }'],
+      ['if (variant !== "bad") { return; }', "wrong = true;"],
+      ['if (n > 1 && variant === "bad") { wrong = true; }'],
+      ['wrong = wrong || variant === "bad";'],
+      ['wrong = variant === "bad" ? true : wrong;'],
+      ['const isBad = variant === "bad";', "if (isBad) { wrong = true; }"],
+    ]) {
+      expect(problems("!wrong", step(...body))).toEqual(only);
+    }
+    expect(
+      problems(
+        "!wrong",
+        "const spoil = () => { wrong = true; };",
+        step('if (variant === "bad") { spoil(); }'),
+      ),
+    ).toEqual(only);
+  });
+
+  it("is one that waits for a value only a variant sets", () => {
+    expect(
+      problems(
+        'phase !== "lost"',
+        step('phase = "off";', 'if (variant === "bad") { phase = "lost"; }'),
+      ),
+    ).toEqual(['rule looks for `phase` to be "lost", which only a variant sets']);
+  });
+
+  it("is not one that reads what the state shows, whatever led there", () => {
+    expect(
+      problems(
+        "!wrong",
+        step(
+          'if (n > 2 && variant !== "bad") { return; }',
+          "n += 1;",
+          "wrong = n > 3;",
+        ),
+      ),
+    ).toEqual([]);
+  });
+
+  it("is not one that calls a decision of the code whose guard a variant drops", () => {
+    expect(
+      problems(
+        "allowed() || n < 3",
+        'const allowed = () => variant === "bad" || n < 2;',
+        step("if (allowed()) { n += 1; }"),
+      ),
+    ).toEqual([]);
+  });
+
+  it("keeps ends apart from changes, and what rules read in the view", () => {
+    expect(
+      problems("n < 3", step("n = 1;", "if (n === 9) { process.exit(); }")),
+    ).toEqual([
+      "step can call `process.exit()` and also changes state, which hides deadlocks. Exit in an action that does nothing else",
+    ]);
+    expect(
+      problems(
+        "n < 3",
+        step("n += 1;", 'phase = "off";'),
+        "/** @view */",
+        "export const view = () => phase;",
+      ),
+    ).toEqual(["rule reads `n`, which the @view view leaves out"]);
   });
 });
 
@@ -370,6 +467,37 @@ describe("verify", { timeout: 60_000 }, () => {
     expect(await run({ variant: "jams" })).toMatchObject({ status: 0, messages: [] });
   });
 
+  it("fails a spec that cuts its search off or has a rule by decree", async () => {
+    copy(code);
+    copy(
+      lamp,
+      [
+        "export const onlyLitWhilePlugged",
+        [
+          "/** @constraint */",
+          "export const near = () => !on || plugged;",
+          "let melted = false;",
+          "export const neverMelts = () => !melted;",
+          "export const onlyLitWhilePlugged",
+        ].join("\n"),
+      ],
+      [
+        "  plugged = false;\n",
+        '  plugged = false;\n  melted = melted || variant === "staysLit";\n',
+      ],
+    );
+    const { messages, status } = await run({ variant: "toggles" });
+
+    expect(status).toBe(1);
+    expect(messages).toEqual([
+      expect.stringContaining("near cuts the search off"),
+      expect.stringContaining("no @mutation breaks neverMelts"),
+      expect.stringContaining(
+        "neverMelts reads `melted`, which only a variant changes",
+      ),
+    ]);
+  });
+
   it("could not run a spec that doesn't compile or takes too long", async () => {
     copy(code);
     copy(lamp, ["let on = false;", "let on = ;"]);
@@ -469,6 +597,28 @@ describe("a pool", { timeout: 60_000 }, () => {
     expect(stopped.message).toBe("it took longer than 2 s, which --limit sets");
     expect(next.message).not.toBe(stopped.message);
   });
+
+  it("says that a check ran out of memory and goes on with a new thread", async () => {
+    copy(lamp);
+    const path = NodePath.join(base, lamp);
+    // tla-ts itself keeps about 255 MB.
+    await using small = Pool.make(1, 50, 320);
+    const [spent, next] = await Promise.all([
+      small.check({ source: endless, path, weight: 1 }),
+      small.check({ source: "export const = ;", path, weight: 0 }),
+    ]);
+
+    expect(spent).toMatchObject({
+      status: "unfinished",
+      message: "it needed more than the 320 MB of memory a check may use",
+    });
+    expect(next.message).toContain("declaration expected");
+  });
+
+  it("has as many threads as three quarters of the memory hold, and one at least", () => {
+    expect(Pool.capacity(16 * 1024 ** 3)).toBe(6);
+    expect(Pool.capacity(1024 ** 3)).toBe(1);
+  });
 });
 
 describe("the summary table", () => {
@@ -514,6 +664,13 @@ describe("the command", { timeout: 60_000 }, () => {
     expect(stderr).toBe("could not run: no spec at scripts/fixtures/Missing.tla.ts\n");
   });
 
+  it("exits with 2 for a shard that holds no spec", () => {
+    expect(command("--shard", "2/2", lamp)).toMatchObject({
+      status: 2,
+      stderr: "could not run: there is no spec to check\n",
+    });
+  });
+
   it("exits with 2 for a variant no spec has", () => {
     expect(command("--variant", "melts", lamp)).toMatchObject({
       status: 2,
@@ -548,8 +705,17 @@ describe("shard", () => {
 });
 
 describe("specs", () => {
-  it("lists every tracked spec outside the fixtures", () => {
-    const listed = Verify.specs([]);
+  it("lists every spec outside the fixtures, also one git does not track yet", () => {
+    const added = "packages/@mori-core/specs/NotTrackedYet.tla.ts";
+    let listed: ReadonlyArray<string>;
+    try {
+      NodeFs.writeFileSync(added, "");
+      listed = Verify.specs([]);
+    } finally {
+      NodeFs.rmSync(added, { force: true });
+    }
+
+    expect(listed).toContain(added);
 
     expect(listed.length).toBeGreaterThan(0);
     expect(

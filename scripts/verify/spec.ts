@@ -4,7 +4,6 @@
  *
  * @module
  */
-import ts from "@typescript/typescript6";
 
 /** Code a spec describes, with the fingerprint it had when the spec was checked. */
 export interface Cover {
@@ -173,52 +172,4 @@ export const swap = (source: string, constant: "variant" | "tier", value: string
     throw new Error(`the spec's ${constant} constant has no "${value}"`);
   }
   return source.replace(declaration(constant), `const ${constant} = "${value}" as $2;`);
-};
-
-/**
- * The spec's functions that can call `process.exit()`, themselves or through another
- * function of the spec. A state in which such an action runs is an end.
- */
-export const ends = (source: string): ReadonlySet<string> => {
-  const file = ts.createSourceFile("spec.ts", source, ts.ScriptTarget.Latest, true);
-  const functions = new Map<string, ts.Node>();
-  for (const statement of file.statements) {
-    if (ts.isFunctionDeclaration(statement) && statement.name !== undefined) {
-      functions.set(statement.name.text, statement);
-    }
-    if (ts.isVariableStatement(statement)) {
-      for (const { name, initializer } of statement.declarationList.declarations) {
-        if (
-          ts.isIdentifier(name) &&
-          initializer !== undefined &&
-          (ts.isArrowFunction(initializer) || ts.isFunctionExpression(initializer))
-        ) {
-          functions.set(name.text, initializer);
-        }
-      }
-    }
-  }
-  const exits = (node: ts.Node, visited: ReadonlySet<string>): boolean => {
-    if (
-      ts.isPropertyAccessExpression(node) &&
-      node.expression.getText(file) === "process" &&
-      node.name.text === "exit"
-    ) {
-      return true;
-    }
-    const called =
-      ts.isIdentifier(node) && !visited.has(node.text)
-        ? functions.get(node.text)
-        : undefined;
-    return (
-      (called !== undefined &&
-        exits(called, new Set([...visited, node.getText(file)]))) ||
-      (ts.forEachChild(node, (child) => exits(child, visited)) ?? false)
-    );
-  };
-  return new Set(
-    [...functions].flatMap(([name, node]) =>
-      exits(node, new Set([name])) ? [name] : [],
-    ),
-  );
 };

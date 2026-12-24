@@ -5,7 +5,7 @@
  * @module
  */
 import * as Tla from "tla";
-import * as Spec from "./spec.ts";
+import * as Shape from "./shape.ts";
 
 /** One step of a counterexample. */
 interface Step {
@@ -231,7 +231,7 @@ export const check = async (source: string, path: string): Promise<Run> => {
     // fault.
     config.checkDeadlock = true;
     const printed: Array<string> = [];
-    const seen = watch(Spec.ends(source));
+    const seen = watch(Shape.ends(source));
     // With several workers, tla-ts 0.0.24 fails on some specs that one worker checks.
     const result = await Tla.check({
       ...spec,
@@ -247,10 +247,10 @@ export const check = async (source: string, path: string): Promise<Run> => {
     const message =
       result.failure === undefined ? undefined : reason(result.failure.message);
     const { violation } = result;
-    // A state whose only other steps a constraint cuts off is no deadlock.
-    const isWhole =
-      config.constraints.length === 0 && config.actionConstraints.length === 0;
-    const stuck = result.status === "success" && isWhole ? seen.stuck() : undefined;
+    const cuts = [...config.constraints, ...config.actionConstraints].map(original);
+    // A state whose only other steps a constraint cuts off looks like a deadlock.
+    const stuck =
+      result.status === "success" && cuts.length === 0 ? seen.stuck() : undefined;
     const isUnfinished =
       (result.status === "success" && result.queuedStates > 0) ||
       (result.status === "error" && (message ?? "tla-ts").includes("tla-ts"));
@@ -287,6 +287,10 @@ export const check = async (source: string, path: string): Promise<Run> => {
         seen.effective.has(name) ? [] : [original(name)],
       ),
       skipped: [
+        ...cuts.map(
+          (cut) =>
+            `${cut} cuts the search off, which hides broken rules and deadlocks past it. Put the bound into the guards of the actions`,
+        ),
         ...notes,
         ...printed.flatMap((line) => {
           const text = line.replaceAll(/^"|"$/g, "");

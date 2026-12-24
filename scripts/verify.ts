@@ -57,21 +57,23 @@ import * as NodeUtil from "node:util";
 import * as Covers from "./verify/covers.ts";
 import type * as Model from "./verify/model.ts";
 import * as Pool from "./verify/pool.ts";
+import * as Shape from "./verify/shape.ts";
 import * as Spec from "./verify/spec.ts";
 
 const root = NodeUrl.fileURLToPath(new URL("../", import.meta.url));
 
 /**
- * The specs named on the command line, or every tracked `*.tla.ts` file, as paths from
- * the repository root.
+ * The specs named on the command line, or every `*.tla.ts` file git does not ignore, as
+ * paths from the repository root.
  */
 export const specs = (named: ReadonlyArray<string>): ReadonlyArray<string> =>
   named.length > 0
     ? named.map((file) => NodePath.relative(root, NodePath.resolve(file)))
-    : NodeChildProcess.execFileSync("git", ["ls-files", "*.tla.ts"], {
-        cwd: root,
-        encoding: "utf8",
-      })
+    : NodeChildProcess.execFileSync(
+        "git",
+        ["ls-files", "--cached", "--others", "--exclude-standard", "*.tla.ts"],
+        { cwd: root, encoding: "utf8" },
+      )
         .split("\n")
         .filter((file) => file !== "" && !file.startsWith("scripts/fixtures/"));
 
@@ -272,7 +274,10 @@ export const verify = (options: Options): Promise<ReadonlyArray<Result>> => {
       path,
       weight: Number.MAX_SAFE_INTEGER - source.length,
     });
-    const found = judge(header, asWritten);
+    const found = [
+      ...judge(header, asWritten),
+      ...Shape.problems(source, asWritten.rules).map(failed),
+    ];
     problems.push(...found);
     report(
       found.length === 0,
@@ -387,6 +392,10 @@ const main = async (args: Array<string>) => {
   }
   const files =
     values.shard === undefined ? listed : shard(listed, ...part(values.shard));
+
+  if (files.length === 0) {
+    throw new Error("there is no spec to check");
+  }
   if (values.sync) {
     if (positionals.length === 0) {
       throw new Error("name each spec you checked against its covered code");
@@ -421,10 +430,12 @@ const main = async (args: Array<string>) => {
   const started = performance.now();
   const usual =
     process.env["CI"] === undefined ? Math.max(1, Math.floor(cores / 4)) : cores;
-  await using pool = Pool.make(
-    values.jobs === undefined ? usual : positive(values.jobs, "--jobs"),
-    positive(values.limit, "--limit"),
-  );
+  const wanted = values.jobs === undefined ? usual : positive(values.jobs, "--jobs");
+  const jobs = Math.min(wanted, Pool.capacity());
+  if (jobs < wanted) {
+    process.stdout.write(`${jobs} checks at once, as many as the memory here holds\n`);
+  }
+  await using pool = Pool.make(jobs, positive(values.limit, "--limit"));
   const results = await verify({
     files,
     full: values.full,
