@@ -93,6 +93,8 @@ export interface Context {
   /** The selected cell, whose output takes the pointer, or null. */
   readonly selected: string | null;
   readonly form: Media.Form;
+  /** The time zone times show in. Defaults to the page's. */
+  readonly zone?: string | undefined;
 }
 
 /** How many console entries a cell without output shows. */
@@ -120,6 +122,7 @@ export const OutputView = <M>(h: Html.H<M>, context: Context, cell: Snapshot.Cel
               undefined,
               cell.id,
               context.form,
+              context.zone,
             )
           : cell.console.length > 0
             ? h.div

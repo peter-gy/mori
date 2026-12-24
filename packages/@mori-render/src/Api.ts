@@ -63,8 +63,30 @@ export const options = {
   ),
 };
 
+/** Whether times can be written in `zone`. */
+const isZone = (zone: string) => {
+  try {
+    new Date(0).toLocaleTimeString("en", { timeZone: zone });
+
+    return true;
+  } catch {
+    return false;
+  }
+};
+
 /** What to render and how. */
-export const Request = Schema.Struct({ show: Show, ...options });
+export const Request = Schema.Struct({
+  show: Show,
+  ...options,
+  zone: Schema.optionalKey(
+    Schema.String.check(
+      Schema.makeFilter((zone) => isZone(zone) || "Not a time zone"),
+    ).annotate({
+      description:
+        "The viewer's time zone, such as `Europe/Vienna`. Defaults to the machine's.",
+    }),
+  ),
+});
 export type Request = typeof Request.Type;
 
 /** How a render's pixels came about. */

@@ -373,6 +373,7 @@ const opened = (
           viewport: page.canvas === undefined ? viewport : board,
           deviceScaleFactor: options.scale,
           colorScheme: options.theme,
+          ...(page.zone !== undefined && { timezoneId: page.zone }),
           reducedMotion: "reduce",
           serviceWorkers: "block",
           acceptDownloads: false,

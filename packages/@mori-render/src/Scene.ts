@@ -51,6 +51,12 @@ export interface Scene {
   readonly offset: number;
 }
 
+/**
+ * The machine's time zone. Read as the renderer loads, because `@mori/core/Worker` moves
+ * the whole process to UTC once a cell runs in one.
+ */
+const machine = new Intl.DateTimeFormat().resolvedOptions().timeZone;
+
 /** The width a cell lays out at by default, in CSS pixels. */
 const defaultWidth = 720;
 
@@ -172,7 +178,7 @@ export const of = Effect.fnUntraced(function* (
     operations: snapshot.operations,
     shown,
     clock: {
-      zone: new Intl.DateTimeFormat().resolvedOptions().timeZone,
+      zone: request.zone ?? machine,
       expired: cells(shown).flatMap(({ id, output }) =>
         output?.exchange !== undefined && Http.expired(output.exchange, now)
           ? [id]

@@ -34,6 +34,8 @@ export const Props = Schema.Struct({
   target: Notebook.Target,
   operations: Schema.Array(Schema.String),
   form: Schema.Literals(["live", "static"]),
+  /** The time zone times show in. */
+  zone: Schema.String,
   /** The width the content lays out at, in CSS pixels. */
   width: Schema.Number,
   shown: Shown,
@@ -50,6 +52,7 @@ export const CellView = <M>(
   operations: ReadonlyArray<string>,
   cell: Snapshot.Cell,
   form: Media.Form,
+  zone: string,
 ) =>
   cell.error !== null
     ? h.pre
@@ -60,7 +63,7 @@ export const CellView = <M>(
             : `${cell.error.name}: ${cell.error.message}`,
         )
     : cell.output !== null
-      ? Media.CellOutputView(h, target, cell, operations, undefined, null, form)
+      ? Media.CellOutputView(h, target, cell, operations, undefined, null, form, zone)
       : cell.console.length > 0
         ? h.div
             .class("render-console")
@@ -103,7 +106,14 @@ export const Root = Html.component({
         ? root
             .style({ width: `${h.props.width}px` })
             .children(
-              CellView(h, h.props.target, h.props.operations, shown.cell, h.props.form),
+              CellView(
+                h,
+                h.props.target,
+                h.props.operations,
+                shown.cell,
+                h.props.form,
+                h.props.zone,
+              ),
             )
         : root.children(
             Cards.FrameView(
@@ -113,6 +123,7 @@ export const Root = Html.component({
                 operations: h.props.operations,
                 selected: null,
                 form: h.props.form,
+                zone: h.props.zone,
               },
               shown.cells,
               shown.frame,

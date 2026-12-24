@@ -321,6 +321,7 @@ export const make = Effect.gen(function* () {
     key: string,
   ): Effect.fn.Return<Rendered, RenderProblem, Gateway.Service> {
     const { target, operations, width, theme, format, offset } = scene;
+    const { zone } = scene.clock;
     const scale = scaleFor(width);
 
     const { shown, notes } = yield* drawCharts(scene.shown);
@@ -410,7 +411,13 @@ export const make = Effect.gen(function* () {
 
     if (shown._tag === "Canvas") {
       const image = yield* raster.page(
-        { html: "", state: {}, relay, canvas: { target, snapshot: shown.snapshot } },
+        {
+          html: "",
+          state: {},
+          zone,
+          relay,
+          canvas: { target, snapshot: shown.snapshot },
+        },
         { width, scale: 1, theme, offset },
       );
       const zoom = image.zoom ?? 1;
@@ -432,6 +439,7 @@ export const make = Effect.gen(function* () {
       target,
       operations,
       form: format === "html" ? ("static" as const) : ("live" as const),
+      zone,
       width,
       shown,
     };
@@ -465,7 +473,7 @@ export const make = Effect.gen(function* () {
     const drawn = yield* fitted(
       (at) =>
         raster.page(
-          { html: rendered.html, state: rendered.state, relay },
+          { html: rendered.html, state: rendered.state, zone, relay },
           { width, scale: at, theme, offset },
         ),
       passed === undefined ? scale : 1,

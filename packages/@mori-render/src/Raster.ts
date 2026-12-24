@@ -101,6 +101,8 @@ export type Relay = (
 export interface Page {
   readonly html: string;
   readonly state: Renderer.State;
+  /** The time zone the page runs in. Defaults to the browser's. */
+  readonly zone?: string | undefined;
   /**
    * Answers the page's relation queries, a host path such as
    * `/extensions/mori.relation/notebooks/n1/executions/e1/query`, from the host the server read. Tables

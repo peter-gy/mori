@@ -1,7 +1,7 @@
 import * as NodeFs from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeZlib from "node:zlib";
-import { describe, expect, it } from "@effect/vitest";
+import { describe, expect, it, vi } from "@effect/vitest";
 import * as Relations from "@mori/protocol/Relations";
 import { Schemas } from "@mori/protocol/Schemas";
 import * as Gateway from "@mori/view/Gateway";
@@ -660,6 +660,63 @@ describe("a picture whose data did not load", () => {
       expect((yield* draw).metadata.cached).toBe(false);
     }).pipe(Effect.provide(RenderLive)),
   );
+});
+
+describe("a time in a picture", () => {
+  const show = { kind: "cell", cell: "orders" } as const;
+  const snapshot = notebook([{ id: "orders", output: fetched }]);
+  const target = { host: "h", notebook: "n" };
+
+  it.effect("is written in the zone of whoever looks", () =>
+    Effect.gen(function* () {
+      const renderer = yield* Render.Service;
+      const text = (zone: string) =>
+        Effect.map(
+          renderer.render({
+            target,
+            snapshot,
+            request: { show: { ...show, format: "html" }, zone },
+          }),
+          ({ data }) => new TextDecoder().decode(data),
+        );
+      expect(yield* text("Asia/Tokyo")).toContain("since 09:10:00");
+      expect(yield* text("Europe/Vienna")).toContain("since 01:10:00");
+    }).pipe(Effect.provide(RenderLive)),
+  );
+
+  it.effect("has the same zone in the page a browser draws", () => {
+    const browser = pages();
+    return Effect.gen(function* () {
+      const renderer = yield* Render.Service;
+      yield* renderer.render({
+        target,
+        snapshot,
+        request: { show, zone: "Asia/Tokyo" },
+      });
+      expect(browser.drawn).toMatchObject([{ zone: "Asia/Tokyo" }]);
+      expect(browser.drawn[0]?.html).toContain("since 09:10:00");
+    }).pipe(Effect.provide(drawingIn(browser.page)));
+  });
+
+  it("keeps the machine's zone once a worker moved the process to UTC", async () => {
+    const before = process.env.TZ;
+    try {
+      process.env.TZ = "Asia/Tokyo";
+      vi.resetModules();
+      const Scene = await import("../src/Scene.ts");
+      process.env.TZ = "UTC";
+      const scene = await Effect.runPromise(
+        Scene.of({ target, snapshot, request: { show } }, new Date(0)),
+      );
+      expect(scene.clock.zone).toBe("Asia/Tokyo");
+    } finally {
+      if (before === undefined) {
+        delete process.env.TZ;
+      } else {
+        process.env.TZ = before;
+      }
+    }
+  });
 });
 
 describe("a render nobody waits for", () => {

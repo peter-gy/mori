@@ -354,18 +354,20 @@ const size = (bytes: number) =>
       ? `${(bytes / 1000).toFixed(1)} kB`
       : `${(bytes / 1_000_000).toFixed(1)} MB`;
 
-/** A clock time such as `09:14:32`, in the viewer's time zone. */
-const clock = (at: string) =>
-  new Date(at).toLocaleTimeString("en-GB", { hour12: false });
+/** A clock time such as `09:14:32` in `zone`, or in the one of this process without it. */
+const clock = (at: string, zone: string | undefined) =>
+  new Date(at).toLocaleTimeString("en-GB", { hour12: false, timeZone: zone });
 
 /**
  * The request and response behind an HTTP output, above it: the method and path, the
  * status, how long it took and how large it was, and what its validators and lifetime
- * say about the server's copy now.
+ * say about the server's copy now. A page shows times in its own zone, and a server
+ * passes the `zone` of whoever looks at what it renders.
  */
 export const ExchangeView = <M>(
   h: Html.H<M>,
   exchange: Http.Exchange,
+  zone?: string,
   now: Date = new Date(),
 ) => {
   const url = new URL(exchange.url, "http://host.invalid");
@@ -375,8 +377,8 @@ export const ExchangeView = <M>(
     : cache.expires_at === null
       ? null
       : Http.expired(exchange, now)
-        ? `may have changed since ${clock(cache.expires_at)}`
-        : `fresh until ${clock(cache.expires_at)}`;
+        ? `may have changed since ${clock(cache.expires_at, zone)}`
+        : `fresh until ${clock(cache.expires_at, zone)}`;
 
   return h.div
     .class("media-http")
@@ -409,6 +411,7 @@ export const CellOutputView = <M>(
   addQuery?: (event: { cell: string; accepted: Accepted }) => M,
   after: string | null = cell.id,
   form: Form = "live",
+  zone?: string,
 ) => {
   if (cell.output === null) {
     return null;
@@ -418,7 +421,7 @@ export const CellOutputView = <M>(
 
   return exchange === undefined
     ? body
-    : h.div.class("media-exchange").children(ExchangeView(h, exchange), body);
+    : h.div.class("media-exchange").children(ExchangeView(h, exchange, zone), body);
 };
 
 /** What an output shows: its media, or the table it describes. */

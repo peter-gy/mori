@@ -232,7 +232,11 @@ export const renders = Layer.effect(
             "content-type": "application/json",
             ...Renders.announce(attachment),
           },
-          body: JSON.stringify(request),
+          // The person at this page sees the picture's times in the page's zone.
+          body: JSON.stringify({
+            zone: new Intl.DateTimeFormat().resolvedOptions().timeZone,
+            ...request,
+          }),
         }).pipe(
           Effect.mapError(Failure.unreachable),
           Effect.flatMap(({ status, text }) => {
