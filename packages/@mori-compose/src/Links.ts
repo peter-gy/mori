@@ -83,7 +83,7 @@ export interface Options {
   readonly runtime: () => Protocol.RuntimeId | undefined;
   readonly publish: Effect.Effect<void>;
   readonly results: Results.Results;
-  /** Whether a bridge under way loads `name` at `revision`. */
+  /** Whether a segment under way loads `name` at `revision` into its engine. */
   readonly staged: (name: string, revision: Protocol.Revision) => boolean;
   readonly readers: (cell: string, name: string) => ReadonlyArray<Protocol.CellId>;
   /** The cells that read `name` from link `cell`, directly or through other cells. */

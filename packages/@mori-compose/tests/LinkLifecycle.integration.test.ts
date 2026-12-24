@@ -9,7 +9,9 @@ import * as NodeHttp from "node:http";
 import * as NodePath from "node:path";
 import * as Session from "@mori/clients/Session";
 import { expect, it, onTestFinished } from "vite-plus/test";
-import { document, open } from "./host.ts";
+import { Engines } from "../src/index.ts";
+import { clock, controlled } from "./faults.ts";
+import { document, open, until } from "./host.ts";
 import type { Opened } from "./host.ts";
 
 /** Serves `files` until the calling test ends. */
@@ -86,6 +88,82 @@ it("keeps the sample a result read once its link runs again, so a chain can trac
     (state) => state.links?.links.link?.names.rate?.samples.length === 1,
   );
   expect(settled.links?.links.link?.names.rate?.samples).toEqual([newer]);
+});
+
+it("keeps the sample a running cell loaded when its source changes meanwhile", async () => {
+  const compose = await serve(
+    {
+      ...chain,
+      "middle.mori": document({
+        link: "%%link ./rates.mori\nrate = rate",
+        z: "%%js\nconst z = await new Promise((resolve) => setTimeout(() => resolve(rate * 2), 1500));",
+      }),
+    },
+    { onCellChange: "lazy", linkTimeout: "5 seconds" },
+  );
+  const rates = await compose.notebook("rates.mori");
+  const middle = await compose.notebook("middle.mori");
+  const reader = await compose.notebook("reader.mori");
+  const session = await watch(compose, middle.id);
+  await rates.start();
+  await rates.run("base");
+  await middle.start();
+  await reader.start();
+  await middle.run("link");
+
+  const run = middle.run("z");
+  await session.waitFor((state) =>
+    [...state.executions.values()].some(
+      ({ cell_id, state: { status } }) => cell_id === "z" && status === "running",
+    ),
+  );
+  await rates.replace("base", "%%js\nconst rate = 4;");
+  await rates.run("base");
+  await session.waitFor((state) =>
+    [...state.variables.values()].some(
+      (variable) => variable.name === "rate" && variable.preview === "4",
+    ),
+  );
+  expect((await run).state).toMatchObject({ outcome: { kind: "succeeded" } });
+
+  // z read the older sample, so a composite that links z traces it through that one.
+  const read = await reader.run("link");
+  expect(read.state).toMatchObject({ outcome: { kind: "succeeded" } });
+}, 30_000);
+
+it("runs a cell on the sample it chose when its source changes before the engine takes it", async () => {
+  const js = controlled(Engines.js, clock());
+  const compose = await serve(chain, { onCellChange: "lazy", engines: [js.engine] });
+  const rates = await compose.notebook("rates.mori");
+  const middle = await compose.notebook("middle.mori");
+  const session = await watch(compose, middle.id);
+  await rates.start();
+  await rates.run("base");
+  await middle.start();
+  const engine = js.execution();
+  await middle.run("link");
+  const written = Promise.withResolvers<void>();
+  js.inject({
+    operation: "edit",
+    kind: "hold",
+    until: written.promise,
+    when: (call) => call.notebookId === engine,
+  });
+
+  const run = middle.run("z");
+  await until(() =>
+    js.calls.some((call) => call.notebookId === engine && call.reached === null),
+  );
+  await rates.replace("base", "%%js\nconst rate = 4;");
+  await rates.run("base");
+  await session.waitFor((state) =>
+    [...state.variables.values()].some(
+      (variable) => variable.name === "rate" && variable.preview === "4",
+    ),
+  );
+  written.resolve();
+
+  expect((await run).state).toMatchObject({ outcome: { kind: "succeeded" } });
 });
 
 it("traces a result through the name its link bound before an edit renamed it", async () => {

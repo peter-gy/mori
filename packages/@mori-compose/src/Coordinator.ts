@@ -208,6 +208,12 @@ export const make =
 
       const results = Results.make({ report, release: options.spool.release });
       const attempts = new Set<Attempt>();
+      /**
+       * The captures each segment under way chose for its bridges, by name. They count as
+       * read from the choice on, since the engine may take long to open before the attempt
+       * stages them, and until the segment's executions record what they read.
+       */
+      const chosen = new Set<ReadonlyMap<string, Staged>>();
       const runs = new Map<string, RunState>();
       /** Shutdowns under way, which end child runtimes a later runtime must not reuse. */
       const shutdowns = new Set<Deferred.Deferred<void>>();
@@ -295,11 +301,11 @@ export const make =
         publish: publishState,
         results,
         staged: (name, revision) =>
-          [...attempts].some((attempt) => {
-            const staged = attempt.bridges.get(name)?.revision;
+          [...chosen].some((captures) => {
+            const held = captures.get(name)?.revision;
             return (
-              staged?.execution_id === revision.execution_id &&
-              staged.update === revision.update
+              held?.execution_id === revision.execution_id &&
+              held.update === revision.update
             );
           }),
         readers,
@@ -1008,11 +1014,34 @@ export const make =
         return child;
       });
 
+      /** Runs one engine segment, holding the captures it chooses until it ends. */
+      const segment = (run: RunState, step: Plan.Step, record: Segment) =>
+        Effect.acquireUseRelease(
+          Effect.sync(() => {
+            const captures = new Map<string, Staged>();
+
+            chosen.add(captures);
+
+            return captures;
+          }),
+          (captures) => evaluate(run, step, record, captures),
+          (captures) =>
+            Effect.sync(() => {
+              chosen.delete(captures);
+
+              // A link keeps publishing a sample the segment chose and never read.
+              if (captures.size > 0) {
+                links.changed();
+              }
+            }),
+        );
+
       /** Runs one engine segment of a composite run as one child run. */
-      const segment = Effect.fnUntraced(function* (
+      const evaluate = Effect.fnUntraced(function* (
         run: RunState,
         step: Plan.Step,
         record: Segment,
+        staged: Map<string, Staged>,
       ) {
         const kind = step.engine;
         const projection = projections.get(kind);
@@ -1022,7 +1051,6 @@ export const make =
         }
 
         const accepts = projection.engine.forms.accepts;
-        const staged = new Map<string, Staged>();
 
         const runnable = yield* locked(
           Effect.gen(function* () {
