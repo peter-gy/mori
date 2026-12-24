@@ -263,6 +263,18 @@ export const leavesNothingBehind = () =>
       }),
   );
 
+const writtenBy = (path: Path) => {
+  const file = disk.get(path) ?? "none";
+
+  return file === "none" ? null : writer(file);
+};
+
+/**
+ * Who wrote the file at each path, which a property test compares with a real directory.
+ * It returns a record, not a boolean, so tla-ts evaluates it without treating it as a rule.
+ */
+export const observe = () => ({ a: writtenBy("a"), b: writtenBy("b") });
+
 export const stops = () => {
   if (
     docs.every((doc) => {

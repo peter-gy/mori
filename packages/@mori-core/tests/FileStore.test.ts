@@ -7,8 +7,8 @@ import * as NodeFs from "node:fs/promises";
 import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { describe as group, expect, it } from "@effect/vitest";
-import { Deferred, Effect, Exit, Fiber, Stream } from "effect";
+import { describe as group, expect, it, vi } from "@effect/vitest";
+import { Arbitrary, Deferred, Effect, Exit, Fiber, Schema, Stream } from "effect";
 import * as Backend from "../src/Backend.ts";
 import * as CellFile from "../src/CellFile.ts";
 import * as FileHost from "../src/FileHost.ts";
@@ -311,5 +311,103 @@ group("serving a directory", () => {
       const { mode } = yield* Effect.promise(() => NodeFs.stat(file));
       expect(mode & 0o777).toBe(0o755);
     }).pipe(Effect.scoped),
+  );
+});
+
+const Step = Schema.Struct({
+  act: Schema.Literals([
+    "create",
+    "save",
+    "overwrite",
+    "move",
+    "delete",
+    "they remove",
+    "they replace",
+  ]),
+  document: Schema.Literals(["older", "newer"]),
+  path: Schema.Literals(["a", "b"]),
+});
+
+group("random changes to two documents and their files", () => {
+  it.live.prop(
+    "leave each path to whoever the model says wrote it",
+    { steps: Arbitrary.array(Arbitrary.schema(Step), { maxLength: 12 }) },
+    ({ steps }) =>
+      Effect.gen(function* () {
+        vi.resetModules();
+        const model = yield* Effect.promise(() => import("../specs/FileStore.tla.ts"));
+        const root = yield* directory;
+        const served = yield* serve(root);
+        const file = (path: string) => NodePath.join(root, `${path}.calc`);
+        const ids = new Map<string, string>();
+        const writers = Effect.forEach(["a", "b"] as const, (path) =>
+          Effect.map(served.text(`${path}.calc`), (text) =>
+            text === null
+              ? null
+              : (["older", "newer", "they"].find((name) => text === textOf(name)) ??
+                text),
+          ),
+        );
+
+        for (const { act, document, path } of steps) {
+          const id = ids.get(document);
+
+          if (act === "they remove" || act === "they replace") {
+            const before = JSON.stringify(model.observe());
+            (act === "they remove" ? model.theyRemove : model.theyReplace)(path);
+
+            // The model bounds how often another program acts.
+            if (JSON.stringify(model.observe()) !== before) {
+              yield* Effect.promise(async () => {
+                if (act === "they remove") {
+                  return NodeFs.rm(file(path));
+                }
+                await NodeFs.writeFile(file("theirs"), textOf("they"));
+                return NodeFs.rename(file("theirs"), file(path));
+              });
+            }
+          } else if (act === "create") {
+            const created = yield* Effect.exit(
+              id === undefined ? served.create("a.calc") : Effect.interrupt,
+            );
+            model.create(document);
+            model.register(document);
+            model.save(document, "none");
+
+            if (Exit.isSuccess(created)) {
+              ids.set(document, created.value.id);
+              yield* served.write(created.value.id, document);
+            }
+          } else if (id !== undefined) {
+            const changing: Effect.Effect<unknown, unknown> =
+              act === "move"
+                ? served.update(id, { path: `${path}.calc` })
+                : act === "delete"
+                  ? served.delete(id)
+                  : served.write(
+                      id,
+                      document,
+                      act === "overwrite" ? { file: "overwrite" } : undefined,
+                    );
+
+            yield* Effect.exit(changing);
+
+            if (act === "move") {
+              model.move(document, path);
+            } else if (act === "delete") {
+              model.remove(document, "works");
+              model.leave(document);
+            } else {
+              model.save(document, act === "save" ? "none" : "overwrite");
+            }
+          }
+          const { a, b } = model.observe();
+
+          expect(yield* writers).toEqual([a, b]);
+        }
+
+        return true;
+      }).pipe(Effect.scoped),
+    { timeout: 60_000, arbitrary: { runs: 60, seed: 7 } },
   );
 });
