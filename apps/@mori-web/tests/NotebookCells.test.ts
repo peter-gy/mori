@@ -310,6 +310,47 @@ describe("cell actions", () => {
     }),
   );
 
+  it.effect("brings the code typed into a deleted cell back with it", () =>
+    Effect.gen(function* () {
+      const { scene: s, keep, drafts } = yield* openNotebook(props);
+      const code = HtmlLocator.role("textbox", { name: "Code of growth" });
+      const elsewhere = Locator.text("growth was deleted elsewhere", { exact: false });
+
+      s.loaded("notebook", live).expectMount(sorting).type(code, "growth = 0.5");
+      keep()
+        .childEmit(Menu, "menu-growth", MenuEvents.Picked({ value: "delete" }))
+        .resolve(Notebook.Edit, { document: "doc-2", version: 2, cells: [] })
+        .keepPending(WaitBeforeNoticeExpires);
+      keep()
+        .keepPending(WaitBeforeNoticeExpires)
+        .resolve(Notebook.Save, "doc-2")
+        .loaded("notebook", reordered(["forecast", "summary"], "order-2"));
+      assert.strictEqual(drafts().size, 0);
+
+      s.click(HtmlLocator.role("button", { name: "Undo" }))
+        .keepPending(WaitBeforeNoticeExpires)
+        .resolve(Notebook.Edit, {
+          document: "doc-3",
+          version: 3,
+          cells: [{ id: "growth", etag: "etag-growth = 0.08", version: 3 }],
+        })
+        .emitted(View.Events.Selected({ cell: "growth" }));
+      keep()
+        .keepPending(WaitBeforeNoticeExpires)
+        .resolve(Notebook.Save, "doc-3")
+        // The stream is still behind the undo, which is no deletion by someone else.
+        .expect(elsewhere)
+        .toBeAbsent()
+        .loaded("notebook", reordered(["growth", "forecast", "summary"], "order-3"))
+        .expect(code)
+        .toHaveValue("growth = 0.5")
+        .expect(elsewhere)
+        .toBeAbsent()
+        .resolve(WaitBeforeNoticeExpires, undefined);
+      assert.strictEqual(drafts().get("growth")?.code, "growth = 0.5");
+    }),
+  );
+
   it.effect("hides a cell's code and renames it, keeping its source", () =>
     Effect.gen(function* () {
       const { scene: s } = yield* openNotebook(props);

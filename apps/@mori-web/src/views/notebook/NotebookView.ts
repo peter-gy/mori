@@ -826,7 +826,13 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
         restore === null
           ? $.evolve({ announcement: `Deleted ${label}.` })
           : noticed(
-              { _tag: "Deleted", cell: restore, label, index },
+              {
+                _tag: "Deleted",
+                cell: restore,
+                label,
+                index,
+                draft: drafts.get(cell) ?? null,
+              },
               `Deleted ${label}. Undo restores it.`,
             )
       )
@@ -852,14 +858,21 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
             ]).pipe(
               Command.match({
                 onSuccess: (accepted) =>
-                  NotebookViewMessage.SucceededCreate({
+                  NotebookViewMessage.SucceededUndoDelete({
                     cell: notice.cell.id ?? "",
+                    draft: notice.draft,
                     accepted,
                   }),
                 onFailure: failed,
               }),
             ),
           );
+    },
+    SucceededUndoDelete: ({ cell, draft, accepted }) => {
+      const step = $.evolve({ written: accepted.version })
+        .emit(View.Events.Selected({ cell }))
+        .run(...saving(accepted));
+      return draft === null ? step : step.send(Drafts.Drafts, keep(cell, draft));
     },
     // The cell comes back under its own id, so its draft settles once the stream has it.
     ClickedRestoreDraft: ({ cell }) => {
@@ -1013,7 +1026,9 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
     },
     AcceptedStructure: ({ accepted }) => $.run(...saving(accepted)),
     SucceededCreate: ({ cell, accepted }) =>
-      $.emit(View.Events.Selected({ cell })).run(...saving(accepted)),
+      $.evolve({ written: accepted.version })
+        .emit(View.Events.Selected({ cell }))
+        .run(...saving(accepted)),
     ChangedNotebook: ({ results }) => {
       const preview = $.model.livePreview;
       const stop =
@@ -1160,6 +1175,7 @@ export const NotebookView = NotebookViewDef.make({
     menu: null,
     context: null,
     near: new Set<string>(),
+    written: null,
     lifted: null,
     pending: null,
     announcement: "",
@@ -1197,9 +1213,11 @@ export const NotebookView = NotebookViewDef.make({
           ready: connected,
         };
         // This view's own delete drops the draft when its edit settles.
-        const orphan = h.isRunning(Notebook.Edit)
-          ? undefined
-          : orphanOf(snapshot, drafts);
+        const orphan =
+          h.isRunning(Notebook.Edit) ||
+          (model.written ?? 0) > (snapshot.document?.version ?? 0)
+            ? undefined
+            : orphanOf(snapshot, drafts);
         const scratch = snapshot.prompts.filter(({ cell }) => cell === null);
         const canCommit = Snapshot.canCommitBinding(snapshot);
         const transfers = snapshot.composite

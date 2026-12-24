@@ -21,8 +21,7 @@ import {
 } from "../../components/Afterglow.ts";
 import { ScratchRequest, isLeft } from "../database/ScratchResult.ts";
 import * as CellOrder from "./CellOrder.ts";
-import { Drafts } from "./Drafts.ts";
-import type { Draft } from "./Drafts.ts";
+import { Draft, Drafts } from "./Drafts.ts";
 
 /** The code, and the revision its edit wrote. */
 const wrote = {
@@ -70,6 +69,8 @@ export const Notice = Schema.Union([
     label: Schema.String,
     /** The cell's index in the host's order when it was deleted. */
     index: Schema.Number,
+    /** The code typed into the cell and not sent, which an undo brings back too. */
+    draft: Schema.NullOr(Draft),
   }),
   Schema.TaggedStruct("Unmoved", {
     cell: Schema.String,
@@ -128,6 +129,11 @@ export const NotebookViewMessage = UiSchema.TaggedEnum({
     accepted: Notebook.Accepted,
   },
   ClickedUndoDelete: {},
+  SucceededUndoDelete: {
+    cell: Schema.String,
+    draft: Schema.NullOr(Draft),
+    accepted: Notebook.Accepted,
+  },
   ClickedRestoreDraft: { cell: Schema.String },
   ClickedDiscardDraft: { cell: Schema.String },
   DismissedNotice: {},
@@ -178,6 +184,7 @@ export const NotebookViewDef = Html.component({
     pending: null,
     notice: null,
     renaming: null,
+    written: null,
   }),
   model: Schema.Struct({
     submissions: Schema.ReadonlyMap(Schema.String, Submission),
@@ -193,6 +200,11 @@ export const NotebookViewDef = Html.component({
     near: Schema.ReadonlySet(Schema.String),
     /** The cell a pointer or the keyboard picked up. */
     lifted: Schema.NullOr(CellOrder.Lift),
+    /**
+     * The document version this view's last edit gave, or null before one. Until the
+     * stream shows it, a cell the view just added looks like one that was deleted.
+     */
+    written: Schema.NullOr(Schema.Number),
     /** The order shown while a move waits for the host. */
     pending: Schema.NullOr(CellOrder.Pending),
     /** What the live region last said about a move or a deletion. */
