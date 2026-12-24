@@ -13,10 +13,45 @@
  * flight and interrupts it, and the computation lands later, once its page closed. A
  * request for the same key may have started another by then.
  *
- * @covers packages/@mori-render/src/Cache.ts 571f49e6e2481b17
- * @bounds two requests, one asks twice, two pictures, memory and disk hold one picture
+ * Every mori process on the machine shares the disk, so `keptElsewhere` may put a
+ * picture there, and push one out, at any step.
+ *
+ * @covers packages/@mori-render/src/Cache.ts#make.remember 9dbc1dc4e7e57803
+ * @covers packages/@mori-render/src/Cache.ts#make.read bb7100ed281eb751
+ * @covers packages/@mori-render/src/Cache.ts#make.write ac338604f7e55a6c
+ * @covers packages/@mori-render/src/Cache.ts#make.trim 5e90ebebae7a2ee9
+ * @covers packages/@mori-render/src/Cache.ts#make.produce 07dfc6703bafb243
+ * @covers packages/@mori-render/src/Cache.ts#make.leave 3a63a1f77f89a04f
+ * @covers packages/@mori-render/src/Cache.ts#make.lookup 08a7ad1497a78c43
+ * @bounds two requests, one asks twice, two pictures, memory and disk hold one picture,
+ *   another process keeps one picture
+ * @omits budgets in bytes, which trim as the count does, and disk reads and writes that
+ *   fail, which only make a later request draw its picture again
+ * @mutation neverJoins drawingIsInFlight a request joins the computation in flight
+ * @mutation keepsDrawing drawingIsInFlight the last request to leave interrupts the
+ *   computation
+ * @mutation drawsForNobody computationHasAWaiter the last request to leave takes the
+ *   computation out of flight
+ * @mutation stopsForOthers waitingHasAComputation a request that leaves stops nothing
+ *   others wait for
+ * @mutation clearsFlight waitingHasAComputation an interrupted computation takes only
+ *   itself out of flight
+ * @mutation keepsPartial partialNeverKept a picture that lacks data is handed on only
+ * @mutation skipsDisk keptPictureNeverDrawnAgain a computation reads the disk first
+ * @mutation neverTrims storesBounded a kept picture pushes out the oldest
  * @module
  */
+const variant = "none" as
+  | "none"
+  | "neverJoins"
+  | "keepsDrawing"
+  | "drawsForNobody"
+  | "stopsForOthers"
+  | "clearsFlight"
+  | "keepsPartial"
+  | "skipsDisk"
+  | "neverTrims";
+
 type Request = "q1" | "q2";
 type Key = "k1" | "k2";
 type Computation = 1 | 2 | 3;
@@ -60,6 +95,8 @@ const asks = new Map<Request, number>([
 // Observations for the rules.
 let computes = 0;
 let keptPartial = false;
+let drewKept = false;
+let elsewhere = false;
 
 const waitsFor = (request: Request, key: string) =>
   step.get(request) === "waiting" && wants.get(request) === key;
@@ -70,7 +107,7 @@ const remember = (store: Array<string>, key: string, limit: number) => {
     store.splice(at, 1);
   }
   store.push(key);
-  while (store.length > limit) {
+  while (store.length > limit && variant !== "neverTrims") {
     store.shift();
   }
 };
@@ -88,6 +125,7 @@ const land = (key: Key, picture: Got, keep: boolean) => {
   for (const request of requests) {
     if (waitsFor(request, key)) {
       step.set(request, "done");
+      wants.set(request, "none");
       got.set(request, picture);
     }
   }
@@ -107,7 +145,7 @@ export const lookup = (request: Request, key: Key) => {
   }
   wants.set(request, key);
   step.set(request, "waiting");
-  if (!flight.has(key)) {
+  if (!flight.has(key) || variant === "neverJoins") {
     started += 1;
     flight.set(key, started);
   }
@@ -124,9 +162,15 @@ export const restored = (key: Key) => {
 // read(): the disk holds no picture, so the computation draws one.
 export const missed = (key: Key) => {
   const computation = flight.get(key) ?? 0;
-  if (computation === 0 || drawing.has(computation) || disk.includes(key)) {
+  const isKept = disk.includes(key);
+  if (
+    computation === 0 ||
+    drawing.has(computation) ||
+    (isKept && variant !== "skipsDisk")
+  ) {
     return;
   }
+  drewKept = drewKept || isKept;
   drawing.add(computation);
   computes += 1;
 };
@@ -141,7 +185,7 @@ export const drew = (key: Key) => {
 // The drawing ends with a picture whose relayed queries failed in part.
 export const drewPartly = (key: Key) => {
   if (drawing.has(flight.get(key) ?? 0)) {
-    land(key, "partial", false);
+    land(key, "partial", variant === "keepsPartial");
   }
 };
 
@@ -160,12 +204,15 @@ export const leave = (request: Request) => {
   const key = wants.get(request) ?? "none";
   step.set(request, "idle");
   wants.set(request, "none");
-  if (requests.some((other) => waitsFor(other, key))) {
+  const isShared = requests.some((other) => waitsFor(other, key));
+  if ((isShared && variant !== "stopsForOthers") || variant === "drawsForNobody") {
     return;
   }
   const computation = flight.get(key) ?? 0;
   flight.delete(key);
-  drawing.delete(computation);
+  if (variant !== "keepsDrawing") {
+    drawing.delete(computation);
+  }
   stopping.set(computation, key);
 };
 
@@ -176,9 +223,18 @@ export const stopped = (computation: Computation) => {
     return;
   }
   stopping.delete(computation);
-  if (flight.get(key) === computation) {
+  if (flight.get(key) === computation || variant === "clearsFlight") {
     flight.delete(key);
   }
+};
+
+// write() and trim() in another process.
+export const keptElsewhere = (key: Key) => {
+  if (elsewhere) {
+    return;
+  }
+  elsewhere = true;
+  remember(disk, key, diskLimit);
 };
 
 // A request that got its answer asks again later.
@@ -219,9 +275,33 @@ export const drawingIsInFlight = () =>
 /** A picture that is missing data never answers a later request. */
 export const partialNeverKept = () => !keptPartial;
 
+/** A picture on disk is read from there, whichever process drew it. */
+export const keptPictureNeverDrawnAgain = () => !drewKept;
+
 /** Memory and disk stay within their budgets. */
 export const storesBounded = () =>
   memory.length <= memoryLimit && disk.length <= diskLimit;
+
+/**
+ * All state but `computes` and `got`, which only `observe` reads, so states that differ
+ * in nothing else count as one.
+ *
+ * @view
+ */
+export const view = () => ({
+  memory: [...memory],
+  disk: [...disk],
+  flight: new Map(flight),
+  drawing: new Set(drawing),
+  stopping: new Map(stopping),
+  started,
+  step: new Map(step),
+  wants: new Map(wants),
+  asks: new Map(asks),
+  keptPartial,
+  drewKept,
+  elsewhere,
+});
 
 /**
  * The model's observable state, which the property test compares with the real cache.

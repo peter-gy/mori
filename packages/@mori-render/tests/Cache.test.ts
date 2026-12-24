@@ -264,6 +264,8 @@ describe("the render cache against its model", () => {
         (ending) => ({ _tag: "Finish", key, ending }) as const,
       ),
     ),
+    { _tag: "Elsewhere", key: "k1" } as const,
+    { _tag: "Elsewhere", key: "k2" } as const,
   ];
   const command = Arbitrary.map(
     Arbitrary.schema(
@@ -283,6 +285,7 @@ describe("the render cache against its model", () => {
         const { counts, pending, compute, settle: finish } = yield* fake;
         const fibers = new Map<Request, Fiber.Fiber<Cache.Answer, string>>();
         const asks = { q1: 0, q2: 0 };
+        let elsewhere = false;
         for (const step of steps) {
           switch (step._tag) {
             case "Lookup": {
@@ -337,6 +340,23 @@ describe("the render cache against its model", () => {
               for (const computation of [1, 2, 3] as const) {
                 model.stopped(computation);
               }
+              break;
+            }
+            case "Elsewhere": {
+              if (elsewhere) {
+                continue;
+              }
+              elsewhere = true;
+              const { key } = step;
+              const other = yield* Cache.make({ directory, diskEntries: 1 });
+              // The disk trims by last use, which it records to the millisecond.
+              yield* Effect.sleep("5 millis");
+              yield* other.lookup(
+                key,
+                Effect.succeed({ picture: picture(key), keep: true }),
+              );
+              yield* Effect.sleep("5 millis");
+              model.keptElsewhere(key);
               break;
             }
           }

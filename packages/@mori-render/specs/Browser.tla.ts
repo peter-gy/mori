@@ -8,23 +8,59 @@
  * `internal/turns.ts`, whose queue lets a render in before it launches anything. The spec
  * allows one page at a time so two renders contend for it. One more may wait, so the
  * third render to arrive is refused. The idle timer is a fiber of its own: `release` arms
- * it for the browser it held, and it fires later, after any number of other steps.
+ * it for the browser it held, and it fires later, after any number of other steps. A
+ * browser process that ends, closed or crashed, reports it later still, when another
+ * browser may have taken its place.
  *
  * A render may leave at any step before it releases, because its request was given up or
  * because its wait or its capture passed a deadline. `leave` gives up the turn it
  * holds, and `release` follows as after a capture that ended.
  *
- * @covers packages/@mori-render/src/Browser.ts 54b6810ddad42bdc
- * @covers packages/@mori-render/src/internal/turns.ts 4191b2eedf004773
- * @bounds three renders, two run once and one twice, one browser exit
+ * @covers packages/@mori-render/src/Browser.ts#make.closeIdle 1c2da80e14e3eb56
+ * @covers packages/@mori-render/src/Browser.ts#make.exited 43926315f3345a1c
+ * @covers packages/@mori-render/src/Browser.ts#make.launch d93a7df22aeebd0f
+ * @covers packages/@mori-render/src/Browser.ts#make.acquire fb470439539aac38
+ * @covers packages/@mori-render/src/Browser.ts#make.release 9e9150cc197672e7
+ * @covers packages/@mori-render/src/Browser.ts#make.capture 9b9157e3e8ee0dc5
+ * @covers packages/@mori-render/src/Browser.ts#make.page b920d0c8db464233
+ * @covers packages/@mori-render/src/internal/turns.ts#make 53e6455c2f28d011
+ * @bounds three renders, two run once and one twice, one page, one place in the queue,
+ *   one browser crash
+ * @omits launches and installs that fail, which leave the lifecycle as it was, the
+ *   length of the idle window and the deadlines, since each may pass at any step, and
+ *   the scope's end, which closes the browser under the same lock
+ * @mutation reinstalls installsAtMostOnce the install runs only for a missing browser
+ * @mutation skipsInstall launchesOnlyInstalled a missing browser is installed first
+ * @mutation launchesAgain noBrowserLeaks a render joins the browser that is open
+ * @mutation forgetsNewBrowser noBrowserLeaks an exit is checked against the generation
+ * @mutation releasesAnyBrowser usersCountHolders a release is checked against the
+ *   generation
+ * @mutation closesHeldBrowser idleNeverClosesAHeldBrowser the next render stops the
+ *   timer, and the timer checks for users
+ * @mutation drawsWithoutTurn capturesBounded a capture waits for a page
+ * @mutation keepsPage pagesCountCaptures a render that leaves gives its page back
+ * @mutation admitsEveryone queueBounded a render past the queue is refused
+ * @mutation keepsPlace queueBounded a render that ends gives its place back
  * @module
  */
+const variant = "none" as
+  | "none"
+  | "reinstalls"
+  | "skipsInstall"
+  | "launchesAgain"
+  | "forgetsNewBrowser"
+  | "releasesAnyBrowser"
+  | "closesHeldBrowser"
+  | "drawsWithoutTurn"
+  | "keepsPage"
+  | "admitsEveryone"
+  | "keepsPlace";
+
 type Render = "r1" | "r2" | "r3";
 type Generation = 1 | 2 | 3 | 4;
 type Step = "idle" | "holding" | "capturing" | "captured";
 
 const renders: ReadonlyArray<Render> = ["r1", "r2", "r3"];
-const generations = new Set<number>([1, 2, 3, 4]);
 const pageLimit = 1;
 const queueLimit = 1;
 const runLimit = (render: Render) => (render === "r1" ? 2 : 1);
@@ -43,7 +79,11 @@ let admitted = 0;
 let refused = 0;
 // Idle timers armed for a generation and not fired yet.
 const armed = new Set<number>();
-let exits = 0;
+let crashes = 0;
+// Generations whose process runs, and those whose process ended without the lifecycle
+// having heard of it yet.
+const running = new Set<number>();
+const ended = new Set<number>();
 
 // Each render's step, the generation it holds, and how often it ran.
 const step = new Map<Render, Step>([
@@ -75,24 +115,26 @@ export const acquire = (render: Render) => {
   if (step.get(render) !== "idle" || ranOut(render)) {
     return;
   }
-  if (admitted >= pageLimit + queueLimit) {
+  if (admitted >= pageLimit + queueLimit && variant !== "admitsEveryone") {
     refused += 1;
     runs.set(render, (runs.get(render) ?? 0) + 1);
     return;
   }
   admitted += 1;
-  if (phase === "open") {
+  if (variant !== "closesHeldBrowser") {
     armed.clear();
+  }
+  if (phase === "open" && variant !== "launchesAgain") {
     users += 1;
   } else {
-    armed.clear();
     // launch(): the driver reports a missing browser once, and it installs it.
-    if (!installed) {
+    if (variant !== "skipsInstall" && (!installed || variant === "reinstalls")) {
       installs += 1;
       installed = true;
     }
     launches += 1;
     generation += 1;
+    running.add(generation);
     phase = "open";
     users = 1;
   }
@@ -102,7 +144,10 @@ export const acquire = (render: Render) => {
 
 // capture(): the render waits for its turn at a page.
 export const capture = (render: Render) => {
-  if (step.get(render) !== "holding" || pages >= pageLimit) {
+  if (
+    step.get(render) !== "holding" ||
+    (pages >= pageLimit && variant !== "drawsWithoutTurn")
+  ) {
     return;
   }
   pages += 1;
@@ -123,7 +168,7 @@ export const leave = (render: Render) => {
   if (step.get(render) !== "holding" && step.get(render) !== "capturing") {
     return;
   }
-  if (step.get(render) === "capturing") {
+  if (step.get(render) === "capturing" && variant !== "keepsPage") {
     pages -= 1;
   }
   step.set(render, "captured");
@@ -136,13 +181,18 @@ export const release = (render: Render) => {
     return;
   }
   const generationHeld = held.get(render) ?? 0;
-  if (phase === "open" && generation === generationHeld) {
+  if (
+    phase === "open" &&
+    (generation === generationHeld || variant === "releasesAnyBrowser")
+  ) {
     users -= 1;
     if (users === 0) {
       armed.add(generationHeld);
     }
   }
-  admitted -= 1;
+  if (variant !== "keepsPlace") {
+    admitted -= 1;
+  }
   held.set(render, 0);
   step.set(render, "idle");
   runs.set(render, (runs.get(render) ?? 0) + 1);
@@ -154,26 +204,47 @@ export const closeIdle = (armedFor: Generation) => {
     return;
   }
   armed.delete(armedFor);
-  if (phase === "open" && generation === armedFor && users === 0) {
+  if (
+    phase === "open" &&
+    generation === armedFor &&
+    (users === 0 || variant === "closesHeldBrowser")
+  ) {
     if (renders.some((render) => holds(render) && held.get(render) === armedFor)) {
       idleClosedAHeldBrowser = true;
     }
+    running.delete(armedFor);
+    ended.add(armedFor);
     phase = "closed";
   }
 };
 
-// exited(): a browser that exits on its own is forgotten if it is still the current one.
-export const exited = () => {
-  if (phase !== "open" || exits >= 1) {
+// The browser's process ends on its own. Until the lifecycle hears of it, renders still
+// join it, and their captures fail.
+export const crash = () => {
+  if (!running.has(generation) || crashes >= 1) {
     return;
   }
-  exits += 1;
-  phase = "closed";
+  crashes += 1;
+  running.delete(generation);
+  ended.add(generation);
+};
+
+// exited(): the lifecycle hears that a process ended, and forgets the browser if it is
+// still the current one.
+export const exited = (of: Generation) => {
+  if (!ended.has(of)) {
+    return;
+  }
+  ended.delete(of);
+  if (phase === "open" && (generation === of || variant === "forgetsNewBrowser")) {
+    phase = "closed";
+  }
 };
 
 const quiescent = () =>
   renders.every((render) => step.get(render) === "idle" && ranOut(render)) &&
-  armed.size === 0;
+  armed.size === 0 &&
+  ended.size === 0;
 
 // Rules
 
@@ -203,12 +274,9 @@ export const pagesCountCaptures = () =>
 export const queueBounded = () =>
   admitted === renders.filter(holds).length && admitted <= pageLimit + queueLimit;
 
-/** A browser is launched only once per closed browser. */
-export const oneLaunchPerGeneration = () => launches === generation;
-
-/** Every generation the timer is armed for is one the browser had. */
-export const timersArmedForKnownGenerations = () =>
-  [...armed].every((armedFor) => generations.has(armedFor));
+/** The only browser process that runs is the one renders join and the timer closes. */
+export const noBrowserLeaks = () =>
+  [...running].every((of) => phase === "open" && of === generation);
 
 /**
  * The model's observable state, which the property test compares with the real

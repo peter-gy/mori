@@ -485,7 +485,10 @@ describe("the shared browser against its model", () => {
                 exited = true;
                 yield* exit;
                 yield* settle;
-                model.exited();
+                model.crash();
+                for (const generation of [1, 2, 3, 4] as const) {
+                  model.exited(generation);
+                }
               }
               break;
           }
