@@ -2342,9 +2342,11 @@ it("shows and keeps the last of several quick changes while the host is slow", a
     await page.getByRole("button", { name: /^Run (document|stale)/ }).click();
     await doubled.filter({ hasText: /^4$/ }).waitFor();
     let edits = 0;
+    // The host answers nothing until every key is pressed.
+    const pressed = Promise.withResolvers<void>();
     await page.route(/\/edits$/, async (route) => {
       edits += 1;
-      await page.waitForTimeout(300);
+      await pressed.promise;
       await route.continue();
     });
     // Every value the field shows, one per frame.
@@ -2361,8 +2363,10 @@ it("shows and keeps the last of several quick changes while the host is slow", a
     });
     for (let press = 0; press < 5; press++) {
       await slider.press("ArrowUp");
+      // Each value is on screen for a frame of its own.
       await page.waitForTimeout(50);
     }
+    pressed.resolve();
 
     await expect.poll(() => doubled.textContent(), { timeout: 10_000 }).toBe("14");
     expect(await page.evaluate("window.seen")).toEqual(["2", "3", "4", "5", "6", "7"]);
