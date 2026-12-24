@@ -1531,4 +1531,25 @@ group("no deadlock across the host, notebook and coordinator locks", () => {
       }).pipe(Effect.scoped),
     60_000,
   );
+
+  it.live("applies the reports after one it cannot apply", () =>
+    Effect.gen(function* () {
+      const mock = MockBackend.make();
+      const { host, stream } = yield* ready(mock.backend);
+      const instance = mock.instances.get(n1);
+
+      if (instance === undefined) {
+        return yield* Effect.die(new Error("The mock backend was not created"));
+      }
+      const twice = [cell("a", "show 1"), cell("a", "show 2")];
+
+      yield* instance.report(Backend.Event.DocumentChanged({ cells: twice }));
+      yield* host.run({
+        key: null,
+        notebookId: n1,
+        body: { cells: [{ id: cellId("a") }] },
+      });
+      yield* stream.until((entry) => describe(entry) === "run:completed:succeeded");
+    }).pipe(Effect.scoped),
+  );
 });

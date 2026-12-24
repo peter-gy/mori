@@ -1309,10 +1309,23 @@ export const make = Effect.fnUntraced(function* (options: Options) {
    */
   let delivering = false;
 
+  /**
+   * Applies one report. One the notebook cannot apply, as a document with two cells of
+   * one id, is logged and dropped, since the reports after it still count.
+   */
+  const receive = (event: Backend.Event) =>
+    observe(event).pipe(
+      Effect.catchDefect((defect) =>
+        Effect.logError("mori.backend.report_failed", Cause.die(defect)).pipe(
+          Effect.annotateLogs({ notebook_id: notebookId, report: event._tag }),
+        ),
+      ),
+    );
+
   /** Applies the oldest reports, at most {@link reportsPerTurn}, unless they are held. */
   const applyReports = locked(
     Effect.suspend(() =>
-      Effect.forEach(delivering ? [] : inbox.splice(0, reportsPerTurn), observe, {
+      Effect.forEach(delivering ? [] : inbox.splice(0, reportsPerTurn), receive, {
         discard: true,
       }),
     ),
