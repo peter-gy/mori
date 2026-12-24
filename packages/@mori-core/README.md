@@ -207,6 +207,9 @@ gets. A stream keeps its last 1,000 removals and custom events, which `history` 
 A cursor from before the oldest of them is answered with `reset` and a snapshot. Work in
 one notebook expires no cursor of another.
 
+A host that stops ends all its streams first, then releases its notebooks, and answers
+`503` over HTTP to what it did not serve. `host.stopping()` says so to code in its process.
+
 The stream of a removed notebook sends `notebook.removed` and ends. A reader that falls
 1,000 events behind, or `backlog`, is ended too and resumes from its last cursor.
 
