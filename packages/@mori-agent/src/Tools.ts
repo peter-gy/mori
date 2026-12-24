@@ -615,7 +615,7 @@ export const NotebookDelete = defineTool(
   {
     host,
     notebook: text("Its id, not a path."),
-    base_etag: optional(Schema.String),
+    base_etag: optional(text("notebook_read's `document.etag`.")),
   },
   [deleting],
   { title: "Delete notebook", destructive: true, idempotent: true },

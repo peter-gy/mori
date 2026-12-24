@@ -51,7 +51,7 @@ const columns = {
 export const Selection = Schema.Struct({ ...columns, ...rows })
   .annotate({
     identifier: "selection",
-    description: "Columns are zero-based ordinals. Empty takes everything.",
+    description: "Zero-based ordinals. Empty takes everything.",
   })
   .pipe(
     Schema.decodeTo(

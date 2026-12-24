@@ -217,46 +217,52 @@ it.live("keeps what two agents draw on one canvas at once", () =>
   }).pipe(Effect.scoped),
 );
 
-it.live("lets a client without a session replace what it names by its etag", () =>
-  Effect.gen(function* () {
-    const { url } = yield* serve;
-    const { handler } = yield* Effect.acquireRelease(
-      Effect.sync(() =>
-        HttpRouter.toWebHandler(Mcp.layerHttp({ name: "http", url, token })),
-      ),
-      (web) => Effect.promise(() => web.dispose()),
-    );
-    const context = yield* Layer.build(
-      McpClient.layerHttp({
-        name: "sessionless",
-        version: "0.0.0",
-        url: "http://127.0.0.1/mcp",
-        protocol: McpProtocol.v2026_07_28,
-      }).pipe(
-        Layer.provide(FetchHttpClient.layer),
-        Layer.provide(
-          Layer.succeed(FetchHttpClient.Fetch, (input, init) =>
-            handler(new Request(input, init)),
-          ),
+/** A client of the revision without sessions, on a server of its own. */
+const sessionless = Effect.gen(function* () {
+  const { url } = yield* serve;
+  const { handler } = yield* Effect.acquireRelease(
+    Effect.sync(() =>
+      HttpRouter.toWebHandler(Mcp.layerHttp({ name: "http", url, token })),
+    ),
+    (web) => Effect.promise(() => web.dispose()),
+  );
+  const context = yield* Layer.build(
+    McpClient.layerHttp({
+      name: "sessionless",
+      version: "0.0.0",
+      url: "http://127.0.0.1/mcp",
+      protocol: McpProtocol.v2026_07_28,
+    }).pipe(
+      Layer.provide(FetchHttpClient.layer),
+      Layer.provide(
+        Layer.succeed(FetchHttpClient.Fetch, (input, init) =>
+          handler(new Request(input, init)),
         ),
       ),
+    ),
+  );
+  const client = Context.get(context, McpClient.McpClient);
+  const tools = yield* client.listTools();
+  const call = (name: string, input: Readonly<Record<string, Schema.Json>>) =>
+    Effect.map(
+      client.callTool({
+        tool: tools.find((tool) => tool.name === name) ?? raise(name),
+        arguments: { host: "direct", notebook: "n1", ...input },
+      }),
+      ({ isError, content }) => {
+        const [first] = content;
+        return {
+          failed: isError === true,
+          text: first?.type === "text" ? first.text : "",
+        };
+      },
     );
-    const client = Context.get(context, McpClient.McpClient);
-    const tools = yield* client.listTools();
-    const call = (name: string, input: Readonly<Record<string, Schema.Json>>) =>
-      Effect.map(
-        client.callTool({
-          tool: tools.find((tool) => tool.name === name) ?? raise(name),
-          arguments: { host: "direct", notebook: "n1", ...input },
-        }),
-        ({ isError, content }) => {
-          const [first] = content;
-          return {
-            failed: isError === true,
-            text: first?.type === "text" ? first.text : "",
-          };
-        },
-      );
+  return { call, tools };
+});
+
+it.live("lets a client without a session replace what it names by its etag", () =>
+  Effect.gen(function* () {
+    const { call } = yield* sessionless;
     const read = yield* call("notebook_read", { view: { kind: "cells" } });
     const etag = /"etag":"([0-9a-f]+)"/.exec(read.text)?.[1] ?? "";
     const blind = yield* call("notebook_edit", write("let tax = 3"));
@@ -266,5 +272,98 @@ it.live("lets a client without a session replace what it names by its etag", () 
     expect(made.failed, made.text).toBe(false);
     const stale = yield* call("notebook_edit", named("let tax = 4", etag));
     expect(stale.failed, stale.text).toBe(true);
+  }).pipe(Effect.scoped),
+);
+
+/** Edits as an agent sends them, with and without the etag of what they replace. */
+const change = (fields: Schema.JsonObject) => (base?: string) => ({
+  edit: {
+    kind: "cells",
+    changes: [Object.assign(base === undefined ? {} : { base_etag: base }, fields)],
+  },
+});
+const edit = (fields: Schema.JsonObject) => (base?: string) => ({
+  edit: Object.assign(base === undefined ? {} : { base }, fields),
+});
+
+const arrange = (arrangement: string) =>
+  edit({ kind: "canvas", patch: { arrangement } });
+
+it.live("tells a client without a session which etag each change names", () =>
+  Effect.gen(function* () {
+    const { call, tools } = yield* sessionless;
+    // A tool that joins these needs a case below, unless only an undo has its base.
+    expect(
+      tools.flatMap(({ name, inputSchema }) =>
+        /"base(_etag)?":/.test(JSON.stringify(inputSchema)) ? [name] : [],
+      ),
+    ).toEqual([
+      "notebook_edit",
+      "notebook_interact",
+      "notebook_manage",
+      "notebook_delete",
+    ]);
+    const Overview = Schema.fromJsonString(
+      Schema.Struct({
+        document: Schema.Struct({
+          etag: Schema.String,
+          order_etag: Schema.String,
+          app_config_etag: Schema.String,
+        }),
+      }),
+    );
+    const document = Effect.map(
+      call("notebook_read", {}),
+      ({ text }) => Schema.decodeUnknownSync(Overview)(text).document,
+    );
+    const cell = Effect.map(
+      call("notebook_read", { view: { kind: "cells" } }),
+      ({ text }) => /"etag":"([0-9a-f]+)"/.exec(text)?.[1] ?? "",
+    );
+    const config = Effect.map(document, ({ app_config_etag }) => app_config_etag);
+    // An empty canvas holds nothing to lose, so it takes a change without a base.
+    yield* call("notebook_edit", arrange("across")());
+
+    for (const [tool, input, names, etag] of [
+      [
+        "notebook_edit",
+        change({ kind: "replace_cell", cell: { id: "tax", code: "let tax = 3" } }),
+        "`etag`",
+        cell,
+      ],
+      [
+        "notebook_edit",
+        change({ kind: "set_order", order: ["tax"] }),
+        "`order_etag`",
+        Effect.map(document, ({ order_etag }) => order_etag),
+      ],
+      ["notebook_edit", arrange("free"), "`app_config_etag`", config],
+      [
+        "notebook_edit",
+        edit({ kind: "guide", text: "Mine." }),
+        "`app_config_etag`",
+        config,
+      ],
+      [
+        "notebook_edit",
+        edit({ kind: "app_config", set: { width: "full" } }),
+        "`app_config_etag`",
+        config,
+      ],
+      [
+        "notebook_delete",
+        (base?: string) => (base === undefined ? {} : { base_etag: base }),
+        "`document.etag`",
+        Effect.map(document, ({ etag }) => etag),
+      ],
+    ] as const) {
+      const blind = yield* call(tool, input());
+      expect(blind.failed, blind.text).toBe(true);
+      expect(blind.text).toContain("notebook_read");
+      expect(blind.text).toContain(names);
+      // The refusal is enough to go on with.
+      const named = yield* call(tool, input(yield* etag));
+      expect(named.failed, named.text).toBe(false);
+    }
   }).pipe(Effect.scoped),
 );

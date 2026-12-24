@@ -388,7 +388,7 @@ const sessionLimit = 1000;
 const sessionReads = Layer.sync(Reads.Service, () => {
   const sessions = new Map<string, Reads.Interface>();
   const sessionless = Reads.unrecorded(
-    "Your connection has no MCP session, so mori cannot tell what you read. Say what you replace, with an etag notebook_read shows. A cell's `etag` goes into its change as `base_etag`, and `order_etag` into set_order's. An edit of the guide, the canvas or the app config takes `app_config_etag` as its `base`, or `canvas_etag` where there is one, and breakpoints take `breakpoints_etag`.",
+    "Your connection has no MCP session, so mori cannot tell what you read. Say what you replace, with an etag notebook_read shows. A cell's `etag` goes into its change as `base_etag`, and `order_etag` into set_order's. An edit of the guide, the canvas or the app config takes `app_config_etag` as its `base`, or `canvas_etag` where there is one, and breakpoints take `breakpoints_etag`. notebook_delete takes the overview's `document.etag` as `base_etag`.",
   );
   const readsOf = (session: string) => {
     const reads = sessions.get(session) ?? Reads.inMemory();
