@@ -161,6 +161,16 @@ export const closes = (notebook: Notebook) => {
   }
 };
 
+/** What the property test compares with the spool, and which commands apply. */
+export const observe = () => ({
+  onDisk,
+  results: notebooks.filter((notebook) => results.has(notebook)),
+  stages: notebooks.filter((notebook) => stages.has(notebook)),
+  temporary: notebooks.filter((notebook) => temporary.has(notebook)),
+  running: notebooks.filter((notebook) => running.has(notebook)),
+  open: notebooks.filter(isOpen),
+});
+
 // Rules
 
 /** A blob that a result or an attempt pins is on disk. */

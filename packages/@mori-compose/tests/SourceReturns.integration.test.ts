@@ -150,6 +150,64 @@ it("follows a source notebook again after its host restarted", async () => {
   );
 });
 
+it("fills a link whose source host restarted while the link read it", async () => {
+  const root = await NodeFs.realpath(
+    await NodeFs.mkdtemp(NodePath.join(NodeOs.tmpdir(), "mori-restart-")),
+  );
+  onTestFinished(() => NodeFs.rm(root, { recursive: true, force: true }));
+  const path = NodePath.join(root, "rates.js");
+  await NodeFs.writeFile(path, cellFile("//")({ growth: "const growth = 2;" }));
+  const source = await restartable(root);
+  const first = await source.notebook("rates.js");
+  await first.start();
+  await first.run("growth");
+  const compose = await open(
+    {
+      "linked.mori": document({
+        link: `%%link js:${path}\nrate = growth`,
+        total: "%%js\nconst total = rate * 2;",
+      }),
+    },
+    {
+      grants: [
+        {
+          name: "source",
+          engine: "js",
+          url: source.url,
+          token: "js",
+          paths: [path],
+          operations: ["mori.value.read"],
+        },
+      ],
+    },
+  );
+  onTestFinished(() => compose.close());
+  const send = globalThis.fetch.bind(globalThis);
+  let restarted = false;
+  const requests = vi
+    .spyOn(globalThis, "fetch")
+    .mockImplementation(async (input, init) => {
+      if (!restarted && new Request(input, init).url.includes("/value")) {
+        restarted = true;
+        await source.restart();
+      }
+      return send(input, init);
+    });
+  onTestFinished(() => requests.mockRestore());
+  const linked = await compose.notebook("linked.mori");
+  const session = await follow(compose, linked.id);
+  await linked.start();
+  expect((await linked.run("link")).state).toMatchObject({
+    outcome: { kind: "failed" },
+  });
+
+  const second = await source.notebook("rates.js");
+  await second.start();
+  await second.run("growth");
+
+  await session.waitFor((state) => shows(state, "total", "4"), 15_000);
+});
+
 it("follows a notebook deleted and created again at its path", async () => {
   const compose = await open({
     "rates.mori": document({ base: "%%js\nconst rate = 3;" }),
