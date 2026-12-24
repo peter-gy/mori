@@ -65,16 +65,75 @@ function ticks(low: number, high: number, count = 5) {
   }
 
   const step = niceStep(high - low, count);
-  const start = Math.floor(low / step) * step;
-  const end = Math.ceil(high / step) * step;
-  const values: Array<number> = [];
+  const first = Math.floor(low / step);
+  const steps = Math.ceil(high / step) - first;
 
-  for (let value = start; value <= end + step / 2; value += step) {
-    // Adding zero turns a rounded -0 into 0, so the axis never labels it "-0".
-    values.push(Math.round(value / step) * step + 0);
+  // Beyond 2^53 a step can be smaller than the space between two numbers, so ticks are
+  // counted, and those that round to the same number are one. Adding zero turns a
+  // rounded -0 into 0, so the axis never labels it "-0".
+  const values = new Set<number>();
+
+  for (let index = 0; Number.isFinite(steps) && index <= steps; index++) {
+    values.add((first + index) * step + 0);
   }
 
-  return values;
+  return [...values];
+}
+
+const minute = 60_000;
+const day = 24 * 60 * minute;
+const intervals = [
+  1000,
+  5000,
+  15_000,
+  30_000,
+  ...[1, 5, 15, 30, 60, 180, 360, 720].map((minutes) => minutes * minute),
+  ...[1, 2, 7, 14].map((days) => days * day),
+];
+const months = [1, 2, 3, 6];
+
+/** Round moments in UTC within `[low, high]`, about `count` of them. */
+function dateTicks(low: number, high: number, count: number): ReadonlyArray<number> {
+  const raw = (high - low) / count;
+  const interval = intervals.find((length) => length >= raw);
+
+  if (raw <= 1000 || !Number.isFinite(raw)) {
+    return [low];
+  }
+  if (interval !== undefined) {
+    const first = Math.ceil(low / interval);
+
+    return Array.from(
+      { length: Math.floor(high / interval) - first + 1 },
+      (_, index) => (first + index) * interval,
+    );
+  }
+  const years = raw / (365 * day);
+  const every =
+    months.find((length) => length * 30.5 * day >= raw) ??
+    12 * Math.max(1, niceStep(years, 1));
+  const start = new Date(low);
+  const from = Math.floor((start.getUTCFullYear() * 12 + start.getUTCMonth()) / every);
+
+  return Array.from({ length: count + 3 }, (_, index) =>
+    new Date(0).setUTCFullYear(0, (from + index) * every, 1),
+  ).filter((value) => value >= low && value <= high);
+}
+
+/** Dates as the shortest ISO 8601 text that tells them apart. */
+function dateLabels(values: ReadonlyArray<number>): ReadonlyArray<string> {
+  const texts = values.map((value) => new Date(value).toISOString());
+
+  if (texts.every((text) => text.endsWith("T00:00:00.000Z"))) {
+    return texts.map((text) => text.slice(0, -14));
+  }
+  const time = texts.every((text) => text.endsWith(":00.000Z")) ? -8 : -5;
+
+  return texts.map((text, index) =>
+    index > 0 && texts[index - 1]?.slice(0, -13) === text.slice(0, -13)
+      ? text.slice(-13, time)
+      : text.slice(0, time).replace("T", " "),
+  );
 }
 
 const compact = new Intl.NumberFormat("en-US", {
@@ -82,8 +141,28 @@ const compact = new Intl.NumberFormat("en-US", {
   maximumFractionDigits: 1,
 });
 
-const label = (value: number) =>
-  Math.abs(value) >= 10_000 ? compact.format(value) : formatNumber(value);
+/** Labels for an axis, with as many digits as tell its ticks apart. */
+function axisLabels(values: ReadonlyArray<number>): ReadonlyArray<string> {
+  const short = values.map((value) =>
+    Math.abs(value) >= 10_000
+      ? compact.format(value)
+      : // A value such as the year 2024 reads better without a separator.
+        formatNumber(value).replaceAll(",", ""),
+  );
+
+  if (new Set(short).size === values.length) {
+    return short;
+  }
+  const gap = Math.abs((values[1] ?? 0) - (values[0] ?? 0)) || 1;
+  const maximumFractionDigits = Math.min(
+    100,
+    Math.max(0, -Math.floor(Math.log10(gap) + 1e-9)),
+  );
+
+  return values.map((value) =>
+    value.toLocaleString("en-US", { maximumFractionDigits }),
+  );
+}
 
 function numberOf(value: unknown): number | null {
   if (Predicate.isNumber(value)) {
@@ -98,7 +177,13 @@ function numberOf(value: unknown): number | null {
 }
 
 const textOf = (value: unknown) =>
-  Predicate.isString(value) || Predicate.isNumber(value) ? String(value) : "";
+  Predicate.isDate(value)
+    ? Number.isNaN(value.getTime())
+      ? ""
+      : (dateLabels([value.getTime()])[0] ?? "")
+    : Predicate.isString(value) || Predicate.isNumber(value)
+      ? String(value)
+      : "";
 
 interface Frame {
   readonly width: number;
@@ -196,9 +281,11 @@ function yAxis(
   scale: (value: number) => number,
   area: Frame,
 ) {
+  const labels = axisLabels(values);
+
   return values
     .map(
-      (value) =>
+      (value, index) =>
         '<line x1="' +
         area.left +
         '" x2="' +
@@ -216,7 +303,7 @@ function yAxis(
         '" font-size="11" text-anchor="end" fill="' +
         muted +
         '">' +
-        label(value) +
+        labels[index] +
         "</text>",
     )
     .join("");
@@ -309,13 +396,16 @@ function xScale(rows: Rows, key: string, area: Frame) {
 
   if (numeric) {
     const present = numbers.flatMap((value) => value ?? []);
-    const scaleTicks = ticks(Math.min(...present), Math.max(...present), 6);
     const low = Math.min(...present);
     const high = Math.max(...present);
     const scale = linear(low, high, area.left, area.right);
-    const labels = scaleTicks
-      .filter((value) => value >= low && value <= high)
-      .map((value) => xLabel(label(value), scale(value), area))
+    const isTime = rows.every((row) => Predicate.isDate(row[key]));
+    const shown = isTime
+      ? dateTicks(low, high, 6)
+      : ticks(low, high, 6).filter((value) => value >= low && value <= high);
+    const texts = isTime ? dateLabels(shown) : axisLabels(shown);
+    const labels = shown
+      .map((value, index) => xLabel(texts[index] ?? "", scale(value), area))
       .join("");
 
     return { at: (index: number) => scale(numbers[index] ?? low), labels };
