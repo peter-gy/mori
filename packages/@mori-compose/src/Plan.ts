@@ -2,7 +2,8 @@
  * Which cells a composite run evaluates, and in which engine segments.
  *
  * A plan starts from the requested cells, adds their descendants across engines under
- * `autorun`, and adds every ancestor whose result is not {@link current}. A manual cell,
+ * `autorun`, and adds every ancestor whose result is not {@link current} or that reads
+ * from a cell the plan runs, whose new value would outdate it. A manual cell,
  * such as a `%%hurl` POST, joins a plan only when the run names it: it is never added as
  * a descendant or an ancestor. It needs a run when its result is not current or the
  * plan reruns one of its ancestors. A descendant whose manual ancestor needs a run stays
@@ -167,58 +168,26 @@ export function make(input: Input): Planned {
     }
   }
 
-  const selected = new Set(input.requested.filter((id) => document.cells.has(id)));
+  const requested = input.requested.filter((id) => document.cells.has(id));
   const manual = (id: string) =>
-    analysis.info.get(id)?.manual === true && !input.requested.includes(id);
-  const waiting = new Map<string, string>();
-  const wait = (id: string, on: string) => {
-    if (!waiting.has(id)) {
-      waiting.set(id, on);
-    }
-  };
-
+    analysis.info.get(id)?.manual === true && !requested.includes(id);
   const isCurrent = current(input);
-  /** Whether `to` reads from `from`, directly or through other cells. */
-  const reaches = (from: string, to: string): boolean => {
-    const seen = new Set<string>();
-    const visit = (id: string): boolean =>
-      parentsOf(id).some(
-        (parent) =>
-          parent === from || (!seen.has(parent) && (seen.add(parent), visit(parent))),
-      );
+  /** The cells that read from one of `roots`, directly or through other cells. */
+  const readersOf = (roots: Iterable<string>) => {
+    const found = new Set<string>();
+    const queue = [...roots];
 
-    return visit(to);
-  };
-  const requested = [...selected];
-  /** Whether a manual cell must run before the cells that read it hold. */
-  const needed = (id: string) =>
-    !isCurrent(id) || requested.some((from) => reaches(from, id));
-  const holding = new Map<string, boolean>();
-  /** Whether a manual cell the run does not name needs a run before `id` can run. */
-  const held = (id: string): boolean => {
-    const known = holding.get(id);
-
-    if (known !== undefined) {
-      return known;
-    }
-    holding.set(id, false);
-    const found = parentsOf(id).some((parent) =>
-      manual(parent) ? needed(parent) : !requested.includes(parent) && held(parent),
-    );
-
-    holding.set(id, found);
-    return found;
-  };
-
-  if (input.mode === "autorun") {
-    for (const id of selected) {
+    for (const id of queue) {
       for (const child of children.get(id) ?? []) {
-        if (!manual(child) && !held(child)) {
-          selected.add(child);
+        if (!found.has(child)) {
+          found.add(child);
+          queue.push(child);
         }
       }
     }
-  }
+
+    return found;
+  };
   const foreignReads = (id: string) => {
     const engine = engineOf(analysis, id);
 
@@ -235,112 +204,167 @@ export function make(input: Input): Planned {
    */
   const outdated = (engine: string, names: ReadonlySet<string>) => {
     const found = new Set<string>();
+    const queue = order.filter(
+      (id) =>
+        engineOf(analysis, id) === engine &&
+        foreignReads(id).some((name) => names.has(name)),
+    );
 
-    for (const id of order) {
-      if (engineOf(analysis, id) !== engine) {
-        continue;
-      }
-
-      if (
-        foreignReads(id).some((name) => names.has(name)) ||
-        parentsOf(id).some((parent) => found.has(parent))
-      ) {
+    for (const id of queue) {
+      if (!found.has(id)) {
         found.add(id);
+        queue.push(
+          ...(children.get(id) ?? []).filter(
+            (child) => engineOf(analysis, child) === engine,
+          ),
+        );
       }
     }
 
     return found;
   };
 
-  for (let changed = true; changed;) {
-    changed = false;
+  /**
+   * The requested cells and `dependents` with every ancestor the two rules add, and
+   * each of them that waits for a manual cell.
+   */
+  const close = (dependents: ReadonlySet<string>) => {
+    const selected = new Set([...requested, ...dependents]);
+    const waiting = new Map<string, string>();
+    const wait = (id: string, on: string) => {
+      if (!waiting.has(id)) {
+        waiting.set(id, on);
+      }
+    };
 
-    for (const id of selected) {
-      const engine = engineOf(analysis, id);
+    for (let changed = true; changed;) {
+      changed = false;
+      // A cell that joins outdates its readers, so the next pass sees them.
+      const outdatedByPlan = readersOf(selected);
 
-      for (const parent of parentsOf(id)) {
-        if (selected.has(parent)) {
-          continue;
+      for (const id of selected) {
+        const engine = engineOf(analysis, id);
+
+        for (const parent of parentsOf(id)) {
+          if (selected.has(parent)) {
+            continue;
+          }
+
+          const foreign = engineOf(analysis, parent) !== engine;
+          const missing =
+            foreign &&
+            (analysis.cells[id]?.refs ?? []).some((name) => {
+              const revision = state.revision(name);
+
+              return (
+                analysis.definers.get(name) === parent &&
+                (revision === undefined || !state.captured(name, revision))
+              );
+            });
+
+          if (!isCurrent(parent) || outdatedByPlan.has(parent) || missing) {
+            if (manual(parent)) {
+              wait(id, parent);
+            } else {
+              selected.add(parent);
+              changed = true;
+            }
+          }
         }
+      }
 
-        const foreign = engineOf(analysis, parent) !== engine;
-        const missing =
-          foreign &&
-          (analysis.cells[id]?.refs ?? []).some((name) => {
+      const bridged = new Map<string, Set<string>>();
+
+      for (const id of selected) {
+        const engine = engineOf(analysis, id);
+
+        if (engine !== null) {
+          const afresh = foreignReads(id).filter((name) => {
+            const definer = analysis.definers.get(name);
             const revision = state.revision(name);
 
             return (
-              analysis.definers.get(name) === parent &&
-              (revision === undefined || !state.captured(name, revision))
+              (definer !== undefined && selected.has(definer)) ||
+              revision === undefined ||
+              !state.loaded(engine, name, revision)
             );
           });
 
-        if (!isCurrent(parent) || missing || (manual(parent) && needed(parent))) {
-          if (manual(parent)) {
-            wait(id, parent);
-          } else {
-            selected.add(parent);
-            changed = true;
-          }
-        }
-      }
-    }
-
-    const bridged = new Map<string, Set<string>>();
-
-    for (const id of selected) {
-      const engine = engineOf(analysis, id);
-
-      if (engine !== null) {
-        const afresh = foreignReads(id).filter((name) => {
-          const definer = analysis.definers.get(name);
-          const revision = state.revision(name);
-
-          return (
-            (definer !== undefined && selected.has(definer)) ||
-            revision === undefined ||
-            !state.loaded(engine, name, revision)
-          );
-        });
-
-        bridged.set(engine, new Set([...(bridged.get(engine) ?? []), ...afresh]));
-      }
-    }
-
-    for (const [engine, names] of bridged) {
-      const stale = outdated(engine, names);
-      const ancestors = new Set<string>();
-      const visit = (id: string) => {
-        for (const parent of parentsOf(id)) {
-          if (engineOf(analysis, parent) === engine && !ancestors.has(parent)) {
-            ancestors.add(parent);
-            visit(parent);
-          }
-        }
-      };
-
-      for (const id of selected) {
-        if (engineOf(analysis, id) === engine) {
-          visit(id);
+          bridged.set(engine, new Set([...(bridged.get(engine) ?? []), ...afresh]));
         }
       }
 
-      for (const id of ancestors) {
-        if (stale.has(id) && !selected.has(id)) {
-          if (manual(id)) {
-            for (const reader of selected) {
-              if (engineOf(analysis, reader) === engine && reaches(id, reader)) {
-                wait(reader, id);
-              }
+      for (const [engine, names] of bridged) {
+        const stale = outdated(engine, names);
+        const ancestors = new Set<string>();
+        const visit = (id: string) => {
+          for (const parent of parentsOf(id)) {
+            if (engineOf(analysis, parent) === engine && !ancestors.has(parent)) {
+              ancestors.add(parent);
+              visit(parent);
             }
-          } else {
-            selected.add(id);
-            changed = true;
           }
+        };
+
+        for (const id of selected) {
+          if (engineOf(analysis, id) === engine) {
+            visit(id);
+          }
+        }
+
+        for (const id of ancestors) {
+          if (stale.has(id) && !selected.has(id)) {
+            if (manual(id)) {
+              const readers = readersOf([id]);
+
+              for (const reader of selected) {
+                if (engineOf(analysis, reader) === engine && readers.has(reader)) {
+                  wait(reader, id);
+                }
+              }
+            } else {
+              selected.add(id);
+              changed = true;
+            }
+          }
+        }
+      }
+    }
+
+    return { selected, waiting };
+  };
+
+  // A run reaches no further than a manual cell it does not name.
+  let dependents = new Set<string>();
+
+  if (input.mode === "autorun") {
+    const reached = [...requested];
+
+    for (const id of reached) {
+      for (const child of children.get(id) ?? []) {
+        if (!manual(child) && !dependents.has(child)) {
+          dependents.add(child);
+          reached.push(child);
         }
       }
     }
   }
+  let closed = close(dependents);
+
+  // A dependent below a cell that waits could only skip, so it leaves the plan and
+  // keeps its result. Without it the plan may need fewer ancestors.
+  for (;;) {
+    const waits = [...closed.waiting.keys()];
+    const held = new Set([...waits, ...readersOf(waits)]);
+    const kept = new Set([...dependents].filter((id) => !held.has(id)));
+
+    if (kept.size === dependents.size) {
+      break;
+    }
+    dependents = kept;
+    closed = close(kept);
+  }
+  const { selected, waiting } = closed;
 
   // Kahn's order over the selected cells, preferring the engine of the last cell placed.
   const remaining = new Map<string, Set<string>>(
@@ -359,8 +383,21 @@ export function make(input: Input): Planned {
     const next =
       ready.find((id) => engineOf(analysis, id) === engine) ??
       ready[0] ??
-      // A cycle leaves no cell ready, so its cells follow in document order.
-      order.find((id) => remaining.has(id));
+      // A cycle leaves no cell ready, so its cells follow in document order, before
+      // the cells that read from it.
+      order.find((id) => {
+        const readers = readersOf([id]);
+
+        return (
+          remaining.has(id) &&
+          order.every(
+            (other) =>
+              !remaining.has(other) ||
+              readers.has(other) ||
+              !readersOf([other]).has(id),
+          )
+        );
+      });
 
     if (next === undefined) {
       break;
@@ -370,8 +407,8 @@ export function make(input: Input): Planned {
     engine = engineOf(analysis, next);
     remaining.delete(next);
 
-    for (const waiting of remaining.values()) {
-      waiting.delete(next);
+    for (const unplaced of remaining.values()) {
+      unplaced.delete(next);
     }
   }
 

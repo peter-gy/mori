@@ -1,0 +1,300 @@
+/**
+ * Plans over every notebook of three cells, so each rule holds for every shape,
+ * document order, engine mix, stored result, and request within that bound.
+ */
+import * as Document from "@mori/core/Document";
+import * as Protocol from "@mori/core/Protocol";
+import { describe, expect, it } from "vite-plus/test";
+import type * as Analysis from "../src/Analysis.ts";
+import * as Grammar from "../src/Grammar.ts";
+import * as Plan from "../src/Plan.ts";
+import type * as Results from "../src/Results.ts";
+
+const { CellId, ExecutionId, RunId, RuntimeId } = Protocol.Schemas;
+
+interface Shape {
+  /** The cells each cell reads, by cell id, with the keys in document order. */
+  readonly parents: Readonly<Record<string, ReadonlyArray<string>>>;
+  readonly engines?: Readonly<Record<string, string>>;
+  readonly manual?: ReadonlyArray<string>;
+  /** The cells that hold a result which read its parents' results. */
+  readonly results?: ReadonlyArray<string>;
+  /** Whether results are captured, and whether engines hold the bridges of them. */
+  readonly captured?: boolean;
+  readonly loaded?: boolean;
+}
+
+const revision = (id: string): Protocol.Revision => ({
+  execution_id: ExecutionId.make("ran-" + id),
+  update: 0,
+});
+
+/** Plans a run of a notebook where each cell binds a name spelled like its id. */
+function plan(
+  shape: Shape,
+  requested: ReadonlyArray<string>,
+  mode: "autorun" | "lazy",
+): Plan.Planned {
+  const ids = Object.keys(shape.parents);
+  const engineOf = (id: string) => shape.engines?.[id] ?? "js";
+  const parentsOf = (id: string) => shape.parents[id] ?? [];
+  const results = shape.results ?? [];
+  const document = Document.make({
+    notebookId: Protocol.Schemas.NotebookId.make("n1"),
+    cells: ids.map((id) => ({ id: CellId.make(id), code: `%%${engineOf(id)}\n${id}` })),
+  });
+  const analysis: Analysis.Result = {
+    etag: document.etag,
+    cells: Object.fromEntries(
+      ids.map((id) => [
+        id,
+        {
+          defs: [id],
+          refs: [...parentsOf(id)],
+          parents: parentsOf(id).map((parent) => CellId.make(parent)),
+          diagnostics: [],
+        },
+      ]),
+    ),
+    info: new Map(
+      ids.map((id) => [
+        id,
+        {
+          id,
+          parsed: Grammar.parse(`%%${engineOf(id)}\n${id}`),
+          engine: engineOf(id),
+          manual: shape.manual?.includes(id) === true,
+        },
+      ]),
+    ),
+    definers: new Map(ids.map((id) => [id, id])),
+  };
+  const latest = (id: string): Results.Execution | undefined => {
+    const cell = document.cells.get(id);
+
+    return cell === undefined || !results.includes(id)
+      ? undefined
+      : {
+          id: ExecutionId.make("ran-" + id),
+          cell: cell.id,
+          run: RunId.make("run"),
+          runtime: RuntimeId.make("rt"),
+          fingerprint: cell.code_fingerprint,
+          cause: null,
+          table: null,
+          state: {
+            status: "completed",
+            outcome: { kind: "succeeded" },
+            dependsOn: Object.fromEntries(
+              parentsOf(id).map((parent) => [parent, revision(parent)]),
+            ),
+          },
+        };
+  };
+
+  return Plan.make({
+    document,
+    analysis,
+    requested,
+    mode,
+    state: {
+      latest,
+      revision: (name) => (results.includes(name) ? revision(name) : undefined),
+      captured: () => shape.captured ?? true,
+      loaded: () => shape.loaded ?? true,
+      runtimeId: "rt",
+    },
+  });
+}
+
+/** Every subset of `items`. */
+const subsets = <A>(items: ReadonlyArray<A>): ReadonlyArray<ReadonlyArray<A>> =>
+  Array.from({ length: 2 ** items.length }, (_, bits) =>
+    items.filter((_, at) => (bits & (1 << at)) !== 0),
+  );
+
+describe("a run's plan", () => {
+  it("runs a cell between two requested ones, whose old result the last would read", () => {
+    const { cells } = plan(
+      { parents: { a: [], b: ["a"], c: ["b"] }, results: ["a", "b", "c"] },
+      ["a", "c"],
+      "lazy",
+    );
+
+    expect(cells).toEqual(["a", "b", "c"]);
+  });
+
+  it("leaves a dependent out when the requested cell it reads waits for a manual one", () => {
+    const { cells, waiting } = plan(
+      {
+        parents: { post: [], reader: ["post"], dependent: ["reader"] },
+        manual: ["post"],
+        results: ["dependent"],
+      },
+      ["reader"],
+      "autorun",
+    );
+
+    expect(cells).toEqual(["reader"]);
+    expect([...waiting]).toEqual([["reader", "post"]]);
+  });
+
+  it("puts a cell that reads from a cycle after the cells of the cycle", () => {
+    const { cells } = plan(
+      { parents: { reader: ["a", "b"], a: ["b"], b: ["a"] } },
+      ["reader", "a", "b"],
+      "lazy",
+    );
+
+    expect(cells).toEqual(["a", "b", "reader"]);
+  });
+
+  it("keeps its promises for every notebook of three cells", () => {
+    const ids = ["a", "b", "c"];
+    const broken = new Map<string, unknown>();
+    let plans = 0;
+
+    for (const pairs of subsets([
+      ["a", "b"],
+      ["a", "c"],
+      ["b", "c"],
+    ])) {
+      const parentsOf = (id: string) =>
+        pairs.flatMap(([from, to]) => (to === id ? [from ?? ""] : []));
+      const above = (id: string): ReadonlyArray<string> =>
+        parentsOf(id).flatMap((parent) => [parent, ...above(parent)]);
+
+      for (const order of [ids, ids.toReversed()]) {
+        for (const sql of subsets(["b", "c"])) {
+          for (const manualCells of subsets(ids)) {
+            for (const results of subsets(ids)) {
+              // A result that lacks a parent's result would not be current.
+              if (
+                results.some((id) => parentsOf(id).some((p) => !results.includes(p)))
+              ) {
+                continue;
+              }
+              for (const held of [true, false]) {
+                const shape = {
+                  parents: Object.fromEntries(order.map((id) => [id, parentsOf(id)])),
+                  engines: {
+                    a: "js",
+                    b: "js",
+                    c: "js",
+                    ...Object.fromEntries(sql.map((id) => [id, "sql"])),
+                  },
+                  manual: manualCells,
+                  results,
+                  captured: held,
+                  loaded: held,
+                };
+
+                for (const requested of subsets(ids).slice(1)) {
+                  for (const mode of ["lazy", "autorun"] as const) {
+                    const { cells, steps, waiting } = plan(shape, requested, mode);
+                    const manual = manualCells.filter((id) => !requested.includes(id));
+                    const skipped = cells.filter((id) =>
+                      [id, ...above(id)].some((from) => waiting.has(from)),
+                    );
+                    const wanted = new Set(
+                      requested.flatMap((id) => [id, ...above(id)]),
+                    );
+                    const current = new Set<string>();
+
+                    // `ids` lists parents first, whatever the document order.
+                    for (const id of ids) {
+                      const holds = parentsOf(id).every((parent) =>
+                        current.has(parent),
+                      );
+                      const ran = cells.includes(id) && !skipped.includes(id);
+                      const kept =
+                        !cells.includes(id) &&
+                        results.includes(id) &&
+                        parentsOf(id).every((parent) => !cells.includes(parent));
+
+                      if (holds && (ran || kept)) {
+                        current.add(id);
+                      }
+                    }
+                    const engineOf = (id: string) => (sql.includes(id) ? "sql" : "js");
+                    const bridged = new Set(
+                      cells.flatMap((id) =>
+                        parentsOf(id).flatMap((parent) =>
+                          engineOf(parent) !== engineOf(id) &&
+                          (!held || cells.includes(parent))
+                            ? [engineOf(id) + parent]
+                            : [],
+                        ),
+                      ),
+                    );
+                    /** Whether a bridge the run loads again outdates `id` in its engine. */
+                    const reloads = (id: string): boolean =>
+                      parentsOf(id).some((parent) =>
+                        engineOf(parent) === engineOf(id)
+                          ? reloads(parent)
+                          : bridged.has(engineOf(id) + parent),
+                      );
+                    /** Whether every cell its engine reruns for `id` is in the plan. */
+                    const complete = (id: string): boolean =>
+                      parentsOf(id).every(
+                        (parent) =>
+                          engineOf(parent) !== engineOf(id) ||
+                          ((cells.includes(parent) || !reloads(parent)) &&
+                            complete(parent)),
+                      );
+                    const promises = {
+                      "runs every requested cell once":
+                        requested.every((id) => cells.includes(id)) &&
+                        new Set(cells).size === cells.length,
+                      "runs each cell after the cells it reads": cells.every((id, at) =>
+                        parentsOf(id).every(
+                          (parent) =>
+                            cells.indexOf(parent) < at || !cells.includes(parent),
+                        ),
+                      ),
+                      "runs a manual cell only when named": manual.every(
+                        (id) => !cells.includes(id),
+                      ),
+                      "leaves each cell it runs current": cells.every(
+                        (id) => skipped.includes(id) || current.has(id),
+                      ),
+                      "keeps the result of a dependent that could only skip":
+                        skipped.every((id) => wanted.has(id)),
+                      "waits only for a manual cell that must run": [...waiting].every(
+                        ([id, on]) =>
+                          manual.includes(on) &&
+                          above(id).includes(on) &&
+                          !(held && current.has(on)),
+                      ),
+                      "holds every cell an engine reruns": cells.every(
+                        (id) => skipped.includes(id) || complete(id),
+                      ),
+                      "gives every cell one step":
+                        steps.flatMap((step) => step.cells).join() === cells.join(),
+                    };
+
+                    plans++;
+                    for (const [promise, kept] of Object.entries(promises)) {
+                      if (!kept && !broken.has(promise)) {
+                        broken.set(promise, {
+                          ...shape,
+                          requested,
+                          mode,
+                          cells,
+                          waiting: [...waiting],
+                        });
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    expect(plans).toBeGreaterThan(10_000);
+    expect(Object.fromEntries(broken)).toEqual({});
+  });
+});
