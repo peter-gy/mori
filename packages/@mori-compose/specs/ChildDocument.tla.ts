@@ -12,7 +12,7 @@
  *
  * @covers packages/@mori-compose/src/Marimo.ts#engine.open.change 8d9d30c4532bd4a7
  * @covers packages/@mori-compose/src/Marimo.ts#engine.open.apply 1ded6207a52b601b
- * @covers packages/@mori-compose/src/Marimo.ts#engine.open.child 8e176f139a39c5ae
+ * @covers packages/@mori-compose/src/Marimo.ts#engine.open.child f69dce4128ad6113
  * @covers packages/@mori-compose/src/Child.ts#within b8e7db27e987ee8b
  * @covers packages/@mori-compose/src/Projection.ts#write d6f77e53ebe81a5f
  * @covers packages/@mori-compose/src/Coordinator.ts#make.pruneLive fc119a5546dd26f3

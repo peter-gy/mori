@@ -214,7 +214,7 @@ const spawned = Effect.fnUntraced(function* (options: ServeOptions) {
     Effect.mapError(
       () =>
         new MarimoError({
-          message: `marimo edit did not start${errors ? `:\n${errors}` : ""}`,
+          message: `marimo edit did not start${exited ? "" : " in 60 seconds"}${errors ? `:\n${errors}` : ""}`,
         }),
     ),
   );
@@ -353,6 +353,8 @@ export const engine = Effect.fnUntraced(function* (options: EngineOptions) {
   const once = yield* Semaphore.make(1);
   const fetcher = options.fetch ?? globalThis.fetch;
   const bound = Duration.fromInputUnsafe(options.bound ?? "30 seconds");
+  /** How long all the requests of a process's probe may take together. */
+  const patience = Duration.times(bound, 2);
   let current: Generation | null = null;
   let count = 0;
 
@@ -465,8 +467,6 @@ export const engine = Effect.fnUntraced(function* (options: EngineOptions) {
     const records = yield* Child.inbox(owner);
     /** The runtime and runs as the stream last showed them, for waits the owner makes. */
     let runtime: Protocol.Runtime | null = null;
-    /** The runtimes the stream showed ended. */
-    const ended = new Set<string>();
     const runs = new Map<string, Protocol.Run["state"]["status"]>();
     /**
      * The cancellations in flight, each with the furthest status the stream showed for
@@ -642,10 +642,6 @@ export const engine = Effect.fnUntraced(function* (options: EngineOptions) {
 
       if (decoded?._tag === "Runtime") {
         runtime = decoded.runtime;
-
-        if (runtime.state.status === "ended") {
-          ended.add(runtime.id);
-        }
       } else if (decoded?._tag === "Run") {
         const { id, state } = decoded.run;
 
@@ -872,7 +868,10 @@ export const engine = Effect.fnUntraced(function* (options: EngineOptions) {
 
         const { id } = answer.data;
 
-        yield* until(() => ended.has(id), `runtime ${id} ended`);
+        yield* until(
+          () => runtime?.id !== id || runtime.state.status === "ended",
+          `runtime ${id} ended`,
+        );
       }).pipe(
         Effect.catch((error) =>
           generation.state === "live"
@@ -1036,13 +1035,13 @@ export const engine = Effect.fnUntraced(function* (options: EngineOptions) {
       const input = yield* Effect.raceFirst(
         Deferred.await(asked),
         Effect.as(Deferred.await(finished), null),
-      ).pipe(Effect.timeout(bound));
+      );
 
       if (input !== null) {
         yield* child.reply(input.id, "ok");
       }
 
-      const run = yield* Deferred.await(finished).pipe(Effect.timeout(bound));
+      const run = yield* Deferred.await(finished);
       const written = yield* Effect.promise(() =>
         NodeFs.readFile(marker, "utf8").catch(() => null),
       );
@@ -1066,7 +1065,21 @@ export const engine = Effect.fnUntraced(function* (options: EngineOptions) {
       }
 
       yield* child.stop;
-    }).pipe(Effect.scoped);
+    }).pipe(
+      // A process that is retired first has no notebook left to remove, so nobody waits
+      // for it to answer.
+      Effect.onInterrupt(() => retire(generation, "its start was given up")),
+      Effect.scoped,
+      Effect.timeoutOrElse({
+        duration: patience,
+        orElse: () =>
+          Effect.fail(
+            new Child.ChildError({
+              message: `marimo did not finish a test cell in ${Duration.format(patience)}`,
+            }),
+          ),
+      }),
+    );
 
   /** Starts a process in the folder `root`, which both go with the scope. */
   const launch = Effect.fnUntraced(function* (root: string) {

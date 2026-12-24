@@ -1542,19 +1542,11 @@ export const make =
           } else if (step.engine === "link") {
             for (const exec of yield* locked(gate(run, step.cells))) {
               const cell = run.document.cells.get(exec.cell);
-              // The start reads the fence in the same step, as for a Markdown cell.
-              const generation = yield* locked(
-                Effect.suspend(() => {
-                  const id = run.fenced ? undefined : runtime?.id;
-
-                  return id === undefined || cell === undefined
-                    ? Effect.succeed(undefined)
-                    : Effect.as(results.start(exec), id);
-                }),
-              );
-              if (!cell || !generation) {
+              const generation = runtime?.id;
+              if (!cell || !generation || run.fenced) {
                 continue;
               }
+              yield* results.start(exec);
               const result = yield* Effect.result(
                 unlessFenced(run, links.run(cell, generation, exec)),
               );

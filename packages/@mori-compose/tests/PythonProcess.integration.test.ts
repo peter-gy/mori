@@ -273,6 +273,55 @@ live("a Python process", () => {
     }
   }, 120_000);
 
+  it("says what a start waited for when its probe gets no news", async () => {
+    const python = watched("3 seconds");
+    const send = python.options.python.fetch ?? fetch;
+    // marimo's prompts never arrive, so the cell that asks for a line never ends.
+    const silent: typeof fetch = async (input, init) => {
+      const response = await send(input, init);
+
+      return response.body === null ||
+        !(response.headers.get("content-type") ?? "").includes("event-stream")
+        ? response
+        : new Response(
+            response.body.pipeThrough(new TextDecoderStream()).pipeThrough(
+              new TransformStream<string, Uint8Array>({
+                transform: (text, controller) => {
+                  if (!text.includes("event: input\n")) {
+                    controller.enqueue(new TextEncoder().encode(text));
+                  }
+                },
+              }),
+            ),
+            { status: response.status, headers: response.headers },
+          );
+    };
+    const s = await open(
+      { "doc.mori": document({ value: "%%python\nvalue = 1" }) },
+      {
+        ...python.options,
+        python: { ...python.options.python, fetch: silent },
+      },
+    );
+
+    try {
+      const notebook = await s.notebook("doc.mori");
+      const stream = follow(notebook.client);
+
+      await notebook.start();
+      await until(() => stream.state.runtime?.state.status === "ended", 30_000);
+      expect(stream.state.runtime?.state).toMatchObject({
+        outcome: {
+          kind: "failed",
+          message: expect.stringContaining("marimo did not finish a test cell in 6s"),
+        },
+      });
+      stream.close();
+    } finally {
+      await s.close();
+    }
+  }, 120_000);
+
   it("ends with a stop that interrupts its readiness probe", async () => {
     const python = watched();
     const never = new Promise<void>(() => {});
