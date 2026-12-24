@@ -8,6 +8,7 @@
     "./Host": "./src/Host.ts",
     "./Notebook": "./src/Notebook.ts",
     "./Snapshot": "./src/Snapshot.ts",
+    "./TabStorage": "./src/TabStorage.ts",
     "./View": "./src/View.ts",
     "./Table": "./src/Table.ts",
     "./CanvasWrites": "./src/CanvasWrites.ts",

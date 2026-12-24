@@ -1,11 +1,12 @@
 import type * as Protocol from "@mori/protocol/Schemas";
 import { assert, describe, it, vi } from "@effect/vitest";
-import { Deferred, Effect, Fiber, Layer, Redacted, Stream } from "effect";
+import { Deferred, Effect, Exit, Fiber, Layer, Redacted, Scope, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { TestQuery } from "effect/ui/testing";
 import * as Gateway from "../src/Gateway.ts";
 import * as Notebook from "../src/Notebook.ts";
 import * as Snapshot from "../src/Snapshot.ts";
+import * as TabStorage from "../src/TabStorage.ts";
 import { cell, state } from "./fixtures.ts";
 
 const target = { host: "sql", notebook: "n1" };
@@ -83,6 +84,16 @@ const catalog = {
   version: "1.4.0",
   schemas: ["main"],
   relations: [],
+};
+
+/** The session storage of one tab, in memory. */
+const storage = (): TabStorage.WebStorage => {
+  const kept = new Map<string, string>();
+  return {
+    getItem: (key) => kept.get(key) ?? null,
+    setItem: (key, value) => void kept.set(key, value),
+    removeItem: (key) => void kept.delete(key),
+  };
 };
 
 /** A gateway whose host answers each request with the next scripted response. */
@@ -613,6 +624,18 @@ describe("Notebook.Submit", () => {
     }).pipe(Effect.provide(host.layer));
   });
 
+  it.effect("runs in a page served over plain HTTP, which has no randomUUID", () => {
+    const host = scripted([opened([growth]), taken, () => json(202, run), stored]);
+    vi.stubGlobal("crypto", {
+      getRandomValues: (bytes: Uint8Array) => bytes.fill(7),
+    });
+
+    return submit.pipe(
+      Effect.provide(host.layer),
+      Effect.ensuring(Effect.sync(() => vi.unstubAllGlobals())),
+    );
+  });
+
   it.effect("leaves the save to whoever changed the cell before its run", () => {
     const host = scripted([
       opened([growth]),
@@ -658,6 +681,72 @@ describe("Notebook.Submit", () => {
       assert.strictEqual(sent(host.requests).at(-1), "POST /save");
     }).pipe(Effect.provide(host.layer));
   });
+});
+
+const posts = (requests: ReturnType<typeof scripted>["requests"]) =>
+  requests.flatMap(({ method, path, headers, body }) =>
+    method === "POST" ? [{ path, key: headers.get("idempotency-key"), body }] : [],
+  );
+const silent = () => new Promise<Response>(() => {});
+/** A page of the tab with this storage, until its scope closes. */
+const load = (host: ReturnType<typeof scripted>, tab: TabStorage.WebStorage) =>
+  Effect.gen(function* () {
+    const scope = yield* Scope.make();
+    const context = yield* Layer.buildWithScope(host.layer, scope);
+    return { context, close: Scope.close(scope, Exit.void) };
+  }).pipe(Effect.provideService(TabStorage.TabStorage, tab));
+const until = (check: () => void) => Effect.promise(() => vi.waitFor(check));
+
+describe("a page that loads again while code is on its way", () => {
+  const growth = cell("growth", "growth = 0.08");
+  const shown = Snapshot.fromState(state({ cells: [growth], graph: {} }));
+  const submit = Notebook.Submit.make({
+    target,
+    read: Snapshot.read(shown),
+    cell: "growth",
+    code: "growth = 0.09",
+    base: "etag-growth = 0.08",
+    save: true,
+  }).effect;
+  it.live.each([1, 2, 3])("sends all of it, when %i requests had gone out", (out) =>
+    Effect.gen(function* () {
+      const tab = storage();
+      const answers = [taken, () => json(202, run), stored];
+      const before = scripted([opened([growth]), ...answers.slice(0, out - 1), silent]);
+      const first = yield* load(before, tab);
+      yield* Effect.forkChild(submit.pipe(Effect.provide(first.context)));
+      yield* until(() => assert.strictEqual(posts(before.requests).length, out));
+      yield* first.close;
+
+      const after = scripted(answers);
+      const second = yield* load(after, tab);
+      yield* until(() => assert.strictEqual(posts(after.requests).length, 3));
+      const sent = posts(after.requests);
+      assert.deepStrictEqual(
+        sent.map(({ path }) => path),
+        ["/notebooks/n1/edits", "/notebooks/n1/runtime/runs", "/notebooks/n1/save"],
+      );
+      assert.deepStrictEqual(sent.slice(0, out), posts(before.requests));
+      yield* until(() => assert.isNull(tab.getItem("mori-web-outbox")));
+      yield* second.close;
+    }),
+  );
+
+  it.effect("sends nothing the host may have forgotten", () =>
+    Effect.gen(function* () {
+      const tab = storage();
+      const before = scripted([opened([growth]), silent]);
+      const first = yield* load(before, tab);
+      yield* Effect.forkChild(submit.pipe(Effect.provide(first.context)));
+      yield* until(() => assert.strictEqual(posts(before.requests).length, 1));
+      yield* first.close;
+      yield* TestClock.adjust("5 minutes");
+      const after = scripted([]);
+      yield* load(after, tab);
+      assert.isNull(tab.getItem("mori-web-outbox"));
+      assert.deepStrictEqual(after.requests, []);
+    }),
+  );
 });
 
 describe("Notebook.Save", () => {

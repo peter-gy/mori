@@ -45,8 +45,10 @@ import * as EditPlan from "@mori/clients/Edit";
 import * as Session from "@mori/clients/Session";
 import {
   Cause,
+  Clock,
   Context,
   Effect,
+  Exit,
   Fiber,
   Layer,
   Option,
@@ -62,6 +64,7 @@ import { AsyncResult } from "effect/reactivity";
 import * as CanvasWrites from "./CanvasWrites.ts";
 import * as Gateway from "./Gateway.ts";
 import * as Snapshot from "./Snapshot.ts";
+import * as TabStorage from "./TabStorage.ts";
 import * as Transient from "./Transient.ts";
 
 /** One notebook of one host, by the host's gateway id and the notebook's id. */
@@ -505,23 +508,20 @@ export type Accepted = typeof Accepted.Type;
 export const revisionOf = (accepted: Accepted, cell: string): Revision | undefined =>
   accepted.cells.find((entry) => entry.id === cell);
 
-/** Plans `changes` against the notebook's session and sends them as one unit. */
-const edit = Effect.fnUntraced(function* (
-  gateway: Gateway.Interface,
-  sessions: RcMap.RcMap<Target, Session.NotebookSession>,
+/** The request that makes `changes`, planned against the notebook's session. */
+const plan = Effect.fnUntraced(function* (
+  session: Session.NotebookSession,
   {
-    target,
     read,
     changes,
   }: {
-    readonly target: Target;
     readonly read: EditPlan.Read;
     readonly changes: ReadonlyArray<EditPlan.Change>;
   },
 ) {
-  const session = yield* RcMap.get(sessions, target);
   const state = yield* Effect.tryPromise({
-    try: () => session.waitFor((current) => current.phase === "live"),
+    try: () =>
+      session.waitFor(({ phase }) => phase === "live"),
     catch: () => unreachable("notebook.edit"),
   });
   const planned = EditPlan.plan(state, read, changes);
@@ -536,20 +536,32 @@ const edit = Effect.fnUntraced(function* (
       decisions: [],
     });
   }
-  const receipt = yield* send("notebook.edit", (signal) =>
+  return planned.success.changes;
+});
+
+type Changes = EditPlan.Request["changes"];
+
+/** Sends planned changes as one unit. */
+const sendEdit = (
+  gateway: Gateway.Interface,
+  target: Target,
+  changes: Changes,
+  key?: string,
+) =>
+  send("notebook.edit", (signal) =>
     gateway
       .client(target.host)
       .notebook(target.notebook)
-      .edit(planned.success.changes, { signal }),
+      .edit(changes, { signal, key }),
+  ).pipe(
+    Effect.map((receipt): Accepted => ({
+      document: receipt.document.etag,
+      version: receipt.document.version,
+      cells: Object.entries(receipt.cells).flatMap(([id, cell]) =>
+        cell === null ? [] : [{ id, etag: cell.etag, version: cell.version }],
+      ),
+    })),
   );
-  return {
-    document: receipt.document.etag,
-    version: receipt.document.version,
-    cells: Object.entries(receipt.cells).flatMap(([id, cell]) =>
-      cell === null ? [] : [{ id, etag: cell.etag, version: cell.version }],
-    ),
-  } satisfies Accepted;
-}, Effect.scoped);
 
 /**
  * Applies a group of changes to the document as one unit.
@@ -579,7 +591,14 @@ export class Edit extends Command.Service<Edit>()("@mori/view/Notebook/Edit", {
       const sessions = yield* Sessions;
       const last = yield* lasting;
 
-      return (args) => last(edit(gateway, sessions, args));
+      return (args) =>
+        last(
+          Effect.gen(function* () {
+            const session = yield* RcMap.get(sessions, args.target);
+            const changes = yield* plan(session, args);
+            return yield* sendEdit(gateway, args.target, changes);
+          }).pipe(Effect.scoped),
+        );
     }),
   ).pipe(Layer.provide(Sessions.layer));
 }
@@ -597,33 +616,146 @@ export const Settled = Schema.Struct({
 });
 export type Settled = typeof Settled.Type;
 
-/** Runs the revision an edit wrote, then saves the document it made. */
-const settleEdit = Effect.fnUntraced(function* (
-  gateway: Gateway.Interface,
-  sessions: RcMap.RcMap<Target, Session.NotebookSession>,
-  {
-    target,
-    cell,
-    document,
-    save: saves,
-  }: {
-    readonly target: Target;
-    readonly cell: { readonly id: string; readonly etag?: string | undefined };
-    readonly document: string;
-    readonly save: boolean;
-  },
-) {
-  // Runtime startup can reload a saved document. The host captures the source at run
-  // admission, before a save can rewrite it.
-  const admitted = yield* refused(run(gateway, sessions, target, [cell]));
-  // Whoever changed the cell before its run saves the document too.
-  const stored =
-    saves && admitted?.status !== 412
-      ? yield* refused(save(gateway, { target, etag: document }))
-      : null;
+/** The cells to run, each only as the revision its etag names. */
+const Cells = Schema.Array(
+  Schema.Struct({ id: Schema.String, etag: Schema.optional(Schema.String) }),
+);
 
-  return { run: admitted, save: stored } satisfies Settled;
+/** An edit, a run and a save that belong together, or the last ones of them. */
+const Job = Schema.Struct({
+  /** Tells the job apart, and names the keys of its requests. */
+  id: Schema.String,
+  /** When the job began, in epoch milliseconds. */
+  since: Schema.Number,
+  target: Target,
+  /** The planned request of the code to write into `cell`, which the run takes. */
+  edit: Schema.NullOr(Schema.Struct({ cell: Schema.String, changes: Schema.Json })),
+  /** The cells to run when there is no edit. */
+  cells: Cells,
+  /** The etag of the document to save when there is no edit. */
+  document: Schema.NullOr(Schema.String),
+  save: Schema.Boolean,
 });
+type Job = typeof Job.Type;
+
+/**
+ * How long after it began a job may go on in a page that loaded again, in milliseconds.
+ * Hosts remember a request for five minutes, and each of the job's three may take one.
+ */
+const resumable = 120_000;
+
+/** What became of a job's requests. */
+interface Done {
+  readonly accepted: Accepted | null;
+  readonly ran: string | null;
+  readonly settled: Settled;
+}
+
+/**
+ * Finishes the jobs a page began, also after it loads again.
+ *
+ * A reload ends every request of the page, and with them the run and the save of code the
+ * host may have taken. The tab keeps each job until it is through, and the next page
+ * begins it over with the same requests under the same keys, which the host answers once
+ * however often they come.
+ */
+class Outbox extends Context.Service<
+  Outbox,
+  {
+    readonly finish: (
+      job: Omit<Job, "id" | "since">,
+    ) => Effect.Effect<Done, OperationFailed>;
+  }
+>()("@mori/view/Notebook/Outbox") {
+  static readonly layer = Layer.effect(
+    this,
+    Effect.gen(function* () {
+      const gateway = yield* Gateway.Service;
+      const sessions = yield* Sessions;
+      const storage = yield* TabStorage.TabStorage;
+      const last = yield* lasting;
+      const kept = TabStorage.slot("mori-web-outbox", Schema.Array(Job));
+      let jobs = (yield* kept.read) ?? [];
+      const change = (next: ReadonlyArray<Job>) =>
+        Effect.suspend(() => {
+          jobs = next;
+          return kept.write(jobs.length === 0 ? undefined : jobs);
+        }).pipe(Effect.provideService(TabStorage.TabStorage, storage));
+
+      const requests = Effect.fnUntraced(function* (job: Job) {
+        const { target, id } = job;
+        const accepted =
+          job.edit === null
+            ? null
+            : yield* sendEdit(
+                gateway,
+                target,
+                // SAFETY: `finish` stored the request that `plan` made as JSON.
+                Schema.decodeUnknownSync(Protocol.Schemas.EditRequest.fields.changes)(
+                  job.edit.changes,
+                ),
+                `${id}-edit`,
+              );
+        const cell = job.edit?.cell ?? "";
+        const cells =
+          accepted === null
+            ? job.cells
+            : [{ id: cell, etag: revisionOf(accepted, cell)?.etag }];
+        // Runtime startup can reload a saved document. The host captures the source at
+        // run admission, before a save can rewrite it.
+        const admitted = yield* Effect.result(
+          run(gateway, sessions, target, cells, `${id}-run`),
+        );
+        const refusal = Result.isFailure(admitted) ? admitted.failure : null;
+        const document = accepted?.document ?? job.document;
+        // Whoever changed the cell before its run saves the document too.
+        const stored =
+          job.save && document !== null && refusal?.status !== 412
+            ? yield* refused(
+                save(gateway, { target, etag: document, key: `${id}-save` }),
+              )
+            : null;
+
+        return {
+          accepted,
+          ran: Result.isSuccess(admitted) ? admitted.success : null,
+          settled: { run: refusal, save: stored },
+        } satisfies Done;
+      });
+
+      /** Sends a job's requests and lets go of it, unless the page went first. */
+      const work = (job: Job) =>
+        requests(job).pipe(
+          Effect.onExit((exit) =>
+            Exit.hasInterrupts(exit)
+              ? Effect.void
+              : change(jobs.filter(({ id }) => id !== job.id)),
+          ),
+        );
+
+      const now = yield* Clock.currentTimeMillis;
+      yield* change(jobs.filter(({ since }) => now - since < resumable));
+      for (const job of jobs) {
+        yield* Effect.forkScoped(Effect.exit(work(job)));
+      }
+
+      return {
+        finish: (begun) =>
+          last(
+            Effect.gen(function* () {
+              const job: Job = {
+                ...begun,
+                id: Gateway.randomId(),
+                since: yield* Clock.currentTimeMillis,
+              };
+              yield* change([...jobs, job]);
+              return yield* work(job);
+            }),
+          ),
+      };
+    }),
+  ).pipe(Layer.provide(Sessions.layer));
+}
 
 /**
  * Runs the revision an edit wrote and saves the document, and goes on when the page that
@@ -641,13 +773,18 @@ export class Settle extends Command.Service<Settle>()("@mori/view/Notebook/Settl
 }) {
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
-      const gateway = yield* Gateway.Service;
-      const sessions = yield* Sessions;
-      const last = yield* lasting;
+      const outbox = yield* Outbox;
 
-      return (args) => last(settleEdit(gateway, sessions, args));
+      return ({ target, cell, document, save: saves }) =>
+        outbox
+          .finish({ target, edit: null, cells: [cell], document, save: saves })
+          .pipe(
+            Effect.map(({ settled }) => settled),
+            // Without an edit nothing else fails.
+            Effect.catch((error) => Effect.succeed({ run: error, save: null })),
+          );
     }),
-  ).pipe(Layer.provide(Sessions.layer));
+  ).pipe(Layer.provide(Outbox.layer));
 }
 
 /** What became of code that {@link Submit} sent and the host took. */
@@ -676,34 +813,37 @@ export class Submit extends Command.Service<Submit>()("@mori/view/Notebook/Submi
 }) {
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
-      const gateway = yield* Gateway.Service;
       const sessions = yield* Sessions;
+      const outbox = yield* Outbox;
       const last = yield* lasting;
 
       return ({ target, read, cell, code, base, save: saves }) =>
         last(
           Effect.gen(function* () {
             // One attachment carries all three, whether or not a pane still follows.
-            yield* RcMap.get(sessions, target);
-            const accepted = yield* edit(gateway, sessions, {
-              target,
+            const session = yield* RcMap.get(sessions, target);
+            const changes = yield* plan(session, {
               read,
               changes: [
                 { kind: "replace_cell", cell: { id: cell, code }, base_etag: base },
               ],
             });
-            const settled = yield* settleEdit(gateway, sessions, {
+            const { accepted, settled } = yield* outbox.finish({
               target,
-              cell: { id: cell, etag: revisionOf(accepted, cell)?.etag },
-              document: accepted.document,
+              edit: { cell, changes: Schema.decodeUnknownSync(Schema.Json)(changes) },
+              cells: [],
+              document: null,
               save: saves,
             });
-
+            if (accepted === null) {
+              // An edit that failed has failed the job.
+              return yield* Effect.die(new Error("The job wrote no code"));
+            }
             return { accepted, ...settled };
           }).pipe(Effect.scoped),
         );
     }),
-  ).pipe(Layer.provide(Sessions.layer));
+  ).pipe(Layer.provide([Outbox.layer, Sessions.layer]));
 }
 
 /**
@@ -718,7 +858,13 @@ export class Submit extends Command.Service<Submit>()("@mori/view/Notebook/Submi
 export class Configure extends Command.Service<Configure>()(
   "@mori/view/Notebook/Configure",
   {
-    args: { target: Target, base: Schema.String, canvas: Canvas.Canvas },
+    args: {
+      target: Target,
+      base: Schema.String,
+      canvas: Canvas.Canvas,
+      /** The request's `Idempotency-Key`, for a page that may have to send it again. */
+      key: Schema.optional(Schema.String),
+    },
     success: CanvasWrites.Revision,
     error: OperationFailed,
   },
@@ -727,7 +873,7 @@ export class Configure extends Command.Service<Configure>()(
     Effect.gen(function* () {
       const gateway = yield* Gateway.Service;
 
-      return ({ target, base, canvas }) =>
+      return ({ target, base, canvas, key }) =>
         send("mori.notebook.configure", (signal) =>
           gateway
             .client(target.host)
@@ -737,7 +883,7 @@ export class Configure extends Command.Service<Configure>()(
                 base_etag: base,
                 set: { [Canvas.key]: Schema.decodeUnknownSync(Schema.Json)(canvas) },
               },
-              { signal },
+              { signal, key },
             ),
         ).pipe(
           Effect.map(({ document }) => ({
@@ -755,9 +901,11 @@ const save = (
     target,
     etag,
     decisions,
+    key,
   }: {
     readonly target: Target;
     readonly etag: string;
+    readonly key?: string | undefined;
     readonly decisions?: Readonly<Record<string, string>> | undefined;
   },
 ) =>
@@ -767,8 +915,8 @@ const save = (
       .notebook(target.notebook)
       .save(
         decisions === undefined
-          ? { ifMatch: `"${etag}"`, signal }
-          : { ifMatch: `"${etag}"`, decisions: { ...decisions }, signal },
+          ? { ifMatch: `"${etag}"`, signal, key }
+          : { ifMatch: `"${etag}"`, decisions: { ...decisions }, signal, key },
       ),
   ).pipe(Effect.map(({ document }) => document.saved_etag ?? document.etag));
 
@@ -882,7 +1030,8 @@ const run = (
   gateway: Gateway.Interface,
   sessions: RcMap.RcMap<Target, Session.NotebookSession>,
   target: Target,
-  cells: ReadonlyArray<{ readonly id: string; readonly etag?: string | undefined }>,
+  cells: typeof Cells.Type,
+  key?: string,
 ) => {
   const requested = cells.map((cell) =>
     cell.etag === undefined ? { id: cell.id } : { id: cell.id, etag: cell.etag },
@@ -893,6 +1042,7 @@ const run = (
       client.run({
         cells: requested,
         signal,
+        key,
         runtimeSession: runtimeSession(session),
       });
   });
@@ -907,22 +1057,27 @@ const run = (
 export class Run extends Command.Service<Run>()("@mori/view/Notebook/Run", {
   args: {
     target: Target,
-    cells: Schema.Array(
-      Schema.Struct({ id: Schema.String, etag: Schema.optional(Schema.String) }),
-    ),
+    cells: Cells,
   },
   success: Schema.String,
   error: OperationFailed,
 }) {
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
-      const gateway = yield* Gateway.Service;
-      const sessions = yield* Sessions;
-      const last = yield* lasting;
+      const outbox = yield* Outbox;
 
-      return ({ target, cells }) => last(run(gateway, sessions, target, cells));
+      return ({ target, cells }) =>
+        outbox
+          .finish({ target, edit: null, cells, document: null, save: false })
+          .pipe(
+            Effect.flatMap(({ ran, settled }) =>
+              settled.run === null
+                ? Effect.succeed(ran ?? "")
+                : Effect.fail(settled.run),
+            ),
+          );
     }),
-  ).pipe(Layer.provide(Sessions.layer));
+  ).pipe(Layer.provide(Outbox.layer));
 }
 
 /** Executes scratch code and returns its run id. */

@@ -67,6 +67,13 @@ export interface ClientOptions {
 interface Mutation {
   readonly signal?: AbortSignal | undefined;
   /**
+   * The `Idempotency-Key` to send the request under. A caller that outlives this client,
+   * such as a page that reloads, keeps it with the request to send both again, which the
+   * host answers as it did the first time. Edits, runs, saves and configurations take
+   * one. Defaults to a key of the client's own.
+   */
+  readonly key?: string | undefined;
+  /**
    * The marimo session a run belongs to, sent as `Marimo-Session-Id`. The reference
    * host reads it to decide whether the run may prompt for input.
    */
@@ -88,6 +95,16 @@ interface Follow {
   /** Called with each refusal, after which the stream may connect again or end. */
   readonly onRefused?: ((refusal: StreamRefused) => void) | undefined;
 }
+
+/** The caller's key, for the first request only: what is left of one is another request. */
+const firstOf = ({ key }: Mutation) => {
+  let first = key;
+  return () => {
+    const taken = first;
+    first = undefined;
+    return taken;
+  };
+};
 
 const decodeJsonResult = Schema.decodeUnknownResult(Schema.fromJsonString(Schema.Json));
 const catalog = clientEventNames("catalog");
@@ -484,9 +501,10 @@ export class Client {
       idempotencyKey: string,
     ) => Effect.Effect<[A, HttpClientResponse.HttpClientResponse], E>,
     ended: (reply: A) => boolean,
+    named?: string,
   ) {
     return Effect.suspend(() => {
-      const key = this.#key();
+      const key = named ?? this.#key();
       return send(key).pipe(
         Effect.flatMap((answer) =>
           answer[1].request.headers["idempotency-key"] !== key && ended(answer[0])
@@ -735,10 +753,15 @@ export class Client {
         key: string,
       ) => Effect.Effect<[A, HttpClientResponse.HttpClientResponse], E>,
       ended: (shown: Shown.Shown, reply: A) => boolean,
+      key?: string,
     ) =>
       Effect.suspend(() => {
         const views = this.#views(id);
-        return this.#anew(send, (reply) => views.some((shown) => ended(shown, reply)));
+        return this.#anew(
+          send,
+          (reply) => views.some((shown) => ended(shown, reply)),
+          key,
+        );
       });
     return {
       id,
@@ -782,8 +805,9 @@ export class Client {
       edit: (
         changes: (typeof Schemas.EditRequest.Encoded)["changes"],
         options: Mutation = {},
-      ) =>
-        this.#reply(
+      ) => {
+        const first = firstOf(options);
+        return this.#reply(
           as("change")(
             already(
               changes,
@@ -794,13 +818,15 @@ export class Client {
                 return anew(
                   (key) => api.edit({ ...keyed(key), payload }),
                   Shown.replacedEdit(rest.some(({ kind }) => kind === "set_order")),
+                  first(),
                 );
               },
               Already.rest,
             ),
           ),
           options,
-        ),
+        );
+      },
       run: ({ cells, ...options }: typeof Schemas.RunRequest.Encoded & Mutation) =>
         this.#reply(
           as("run")(
@@ -811,6 +837,7 @@ export class Client {
                   payload: Schema.decodeUnknownSync(Schemas.RunRequest)({ cells }),
                 }),
               Shown.knownRun,
+              options.key,
             ),
           ),
           options,
@@ -899,6 +926,7 @@ export class Client {
                       : { decisions: options.decisions },
                 }),
               Shown.replacedSave,
+              options.key,
             ),
           ),
           options,
@@ -915,8 +943,9 @@ export class Client {
           ),
           options,
         ),
-      configure: (payload: typeof Configure.Encoded, options: Mutation = {}) =>
-        this.#reply(
+      configure: (payload: typeof Configure.Encoded, options: Mutation = {}) => {
+        const first = firstOf(options);
+        return this.#reply(
           as("change")(
             already(
               payload,
@@ -929,13 +958,15 @@ export class Client {
                       payload: request,
                     }),
                   Shown.replacedConfig,
+                  first(),
                 );
               },
               Already.configured,
             ),
           ),
           options,
-        ),
+        );
+      },
       replaceBreakpoints: (
         cells: Readonly<Record<string, ReadonlyArray<number>>>,
         options: Mutation = {},

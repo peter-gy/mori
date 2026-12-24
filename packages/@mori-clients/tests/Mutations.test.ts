@@ -443,6 +443,25 @@ describe("mutations", () => {
     }),
   );
 
+  it.effect.each<[string, (notebook: Notebook, key: string) => Promise<object>]>([
+    ["edit", (notebook, key) => notebook.edit([], { key })],
+    ["run", (notebook, key) => notebook.run({ cells: [{ id: "a" }], key })],
+    ["save", (notebook, key) => notebook.save({ key })],
+    [
+      "configuration",
+      (notebook, key) => notebook.configure({ base_etag: "config", set: {} }, { key }),
+    ],
+  ])("send the caller's key with every try of one %s", ([, request]) =>
+    Effect.gen(function* () {
+      const { client, keys } = yield* scripted(lost);
+      yield* during(
+        8,
+        sends(client, (notebook) => request(notebook, "kept")),
+      );
+      assert.deepStrictEqual(keys, ["kept", "kept", "kept", "kept"]);
+    }),
+  );
+
   it.effect(
     "asks anew once the host says that the change it kept a key for is gone",
     () =>

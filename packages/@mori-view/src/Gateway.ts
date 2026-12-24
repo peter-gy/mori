@@ -121,7 +121,8 @@ export interface Options {
 
 const sessionKey = "mori-web-session";
 
-const randomIdentity = () =>
+/** An id nobody else has, also on a page without `crypto.randomUUID`, as over plain HTTP. */
+export const randomId = () =>
   Array.from(globalThis.crypto.getRandomValues(new Uint8Array(12)), (byte) =>
     byte.toString(16).padStart(2, "0"),
   ).join("");
@@ -129,7 +130,7 @@ const randomIdentity = () =>
 /** A gateway at `origin`. */
 export function make(options: Options): Interface {
   const base = options.fetch ?? globalThis.fetch.bind(globalThis);
-  const identity = options.identity ?? randomIdentity();
+  const identity = options.identity ?? randomId();
   const name = options.name ?? "mori-web";
   let session: string | null = null;
 
@@ -209,12 +210,12 @@ const tabIdentity = () => {
     if (stored !== null) {
       return stored;
     }
-    const fresh = randomIdentity();
+    const fresh = randomId();
     globalThis.sessionStorage.setItem(key, fresh);
 
     return fresh;
   } catch {
-    return randomIdentity();
+    return randomId();
   }
 };
 
