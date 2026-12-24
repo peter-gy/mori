@@ -21,7 +21,9 @@ import {
 import { Sse } from "effect/encoding";
 import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http";
 import * as Events from "./Events.ts";
+import * as Already from "./internal/already.ts";
 import * as Records from "./internal/records.ts";
+import * as Shown from "./internal/shown.ts";
 import * as Mutations from "./Mutations.ts";
 
 /** An event name from a newer host or extension, kept intact for forward compatibility. */
@@ -225,8 +227,8 @@ function follow<A, E>(
   known: ReadonlySet<string>,
   options: Follow,
   clock: Clock.Clock,
-  /** Called with the key of the request that caused an event. */
-  saw: (key: string) => void,
+  /** Called with each event before the subscriber, and the key of the request behind it. */
+  seen: (event: A | UnknownEvent, key: string | undefined) => void,
   /** The notebook the stream is about, whose removal ends it. */
   notebookId?: string,
 ) {
@@ -252,10 +254,7 @@ function follow<A, E>(
           }),
         );
       }
-      const caused = decodeCause(frame.data);
-      if (Option.isSome(caused)) {
-        saw(caused.value.request_id);
-      }
+      seen(event.success, Option.getOrUndefined(decodeCause(frame.data))?.request_id);
       onEvent(event.success);
     } else {
       onEvent({
@@ -391,6 +390,33 @@ function follow<A, E>(
 const as = (kind: keyof typeof Mutations.intents) =>
   Effect.provideService(Mutations.Intents, kind);
 
+type Edited = [typeof Schemas.EditResponse.Type, HttpClientResponse.HttpClientResponse];
+
+/** Sends a change of the document, and what `rest` leaves of it when it is stale. */
+const already = <Request, E>(
+  request: Request,
+  send: (request: Request) => Effect.Effect<Edited, E>,
+  rest: (request: Request, stale: Already.Stale) => Already.Rest<Request> | null,
+): Effect.Effect<Edited, E> =>
+  Effect.catch(send(request), (error) => {
+    const left =
+      Schema.is(Schemas.Problem)(error) && error._tag === "PreconditionFailedProblem"
+        ? rest(request, error)
+        : null;
+    if (left === null) {
+      return Effect.fail(error);
+    }
+    const { deleted } = left;
+    return already(left.request, send, rest).pipe(
+      Effect.map(([reply, response]): Edited => [
+        deleted === null
+          ? reply
+          : { ...reply, cells: { ...reply.cells, [deleted]: null } },
+        response,
+      ]),
+    );
+  });
+
 // crypto.randomUUID exists only in secure contexts, while mori's render page and
 // LAN sessions run over plain HTTP.
 const randomSessionId = () =>
@@ -414,6 +440,10 @@ export class Client {
   readonly #fetch;
   readonly #clock;
   readonly #mutations;
+  /** What each open stream that carries a whole notebook has shown, by notebook id. */
+  readonly #shown = new Map<string, Set<{ current: Shown.Shown }>>();
+  /** The notebooks that left the host. */
+  readonly #gone = new Set<string>();
   #sequence = 0;
 
   constructor(url: string | URL, options: ClientOptions = {}) {
@@ -438,8 +468,41 @@ export class Client {
     return typeof requestId === "string" && requestId.startsWith(`${this.sessionId}-`);
   }
 
-  #headers(_options: Mutation) {
-    return { idempotencyKey: `${this.sessionId}-${++this.#sequence}` };
+  #key() {
+    return `${this.sessionId}-${++this.#sequence}`;
+  }
+
+  /**
+   * Sends a request, and again as a new one when its answer is to an earlier identical
+   * request whose work the caller has seen end since.
+   *
+   * The first answer settles the earlier request, so nothing happens twice. The caller
+   * asked after it had been shown the end, so it asked for the work anew.
+   */
+  #anew<A, E>(
+    send: (
+      idempotencyKey: string,
+    ) => Effect.Effect<[A, HttpClientResponse.HttpClientResponse], E>,
+    ended: (reply: A) => boolean,
+  ) {
+    return Effect.suspend(() => {
+      const key = this.#key();
+      return send(key).pipe(
+        Effect.flatMap((answer) =>
+          answer[1].request.headers["idempotency-key"] !== key && ended(answer[0])
+            ? send(this.#key())
+            : Effect.succeed(answer),
+        ),
+      );
+    });
+  }
+
+  /** Whether the notebook a request made has left the host. */
+  readonly #left = ({ id }: { readonly id: string }) => this.#gone.has(id);
+
+  /** What the streams have shown of a notebook until now, for {@link Client.#anew}. */
+  #views(id: string) {
+    return Array.from(this.#shown.get(id) ?? [], ({ current }) => current);
   }
 
   #send<A, E>(effect: Effect.Effect<A, E>, runtimeSession?: string) {
@@ -502,8 +565,77 @@ export class Client {
       catalog,
       options,
       this.#clock,
-      this.#mutations.saw,
+      this.#seen,
     );
+  }
+
+  /** Notes what an event of any stream says about earlier requests and about notebooks. */
+  readonly #seen = (
+    event: CatalogStreamEvent | NotebookStreamEvent,
+    key: string | undefined,
+  ) => {
+    if (key !== undefined) {
+      this.#mutations.saw(key);
+    }
+    if (event.event === "notebook") {
+      this.#gone.delete(event.data.notebook.id);
+    } else if (event.event === "notebook.removed") {
+      this.#gone.add(event.data.id);
+    }
+  };
+
+  /** Follows a notebook's stream, and remembers what a whole one shows while it is open. */
+  #followNotebook(
+    id: string,
+    options: Follow,
+    request: (
+      cursor: string | undefined,
+    ) => Effect.Effect<HttpClientResponse.HttpClientResponse, unknown>,
+  ) {
+    const view = { current: Shown.empty };
+    const stream = follow(
+      request,
+      Schema.decodeUnknownResult(Events.NotebookStreamEvent),
+      notebook,
+      {
+        ...options,
+        onRequest: () => {
+          // A snapshot that broke off starts again, and its records with it.
+          if (!view.current.complete) {
+            view.current = Shown.empty;
+          }
+          options.onRequest?.();
+        },
+      },
+      this.#clock,
+      (event, key) => {
+        this.#seen(event, key);
+        view.current = Shown.see(view.current, event);
+      },
+      id,
+    );
+    if (
+      options.kinds !== undefined ||
+      options.runId !== undefined ||
+      options.cursor !== undefined
+    ) {
+      return stream;
+    }
+
+    return {
+      close: stream.close,
+      subscribe: (
+        onEvent: (event: NotebookStreamEvent) => void,
+        onEnd: (error?: unknown) => void,
+      ) => {
+        const open = this.#shown.get(id) ?? new Set();
+        this.#shown.set(id, open.add(view));
+        stream.subscribe(onEvent, (error) => {
+          open.delete(view);
+          onEnd(error);
+        });
+      },
+    };
   }
 
   createNotebook(
@@ -511,11 +643,15 @@ export class Client {
     options: Mutation = {},
   ) {
     return this.#reply(
-      this.#api.Host.create({
-        payload: Schema.decodeUnknownSync(Schemas.CreateNotebookRequest)(payload),
-        headers: this.#headers(options),
-        responseMode: "decoded-and-response",
-      }),
+      this.#anew(
+        (idempotencyKey) =>
+          this.#api.Host.create({
+            payload: Schema.decodeUnknownSync(Schemas.CreateNotebookRequest)(payload),
+            headers: { idempotencyKey },
+            responseMode: "decoded-and-response",
+          }),
+        this.#left,
+      ),
       options,
     );
   }
@@ -545,15 +681,19 @@ export class Client {
   /** Creates a scratch SQL notebook over two admitted data notebooks. */
   sqlJoin(projectId: string, left: string, right: string, options: Mutation = {}) {
     return this.#reply(
-      this.#api["mori.sql.projects"].join({
-        params: { projectId: Schemas.ProjectId.make(projectId) },
-        payload: {
-          left: Schemas.NotebookId.make(left),
-          right: Schemas.NotebookId.make(right),
-        },
-        headers: this.#headers(options),
-        responseMode: "decoded-and-response",
-      }),
+      this.#anew(
+        (idempotencyKey) =>
+          this.#api["mori.sql.projects"].join({
+            params: { projectId: Schemas.ProjectId.make(projectId) },
+            payload: {
+              left: Schemas.NotebookId.make(left),
+              right: Schemas.NotebookId.make(right),
+            },
+            headers: { idempotencyKey },
+            responseMode: "decoded-and-response",
+          }),
+        this.#left,
+      ),
       options,
     );
   }
@@ -566,13 +706,17 @@ export class Client {
     options: Mutation = {},
   ) {
     return this.#reply(
-      this.#api["mori.files.projects"].import({
-        params: { projectId: Schemas.ProjectId.make(projectId) },
-        query: { filename },
-        payload: bytes,
-        headers: this.#headers(options),
-        responseMode: "decoded-and-response",
-      }),
+      this.#anew(
+        (idempotencyKey) =>
+          this.#api["mori.files.projects"].import({
+            params: { projectId: Schemas.ProjectId.make(projectId) },
+            query: { filename },
+            payload: bytes,
+            headers: { idempotencyKey },
+            responseMode: "decoded-and-response",
+          }),
+        this.#left,
+      ),
       options,
     );
   }
@@ -580,36 +724,40 @@ export class Client {
   notebook(id: string) {
     const params = { notebookId: Schemas.NotebookId.make(id) };
     const api = this.#api.Notebook;
-    const call = (options: Mutation) => ({
+    const keyed = (idempotencyKey: string) => ({
       params,
-      headers: this.#headers(options),
+      headers: { idempotencyKey },
       responseMode: "decoded-and-response" as const,
     });
+    const call = () => keyed(this.#key());
+    const anew = <A, E>(
+      send: (
+        key: string,
+      ) => Effect.Effect<[A, HttpClientResponse.HttpClientResponse], E>,
+      ended: (shown: Shown.Shown, reply: A) => boolean,
+    ) =>
+      Effect.suspend(() => {
+        const views = this.#views(id);
+        return this.#anew(send, (reply) => views.some((shown) => ended(shown, reply)));
+      });
     return {
       id,
       sessionId: this.sessionId,
       isOwnRequest: (requestId: string | null | undefined) =>
         this.isOwnRequest(requestId),
       events: (options: Follow = {}) =>
-        follow(
-          (cursor) =>
-            this.#send(
-              api.events({
-                params,
-                query: {
-                  ...(options.kinds && { kinds: options.kinds.join(",") }),
-                  ...(options.runId && { runId: Schemas.RunId.make(options.runId) }),
-                },
-                headers: cursor ? { cursor } : {},
-                responseMode: "response-only",
-              }),
-            ),
-          Schema.decodeUnknownResult(Events.NotebookStreamEvent),
-          notebook,
-          options,
-          this.#clock,
-          this.#mutations.saw,
-          id,
+        this.#followNotebook(id, options, (cursor) =>
+          this.#send(
+            api.events({
+              params,
+              query: {
+                ...(options.kinds && { kinds: options.kinds.join(",") }),
+                ...(options.runId && { runId: Schemas.RunId.make(options.runId) }),
+              },
+              headers: cursor ? { cursor } : {},
+              responseMode: "response-only",
+            }),
+          ),
         ),
       querySqlCatalog: (payload: typeof Sql.CatalogQuery.Encoded) =>
         this.#send(
@@ -620,7 +768,7 @@ export class Client {
         ),
       previewSqlDraft: (code: string, options: Mutation = {}) =>
         this.#reply(
-          this.#api["mori.sql"].preview({ ...call(options), payload: { code } }),
+          this.#api["mori.sql"].preview({ ...call(), payload: { code } }),
           options,
         ),
       sqlCatalog: (options: Mutation = {}) =>
@@ -637,36 +785,58 @@ export class Client {
       ) =>
         this.#reply(
           as("change")(
-            api.edit({
-              ...call(options),
-              payload: Schema.decodeUnknownSync(Schemas.EditRequest)({ changes }),
-            }),
+            already(
+              changes,
+              (rest) => {
+                const payload = Schema.decodeUnknownSync(Schemas.EditRequest)({
+                  changes: rest,
+                });
+                return anew(
+                  (key) => api.edit({ ...keyed(key), payload }),
+                  Shown.replacedEdit(rest.some(({ kind }) => kind === "set_order")),
+                );
+              },
+              Already.rest,
+            ),
           ),
           options,
         ),
       run: ({ cells, ...options }: typeof Schemas.RunRequest.Encoded & Mutation) =>
         this.#reply(
           as("run")(
-            api.run({
-              ...call(options),
-              payload: Schema.decodeUnknownSync(Schemas.RunRequest)({ cells }),
-            }),
+            anew(
+              (key) =>
+                api.run({
+                  ...keyed(key),
+                  payload: Schema.decodeUnknownSync(Schemas.RunRequest)({ cells }),
+                }),
+              Shown.knownRun,
+            ),
           ),
           options,
         ),
       start: (options: Mutation & typeof Schemas.StartRuntimeRequest.Encoded = {}) =>
         this.#reply(
           as("start")(
-            api.start({
-              ...call(options),
-              payload: options.decisions ? { decisions: options.decisions } : {},
-            }),
-          ).pipe(Effect.map(([result, response]) => [result.body, response])),
+            anew(
+              (key) =>
+                api
+                  .start({
+                    ...keyed(key),
+                    payload: options.decisions ? { decisions: options.decisions } : {},
+                  })
+                  .pipe(Effect.map(([result, response]) => [result.body, response])),
+              Shown.endedRuntime,
+            ),
+          ),
           options,
         ),
       delete: (options: Mutation = {}) =>
-        this.#reply(api.delete(call(options)), options),
-      open: (options: Mutation = {}) => this.#reply(api.open(call(options)), options),
+        this.#reply(
+          Effect.tap(api.delete(call()), () => Effect.sync(() => this.#gone.add(id))),
+          options,
+        ),
+      open: (options: Mutation = {}) => this.#reply(api.open(call()), options),
       update: (
         payload: typeof Schemas.UpdateNotebookRequest.Encoded,
         options: Mutation = {},
@@ -674,28 +844,28 @@ export class Client {
         this.#reply(
           as("rename")(
             api.update({
-              ...call(options),
+              ...call(),
               payload: Schema.decodeUnknownSync(Schemas.UpdateNotebookRequest)(payload),
             }),
           ),
           options,
         ),
       stop: (options: Mutation = {}) =>
-        this.#reply(as("halt")(api.stop(call(options))), options),
+        this.#reply(as("halt")(api.stop(call())), options),
       restart: (options: Mutation = {}) =>
-        this.#reply(as("halt")(api.restart(call(options))), options),
+        this.#reply(as("halt")(api.restart(call())), options),
       cancel: (options: Mutation & { runId: string }) =>
         this.#reply(
           as("cancel")(
             api.cancel({
-              ...call(options),
+              ...call(),
               params: { ...params, runId: Schemas.RunId.make(options.runId) },
             }),
           ),
           options,
         ),
       interrupt: (options: Mutation = {}) =>
-        this.#reply(as("interrupt")(api.interrupt(call(options))), options),
+        this.#reply(as("interrupt")(api.interrupt(call())), options),
       input: (
         inputId: string,
         payload: typeof Schemas.InputReplyRequest.Type,
@@ -703,7 +873,7 @@ export class Client {
       ) =>
         this.#reply(
           api.reply({
-            ...call(options),
+            ...call(),
             params: { ...params, inputId: Schemas.ItemId.make(inputId) },
             payload,
           }),
@@ -715,32 +885,54 @@ export class Client {
       ) =>
         this.#reply(
           as("change")(
-            api.save({
-              ...call(options),
-              headers: {
-                ...this.#headers(options),
-                expectedEtag: options.ifMatch ?? "*",
-              },
-              payload:
-                options.decisions === undefined ? {} : { decisions: options.decisions },
-            }),
+            anew(
+              (key) =>
+                api.save({
+                  ...keyed(key),
+                  headers: {
+                    idempotencyKey: key,
+                    expectedEtag: options.ifMatch ?? "*",
+                  },
+                  payload:
+                    options.decisions === undefined
+                      ? {}
+                      : { decisions: options.decisions },
+                }),
+              Shown.replacedSave,
+            ),
           ),
           options,
         ),
       emit: (payload: typeof Schemas.EmitRequest.Type, options: Mutation = {}) =>
-        this.#reply(api.emit({ ...call(options), payload }), options),
+        this.#reply(api.emit({ ...call(), payload }), options),
       execute: ({ code, ...options }: Mutation & { code: string }) =>
         this.#reply(
-          as("run")(api.execute({ ...call(options), payload: { code } })),
+          as("run")(
+            anew(
+              (key) => api.execute({ ...keyed(key), payload: { code } }),
+              Shown.knownRun,
+            ),
+          ),
           options,
         ),
       configure: (payload: typeof Configure.Encoded, options: Mutation = {}) =>
         this.#reply(
           as("change")(
-            this.#api["mori.notebook"].configure({
-              ...call(options),
-              payload: Schema.decodeUnknownSync(Configure)(payload),
-            }),
+            already(
+              payload,
+              (rest) => {
+                const request = Schema.decodeUnknownSync(Configure)(rest);
+                return anew(
+                  (key) =>
+                    this.#api["mori.notebook"].configure({
+                      ...keyed(key),
+                      payload: request,
+                    }),
+                  Shown.replacedConfig,
+                );
+              },
+              Already.configured,
+            ),
           ),
           options,
         ),
@@ -751,7 +943,7 @@ export class Client {
         this.#reply(
           as("breakpoints")(
             this.#api["marimo.breakpoints"].replaceBreakpoints({
-              ...call(options),
+              ...call(),
               payload: {
                 cells: Object.fromEntries(
                   Object.entries(cells).map(([cellId, lines]) => [
@@ -768,7 +960,7 @@ export class Client {
         this.#reply(
           as("configuration")(
             this.#api["marimo.configuration"].setConfiguration({
-              ...call(options),
+              ...call(),
               payload,
             }),
           ),
@@ -781,7 +973,7 @@ export class Client {
       ) =>
         this.#reply(
           this.#api["mori.binding"].commit({
-            ...call(options),
+            ...call(),
             params: { ...params, id },
             payload: Schema.decodeUnknownSync(Commit)(payload),
           }),

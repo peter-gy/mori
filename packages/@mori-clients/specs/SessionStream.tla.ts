@@ -13,7 +13,7 @@
  *
  * @covers packages/@mori-clients/src/internal/records.ts 7c8c68c10edb4b6a
  * @covers packages/@mori-clients/src/Session.ts#NotebookSession 33dfde2c38ebee11
- * @covers packages/@mori-clients/src/Client.ts#follow 8f95f88a757a713b
+ * @covers packages/@mori-clients/src/Client.ts#follow 51e9f107810d5ed1
  * @covers packages/@mori-core/src/Records.ts#make f628f63badf7e6e8
  * @bounds two cells, one edit, one run, one restart, one dropped connection
  * @omits Refusals, backoff and deadlines: they decide when a request goes out, which here is at any time.
