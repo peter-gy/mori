@@ -58,12 +58,55 @@ jobs:
       - name: Knip
         run: bun run knip
 
-      - name: Verify state machine models
-        run: bun run verify
+  # Model-checks every spec and its mutations with tla-ts, and fails when code a spec
+  # covers changed without the spec. Pushes to main check the full bounds as well.
+  models:
+    name: Models (${{ matrix.shard }}/2)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      # pixi.toml pins Bun, Node, uv, Hurl, and R, and pixi.lock resolves them. The
+      # check environment leaves out R, which these steps never start.
+      - uses: prefix-dev/setup-pixi@9936258fee697aff89b3fed6ca1f80a382ef694e # v0.11.3
+        with:
+          pixi-version: v0.85.0
+          environments: check
+          activate-environment: true
 
-      - name: Report models whose covered code changed
-        if: github.event_name == 'pull_request'
-        run: bun run verify:drift
+      - name: Cache Bun downloads
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bun.lock') }}
+          restore-keys: bun-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Cache prepared marimo dependencies
+        id: marimo
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            vendor/client
+            vendor/host-protocol
+          key: marimo-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package.json', 'bun.lock', 'apps/*/package.json', 'packages/*/package.json', 'scripts/setup.ts', 'scripts/marimo.ts') }}
+
+      - name: Prepare marimo dependencies
+        if: steps.marimo.outputs.cache-hit != 'true'
+        run: bun setup --checks
+
+      - name: Install dependencies from cached vendor packages
+        if: steps.marimo.outputs.cache-hit == 'true'
+        run: bun install --frozen-lockfile
+
+      - name: Verify the models
+        env:
+          SHARD: ${{ matrix.shard }}/2
+          FULL: ${{ github.event_name != 'pull_request' && '--full' || '' }}
+        run: node scripts/verify.ts --shard "$SHARD" $FULL
 
   test:
     name: Test (${{ matrix.suite }}${{ matrix.shard && format(' {0}/{1}', matrix.shard, matrix.shards) || '' }})
@@ -184,7 +227,7 @@ jobs:
   passed:
     name: CI passed
     if: ${{ !cancelled() }}
-    needs: [check, test]
+    needs: [check, models, test]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
