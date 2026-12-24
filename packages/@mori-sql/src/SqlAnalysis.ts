@@ -600,6 +600,9 @@ export function catalogSource<T extends Relation>(
     : undefined;
 }
 
+const lastPart = (name: string, dialect: Dialect) =>
+  readName(tokenize(name, dialect).tokens, 0)?.parts.at(-1)?.toLowerCase();
+
 /** Resolves direct parents and canonicalizes references to the variables they bind. */
 export function analyzeDocument(
   document: Document.State,
@@ -716,6 +719,15 @@ export function analyzeDocument(
     };
   }
 
+  /** The name `id` binds for the relation another cell spells its own way. */
+  const spelled = (id: string, name: string) => {
+    const defs = cells[id].defs;
+    return (
+      defs.find((def) => def.toLowerCase() === name.toLowerCase()) ??
+      defs.find((def) => lastPart(def, dialect) === lastPart(name, dialect))
+    );
+  };
+
   for (const { cell, info } of source.values()) {
     const refs = new Set<string>(),
       parents = new Set<Protocol.CellId>();
@@ -746,7 +758,9 @@ export function analyzeDocument(
         (relation &&
           owners.get(qualified([relation.schema]).toLowerCase() + "." + key)) ||
         owners.get(key) ||
-        short.get(key);
+        short.get(key) ||
+        // A cell that leaves the schema out makes its relation in one of these.
+        owners.get(key.replace(/^(?:main|temp)\./, ""));
 
       if (candidates && candidates.size > 1) {
         for (const id of candidates) {
@@ -766,7 +780,7 @@ export function analyzeDocument(
       if (parent) {
         parents.add(parent);
       }
-      refs.add((parent && bindings.get(parent)) || name);
+      refs.add((parent && (bindings.get(parent) ?? spelled(parent, name))) || name);
     }
 
     cells[cell.id] = { ...cells[cell.id], refs: [...refs], parents: [...parents] };

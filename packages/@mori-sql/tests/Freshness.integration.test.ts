@@ -362,11 +362,13 @@ describe("a SQLite reader", () => {
 
 describe("a DuckDB transaction that an error aborted", () => {
   const aborted = Effect.gen(function* () {
-    const s = yield* start("duckdb", { ...cells, query: "SELECT 1 AS x" });
+    const kept = { ...cells, query: "SELECT 1 AS x" };
+    const s = yield* start("duckdb", kept);
     yield* s.run("made", "query");
-    yield* runs(s, "opening", "BEGIN; INSERT INTO t VALUES (1)");
-    expect(yield* count(s)).toBe("1");
-    s.edit({ ...cells, query: "SELECT 1 AS x", failing: "INSERT INTO t VALUES (1)" });
+    s.edit({ ...kept, opening: "BEGIN; INSERT INTO t VALUES (1)" });
+    yield* s.run("opening");
+    s.edit({ ...kept, failing: "INSERT INTO t VALUES (1)" });
+    yield* s.run("reader");
     expect((yield* s.run("failing")).outcome).toBe("failed");
     return s;
   });

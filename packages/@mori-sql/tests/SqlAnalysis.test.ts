@@ -91,6 +91,28 @@ describe("direct SQL dependencies", () => {
     expect(graph["0"].diagnostics[0].kind).toBe("cycle-dependencies");
     expect(graph["2"].diagnostics).toEqual([]);
   });
+  it("reads a relation under the name its cell binds, however it is spelled", () => {
+    const doc = Document.make({
+      notebookId: Schemas.NotebookId.make("sql"),
+      cells: [
+        { id: Schemas.CellId.make("made"), code: "CREATE TABLE t(x INTEGER)" },
+        { id: Schemas.CellId.make("staged"), code: "CREATE TEMP TABLE s(x INTEGER)" },
+        {
+          id: Schemas.CellId.make("schema"),
+          code: "CREATE TABLE shop.orders(x INTEGER)",
+        },
+        {
+          id: Schemas.CellId.make("reader"),
+          code: "SELECT * FROM main.T JOIN temp.s USING (x) JOIN orders USING (x) JOIN other.t USING (x)",
+        },
+      ],
+    });
+
+    expect(Sql.analyzeDocument(doc, "duckdb").reader).toMatchObject({
+      parents: ["made", "staged", "schema"],
+      refs: ["t", "s", "shop.orders", "other.t"],
+    });
+  });
   it("maps syntax diagnostics to the wrapper's UTF-16 editor columns", () => {
     const code = formatSqlCell("SELECT '😀', (", "q");
     expect(Sql.analyzeCell(code).diagnostics[0].range).toEqual({
