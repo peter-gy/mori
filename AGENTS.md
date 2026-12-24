@@ -324,6 +324,13 @@ Keep Effect out of what it imports, apart from types. Each check compiles the im
 again, the variants included, which adds about 2 seconds for `effect/Option`, 12 for
 `effect/Effect` and 45 for the `effect` barrel.
 
+Use a spec where steps of several actors interleave. Check a pure function with a test
+that loops over every small input instead, as
+[Graph.test.ts](packages/@mori-core/tests/Graph.test.ts) and
+[Plan.test.ts](packages/@mori-compose/tests/Plan.test.ts) do, and compare it with the
+rule written another way. tla-ts can check a small numeric module directly, but it skips
+parameters with branded ids and is too slow for code built on maps and sets.
+
 ### Read a failure
 
 A broken rule comes with the calls that lead to it and the variables each one changed.
