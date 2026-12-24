@@ -5,7 +5,8 @@
  * `501` when the host does not offer the operation, `403` when the notebook does not
  * permit it, `400` for an empty key, and `409` when the key was used for a different
  * request. It then runs the work once per key and answers retries with the original
- * reply. Failures never reserve a key. A receipt starts its retention window once its
+ * reply. Failures never reserve a key, and a request the closing store interrupts, or that
+ * arrives once it closed, answers interrupted. A receipt starts its retention window once its
  * work has settled, which for a run is when the run completes.
  *
  * @example
@@ -197,18 +198,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       } else {
         settle(receipt);
       }
-    }).pipe(
-      // A worker interrupted before its work finished, as when the host shuts down,
-      // still answers the callers waiting on it.
-      Effect.onInterrupt(() =>
-        Effect.sync(() => {
-          if (receipts.get(key) === receipt) {
-            receipts.delete(key);
-          }
-          Deferred.doneUnsafe(reply, Exit.interrupt());
-        }),
-      ),
-    );
+    });
 
   const execute = <A, E>(
     request: Request,
@@ -263,7 +253,22 @@ export const make = Effect.fnUntraced(function* (options: Options) {
           };
 
           receipts.set(request.key, receipt);
-          yield* Effect.forkIn(worker(request.key, receipt, reply, work, hooks), scope);
+          const running = yield* Effect.forkIn(
+            worker(request.key, receipt, reply, work, hooks),
+            scope,
+          );
+
+          // A store that closes interrupts its workers, one that never took its first
+          // step among them, and the callers waiting on them still get an answer.
+          running.addObserver((exit) => {
+            if (Exit.isSuccess(exit)) {
+              return;
+            }
+            if (receipts.get(request.key) === receipt) {
+              receipts.delete(request.key);
+            }
+            Deferred.doneUnsafe(reply, Exit.interrupt());
+          });
 
           return { reply, current: undefined };
         }),

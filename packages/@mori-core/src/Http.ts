@@ -6,7 +6,8 @@
  * and carry the host token as `Authorization: Bearer`. Unknown routes answer `404`,
  * known routes with another method answer `405` with `Allow`, and an unsupported or
  * forbidden operation answers before its request is decoded. Every error is an
- * `application/problem+json` problem.
+ * `application/problem+json` problem. A host that stops answers `503` to what it did not
+ * serve and ends its streams.
  *
  * {@link toWebHandler} turns the layer into a `fetch`-style handler for `Bun.serve`,
  * a Node server through {@link nodeListener}, or requests made in process.
@@ -112,6 +113,20 @@ const detailOf = ({ body, status }: HttpServerResponse.HttpServerResponse) =>
       ? decodeDetail(new TextDecoder().decode(body.body))
       : Option.none(),
     { onNone: () => `HTTP ${status}`, onSome: ({ detail }) => detail },
+  );
+
+/** A problem the protocol has no class for, as an `application/problem+json` body. */
+const unlisted = (status: number, title: string, detail: string) =>
+  JSON.stringify({ type: "about:blank", title, status, detail });
+
+/**
+ * The answer to a request a stopping host did not serve. A client that repeats it reaches
+ * the next host, or learns that there is none.
+ */
+const stopped = () =>
+  HttpServerResponse.text(
+    unlisted(503, "Service Unavailable", "The host is stopping, so ask again"),
+    { status: 503, contentType: "application/problem+json" },
   );
 
 // ---- routes -----------------------------------------------------------
@@ -270,6 +285,10 @@ const security = (options: Options) =>
             return reply(refused(refusal));
           }
 
+          if (host.stopping()) {
+            return reply(stopped());
+          }
+
           const matched =
             request.method === "OPTIONS" ? route(routes, "OPTIONS", pathname) : found;
 
@@ -327,10 +346,18 @@ const security = (options: Options) =>
                 problem(new Problems.InternalProblem({ detail: "The host failed" })),
               ),
             ),
+            Effect.catchCause((cause) =>
+              host.stopping() && Cause.hasInterruptsOnly(cause)
+                ? Effect.succeed(stopped())
+                : Effect.failCause(cause),
+            ),
             Effect.annotateLogs(ids),
           );
 
-          return reply(response);
+          // What a host refuses while it stops may only say that its parts are gone.
+          return reply(
+            host.stopping() && response.status >= 400 ? stopped() : response,
+          );
         });
     }),
     { global: true },
@@ -756,12 +783,7 @@ export interface ListenerOptions {
 
 const tooLarge = (limit: number) =>
   new Response(
-    JSON.stringify({
-      type: "about:blank",
-      title: "Payload Too Large",
-      status: 413,
-      detail: `The request body exceeds ${limit} bytes`,
-    }),
+    unlisted(413, "Payload Too Large", `The request body exceeds ${limit} bytes`),
     {
       status: 413,
       headers: { "content-type": "application/problem+json", connection: "close" },

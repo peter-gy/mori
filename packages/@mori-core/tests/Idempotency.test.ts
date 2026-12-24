@@ -1,5 +1,5 @@
 import { describe as group, expect, it } from "@effect/vitest";
-import { Effect, Fiber } from "effect";
+import { Cause, Effect, Exit, Fiber, Scope } from "effect";
 import { TestClock } from "effect/testing";
 import * as Host from "../src/Host.ts";
 import * as Idempotency from "../src/Idempotency.ts";
@@ -235,6 +235,24 @@ group("disconnects", () => {
       expect(yield* Fiber.join(retried)).toBe("done");
       expect(runs).toBe(1);
     }).pipe(Effect.scoped),
+  );
+
+  it.effect.each([
+    ["sent before the store closes", true],
+    ["sent once it closed", false],
+  ] as const)("interrupts a request %s", ([, before]) =>
+    Effect.gen(function* () {
+      const scope = yield* Scope.make();
+      const receipts = yield* store.pipe(Scope.provide(scope));
+      const send = Effect.exit(receipts.execute(request(1), Effect.never));
+      const early = before
+        ? yield* Effect.forkChild(send, { startImmediately: true })
+        : undefined;
+
+      yield* Scope.close(scope, Exit.void);
+      const exit = yield* early === undefined ? send : Fiber.join(early);
+      expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true);
+    }),
   );
 
   it.effect("frees the key when work fails after its caller disconnected", () =>

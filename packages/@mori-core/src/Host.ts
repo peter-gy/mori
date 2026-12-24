@@ -233,8 +233,16 @@ interface Call<Body = NonNullable<unknown>> {
   readonly body: Body;
 }
 
-/** The catalog and the protocol's operations. */
+/**
+ * The catalog and the protocol's operations.
+ *
+ * A host stops with the scope that built it. It first ends its streams and refuses
+ * mutations, which are interrupted, and then releases its notebooks. So a client either
+ * has its answer or learns that the host went, and nobody waits for a host that is gone.
+ */
 export interface Interface {
+  /** Whether the host began to stop, after which nothing it holds is current. */
+  readonly stopping: () => boolean;
   /** The operations the host offers. */
   readonly operations: ReadonlyArray<string>;
   /** The features the host serves beside the core routes. */
@@ -533,7 +541,9 @@ const holding = <A, E>(
 
 /** Builds a host whose notebooks live in the current scope. */
 export const make = Effect.fnUntraced(function* (options: Options = {}) {
-  const scope = yield* Scope.Scope;
+  /** Holds everything the host runs. It closes after the host said that it stops. */
+  const scope = yield* Effect.flatMap(Scope.Scope, Scope.fork);
+  let stopping = false;
   const stream: Records.Options = {
     history: options.history,
     backlog: options.backlog,
@@ -569,7 +579,18 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
     operations: () => offered,
     permits: (id) => recordOf(id)?.operations,
     window: options.window,
-  });
+  }).pipe(Scope.provide(scope));
+
+  yield* Effect.addFinalizer(() =>
+    Effect.sync(() => {
+      stopping = true;
+      catalog.end();
+
+      for (const { handle } of notebooks.values()) {
+        handle.records.end();
+      }
+    }),
+  );
 
   /** Writes what the catalog stream carries of a notebook's change. */
   const mirror = ({ change, requestId }: Records.Written) => {
@@ -903,7 +924,10 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
     hooks?: Idempotency.Hooks<A>,
   ): Effect.Effect<A, E | Idempotency.Rejection> =>
     (key === null
-      ? Effect.andThen(Idempotency.check(capabilities, { operation, notebookId }), work)
+      ? Effect.andThen(
+          Idempotency.check(capabilities, { operation, notebookId }),
+          Effect.suspend(() => (stopping ? Effect.interrupt : work)),
+        )
       : receipts.execute({ operation, notebookId, key, payload }, work, hooks)
     ).pipe(Trace.span(operation, { notebook_id: notebookId, request_id: key }));
 
@@ -950,6 +974,7 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
   };
 
   const host: Interface = {
+    stopping: () => stopping,
     operations: offered,
     features,
     addProject: (added, projectOptions) =>
