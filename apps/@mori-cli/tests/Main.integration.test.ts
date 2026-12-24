@@ -4,6 +4,7 @@ import * as NodeHttp from "node:http";
 import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
+import { text } from "node:stream/consumers";
 import * as NodeUtil from "node:util";
 import * as NodeUrl from "node:url";
 import * as Session from "@mori/clients/Session";
@@ -921,6 +922,33 @@ describe("mori query", () => {
       catalog.close();
     }
   }, 60_000);
+
+  it("prints a long result whole to a reader that falls behind", async () => {
+    const { url, tokenFile, notebook } = await jsHost();
+    // The command would end long before its reader starts.
+    const query = NodeChild.spawn(
+      "sh",
+      [
+        "-c",
+        '"$@" | (sleep 3; cat)',
+        "sh",
+        "bun",
+        main,
+        "query",
+        notebook,
+        '"x".repeat(400_000) + "end of output"',
+        "--url",
+        url,
+        "--token-file",
+        tokenFile,
+      ],
+      { stdio: ["ignore", "pipe", "ignore"] },
+    );
+    running.add(query);
+    const output = await text(query.stdout);
+    expect(output.length).toBeGreaterThan(400_000);
+    expect(output).toContain("end of output");
+  });
 
   it("prints the whole query result and retires its cell's preview after a rerun", async () => {
     const { url, tokenFile, token, notebook } = await jsHost();

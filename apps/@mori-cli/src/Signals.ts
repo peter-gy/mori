@@ -67,6 +67,26 @@ export const ignoreClosedStdio: Effect.Effect<void> = Effect.sync(() => {
 });
 
 /**
+ * Ends standard output and error, and resolves once they took everything written to them
+ * or their reader left.
+ *
+ * `process.exit` drops what a pipe has not taken yet, such as the end of a long result
+ * that `jq` still reads. Bun reports a stream as drained while its pipe is full, and only
+ * `end` waits for all of it.
+ */
+export const endStdio = async (): Promise<void> => {
+  await Promise.all(
+    [process.stdout, process.stderr].map(
+      (stream) =>
+        new Promise<void>((resolve) => {
+          stream.once("close", resolve);
+          stream.end(() => resolve());
+        }),
+    ),
+  );
+};
+
+/**
  * Schedules a quiet notice on stderr if teardown takes longer than 500ms after a
  * shutdown signal. Returns a cancel callback so fast shutdowns print nothing.
  */

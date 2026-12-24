@@ -1390,27 +1390,32 @@ const runCli = (argv: ReadonlyArray<string>) =>
     Effect.provide(Layer.merge(nodePlatformLayer, Telemetry.layer(cliVersion))),
   );
 
-if (import.meta.main) {
-  const exit = await Effect.runPromiseExit(runCli(process.argv.slice(2)));
+/** The status the process ends with. Reports a failure that nothing else did. */
+function exitStatus(exit: Exit.Exit<unknown, unknown>) {
   if (Exit.isSuccess(exit)) {
-    process.exit(process.exitCode ?? 0);
+    return process.exitCode ?? 0;
   }
   if (Cause.hasInterruptsOnly(exit.cause)) {
-    process.exit(0);
+    return 0;
   }
   const failure = Cause.squash(exit.cause);
   if (CliError.isCliError(failure) && failure._tag === "ShowHelp") {
-    process.exit(failure.errors.length === 0 ? 0 : 1);
+    return failure.errors.length === 0 ? 0 : 1;
   }
   if (
-    typeof failure === "object" &&
-    failure !== null &&
-    CliError.getUserMessage(failure) !== undefined
+    typeof failure !== "object" ||
+    failure === null ||
+    CliError.getUserMessage(failure) === undefined
   ) {
-    process.exit(1);
+    process.stderr.write(
+      `${paint("red", "mori:")} ${terminalText(Cause.pretty(exit.cause))}\n`,
+    );
   }
-  process.stderr.write(
-    `${paint("red", "mori:")} ${terminalText(Cause.pretty(exit.cause))}\n`,
-  );
-  process.exit(1);
+  return 1;
+}
+
+if (import.meta.main) {
+  const status = exitStatus(await Effect.runPromiseExit(runCli(process.argv.slice(2))));
+  await Signals.endStdio();
+  process.exit(status);
 }
