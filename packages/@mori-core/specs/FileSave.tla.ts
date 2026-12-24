@@ -26,10 +26,10 @@
  * with the file, and so is a write into a file that no longer has a name. Both need a
  * descriptor opened before the save let go of the file.
  *
- * @covers packages/@mori-core/src/Files.ts#commitOver 0000000000000000
- * @covers packages/@mori-core/src/Files.ts#yieldPath 0000000000000000
- * @covers packages/@mori-core/src/Files.ts#writeReplacement 0000000000000000
- * @covers packages/@mori-core/src/internal/names.ts#exchange 0000000000000000
+ * @covers packages/@mori-core/src/Files.ts#commitOver 8c5d35010dda8a86
+ * @covers packages/@mori-core/src/Files.ts#yieldPath dd549f239fb3ba7b
+ * @covers packages/@mori-core/src/Files.ts#writeReplacement b1ea266576465a44
+ * @covers packages/@mori-core/src/internal/names.ts#exchange 898885be69f6f1ed
  * @bounds one save, one program that opens the path twice, writes twice, and renames over or removes the path twice
  * @omits creating a file without a base, one exclusive rename that tests/FileSave.test.ts covers
  * @mutation renamesAside pathAlwaysNamesAFile the save would take the file away before it installs its own

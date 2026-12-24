@@ -15,10 +15,10 @@
  * old name, such as a file, a directory, or a symbolic link, and creates an entry at
  * either name.
  *
- * @covers packages/@mori-core/src/Files.ts#move 0000000000000000
- * @covers packages/@mori-core/src/Files.ts#remove 0000000000000000
- * @covers packages/@mori-core/src/Files.ts#giveBack 0000000000000000
- * @covers packages/@mori-core/src/internal/names.ts#locked 0000000000000000
+ * @covers packages/@mori-core/src/Files.ts#move b87a59b90c0fb4e9
+ * @covers packages/@mori-core/src/Files.ts#remove 0b89b779dc175570
+ * @covers packages/@mori-core/src/Files.ts#giveBack 2b5710dcc2e4b9df
+ * @covers packages/@mori-core/src/internal/names.ts#locked 3e960269bd6e19d6
  * @bounds one move or removal, one program that renames over the old name once and creates an entry at either name once
  * @omits a program that writes through a descriptor it opened before, whose write stays with the file it opened
  * @mutation replacesTheNewName noEntryLost the rename would replace an entry at the new name
@@ -44,7 +44,6 @@ type Entry = "notebook" | "theirs" | "created";
 type Name = "from" | "to" | "private";
 type Phase =
   | "idle"
-  | "hiding"
   | "renaming"
   | "renamed"
   | "returning"
@@ -91,22 +90,7 @@ export const check = (asked: "move" | "remove") => {
     return;
   }
   task = asked;
-  phase =
-    names.get("from") !== "notebook"
-      ? "refused"
-      : variant === "movesThroughAPrivateName" && asked === "move"
-        ? "hiding"
-        : "renaming";
-};
-
-// Only the variant that moves through a private name takes this step.
-export const hide = () => {
-  if (phase !== "hiding") {
-    return;
-  }
-  names.set("private", names.get("from") ?? "none");
-  names.set("from", "none");
-  phase = "refused";
+  phase = names.get("from") === "notebook" ? "renaming" : "refused";
 };
 
 // Names.renameExclusive(from, target), which fails EEXIST when the target holds an entry
@@ -122,7 +106,7 @@ export const rename = () => {
     phase = "refused";
     return;
   }
-  names.set(target(), found);
+  names.set(variant === "movesThroughAPrivateName" ? "private" : target(), found);
   names.set("from", "none");
   phase = "renamed";
 };
