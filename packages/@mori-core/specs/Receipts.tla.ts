@@ -17,7 +17,7 @@
  * @covers packages/@mori-core/src/Idempotency.ts#make.execute 754852f8088c4ef6
  * @covers packages/@mori-core/src/Idempotency.ts#make.worker cc6031510b221bec
  * @covers packages/@mori-core/src/Host.ts#make.standing eb12620d0639f122
- * @covers packages/@mori-clients/src/Mutations.ts#make.mutate 9f2c1a9c463b3a71
+ * @covers packages/@mori-clients/src/Mutations.ts#make.mutate d31e5c51c27f0f80
  * @bounds one change sent twice and asked for once more, one client that writes the cell once and puts it back twice, one stop
  * @omits a key reused with another body, one comparison of fingerprints that tests/Idempotency.test.ts covers
  * @mutation hidesSuperseded acceptedMeansMade the host marks a replayed answer whose change is gone, and the client asks again

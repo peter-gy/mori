@@ -22,10 +22,20 @@
  * if the live runtime executed it and holds the values it bound and read. After a
  * restart nothing is therefore up to date until it runs again.
  *
- * @covers packages/@mori-clients/src/Freshness.ts 116efe58e6b76b64
- * @covers packages/@mori-core/src/internal/executions.ts c7296973e490587b
- * @covers packages/@mori-core/src/internal/lifecycle.ts 1e6039aa5f01c798
- * @covers packages/@mori-core/src/Worker.ts a58f2b1803f6f0e6
+ * @covers packages/@mori-clients/src/Freshness.ts#cellExecutions baeaa9528277e04f
+ * @covers packages/@mori-clients/src/Freshness.ts#compute 48946b09e17c0f03
+ * @covers packages/@mori-clients/src/Freshness.ts#boundSince d8655b309989dee2
+ * @covers packages/@mori-clients/src/Freshness.ts#residency c972689d3ecbf1c1
+ * @covers packages/@mori-clients/src/Freshness.ts#needsRun 7a246a7768412c62
+ * @covers packages/@mori-core/src/internal/executions.ts#Executions.plan d7e050ba46a51517
+ * @covers packages/@mori-core/src/internal/executions.ts#Executions.complete 402ed7dbef8a5d76
+ * @covers packages/@mori-core/src/internal/executions.ts#Executions.interrupt dcd3f7799f77cf65
+ * @covers packages/@mori-core/src/internal/executions.ts#Executions.forgetBindings f9edafdbbcbc6195
+ * @covers packages/@mori-core/src/internal/executions.ts#Executions.#clearVariables 4c981fad7493de58
+ * @covers packages/@mori-core/src/internal/executions.ts#Executions.#retirePrevious c817124fc7982c2f
+ * @covers packages/@mori-core/src/internal/lifecycle.ts#restart 26cc0ab0bea696b3
+ * @covers packages/@mori-core/src/internal/lifecycle.ts#reset a5fa0a325bfa4d59
+ * @covers packages/@mori-core/src/internal/lifecycle.ts#end 413128b6add80b21
  * @bounds two cells, two runtimes, three executions, one edit of `a`
  * @omits Updates of a value without a new execution, skipped and failed executions, and cycles, which Freshness.test.ts takes from marimo's own table.
  * @mutation ignoresEdits currentIsTheProtocolsVerdict A result would stay current after an edit of its cell.
