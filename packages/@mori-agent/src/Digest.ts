@@ -8,8 +8,9 @@
  *
  * @module
  */
+import * as ArrowRows from "@mori/relations/Arrow";
 import * as Arrow from "apache-arrow";
-import { Predicate, Schema } from "effect";
+import { Schema } from "effect";
 import * as Freshness from "@mori/clients/Freshness";
 import * as Graph from "@mori/clients/Graph";
 import * as MarimoSyntax from "@mori/clients/MarimoSyntax";
@@ -51,9 +52,17 @@ export const said = <A extends object>(fields: A): Partial<A> => {
   return kept;
 };
 
+/** The first `length` UTF-16 units, or one less where a cut would split a character. */
+const head = (text: string, length: number) =>
+  text.slice(0, /[\uD800-\uDBFF]/.test(text.charAt(length - 1)) ? length - 1 : length);
+
+/** The last `length` UTF-16 units, or one less where a cut would split a character. */
+const tail = (text: string, length: number) =>
+  text.slice(-length).replace(/^[\uDC00-\uDFFF]/, "");
+
 const clip = (text: string, limit = textLimit) =>
   text.length > limit
-    ? { text: `${text.slice(0, limit)}…`, truncated: true }
+    ? { text: `${head(text, limit)}…`, truncated: true }
     : { text, truncated: false };
 
 const entities = new Map([
@@ -61,7 +70,7 @@ const entities = new Map([
   ["lt", "<"],
   ["gt", ">"],
   ["quot", '"'],
-  ["#39", "'"],
+  ["apos", "'"],
   ["nbsp", " "],
 ]);
 
@@ -73,8 +82,15 @@ const htmlText = (html: string) =>
     .replaceAll(/<\/t[dh]\s*>/gi, "\t")
     .replaceAll(/<[^>]*>/g, "")
     .replaceAll(
-      /&(amp|lt|gt|quot|#39|nbsp);/g,
-      (_, name: string) => entities.get(name) ?? "",
+      /&(?:#(\d{1,7})|#x([\da-f]{1,6})|(amp|lt|gt|quot|apos|nbsp));/gi,
+      (written, decimal?: string, hex?: string, name?: string) => {
+        const code = decimal === undefined ? Number.parseInt(hex ?? "", 16) : +decimal;
+        return name === undefined
+          ? code <= 0x10_ff_ff
+            ? String.fromCodePoint(code)
+            : written
+          : (entities.get(name.toLowerCase()) ?? "");
+      },
     )
     .replaceAll(/[ \t]*\n[\s]*/g, "\n")
     .replaceAll(/[ ]{2,}/g, " ")
@@ -214,7 +230,7 @@ function results(state: State, execution: Events.Execution) {
           : execution.cell_id === null
             ? clip(console, scratchLimit).text
             : console.length > consoleLimit
-              ? `…${console.slice(-consoleLimit)}`
+              ? `…${tail(console, consoleLimit)}`
               : console,
       error: failure(execution),
       pending_inputs: produced.inputs.flatMap((input) =>
@@ -329,7 +345,7 @@ const budget = 12_000;
 const line = (text: string, limit = 120) => {
   const first = text.trim().split("\n", 1)[0] ?? "";
   return first.length > limit || text.trim().includes("\n")
-    ? `${first.slice(0, limit)}…`
+    ? `${head(first, limit)}…`
     : first;
 };
 
@@ -698,47 +714,54 @@ export function stale(state: State): ReadonlyArray<string> {
   return Freshness.stale(Session.dependencies(state).dependents);
 }
 
-/** A cell of an Arrow table as JSON: integers as numbers when exact, dates as text. */
-const cellJson = (value: unknown): Schema.Json => {
-  if (value === null || value === undefined) {
-    return null;
-  }
+const isList = (value: ArrowRows.Value): value is ReadonlyArray<ArrowRows.Value> =>
+  Array.isArray(value);
+
+/** A value of an Arrow table as JSON: a number only when JSON holds it exactly. */
+const cellJson = (value: ArrowRows.Value): Schema.Json => {
   if (typeof value === "bigint") {
     return Number.isSafeInteger(Number(value)) ? Number(value) : value.toString();
   }
-  if (Predicate.isDate(value)) {
-    return value.toISOString();
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? value : String(value);
   }
-  if (Predicate.isUint8Array(value)) {
-    return `<${value.byteLength} bytes>`;
-  }
-  if (
-    typeof value === "number" ||
-    typeof value === "string" ||
-    typeof value === "boolean"
-  ) {
+  if (value === null || typeof value !== "object") {
     return value;
   }
-  return String(value);
+  return isList(value)
+    ? value.map(cellJson)
+    : Object.fromEntries(
+        Object.entries(value).map(([name, field]) => [name, cellJson(field)]),
+      );
 };
 
 /** A page of an Arrow IPC stream's rows as JSON objects, with its columns and row count. */
 export function arrow(bytes: Uint8Array, offset: number, limit: number) {
   const table = Arrow.tableFromIPC(bytes);
-  const fields = table.schema.fields;
-  const rows: Array<Record<string, Schema.Json>> = [];
-  for (let index = offset; index < Math.min(table.numRows, offset + limit); index++) {
-    const row = table.get(index);
-    rows.push(
-      Object.fromEntries(
-        fields.map((field) => [field.name, cellJson(row?.[field.name])]),
-      ),
-    );
-  }
+  const { fields } = table.schema;
+  const columns = fields.map((field, index) => {
+    const vector = table.getChildAt<Arrow.DataType>(index);
+    const read = vector === null ? () => null : ArrowRows.vectorReader(vector);
+    const isBinary =
+      Arrow.DataType.isBinary(field.type) || Arrow.DataType.isLargeBinary(field.type);
+    // The reader spells bytes in hex, two digits each.
+    return (row: number): readonly [string, Schema.Json] => {
+      const value = read(row);
+      return [
+        field.name,
+        isBinary && typeof value === "string"
+          ? `<${value.length / 2} bytes>`
+          : cellJson(value),
+      ];
+    };
+  });
+  const end = Math.max(offset, Math.min(table.numRows, offset + limit));
   return {
     columns: fields.map((field) => `${field.name}: ${String(field.type)}`),
     count: table.numRows,
-    rows,
+    rows: Array.from({ length: end - offset }, (_, index) =>
+      Object.fromEntries(columns.map((column) => column(offset + index))),
+    ),
   };
 }
 

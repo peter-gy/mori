@@ -84,6 +84,7 @@
         "@mori/core": "workspace:*",
         "@mori/gateway": "workspace:*",
         "@mori/protocol": "workspace:*",
+        "@mori/relations": "workspace:*",
         "@mori/render": "workspace:*",
         "@mori/view": "workspace:*",
         "apache-arrow": "^21.2.0",
@@ -234,6 +235,7 @@
       "name": "@mori/relations",
       "dependencies": {
         "@mori/protocol": "workspace:*",
+        "apache-arrow": "^21.2.0",
         "effect": "4.2.1",
       },
     },

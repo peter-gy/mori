@@ -23,6 +23,7 @@
     "@mori/core": "workspace:*",
     "@mori/gateway": "workspace:*",
     "@mori/protocol": "workspace:*",
+    "@mori/relations": "workspace:*",
     "@mori/render": "workspace:*",
     "@mori/view": "workspace:*",
     "apache-arrow": "^21.2.0",

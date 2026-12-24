@@ -10,11 +10,11 @@
  */
 import * as Bundle from "@mori/protocol/Bundle";
 import * as Rows from "@mori/relations";
+import * as ArrowRows from "@mori/relations/Arrow";
 import { renderTable, unviewed } from "@mori/relations/Html";
 import * as Arrow from "apache-arrow";
 import * as Util from "node:util";
 import { Predicate, Schema } from "effect";
-import * as ArrowRows from "./arrow.ts";
 import type * as Messages from "@mori/core/WorkerMessages";
 
 type Media = typeof Messages.Media.Type;

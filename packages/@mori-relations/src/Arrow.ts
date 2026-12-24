@@ -1,10 +1,10 @@
-/** Capture Arrow columns at their native precision. @module */
-import * as NodeTypes from "node:util/types";
-import * as Rows from "@mori/relations";
+/** Read and capture Arrow columns at their native precision. @module */
 import * as Arrow from "apache-arrow";
 import { Predicate, Schema } from "effect";
+import * as Rows from "./Rows.ts";
 
-type Value =
+/** A value of an Arrow column: decimals, dates, and timestamps as text, bytes as hex. */
+export type Value =
   | string
   | boolean
   | number
@@ -14,9 +14,12 @@ type Value =
   | { readonly [name: string]: Value };
 type Read = (index: number) => Value;
 
+const isTicks = Schema.is(Schema.instanceOf(BigInt64Array));
+const isParts = Schema.is(Schema.instanceOf(Int32Array));
 const isArrowData = Schema.is(Schema.instanceOf(Arrow.Data));
 
-function vectorReader(vector: Arrow.Vector): Read {
+/** Reads the values of a column by row, with null for a missing one. */
+export function vectorReader(vector: Arrow.Vector): Read {
   const chunks = vector.data.map((data: unknown) => {
     if (!isArrowData(data)) {
       throw new TypeError("Malformed Arrow vector");
@@ -74,7 +77,7 @@ function rawIndex(buffer: unknown, index: number) {
 function readData(data: Arrow.Data<Arrow.DataType>): Read {
   const { type } = data;
   const values: unknown = data.values;
-  if (Arrow.DataType.isTimestamp(type) && NodeTypes.isBigInt64Array(values)) {
+  if (Arrow.DataType.isTimestamp(type) && isTicks(values)) {
     return (i) => timestamp(values[i], type.unit);
   }
   if (Arrow.DataType.isDate(type)) {
@@ -141,7 +144,7 @@ function readData(data: Arrow.Data<Arrow.DataType>): Read {
     if (Predicate.isUint8Array(value)) {
       return Rows.cell(value);
     }
-    if (NodeTypes.isInt32Array(value)) {
+    if (isParts(value)) {
       return Array.from(value);
     }
     if (
@@ -162,6 +165,7 @@ function reader(data: Arrow.Data<Arrow.DataType>): Read {
   return (i) => (data.getValid(i) ? read(i) : null);
 }
 
+/** Captures the rows of a table for display and queries. */
 export function capture(table: Arrow.Table<Arrow.TypeMap>): Rows.Snapshot {
   const columns = table.schema.fields.map((field) => ({
     name: field.name,

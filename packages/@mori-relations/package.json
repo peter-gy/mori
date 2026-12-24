@@ -6,10 +6,12 @@
     ".": "./src/Rows.ts",
     "./Html": "./src/Html.ts",
     "./Query": "./src/Query.ts",
-    "./Inline": "./src/Inline.ts"
+    "./Inline": "./src/Inline.ts",
+    "./Arrow": "./src/Arrow.ts"
   },
   "dependencies": {
     "@mori/protocol": "workspace:*",
+    "apache-arrow": "^21.2.0",
     "effect": "4.2.1"
   }
 }
