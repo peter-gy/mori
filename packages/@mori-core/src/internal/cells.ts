@@ -8,7 +8,7 @@
  */
 import * as Bindings from "@mori/protocol/Bindings";
 import type * as Syntax from "@mori/protocol/Syntax";
-import { Effect, Exit, Fiber, FiberSet, Result, Scope } from "effect";
+import { Cause, Effect, Exit, Fiber, FiberSet, Result, Scope } from "effect";
 import * as Backend from "../Backend.ts";
 import type * as Cells from "../Cells.ts";
 import type * as Document from "../Document.ts";
@@ -20,11 +20,13 @@ import * as Runner from "../Runner.ts";
 import type * as Transfer from "../Transfer.ts";
 
 /** The run an execution belongs to. */
-interface Work {
+interface Work<C extends Cells.Cell> {
   readonly runId: Protocol.RunId;
+  /** The runtime the run was handed to, which no later one takes over. */
+  readonly runtime: Runtime<C>;
   /** What the session cancels the run's executions by. */
   readonly token: number;
-  /** Aborts once the run was cancelled or interrupted, or its runtime stops. */
+  /** Aborts once the run was cancelled or interrupted, or its runtime ended. */
   readonly signal: AbortSignal;
 }
 
@@ -34,6 +36,22 @@ interface Live<C> {
   /** The cell that declares it. */
   readonly cellId: string;
   readonly cell: C;
+}
+
+/**
+ * One runtime, from its start until it ends, with everything its namespace holds. Work
+ * that outlives the runtime, as a transfer under way does, changes nothing of the next.
+ */
+interface Runtime<C extends Cells.Cell> {
+  readonly id: Protocol.RuntimeId;
+  readonly results: Graph.Results;
+  /** The live values it declared when it started, with their current values. */
+  readonly live: Map<string, Live<C>>;
+  /** Its evaluator, from the end of its launch until the runtime ends. */
+  session: Cells.Session<C> | null;
+  /** The scope the session lives in. */
+  scope: Scope.Closeable | null;
+  launching: Fiber.Fiber<void> | null;
 }
 
 /** What one document's backend needs from its engine and host. */
@@ -102,10 +120,7 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
       range: null,
       related: [],
     });
-    const results = new Graph.Results();
     const tables = Retained.make();
-    /** The live values the runtime declared when it started, with their current values. */
-    const live = new Map<string, Live<C>>();
 
     const display = (
       runId: Protocol.RunId,
@@ -117,16 +132,10 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
         report(tables.show({ executionId, runId, cellId, media, rows }));
       }
     };
-    let session: Cells.Session<C> | null = null;
-    /** The scope the session lives in, closed when its runtime ends. */
-    let sessionScope: Scope.Closeable | null = null;
-    /** The runtime the session serves, whose namespace variable reports describe. */
-    let current: Protocol.RuntimeId | null = null;
+    /** The runtime that started last, or null once it ended. */
+    let current: Runtime<C> | null = null;
     /** The token of the run accepted last. */
     let token = 0;
-    /** Counts launches and stops, so a launch or session of an ended runtime is ignored. */
-    let generation = 0;
-    let launching: Fiber.Fiber<void> | null = null;
     /** The latest revision of the document that a run or an analysis came with. */
     let committed = ctx.document;
 
@@ -137,67 +146,73 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
       }
     };
 
-    const forgetAll = () => {
-      results.clear();
-      live.clear();
-    };
-
-    /** Removes `names` from the namespace of the session, if one runs. */
-    const forget = (names: ReadonlyArray<string>) =>
+    /** Removes `names` from the namespace of a runtime's session, if one runs. */
+    const forget = ({ session }: Runtime<C>, names: ReadonlyArray<string>) =>
       names.length > 0 && session !== null ? session.forget(names) : Effect.void;
 
     const detaching = yield* FiberSet.make<void>();
     const forkDetach = yield* FiberSet.runtime(detaching)();
 
-    /** Detaches the session at once and answers the effect that ends it. */
-    const detach = () => {
-      const ending = sessionScope;
+    /**
+     * Ends a runtime at once, with the run it works on, and answers the effect that
+     * closes its launch and session.
+     */
+    const end = (runtime: Runtime<C>) => {
+      const { launching, scope: opened } = runtime;
 
-      session = null;
-      sessionScope = null;
+      if (current === runtime) {
+        current = null;
+      }
+      runtime.session = null;
+      runtime.scope = null;
+      runner.active()?.controller.abort();
 
-      return ending === null ? Effect.void : Scope.close(ending, Exit.void);
+      return Effect.andThen(
+        launching === null ? Effect.void : Fiber.interrupt(launching),
+        opened === null ? Effect.void : Scope.close(opened, Exit.void),
+      );
     };
 
-    const handlers = (runtimeId: Protocol.RuntimeId, launch: number) => ({
-      console: (executionId: string, stream: "stdout" | "stderr", text: string) =>
-        report(
-          Backend.Event.ConsoleAppended({
-            executionId: Protocol.Schemas.ExecutionId.make(executionId),
-            content: { kind: "text", stream, text },
-          }),
-        ),
-      reset: (reason: string) => {
-        if (launch !== generation) {
-          return;
-        }
+    /** Ends the runtime there is, and waits until every session has closed. */
+    const shutdown = () =>
+      Effect.andThen(
+        current === null ? Effect.void : end(current),
+        FiberSet.awaitEmpty(detaching),
+      );
 
-        generation++;
-        forkDetach(detach());
-        forgetAll();
-        report(Backend.Event.Reset({ runtimeId, reason }));
-      },
-      exit: (reason: string) => {
-        if (launch !== generation) {
-          return;
+    /** What the session of `runtime` reports, until the runtime ends. */
+    const handlers = (runtime: Runtime<C>) => {
+      const lose = (event: Backend.Event) => {
+        if (current === runtime) {
+          forkDetach(end(runtime));
+          report(event);
         }
+      };
 
-        generation++;
-        forkDetach(detach());
-        forgetAll();
-        report(Backend.Event.Exited({ runtimeId, reason }));
-      },
-    });
+      return {
+        console: (executionId: string, stream: "stdout" | "stderr", text: string) =>
+          report(
+            Backend.Event.ConsoleAppended({
+              executionId: Protocol.Schemas.ExecutionId.make(executionId),
+              content: { kind: "text", stream, text },
+            }),
+          ),
+        reset: (reason: string) =>
+          lose(Backend.Event.Reset({ runtimeId: runtime.id, reason })),
+        exit: (reason: string) =>
+          lose(Backend.Event.Exited({ runtimeId: runtime.id, reason })),
+      };
+    };
 
     /** Drops the live values that `leaves` picks, so no client can change them. */
-    const retire = (leaves: (value: Live<C>, name: string) => boolean) => {
+    const retire = (
+      { id: runtimeId, live }: Runtime<C>,
+      leaves: (value: Live<C>, name: string) => boolean,
+    ) => {
       for (const [name, value] of live) {
         if (leaves(value, name)) {
           live.delete(name);
-
-          if (current !== null) {
-            report(Backend.Event.BindingRemoved({ runtimeId: current, id: name }));
-          }
+          report(Backend.Event.BindingRemoved({ runtimeId, id: name }));
         }
       }
     };
@@ -206,27 +221,32 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
      * Forgets the names and live values whose cell left `document` or, given its `graph`,
      * no longer defines them.
      */
-    const prune = (document: Document.State, graph?: Graph.Graph<C>) =>
+    const prune = (
+      runtime: Runtime<C>,
+      document: Document.State,
+      graph?: Graph.Graph<C>,
+    ) =>
       Effect.suspend(() => {
-        const gone = results.prune(document, graph);
+        const gone = runtime.results.prune(document, graph);
 
         for (const name of gone) {
-          if (current !== null) {
-            report(Backend.Event.VariableUnbound({ runtimeId: current, name }));
-          }
+          report(Backend.Event.VariableUnbound({ runtimeId: runtime.id, name }));
         }
         retire(
+          runtime,
           ({ cellId }, name) =>
             !document.cells.has(cellId) ||
             (graph !== undefined && !(graph.cells[cellId]?.defs ?? []).includes(name)),
         );
 
-        return forget(gone);
+        return forget(runtime, gone);
       });
 
     /** Forgets what deleted cells bound, unless a run is using the namespace. */
     const pruneDeleted = Effect.suspend(() =>
-      runner.active() === null ? prune(committed) : Effect.void,
+      current !== null && runner.active() === null
+        ? prune(current, committed)
+        : Effect.void,
     );
 
     const runner: Runner.Runner = yield* Runner.make({
@@ -235,11 +255,15 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
     });
 
     /** The JSON a live cell binds: what its binding holds, or else what its code says. */
-    const liveText = (form: Extract<Graph.Form, { kind: "live" }>) =>
-      JSON.stringify(
+    const liveText = (
+      { live }: Runtime<C>,
+      form: Extract<Graph.Form, { kind: "live" }>,
+    ) => {
+      return JSON.stringify(
         live.get(form.name)?.binding.value ??
           (form.problem === null ? form.value : null),
       );
+    };
 
     /**
      * Runs an import or export form: an import binds the JSON its spool holds for the
@@ -250,10 +274,10 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
       cell: C,
       form: Exclude<Graph.Form, { kind: "live" }>,
       executionId: Protocol.ExecutionId,
-      token: number,
+      { runtime, token }: Work<C>,
     ) {
       const spool = options.spool;
-      const running = session;
+      const running = runtime.session;
 
       if (running === null) {
         return cancelledRun.result;
@@ -334,9 +358,10 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
       cell: Document.Cell,
       executionId: Protocol.ExecutionId,
       graph: Graph.Graph<C>,
-      work: Work,
+      work: Work<C>,
     ) {
-      const { token } = work;
+      const { runtime, token } = work;
+      const { results } = runtime;
       const parsed = graph.sources.get(cell.id);
       const refs = graph.cells[cell.id]?.refs ?? [];
       const dependsOn = results.inputs(refs);
@@ -354,7 +379,7 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
       }
 
       const { form } = parsed;
-      const running = session;
+      const running = runtime.session;
       let result: Cells.Result;
 
       if (running === null) {
@@ -377,7 +402,7 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
         // holds yet, so the cell loads again. Nothing yields between the last comparison
         // and the binding, and a commit after it assigns the bound name.
         do {
-          loaded = liveText(form);
+          loaded = liveText(runtime, form);
           ({ result } = yield* running.load({
             executionId,
             token,
@@ -385,9 +410,9 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
             cell: parsed,
             text: loaded,
           }));
-        } while (result.status === "succeeded" && liveText(form) !== loaded);
+        } while (result.status === "succeeded" && liveText(runtime, form) !== loaded);
       } else {
-        result = yield* transfer(parsed, form, executionId, token);
+        result = yield* transfer(parsed, form, executionId, work);
       }
 
       switch (result.status) {
@@ -419,11 +444,13 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
       return result.status;
     });
 
-    const runCells = Effect.fnUntraced(function* (run: Backend.CellRun, work: Work) {
+    const runCells = Effect.fnUntraced(function* (run: Backend.CellRun, work: Work<C>) {
+      const { runtime } = work;
+      const { results } = runtime;
       const graph = analyze(run.document);
 
       seen(run.document);
-      yield* prune(run.document, graph);
+      yield* prune(runtime, run.document, graph);
       const cells = Graph.plan(run, graph, results, options.onCellChange);
       const executions = cells.map((cell) => ({
         id: Ids.execution(),
@@ -444,8 +471,8 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
 
       // The executions of the cells a run plans retire, so their names leave the
       // namespace, and a name bound by other code is no live value from here on.
-      yield* forget(results.release(new Set(cells.map((cell) => cell.id))));
-      retire((_value, name) => rebound.has(name));
+      yield* forget(runtime, results.release(new Set(cells.map((cell) => cell.id))));
+      retire(runtime, (_value, name) => rebound.has(name));
       report(Backend.Event.Planned({ runId: run.runId, executions }));
       const ended = new Map<string, Graph.Skip>();
       let outcome: Runner.Outcome = "succeeded";
@@ -495,13 +522,15 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
       return outcome;
     });
 
-    const execute = Effect.fnUntraced(function* (run: Backend.CodeRun, work: Work) {
+    const execute = Effect.fnUntraced(function* (run: Backend.CodeRun, work: Work<C>) {
+      const { runtime } = work;
+      const { results } = runtime;
       const executionId = Ids.execution();
       const parsed = options.parse(run.code);
 
       // The scratch run holds the namespace, so a cell deleted during an earlier run
       // has its names forgotten now.
-      yield* prune(committed);
+      yield* prune(runtime, committed);
       report(
         Backend.Event.Planned({
           runId: run.runId,
@@ -542,7 +571,7 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
           ...(parsed.assigned ?? []),
         ]),
       ].filter((name) => results.revision(name) !== undefined);
-      const running = session;
+      const running = runtime.session;
       const { result, updated } = running
         ? yield* running.run({
             executionId,
@@ -557,8 +586,8 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
         : cancelledRun;
 
       for (const variable of updated) {
-        if (current !== null && results.update(variable.name)) {
-          report(Backend.Event.VariableUpdated({ runtimeId: current, ...variable }));
+        if (results.update(variable.name)) {
+          report(Backend.Event.VariableUpdated({ runtimeId: runtime.id, ...variable }));
         }
       }
 
@@ -580,19 +609,25 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
     /** Hands a run to the runner under a token of its own. */
     const accept = (
       runId: Protocol.RunId,
-      work: (work: Work) => Effect.Effect<Runner.Outcome>,
+      work: (work: Work<C>) => Effect.Effect<Runner.Outcome>,
     ) =>
       Effect.suspend(() => {
         const own = ++token;
+        const runtime = current;
 
-        return runner.accept(runId, (signal) => work({ runId, token: own, signal }));
+        return runner.accept(runId, (signal) =>
+          // The runtime can end on its own as the notebook hands it a run.
+          runtime === null
+            ? Effect.succeed("cancelled")
+            : work({ runId, runtime, token: own, signal }),
+        );
       });
 
     // A run that is asked to end goes on until its session let go of the execution.
     const interrupt = Effect.suspend(() => {
       runner.active()?.controller.abort();
 
-      return session?.interrupt ?? Effect.void;
+      return current?.session?.interrupt ?? Effect.void;
     });
 
     const cancel = (runId: Protocol.RunId) =>
@@ -604,78 +639,73 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
         }
         active.controller.abort();
 
-        return session?.cancel?.(token) ?? Effect.void;
+        return current?.session?.cancel?.(token) ?? Effect.void;
       });
 
-    /** Ends the runtime's launch and session, whichever exist. */
-    const shutdown = Effect.suspend(() => {
-      const launch = launching;
-
-      generation++;
-      launching = null;
-
-      return (launch === null ? Effect.void : Fiber.interrupt(launch)).pipe(
-        Effect.andThen(Effect.suspend(detach)),
-        Effect.andThen(FiberSet.awaitEmpty(detaching)),
-      );
-    });
-
     yield* Effect.addFinalizer(() =>
-      shutdown.pipe(Effect.ensuring(Effect.sync(tables.clear))),
+      Effect.suspend(shutdown).pipe(Effect.ensuring(Effect.sync(tables.clear))),
     );
 
-    /** Starts the session of `runtimeId` and reports it running, unless it ends first. */
-    const launch = (
-      runtimeId: Protocol.RuntimeId,
-      generationOf: number,
-      graph: Graph.Graph<C>,
-    ) =>
-      Effect.gen(function* () {
-        const opened = yield* Scope.make();
-        const started = yield* options
-          .launch({ cells: graph.sources, ...handlers(runtimeId, generationOf) })
-          .pipe(Scope.provide(opened), Effect.result);
+    /** Starts the session of `runtime` and reports it running, unless it ends first. */
+    const launch = (runtime: Runtime<C>, graph: Graph.Graph<C>) =>
+      Effect.uninterruptibleMask((restore) =>
+        Effect.gen(function* () {
+          const opened = yield* Scope.make();
+          const started = yield* Effect.suspend(() =>
+            options.launch({ cells: graph.sources, ...handlers(runtime) }),
+          ).pipe(Scope.provide(opened), restore, Effect.exit);
 
-        if (Result.isFailure(started)) {
-          yield* Scope.close(opened, Exit.void);
+          if (current !== runtime) {
+            yield* Scope.close(opened, Exit.void);
 
-          if (generationOf === generation) {
-            report(
-              Backend.Event.Exited({ runtimeId, reason: started.failure.message }),
-            );
+            return;
           }
 
-          return;
-        }
+          if (Exit.isFailure(started)) {
+            const error = Cause.squash(started.cause);
 
-        if (generationOf !== generation) {
-          yield* Scope.close(opened, Exit.void);
+            current = null;
+            yield* Scope.close(opened, Exit.void);
 
-          return;
-        }
+            if (Cause.hasDies(started.cause)) {
+              yield* Effect.logError("mori.runtime.launch_died", started.cause);
+            }
+            report(
+              Backend.Event.Exited({
+                runtimeId: runtime.id,
+                reason: error instanceof Error ? error.message : String(error),
+              }),
+            );
 
-        session = started.success;
-        sessionScope = opened;
-        report(
-          Backend.Event.Running({
-            runtimeId,
-            version: started.success.version,
-            // A cell deleted during the launch took its live value along.
-            bindings: [...live.values()].map(({ binding }) => binding),
-          }),
-        );
-      }).pipe(Effect.uninterruptible);
+            return;
+          }
+          runtime.session = started.value;
+          runtime.scope = opened;
+          report(
+            Backend.Event.Running({
+              runtimeId: runtime.id,
+              version: started.value.version,
+              // A cell deleted during the launch took its live value along.
+              bindings: [...runtime.live.values()].map(({ binding }) => binding),
+            }),
+          );
+        }),
+      );
 
     const backend: Backend.Backend = {
       queryRelation: tables.query,
       prepare: () => Effect.void,
       start: (runtimeId) =>
         Effect.suspend(() => {
-          const launchOf = ++generation;
-
-          current = runtimeId;
-          live.clear();
-
+          const live: Runtime<C>["live"] = new Map();
+          const runtime: Runtime<C> = {
+            id: runtimeId,
+            results: new Graph.Results(),
+            live,
+            session: null,
+            scope: null,
+            launching: null,
+          };
           const graph = analyze(ctx.currentDocument?.() ?? committed);
 
           for (const [id, parsed] of graph.sources) {
@@ -694,20 +724,23 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
             }
           }
 
-          return launch(runtimeId, launchOf, graph).pipe(
+          current = runtime;
+
+          return launch(runtime, graph).pipe(
             Effect.forkIn(scope),
             Effect.flatMap((fiber) =>
               Effect.sync(() => {
-                launching = fiber;
+                runtime.launching = fiber;
               }),
             ),
           );
         }),
       commitBinding: (id, value) =>
         Effect.gen(function* () {
-          const held = live.get(id);
+          const runtime = current;
+          const held = runtime?.live.get(id);
 
-          if (held === undefined) {
+          if (runtime === null || held === undefined) {
             return yield* new Protocol.Problems.NotFoundProblem({
               detail: `The runtime has no live value ${id}`,
             });
@@ -717,16 +750,17 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
               detail: `The live value ${id} does not accept this value`,
             });
           }
-          live.set(id, { ...held, binding: { ...held.binding, value } });
-          const running = session;
+          const { results, session } = runtime;
 
-          if (running === null || current === null || !results.update(id)) {
+          runtime.live.set(id, { ...held, binding: { ...held.binding, value } });
+
+          if (session === null || !results.update(id)) {
             return;
           }
-          yield* running.assign(id, JSON.stringify(value), held.cell);
+          yield* session.assign(id, JSON.stringify(value), held.cell);
           report(
             Backend.Event.VariableUpdated({
-              runtimeId: current,
+              runtimeId: runtime.id,
               name: id,
               preview: typeof value === "string" ? value : JSON.stringify(value),
             }),
@@ -742,29 +776,30 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
             graph.cells[cell.id]?.refs.includes(id) ? [cell.id] : [],
           );
 
-          yield* ctx.schedule(current, document.etag, readers);
+          yield* ctx.schedule(runtime.id, document.etag, readers);
         }),
       syntax: options.syntax,
       readValue: (name, revision, accept) =>
-        Effect.suspend(() => {
-          return session !== null &&
-            Graph.sameRevision(results.revision(name), revision)
-            ? session.read(name, revision, accept)
-            : Effect.succeed(null);
-        }),
+        Effect.suspend(() =>
+          current !== null &&
+          current.session !== null &&
+          Graph.sameRevision(current.results.revision(name), revision)
+            ? current.session.read(name, revision, accept)
+            : Effect.succeed(null),
+        ),
       stop: (runtimeId) =>
-        Effect.suspend(() => {
-          // The launch in progress sees the new generation and ends its session.
-          generation++;
-
-          runner.active()?.controller.abort();
-
-          return Effect.gen(function* () {
-            yield* shutdown;
-            yield* runner.whenIdle(Effect.sync(forgetAll));
-            report(Backend.Event.Stopped({ runtimeId }));
-          }).pipe(Effect.forkIn(scope), Effect.asVoid);
-        }),
+        Effect.suspend(() =>
+          // The runtime ends within the call, and its run lets go before the report.
+          shutdown().pipe(
+            Effect.andThen(
+              runner.whenIdle(
+                Effect.sync(() => report(Backend.Event.Stopped({ runtimeId }))),
+              ),
+            ),
+            Effect.forkIn(scope),
+            Effect.asVoid,
+          ),
+        ),
       runCells: (run) => accept(run.runId, (work) => runCells(run, work)),
       execute: (run) => accept(run.runId, (work) => execute(run, work)),
       cancel,

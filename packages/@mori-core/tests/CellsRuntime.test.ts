@@ -69,7 +69,9 @@ const gate = () => {
 interface Script {
   /** Waits before an execution of the cell labelled so ends. */
   readonly running?: (label: string, session: number) => Effect.Effect<void>;
-  /** Waits before the session's `stop` returns. */
+  /** Runs as a session launches, which fails when it throws. */
+  readonly launching?: (session: number) => void;
+  /** Waits before the session has closed. */
   readonly closing?: (session: number) => Effect.Effect<void>;
   readonly spool?: Transfer.Spool;
   readonly onCellChange?: "autorun" | "lazy";
@@ -85,6 +87,8 @@ const setup = Effect.fnUntraced(function* (
   const launch: Cells.Spec<Cells.Cell>["launch"] = (context) =>
     Effect.gen(function* () {
       const session = launches.push(context);
+
+      script.launching?.(session);
       const namespace = new Map<string, string>();
       const succeed = (variables: ReadonlyArray<string>): Cells.Done => ({
         updated: [],
@@ -162,6 +166,21 @@ const setup = Effect.fnUntraced(function* (
     Effect.flatMap(run(id), ({ id: runId }) => notebook.awaitRun(runId));
   const edit = (changes: ReadonlyArray<Protocol.Change>) =>
     host.edit({ key: null, notebookId: n1, body: { changes } });
+  /** Commits a value to a binding at the revision it has now. */
+  const commit = Effect.fnUntraced(function* (id: string, value: Protocol.Json) {
+    const binding = (yield* notebook.bindings).find((item) => item.id === id);
+
+    if (binding === undefined) {
+      return yield* Effect.die(new Error(`No binding ${id}`));
+    }
+    const { runtime_id, revision } = binding;
+
+    return yield* host.commitBinding({
+      key: null,
+      notebookId: n1,
+      body: { id, runtime_id, revision, value },
+    });
+  });
   /** The snapshot a client that opens the stream now receives. */
   const snapshot = Effect.scoped(
     Effect.gen(function* () {
@@ -175,7 +194,18 @@ const setup = Effect.fnUntraced(function* (
 
   yield* start;
 
-  return { host, notebook, launches, ran, start, run, finish, edit, snapshot };
+  return {
+    host,
+    notebook,
+    launches,
+    ran,
+    start,
+    run,
+    finish,
+    edit,
+    commit,
+    snapshot,
+  };
 });
 
 /** Lets the notebook's fibers and its engine's run until nothing is left to do. */
@@ -245,6 +275,83 @@ group("a cell deleted during a run", () => {
 
       expect(x).toBeDefined();
       expect(read?.state).toMatchObject({ depends_on: { x: x?.revision } });
+    }).pipe(Effect.scoped),
+  );
+});
+
+group("a runtime that ends on its own", () => {
+  it.live("takes its run along, though a transfer of the run is still under way", () =>
+    Effect.gen(function* () {
+      const held = gate();
+      const s = yield* setup(
+        { a: "x <-", b: "export x", c: "y <- x" },
+        {
+          spool: {
+            limit: 100,
+            load: () => Effect.die("Nothing is imported"),
+            capture: () =>
+              Effect.as(held.pass, { mimetype: "text/plain", data: "receipt" }),
+          },
+        },
+      );
+      const run = yield* s.run("a");
+
+      yield* held.entered;
+      s.launches[0]?.exit("crashed");
+      expect((yield* s.notebook.awaitRun(run.id))?.state).toMatchObject({
+        outcome: { kind: "failed", message: "crashed" },
+      });
+      yield* s.start;
+      yield* held.open;
+      yield* quiet;
+
+      // Nothing of the run reaches the runtime that started since.
+      expect(s.ran).toEqual(["1 a"]);
+      yield* s.finish("c");
+      expect(s.ran).toEqual(["1 a", "2 a", "2 c x=a"]);
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("leaves its replacement's live values alone when a restart meets it", () =>
+    Effect.gen(function* () {
+      const held = gate();
+      const s = yield* setup(
+        { a: "live pick 3", b: "y <- pick" },
+        { closing: (session) => (session === 1 ? held.pass : Effect.void) },
+      );
+
+      // The restart reaches the engine before the notebook applied the exit.
+      s.launches[0]?.exit("crashed");
+      const next = yield* s.host.restart({ key: null, notebookId: n1, body: {} });
+
+      yield* s.notebook.awaitRuntime(next.id);
+      yield* held.open;
+      yield* quiet;
+      yield* s.commit("pick", 4);
+      yield* s.finish("b");
+      expect(s.ran).toEqual(["2 pick=4", "2 b pick=4"]);
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("ends failed when its launch throws", () =>
+    Effect.gen(function* () {
+      const s = yield* setup(
+        {},
+        {
+          launching: (session) => {
+            if (session === 2) {
+              throw new Error("No worker module");
+            }
+          },
+        },
+      );
+
+      yield* s.host.restart({ key: null, notebookId: n1, body: {} });
+      yield* quiet;
+      expect((yield* s.notebook.runtime)?.state).toMatchObject({
+        status: "ended",
+        outcome: { kind: "failed", message: "No worker module" },
+      });
     }).pipe(Effect.scoped),
   );
 });
