@@ -23,7 +23,18 @@ import type * as Bindings from "@mori/protocol/Bindings";
 import type * as Relations from "@mori/protocol/Relations";
 import type * as Sql from "@mori/protocol/Sql";
 import { Features } from "@mori/sql/host";
-import { Deferred, Effect, Exit, Queue, Result, Schema } from "effect";
+import type { Scope } from "effect";
+import {
+  Cause,
+  Deferred,
+  Duration,
+  Effect,
+  Exit,
+  Fiber,
+  Queue,
+  Result,
+  Schema,
+} from "effect";
 import * as Trace from "@mori/core/Trace";
 import type * as Engines from "./internal/engines.ts";
 
@@ -467,6 +478,67 @@ export const inbox = Effect.fnUntraced(function* (options: Options) {
 });
 
 /**
+ * How long a child in the composite's process may take to stop, to cancel a run, or to
+ * leave, before the composite goes on without it.
+ */
+const patience = Duration.seconds(30);
+
+/** What a fiber another scope owns ended with, or `closed` when that scope ended it. */
+const outcome = <A, E>(
+  fiber: Fiber.Fiber<A, E>,
+  closed: Effect.Effect<never, ChildError>,
+): Effect.Effect<A, E | ChildError> =>
+  Effect.flatMap(Fiber.await(fiber), (exit): Effect.Effect<A, E | ChildError> =>
+    Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause) ? closed : exit,
+  );
+
+/**
+ * Runs `effect` to its end in a fiber of `owner`. A caller that stops waiting leaves it
+ * running, so a request it began is never given up halfway. Answers `closed` when the
+ * owner closed first.
+ */
+export const within = <A, E>(
+  owner: Scope.Scope,
+  effect: Effect.Effect<A, E>,
+  closed: Effect.Effect<never, ChildError>,
+): Effect.Effect<A, E | ChildError> =>
+  Effect.flatMap(Effect.forkIn(effect, owner), (fiber) => outcome(fiber, closed));
+
+/**
+ * Acquires a value for the current scope {@link within} `owner`. The scope can close while
+ * the acquisition is under way: what it brings is released once it arrives, and nobody
+ * waits for that. Nobody waits for a release past {@link patience} either.
+ */
+export const lend = <A, E>(
+  owner: Scope.Scope,
+  acquire: Effect.Effect<A, E>,
+  release: (value: A) => Effect.Effect<void>,
+  closed: Effect.Effect<never, ChildError>,
+): Effect.Effect<A, E | ChildError, Scope.Scope> =>
+  Effect.uninterruptibleMask((restore) =>
+    Effect.gen(function* () {
+      const acquiring = yield* Effect.forkIn(acquire, owner);
+
+      yield* Effect.addFinalizer(() =>
+        Effect.forkIn(
+          Effect.flatMap(Fiber.await(acquiring), (exit) =>
+            Exit.isSuccess(exit) ? release(exit.value) : Effect.void,
+          ),
+          owner,
+        ).pipe(
+          Effect.flatMap((releasing) =>
+            acquiring.pollUnsafe() === undefined
+              ? Effect.void
+              : Effect.asVoid(Effect.timeoutOption(Fiber.await(releasing), patience)),
+          ),
+        ),
+      );
+
+      return yield* restore(outcome(acquiring, closed));
+    }),
+  );
+
+/**
  * Stops a child's runtime, then removes the child with what its store holds.
  *
  * The removal closes the notebook's scope, which ends a runtime that did not stop, so
@@ -489,17 +561,21 @@ const refused = (problem: {
 
 /** Creates a child notebook on an engine host in the composite's process. */
 const embedded = Effect.fnUntraced(function* (
-  connection: Engines.Embedded,
+  { host, scope, forms, create }: Engines.Embedded,
   options: Options,
 ) {
-  const host = connection.host;
-  // Creating the notebook and registering its removal are one acquisition, which
-  // interruption cannot split, so every notebook the host created leaves with the scope.
-  const record = yield* Effect.acquireRelease(
+  const closed = Effect.fail(
+    new ChildError({ message: `The engine of ${options.name} was released` }),
+  );
+  // Every notebook the host created leaves with the scope, also one it was still creating
+  // when the scope closed.
+  const record = yield* lend(
+    scope,
     host
-      .create({ key: null, body: connection.create(options.name) })
+      .create({ key: null, body: create(options.name) })
       .pipe(Effect.mapError(refused)),
     (created) => remove(host, created.id),
+    closed,
   );
   const notebookId = record.id;
   const handle = yield* host.notebook(notebookId).pipe(Effect.mapError(refused));
@@ -514,9 +590,18 @@ const embedded = Effect.fnUntraced(function* (
 
   const operations = host.record(notebookId)?.operations ?? [];
 
+  /** Calls the host in a fiber of the engine's, and gives up on an answer that is late. */
+  const patiently = <A, E, A2, E2>(
+    call: Effect.Effect<A, E>,
+    late: () => Effect.Effect<A2, E2>,
+  ) =>
+    within(scope, call, closed).pipe(
+      Effect.timeoutOrElse({ duration: patience, orElse: late }),
+    );
+
   const child: Child = {
     id: notebookId,
-    forms: connection.forms,
+    forms,
     document: handle.document,
     ...(operations.includes("mori.relation.query") && {
       queryRelation: (executionId, revision, query) =>
@@ -614,23 +699,38 @@ const embedded = Effect.fnUntraced(function* (
 
       return settled;
     }),
-    stop: Effect.gen(function* () {
-      const stopped = yield* host.stop({ key: null, notebookId, body: {} }).pipe(
-        Effect.catchTag("NoRuntimeProblem", () => Effect.succeed(null)),
-        Effect.mapError(refused),
-      );
+    stop: patiently(
+      Effect.gen(function* () {
+        const stopped = yield* host.stop({ key: null, notebookId, body: {} }).pipe(
+          Effect.catchTag("NoRuntimeProblem", () => Effect.succeed(null)),
+          Effect.mapError(refused),
+        );
 
-      if (stopped !== null) {
-        yield* handle.awaitEnded(stopped.id);
-      }
-    }),
+        if (stopped !== null) {
+          yield* handle.awaitEnded(stopped.id);
+        }
+      }),
+      () =>
+        Effect.fail(
+          new ChildError({
+            message: `${options.name} did not stop in ${Duration.format(patience)}`,
+          }),
+        ),
+    ),
     run: (cells) =>
       host
         .run({ key: null, notebookId, body: { cells: cells.map(cellRef) } })
         .pipe(Effect.mapError(refused)),
+    // A host refuses only to cancel a run that ended or is gone. Nobody can say what a run
+    // does whose cancellation it does not answer, so the owner loses the child.
     cancel: (runId) =>
-      // A host refuses only to cancel a run that ended or is gone.
-      host.cancel({ key: null, notebookId, body: { runId } }).pipe(Effect.ignore),
+      patiently(host.cancel({ key: null, notebookId, body: { runId } }), () =>
+        Effect.sync(() =>
+          records.lose(
+            `${options.name} did not cancel a run in ${Duration.format(patience)}`,
+          ),
+        ),
+      ).pipe(Effect.ignore),
     reply: (inputId, value) =>
       host.reply({ key: null, notebookId, body: { inputId, value } }).pipe(
         Effect.asVoid,

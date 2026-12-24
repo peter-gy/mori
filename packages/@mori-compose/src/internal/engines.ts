@@ -20,8 +20,7 @@ import type * as Transfer from "@mori/core/Transfer";
 import * as MarimoSyntax from "@mori/clients/MarimoSyntax";
 import type * as Guide from "@mori/protocol/Guide";
 import type * as Syntax from "@mori/protocol/Syntax";
-import { Cause, Effect, Predicate } from "effect";
-import type { Scope } from "effect";
+import { Cause, Effect, Predicate, Scope } from "effect";
 import type * as Child from "../Child.ts";
 import * as Marimo from "../Marimo.ts";
 import * as Python from "../Python.ts";
@@ -30,6 +29,8 @@ import type * as Spool from "../Spool.ts";
 /** An engine host in the composite's process, which only the composite that launched it holds. */
 export interface Embedded {
   readonly host: Host.Interface;
+  /** The scope the host lives in, where the calls it has not answered go on. */
+  readonly scope: Scope.Scope;
   /** The body of the `notebook.create` request that makes a projection named `name`. */
   readonly create: (
     name: string,
@@ -160,7 +161,12 @@ export const embed = (
             Effect.mapError((cause) => failed(declaration, "start", cause)),
           );
 
-          return { host, create, forms: implementation.forms };
+          return {
+            host,
+            scope: yield* Scope.Scope,
+            create,
+            forms: implementation.forms,
+          };
         }),
     };
   });

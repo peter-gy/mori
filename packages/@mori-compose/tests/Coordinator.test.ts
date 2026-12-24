@@ -6,11 +6,13 @@ import * as Document from "@mori/core/Document";
 import * as Protocol from "@mori/core/Protocol";
 import * as EngineContract from "@mori/core/testing/EngineContract";
 import { describe, expect, it } from "@effect/vitest";
-import { Deferred, Effect, Fiber } from "effect";
+import { Deferred, Effect, Exit, Fiber, Scope } from "effect";
+import * as Child from "../src/Child.ts";
 import * as Coordinator from "../src/Coordinator.ts";
 import { Engines } from "../src/index.ts";
 import * as Launched from "../src/internal/engines.ts";
 import * as Spool from "../src/Spool.ts";
+import * as Scripted from "./scripted.ts";
 
 const config = (disabled: boolean) => ({
   column: null,
@@ -163,6 +165,105 @@ describe("the coordinator's preparation", () => {
 
       yield* Deferred.await(opening);
       yield* Fiber.interrupt(preparing).pipe(Effect.timeout(1000));
+    }).pipe(Effect.scoped),
+  );
+});
+
+/**
+ * A coordinator of one JavaScript cell whose engine opens scripted children: each keeps
+ * its document and a runtime, runs nothing, and takes its calls from `calls` when given.
+ */
+const scripted = Effect.fnUntraced(function* (
+  calls: (opened: number) => Partial<Child.Child>,
+) {
+  const directory = yield* Effect.acquireRelease(
+    Effect.promise(() =>
+      NodeFs.mkdtemp(NodePath.join(NodeOs.tmpdir(), "mori-coordinator-")),
+    ),
+    (path) => Effect.promise(() => NodeFs.rm(path, { recursive: true, force: true })),
+  );
+  const engine = yield* Launched.embed(Engines.js);
+
+  if (engine === undefined) {
+    return yield* Effect.die(new Error("The JavaScript engine did not load"));
+  }
+  const document = Document.make({
+    notebookId: Protocol.Schemas.NotebookId.make("n1"),
+    cells: [
+      {
+        id: Protocol.Schemas.CellId.make("a"),
+        code: "%%js\nconst a = mori.live(1, { min: 0, max: 2 });",
+      },
+    ],
+  });
+  const reports: Array<Backend.Event> = [];
+  /** How many children the engine opened. */
+  let opened = 0;
+  const open = (options: Child.Options) =>
+    Effect.suspend(() => Scripted.child(options, engine.forms, calls(++opened)));
+  const backend = yield* Coordinator.make({
+    languages: new Map([["js", "javascript"]]),
+    engines: [{ engine, connection: { open } }],
+    spool: yield* Spool.make({ directory }),
+    instance: "host-test",
+    onCellChange: "autorun",
+  })({
+    notebookId: document.notebookId,
+    document,
+    report: (event) => Effect.sync(() => void reports.push(event)),
+  });
+
+  return { backend, reports, opened: () => opened };
+});
+
+describe("a child between a preparation and its runtime", () => {
+  const runtimeId = Protocol.Schemas.RuntimeId.make("rt-1");
+
+  it.live("ends the runtime that would adopt it when the engine lost it before", () =>
+    Effect.gen(function* () {
+      let lost = false;
+      const { backend, reports } = yield* scripted(() => ({ lost: () => lost }));
+      const prepared = yield* backend.prepare(undefined);
+
+      lost = true;
+      yield* backend.start(runtimeId, prepared);
+
+      expect(reports).toContainEqual({
+        _tag: "Exited",
+        runtimeId,
+        reason: "The js engine's runtime ended",
+      });
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("is replaced when it refused to stop with a preparation given up", () =>
+    Effect.gen(function* () {
+      const { backend, opened } = yield* scripted(() => ({
+        stop: Effect.fail(new Child.ChildError({ message: "Refused" })),
+      }));
+
+      yield* Effect.scoped(backend.prepare(undefined));
+      yield* backend.start(runtimeId, yield* backend.prepare(undefined));
+
+      expect(opened()).toBe(2);
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("holds up no stop while the preparation writes its cells", () =>
+    Effect.gen(function* () {
+      const writing = yield* Deferred.make<void>();
+      const { backend } = yield* scripted(() => ({
+        bindings: Effect.succeed([]),
+        edit: () => Effect.andThen(Deferred.succeed(writing, undefined), Effect.never),
+      }));
+      const scope = yield* Scope.make();
+      const preparing = yield* Effect.forkChild(
+        Effect.exit(backend.prepare(undefined).pipe(Scope.provide(scope))),
+      );
+
+      yield* Deferred.await(writing);
+      yield* Fiber.interrupt(preparing).pipe(Effect.timeout(1000));
+      yield* Scope.close(scope, Exit.void);
     }).pipe(Effect.scoped),
   );
 });

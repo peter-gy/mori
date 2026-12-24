@@ -661,3 +661,75 @@ describe("a stop while a runtime prepares", () => {
     60_000,
   );
 });
+
+/** A ready document whose `late` cell is the first to need the JavaScript engine. */
+async function waiting() {
+  const { s, js, notebook, stream } = await setup(
+    document({ threshold: "%%sql\nthreshold = 500" }),
+  );
+  const { document: edited } = data(
+    await notebook.client.edit([
+      {
+        kind: "create_cell",
+        cell: { id: "late", code: "%%js\nconst late = 1;", name: "late" },
+      },
+    ]),
+  );
+
+  await until(() => stream.state.analysis?.document_etag === edited.etag);
+  js.inject({ operation: "start", kind: "hold", until: new Promise(() => {}) });
+
+  const run = await submit(notebook, stream, "late");
+
+  await until(() => js.calls.some((call) => call.operation === "start"));
+
+  return { s, js, notebook, stream, run };
+}
+
+describe("an engine that never finishes starting inside a run", () => {
+  it("lets a cancellation end the run, and the next run starts the engine again", async () => {
+    const { s, notebook, stream, run } = await waiting();
+
+    try {
+      data(await notebook.client.cancel({ runId: run }));
+      await until(() => stream.state.runs.get(run)?.state.status === "completed", 5000);
+      expect(stream.state.runs.get(run)?.state).toMatchObject({
+        outcome: { kind: "cancelled" },
+      });
+      expect((await notebook.run("late")).state).toMatchObject({
+        outcome: { kind: "succeeded" },
+      });
+      expect(stream.state.runtime?.state.status).toBe("ready");
+    } finally {
+      await s.close();
+    }
+  }, 60_000);
+
+  it("holds up neither a stop nor the deletion after it", async () => {
+    const { s, notebook, stream } = await waiting();
+
+    try {
+      data(await notebook.client.stop());
+      await until(() => stream.state.runtime?.state.status === "ended", 5000);
+      data(await notebook.client.delete());
+    } finally {
+      await s.close();
+    }
+  }, 60_000);
+
+  it("holds up no removal of the document", async () => {
+    const { s, notebook } = await waiting();
+
+    try {
+      const removed = Effect.runPromise(s.host.removeNotebook(notebook.id)).then(
+        () => true,
+      );
+
+      expect(await Promise.race([removed, NodeTimers.setTimeout(5000, false)])).toBe(
+        true,
+      );
+    } finally {
+      await s.close();
+    }
+  }, 60_000);
+});

@@ -206,33 +206,37 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       Effect.suspend(() =>
         held !== undefined && !held.child.lost()
           ? Effect.succeed(held.child)
-          : Effect.gen(function* () {
-              // A child that lost records is removed, and a fresh one takes its place.
-              if (held !== undefined) {
-                const lost = held.scope;
+          : Effect.uninterruptibleMask((restore) =>
+              Effect.gen(function* () {
+                // A child that lost records is removed, and a fresh one takes its place.
+                if (held !== undefined) {
+                  const lost = held.scope;
 
-                held = undefined;
-                yield* Scope.close(lost, Exit.void);
-              }
+                  held = undefined;
+                  yield* Scope.close(lost, Exit.void);
+                }
 
-              const own = yield* Scope.fork(scope);
-              const opened = yield* Child.open(options.connection, {
-                name: Ids.make(`compose-${kind}`),
-                observe,
-                locked,
-              }).pipe(
-                Scope.provide(own),
-                Effect.onError(() => Scope.close(own, Exit.void)),
-                // The child serves later runs too, so what follows it belongs to none.
-                Trace.under(Trace.nobody, { notebook_id: options.notebookId }),
-                Trace.span("Child.open", { engine: kind }),
-              );
-              const child = Child.traced(opened, kind);
+                const own = yield* Scope.fork(scope);
+                const opened = yield* restore(
+                  Child.open(options.connection, {
+                    name: Ids.make(`compose-${kind}`),
+                    observe,
+                    locked,
+                  }),
+                ).pipe(
+                  Scope.provide(own),
+                  Effect.onError(() => Scope.close(own, Exit.void)),
+                  // The child serves later runs too, so what follows it belongs to none.
+                  Trace.under(Trace.nobody, { notebook_id: options.notebookId }),
+                  Trace.span("Child.open", { engine: kind }),
+                );
+                const child = Child.traced(opened, kind);
 
-              held = { child, scope: own };
+                held = { child, scope: own };
 
-              return child;
-            }),
+                return child;
+              }),
+            ),
       ),
     );
 

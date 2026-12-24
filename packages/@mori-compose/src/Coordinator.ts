@@ -23,6 +23,10 @@
  * starts no child runtime before the previous one's shutdown ended its attempts, so
  * an engine never holds two attempts.
  *
+ * An engine can take long to open or to start, or never do it. A fence interrupts the run
+ * that waits for that, which stops what it began, so a cancellation, a stop, and a
+ * deletion never wait for the engine.
+ *
  * The coordinator follows every child through its host's log, in log order. It ends
  * an attempt when its child run completes, and hands every other record about the
  * child's executions to the composite runtime's {@link Mirror}, which translates it into
@@ -177,6 +181,14 @@ const foreignReads = (run: RunState, cell: string) => {
 /** Waits for `effect`, or for the run's fence, whichever comes first. */
 const unlessFenced = <A, E, R>(run: RunState, effect: Effect.Effect<A, E, R>) =>
   Effect.raceFirst(effect, Effect.as(Deferred.await(run.fence), undefined));
+
+/**
+ * Stops a child's runtime, or its engine's start of one, and answers once it has ended. A
+ * child that refuses or does not answer is deleted instead, which ends its runs as surely,
+ * and the next run opens a fresh one.
+ */
+const halt = (projection: Projection.Projection, child: Child.Child) =>
+  Effect.catch(child.stop, () => projection.retire(child));
 
 /** Builds the backend of one composite notebook. */
 export const make =
@@ -475,10 +487,8 @@ export const make =
        * then every child runtime it started, every attempt on them, and its scope. It
        * publishes the links and the engines as each ends.
        *
-       * A stop answers once the child runtime has ended. A child whose stop is refused
-       * is deleted instead, which ends its runs as surely, and the next run opens a
-       * fresh one. The shutdown counts as under way from the call, before its effect
-       * runs, so a later runtime that waits for shutdowns never misses it.
+       * The shutdown counts as under way from the call, before its effect runs, so a
+       * later runtime that waits for shutdowns never misses it.
        */
       const shutdown = (current: Runtime) => {
         const settled = Deferred.makeUnsafe<void>();
@@ -488,26 +498,21 @@ export const make =
 
         return Effect.gen(function* () {
           yield* publishState;
-          // A child runtime still starting is among the children once its start settles.
+          // A child runtime still starting is among the children once its start settles,
+          // or was halted, since the fences cut the starts short.
           yield* Effect.forEach([...current.starting.values()], Deferred.await, {
             discard: true,
           });
           yield* Effect.forEach(
             [...current.children.keys()],
             (kind) =>
-              Effect.gen(function* () {
+              Effect.suspend(() => {
                 const projection = projections.get(kind);
                 const child = projection?.running();
 
-                if (projection === undefined || child === undefined) {
-                  return;
-                }
-
-                const stopped = yield* child.stop.pipe(Effect.result);
-
-                if (Result.isFailure(stopped)) {
-                  yield* projection.retire(child);
-                }
+                return projection === undefined || child === undefined
+                  ? Effect.void
+                  : halt(projection, child);
               }),
             { concurrency: "unbounded", discard: true },
           );
@@ -669,11 +674,7 @@ export const make =
       const pruneLive = Effect.suspend(() => {
         const current = live();
 
-        if (
-          current === null ||
-          current.bindings.size === 0 ||
-          runs.values().some((run) => !run.done)
-        ) {
+        if (current === null || current.bindings.size === 0) {
           return Effect.void;
         }
 
@@ -684,7 +685,15 @@ export const make =
 
             return child?.bindings === undefined
               ? Effect.void
-              : writing.withPermits(1)(removeLive(projection, child));
+              : writing.withPermits(1)(
+                  // A run writes its cells in a turn of its own, so one that began before
+                  // this turn finds them again when it is admitted.
+                  Effect.suspend(() =>
+                    runs.values().some((run) => !run.done)
+                      ? Effect.void
+                      : removeLive(projection, child),
+                  ),
+                );
           },
           { discard: true },
         );
@@ -861,56 +870,64 @@ export const make =
           return child;
         }
 
-        // Checking the runtime and registering the start are one synchronous step, so a
-        // shutdown either waits for this start or the start sees the runtime stopping
-        // and never begins.
-        const settled = yield* Effect.sync(() => {
-          if (live() !== current) {
-            return null;
-          }
+        yield* Effect.uninterruptibleMask((restore) =>
+          Effect.suspend(() => {
+            // Checking the runtime and registering the start are one synchronous step, so
+            // a shutdown either waits for this start or the start sees the runtime
+            // stopping and never begins.
+            if (live() !== current) {
+              return Effect.fail(ended);
+            }
 
-          const registered = Deferred.makeUnsafe<void>();
+            const settled = Deferred.makeUnsafe<void>();
 
-          current.starting.set(kind, registered);
+            current.starting.set(kind, settled);
+            engineStates.set(kind, {
+              status: "starting",
+              version: null,
+              message: null,
+            });
 
-          return registered;
-        });
-
-        if (settled === null) {
-          return yield* ended;
-        }
-
-        // A start runs to its end, so a shutdown that waits for it finds the runtime it
-        // started among the children it stops.
-        engineStates.set(kind, { status: "starting", version: null, message: null });
-        yield* publishState;
-        yield* child.start.pipe(
-          Effect.tap((begun) =>
-            Effect.sync(() => {
-              current.children.set(kind, begun.id);
-              engineStates.set(kind, {
-                status: "ready",
-                version: begun.marimo_version,
-                message: null,
-              });
-            }).pipe(Effect.andThen(publishState)),
-          ),
-          Effect.tapError((error) =>
-            Effect.sync(() =>
-              engineStates.set(kind, {
-                status: "unavailable",
-                version: null,
-                message: error.message,
-              }),
-            ).pipe(Effect.andThen(publishState)),
-          ),
-          Effect.ensuring(
-            Effect.sync(() => {
-              current.starting.delete(kind);
-              Deferred.doneUnsafe(settled, Exit.void);
-            }),
-          ),
-          Effect.uninterruptible,
+            return publishState.pipe(
+              Effect.andThen(restore(child.start)),
+              Effect.tap((begun) =>
+                Effect.sync(() => {
+                  current.children.set(kind, begun.id);
+                  engineStates.set(kind, {
+                    status: "ready",
+                    version: begun.marimo_version,
+                    message: null,
+                  });
+                }),
+              ),
+              Effect.tapError((error) =>
+                Effect.sync(() =>
+                  engineStates.set(kind, {
+                    status: "unavailable",
+                    version: null,
+                    message: error.message,
+                  }),
+                ),
+              ),
+              // An engine may never finish starting. The run that gives it up stops it,
+              // so a shutdown that waits for the start finds nothing left running.
+              Effect.onInterrupt(() =>
+                Effect.andThen(
+                  halt(projection, child),
+                  Effect.sync(() => engineStates.delete(kind)),
+                ),
+              ),
+              Effect.ensuring(
+                Effect.andThen(
+                  publishState,
+                  Effect.sync(() => {
+                    current.starting.delete(kind);
+                    Deferred.doneUnsafe(settled, Exit.void);
+                  }),
+                ),
+              ),
+            );
+          }),
         );
 
         if (live() !== current) {
@@ -996,10 +1013,16 @@ export const make =
             ),
           );
 
-        const opened = yield* ensureRuntime(kind).pipe(Effect.result);
+        const opened = yield* unlessFenced(run, ensureRuntime(kind)).pipe(
+          Effect.result,
+        );
 
         if (Result.isFailure(opened)) {
           return yield* failAll(opened.failure.message);
+        }
+
+        if (opened.success === undefined || run.fenced) {
+          return;
         }
 
         const child = opened.success;
@@ -1052,11 +1075,12 @@ export const make =
           );
         };
 
-        if (run.fenced) {
+        const before = yield* unlessFenced(run, child.document);
+
+        if (before === undefined) {
           return;
         }
 
-        const before = yield* child.document;
         const bridges = bridged.map((name): Projection.Entry => {
           const held = staged.get(name);
           const code = needed.has(name)
@@ -1086,12 +1110,17 @@ export const make =
           })),
         ];
 
-        const written = yield* writing
-          .withPermits(1)(projection.write(child, entries))
-          .pipe(Effect.result);
+        const written = yield* unlessFenced(
+          run,
+          writing.withPermits(1)(projection.write(child, entries)),
+        ).pipe(Effect.result);
 
         if (Result.isFailure(written)) {
           return yield* failAll(written.failure.message);
+        }
+
+        if (written.success === undefined) {
+          return;
         }
 
         const etags = written.success.etags;
@@ -1342,11 +1371,19 @@ export const make =
           } else if (step.engine === "link") {
             for (const exec of yield* locked(gate(run, step.cells))) {
               const cell = run.document.cells.get(exec.cell);
-              const generation = runtime?.id;
-              if (!cell || !generation || run.fenced) {
+              // The fence and the link's start share the lock, as for a Markdown cell.
+              const generation = yield* locked(
+                Effect.suspend(() => {
+                  const id = run.fenced ? undefined : runtime?.id;
+
+                  return id === undefined || cell === undefined
+                    ? Effect.succeed(undefined)
+                    : Effect.as(results.start(exec), id);
+                }),
+              );
+              if (!cell || !generation) {
                 continue;
               }
-              yield* results.start(exec);
               const result = yield* Effect.result(
                 unlessFenced(run, links.run(cell, generation, exec)),
               );
@@ -1576,7 +1613,10 @@ export const make =
           Effect.gen(function* () {
             const children: Array<Prepared["children"][number]> = [];
             /** The children this preparation started or found running, or began to start. */
-            const begun: Array<Child.Child> = [];
+            const begun: Array<{
+              readonly projection: Projection.Projection;
+              readonly child: Child.Child;
+            }> = [];
             const kinds = new Set<string>();
             let adopted = false;
 
@@ -1585,11 +1625,7 @@ export const make =
                 ? Effect.void
                 : Effect.forEach(
                     begun,
-                    (child) =>
-                      Effect.ignore(child.stop, {
-                        log: "Warn",
-                        message: "mori.composite.stop_failed",
-                      }),
+                    ({ projection, child }) => halt(projection, child),
                     { discard: true },
                   ).pipe(
                     Effect.andThen(
@@ -1630,7 +1666,7 @@ export const make =
                   const child = yield* restore(projection.execution);
                   let runtime = yield* child.live;
 
-                  begun.push(child);
+                  begun.push({ projection, child });
 
                   if (runtime === null) {
                     // A child's runtime declares the bindings of the cells its document
@@ -1641,7 +1677,7 @@ export const make =
                       child.bindings !== undefined &&
                       cells.some((cell) => projection.engine.forms.declares(cell.code))
                     ) {
-                      yield* projection.write(child, cells);
+                      yield* restore(projection.write(child, cells));
                     }
                     runtime = yield* restore(child.start);
                   }
@@ -1739,27 +1775,24 @@ export const make =
             // A child runtime that ended between the preparation and its adoption is
             // gone as surely as one that ends later.
             for (const { kind, child, runtime: started } of prepared.children) {
-              if ((yield* child.live)?.id !== started.id) {
-                yield* fault(`The ${kind} engine's runtime ended`);
+              if (child.lost() || (yield* child.live)?.id !== started.id) {
+                yield* locked(fault(`The ${kind} engine's runtime ended`));
               }
             }
           }),
         stop: (runtimeId) =>
           Effect.gen(function* () {
-            const current = runtime;
-
-            if (
-              current === null ||
-              current.id !== runtimeId ||
-              current.phase === "ended"
-            ) {
-              return yield* report(Backend.Event.Stopped({ runtimeId }));
-            }
-
             // Stopping fences the runs and cancels their child runs in the step that
-            // admission takes, so no work the stop found unstarted ever starts.
-            yield* locked(
+            // admission takes, so no work the stop found unstarted ever starts. A runtime
+            // that faulted before that step has its shutdown already.
+            const stopping = yield* locked(
               Effect.gen(function* () {
+                const current = runtime;
+
+                if (current?.id !== runtimeId || current.phase !== "live") {
+                  return null;
+                }
+
                 current.phase = "stopping";
 
                 for (const run of runs.values()) {
@@ -1767,10 +1800,18 @@ export const make =
                 }
 
                 yield* revoke(() => true);
+
+                return current;
               }),
             );
-            yield* shutdown(current).pipe(
-              Effect.andThen(report(Backend.Event.Stopped({ runtimeId }))),
+            const stopped = report(Backend.Event.Stopped({ runtimeId }));
+
+            if (stopping === null) {
+              return yield* stopped;
+            }
+
+            yield* shutdown(stopping).pipe(
+              Effect.andThen(stopped),
               Effect.forkIn(scope),
             );
           }),

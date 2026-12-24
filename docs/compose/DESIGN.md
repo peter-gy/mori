@@ -892,20 +892,27 @@ follower runs inside the append and only records the entry, within the child's b
 
 **Deadlines.** An admitted attempt lasts as long as its child run. A cancellation reaches it
 at once, and a stop ends its child runtime. The coordinator times only work that is still
-outstanding: a child's analysis of a document it was given fails the analysis after 30
-seconds.
+outstanding, each for 30 seconds. A child's analysis of a document it was given then fails
+the analysis. A child that has not stopped is removed with its notebook. A child that has not
+answered a cancellation is lost, which ends the composite runtime. A removal goes on in the
+engine's scope while its document leaves without it.
 
-**Stopping.** A stop marks the runtime stopping, fences every run, and cancels the admitted
-child runs in one step under the lock, before it answers. A start checks that the runtime is
-live and registers itself in one synchronous step, after its child opened, so a shutdown
-either waits for the start or the start sees the runtime stopping and never begins. A
-shutdown then stops each child runtime the composite runtime started and waits for it to
-end. A child whose stop is refused is removed with its notebook, which ends its runs as
-surely, and the next run opens a fresh child.
+**Stopping.** A stop checks that the runtime is live, marks it stopping, fences every run, and
+cancels the admitted child runs in one step under the lock, before it answers. A start checks
+that the runtime is live and registers itself in one synchronous step, after its child
+opened, so a shutdown either waits for the start or the start sees the runtime stopping and
+never begins. A fence interrupts the run that waits for a child to open, to start, or to take
+its cells, and an interrupted start stops the child before it settles. So an engine that
+never finishes starting holds up neither the cancellation of the run that needs it, nor a
+stop, nor a removal. A shutdown then stops each child runtime the composite runtime started
+and waits for it to end. A child whose stop is refused is removed with its notebook, which
+ends its runs as surely, and the next run opens a fresh child. `CompositeRuntime.tla.ts`
+checks these steps.
 
-**Child notebooks.** A child's creation and the registration of its removal are one
-acquisition, which interruption cannot split, so every notebook a host created leaves with
-its scope. The removal asks the child's runtime to stop, then calls
+**Child notebooks.** A child is created in a fiber of its engine's scope, and its removal is
+registered before anyone waits for it. So every notebook a host created leaves with the scope
+that asked for it, and one still on its way when that scope closes leaves once it arrives,
+while nobody waits. The removal asks the child's runtime to stop, then calls
 `Host.Interface.removeNotebook` with `store`, which deletes what the store holds, such as a
 JavaScript projection's file, and closes the notebook's scope, which ends a runtime that did
 not stop. A deletion the store refuses is tried again in the background until it succeeds.
@@ -988,7 +995,7 @@ protocol, and ends the composite runtime with the engine named.
 | A child runtime ends or is replaced without the composite asking | the composite runtime ends `failed` with a message naming the engine, and its shutdown stops the other children. Before the end is reported, each unfinished run fails with that message, each execution that started fails `indeterminate`, and the queued ones are cancelled |
 | A child cancels work the composite never asked it to cancel      | the child's runtime is ending, so the run faults the composite runtime as above once its attempt ends                                                                                                                                                                          |
 | A child refuses a stop                                           | the child notebook is removed with its stored file, which ends its runs, and the next run opens a fresh one                                                                                                                                                                    |
-| A stop interrupts a child while it opens                         | the child notebook is removed with its stored file once its creation finishes                                                                                                                                                                                                  |
+| A stop interrupts a child while it opens                         | nothing waits for the creation, and the child notebook is removed with its stored file once that finishes                                                                                                                                                                      |
 | The disk refuses a child's file deletion                         | the child leaves the catalog at once, and its file goes when a later attempt succeeds. A file another notebook or another program put at the path since stays                                                                                                                  |
 | A child's records outgrow its budget                             | the composite runtime ends `failed` naming the engine, and the next run removes the child and opens a fresh one                                                                                                                                                                |
 | The private marimo exits, stalls, or loses an answer             | its generation is retired, the composite runtime ends `failed`, and the next runtime that needs Python spawns a fresh process                                                                                                                                                  |
