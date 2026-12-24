@@ -1,5 +1,5 @@
 import { describe as group, expect, it } from "@effect/vitest";
-import { Cause, Effect, Exit, Fiber, Predicate, Scope } from "effect";
+import { Cause, Deferred, Effect, Exit, Fiber, Predicate, Scope } from "effect";
 import { TestClock } from "effect/testing";
 import * as Host from "../src/Host.ts";
 import * as Idempotency from "../src/Idempotency.ts";
@@ -113,6 +113,48 @@ group("receipts", () => {
       const retried = yield* host.edit(call);
       expect(retried).toEqual(first);
       expect((yield* notebook.document).version).toBe(2);
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("tells a retried save that an edit made meanwhile is not saved", () =>
+    Effect.gen(function* () {
+      const writing = yield* Deferred.make<void>();
+      const written = yield* Deferred.make<void>();
+      const { host } = yield* setup({
+        mock: {
+          save: () =>
+            Effect.andThen(
+              Deferred.succeed(writing, undefined),
+              Deferred.await(written),
+            ),
+        },
+      });
+      let superseded = 0;
+      const save = (key: string) =>
+        host.save({ key, notebookId: n1, body: {} }).pipe(
+          Effect.provideService(Idempotency.Superseded, () => {
+            superseded += 1;
+          }),
+        );
+
+      const first = yield* Effect.forkChild(save("k"));
+      yield* Deferred.await(writing);
+      yield* host.edit({
+        key: null,
+        notebookId: n1,
+        body: { changes: replace("let x = 6") },
+      });
+      yield* Deferred.succeed(written, undefined);
+      const { document } = yield* Fiber.join(first);
+      expect(document.saved_etag).not.toBe(document.etag);
+
+      // The answer was lost, and the person saves again with the edit on their page.
+      yield* save("k");
+      expect(superseded).toBe(1);
+
+      yield* save("fresh");
+      yield* save("fresh");
+      expect(superseded).toBe(1);
     }).pipe(Effect.scoped),
   );
 

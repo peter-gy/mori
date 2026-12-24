@@ -1419,8 +1419,10 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
         ),
         standing(
           notebookId,
+          // A save leaves nothing unsaved. An edit made while the store wrote, or since,
+          // is not in the file, and asking to save again asks for it.
           ({ document }, now) =>
-            now.etag === document.etag && now.savedEtag === document.saved_etag,
+            now.etag === document.saved_etag && now.savedEtag === document.saved_etag,
         ),
       ),
 
