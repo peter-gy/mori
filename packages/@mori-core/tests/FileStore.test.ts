@@ -14,6 +14,7 @@ import * as CellFile from "../src/CellFile.ts";
 import * as FileHost from "../src/FileHost.ts";
 import * as Host from "../src/Host.ts";
 import type * as Protocol from "../src/Protocol.ts";
+import { Problems } from "../src/Protocol.ts";
 import { body, cell, cellId, lockOf, project, projectId } from "./fixtures.ts";
 import * as MockBackend from "./MockBackend.ts";
 
@@ -96,17 +97,99 @@ const sharedPath = Effect.gen(function* () {
   return { ...served, older, newer };
 });
 
+/** The decision to overwrite that a refused save offers. */
+const overwriting = (refusal: unknown) => {
+  const asked = Schema.is(Problems.DecisionRequiredProblem)(refusal)
+    ? refusal.decisions[0]?.options.at(-1)
+    : undefined;
+
+  if (asked === undefined) {
+    throw new Error(`No decision in ${JSON.stringify(refusal)}`);
+  }
+  expect(asked.label).toMatch(/^Save this revision/);
+
+  return { file: asked.id };
+};
+
+/** Another program writes the file of the document, or deletes it. */
+const theirs = (root: string, code: string | null) =>
+  Effect.promise(() =>
+    code === null
+      ? NodeFs.rm(NodePath.join(root, "a.calc"))
+      : NodeFs.writeFile(NodePath.join(root, "a.calc"), textOf(code)),
+  );
+
+group("a file another program goes on changing", () => {
+  it.live.each([
+    ["changed again", "first", "second"],
+    ["deleted", "first", null],
+    ["created again", null, "second"],
+  ])("is overwritten only as the person was asked about it, not once %s", (scene) =>
+    Effect.gen(function* () {
+      const [, asked, now] = scene;
+      const root = yield* directory;
+      const { create, text, write } = yield* serve(root);
+      const { id } = yield* create("a.calc");
+
+      yield* theirs(root, asked);
+      const before = overwriting(yield* Effect.flip(write(id, "mine")));
+      yield* theirs(root, now);
+
+      // Nobody was asked about this version yet, so the choice does not cover it.
+      const refusal = yield* Effect.flip(write(id, "mine", before));
+      expect(yield* text("a.calc")).toBe(now === null ? null : textOf(now));
+
+      yield* write(id, "mine", overwriting(refusal));
+      expect(yield* text("a.calc")).toBe(textOf("mine"));
+    }).pipe(Effect.scoped),
+  );
+});
+
+group("a decision to overwrite", () => {
+  it.live("asks again when it is repeated after another program wrote", () =>
+    Effect.gen(function* () {
+      const root = yield* directory;
+      const { create, text, write } = yield* serve(root);
+      const { id } = yield* create("a.calc");
+
+      yield* theirs(root, "first");
+      const decision = overwriting(yield* Effect.flip(write(id, "mine")));
+      yield* write(id, "mine", decision);
+      yield* theirs(root, "second");
+
+      overwriting(yield* Effect.flip(write(id, "mine", decision)));
+      expect(yield* text("a.calc")).toBe(textOf("second"));
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("covers what its own client was asked about, not what another one was", () =>
+    Effect.gen(function* () {
+      const root = yield* directory;
+      const { create, text, write } = yield* serve(root);
+      const { id } = yield* create("a.calc");
+
+      yield* theirs(root, "first");
+      const one = overwriting(yield* Effect.flip(write(id, "mine")));
+      yield* theirs(root, "second");
+      const other = overwriting(yield* Effect.flip(write(id, "mine")));
+
+      overwriting(yield* Effect.flip(write(id, "mine", one)));
+      expect(yield* text("a.calc")).toBe(textOf("second"));
+      yield* write(id, "mine", other);
+      expect(yield* text("a.calc")).toBe(textOf("mine"));
+    }).pipe(Effect.scoped),
+  );
+});
+
 group("two documents that name one path", () => {
   it.live("a save of the older one asks before it replaces the newer one's file", () =>
     Effect.gen(function* () {
       const { older, newer, text, write } = yield* sharedPath;
 
-      expect((yield* Effect.flip(write(older.id, "older")))._tag).toBe(
-        "DecisionRequiredProblem",
-      );
+      const refusal = yield* Effect.flip(write(older.id, "older"));
       expect(yield* text("a.calc")).toBe(textOf("newer"));
 
-      yield* write(older.id, "older", { file: "overwrite" });
+      yield* write(older.id, "older", overwriting(refusal));
       expect(yield* text("a.calc")).toBe(textOf("older"));
       expect((yield* Effect.flip(write(newer.id, "newer again")))._tag).toBe(
         "DecisionRequiredProblem",
@@ -222,7 +305,8 @@ group("a document whose file another program changed", () => {
           "The file at a.calc was deleted since the host read it. Save the document to write it again, then move it.",
       });
 
-      yield* served.write(id, "mine", { file: "overwrite" });
+      const refusal = yield* Effect.flip(served.write(id, "mine"));
+      yield* served.write(id, "mine", overwriting(refusal));
       yield* served.update(id, { path: "b.calc" });
       expect(yield* served.text("b.calc")).toBe(textOf("mine"));
     }).pipe(Effect.scoped),
@@ -486,11 +570,15 @@ group("random changes to two documents and their files", () => {
                 ? served.update(id, { path: `${path}.calc` })
                 : act === "delete"
                   ? served.delete(id)
-                  : served.write(
-                      id,
-                      document,
-                      act === "overwrite" ? { file: "overwrite" } : undefined,
-                    );
+                  : served
+                      .write(id, document)
+                      .pipe(
+                        Effect.catchTag("DecisionRequiredProblem", (refusal) =>
+                          act === "overwrite"
+                            ? served.write(id, document, overwriting(refusal))
+                            : Effect.fail(refusal),
+                        ),
+                      );
 
             yield* Effect.exit(changing);
 
@@ -500,7 +588,12 @@ group("random changes to two documents and their files", () => {
               model.remove(document, "works");
               model.leave(document);
             } else {
-              model.save(document, act === "save" ? "none" : "overwrite");
+              model.save(document, "none");
+
+              // A person decides about the version they are asked about.
+              if (act === "overwrite") {
+                model.save(document, model.writerAt(document));
+              }
             }
           }
           const { a, b } = model.observe();

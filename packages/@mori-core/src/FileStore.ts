@@ -10,10 +10,12 @@
  * file, never write, move or delete each other's file unasked.
  *
  * A save of a file that changed since then asks the client to reload or overwrite, and
- * the store goes on from the reloaded text only once the notebook adopted it. A move
- * takes effect in the store before the catalog publishes it, so a save that follows
- * writes the moved file. A deletion removes the file only as the notebook knows it, and a
- * save that waited for it fails instead of writing the file again.
+ * the store goes on from the reloaded text only once the notebook adopted it. The decision
+ * to overwrite names the version the client was asked about, so the store asks again about
+ * one that another program wrote since. A move takes effect in the store before the
+ * catalog publishes it, so a save that follows writes the moved file. A deletion removes
+ * the file only as the notebook knows it, and a save that waited for it fails instead of
+ * writing the file again.
  *
  * A move or deletion that finds the file changed is refused, and the document no longer
  * counts as saved. Its next save asks whether to take the file's text or write over it,
@@ -142,8 +144,13 @@ export const keptCopies = (copies: ReadonlyArray<string>) =>
     : ` ${copies.length === 1 ? "Another program's version is" : "Other programs' versions are"} kept in ${list.format(copies.map((copy) => "`" + copy + "`"))}.`;
 
 /** Asks whether to reload or overwrite a notebook file that changed or was deleted. */
-const changed = (path: string, conflict: Files.Conflict) =>
-  new Protocol.Problems.DecisionRequiredProblem({
+const changed = (
+  path: string,
+  conflict: Files.Conflict & { readonly found: string | null },
+) => {
+  const overwrite = Files.overwriting(conflict.found);
+
+  return new Protocol.Problems.DecisionRequiredProblem({
     detail:
       (conflict.gone
         ? "The document's file was deleted since it was read."
@@ -153,15 +160,17 @@ const changed = (path: string, conflict: Files.Conflict) =>
       {
         id: "file",
         prompt: "Resolve the change to " + path,
-        options: conflict.gone
-          ? [{ id: "overwrite", label: "Save this revision as the file" }]
-          : [
-              { id: "reload", label: "Reload the file" },
-              { id: "overwrite", label: "Save this revision over it" },
-            ],
+        options:
+          conflict.found === null
+            ? [{ id: overwrite, label: "Save this revision as the file" }]
+            : [
+                { id: "reload", label: "Reload the file" },
+                { id: overwrite, label: "Save this revision over it" },
+              ],
       },
     ],
   });
+};
 
 /** The discovery state directory where a serving host records notebook save lineage. */
 export const BookmarkState = Context.Reference<string | undefined>(

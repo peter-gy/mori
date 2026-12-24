@@ -7,8 +7,10 @@ import { Effect, Schema, Stream } from "effect";
 import * as Protocol from "@mori/core/Protocol";
 import * as CellFile from "@mori/core/CellFile";
 import * as FileHost from "@mori/core/FileHost";
+import * as Files from "@mori/core/Files";
 import * as Host from "@mori/core/Host";
 import { attach, cellFile, data, open } from "@mori/core/testing/Served";
+import type { Notebook } from "@mori/core/testing/Served";
 import { implementation } from "../src/host.ts";
 
 const format = CellFile.make("//");
@@ -41,6 +43,18 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     },
   };
 });
+
+/** Saves over another program's version, as a refused save offers. */
+const overwrite = async ({ client }: Notebook) => {
+  const refused = await client.save();
+  const option =
+    !refused.ok && refused.problem.type === "urn:marimo:problem:decision-required"
+      ? refused.problem.decisions[0]?.options.at(-1)
+      : undefined;
+  expect(option?.label).toMatch(/^Save this revision/);
+
+  return client.save({ decisions: { file: option?.id ?? "" } });
+};
 
 const byText = (a: string, b: string) => a.localeCompare(b);
 
@@ -196,7 +210,7 @@ it("asks before saving over a file that changed on disk", async () => {
     ]);
     await notebook.replace("a", "const a = 4;");
     await NodeFs.writeFile(path, notebookFile({ a: "const a = 5;" }));
-    data(await notebook.client.save({ decisions: { file: "overwrite" } }));
+    data(await overwrite(notebook));
     expect(await NodeFs.readFile(path, "utf8")).toBe(
       notebookFile({ a: "const a = 4;" }),
     );
@@ -300,16 +314,18 @@ it("asks before saving over a created notebook's file that changed or was delete
     expect(await NodeFs.readFile(path, "utf8")).toBe(
       notebookFile({ outside: "const outside = 1;" }),
     );
-    data(await notebook.client.save({ decisions: { file: "overwrite" } }));
+    data(await overwrite(notebook));
     await NodeFs.rm(path);
     expect(await notebook.client.save()).toMatchObject({
       ok: false,
       status: 409,
       problem: {
-        decisions: [{ id: "file", options: [{ id: "overwrite" }] }],
+        decisions: [
+          { id: "file", options: [{ label: "Save this revision as the file" }] },
+        ],
       },
     });
-    data(await notebook.client.save({ decisions: { file: "overwrite" } }));
+    data(await overwrite(notebook));
     expect(await NodeFs.readFile(path, "utf8")).toBe("// @cell\n\n");
   } finally {
     await s.close();
@@ -333,7 +349,7 @@ it("refuses to change files through a directory replaced by a link outside the r
     await NodeFs.symlink(outside, NodePath.join(s.root, "nested"));
     await notebook.replace("a", "const a = 2;");
     expect(
-      await notebook.client.save({ decisions: { file: "overwrite" } }),
+      await notebook.client.save({ decisions: { file: Files.overwriting("outside") } }),
     ).toMatchObject({ ok: false });
     expect(await notebook.client.update({ path: "moved.js" })).toMatchObject({
       ok: false,
@@ -365,7 +381,9 @@ it("refuses to write or move a notebook file replaced by a symbolic link", async
     await NodeFs.symlink(victim, NodePath.join(s.root, "model.js"));
     await notebook.replace("a", "const a = 2;");
     expect(
-      await notebook.client.save({ decisions: { file: "overwrite" } }),
+      await notebook.client.save({
+        decisions: { file: Files.overwriting(notebookFile({ a: "const a = 1;" })) },
+      }),
     ).toMatchObject({ ok: false });
     expect(await notebook.client.update({ path: "moved.js" })).toMatchObject({
       ok: false,

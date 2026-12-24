@@ -30,10 +30,12 @@
  * @mutation savesDeleted leavesNothingBehind a save that waited for the deletion fails and writes nothing
  * @mutation keepsFailedCreate leavesNothingBehind the store takes back the file of a document whose engine failed to load
  * @mutation forgetsRefused leavesNothingBehind a deletion the disk refused is asked for again
+ * @mutation overwritesAnything overwritesOnlyWhatItAskedAbout the decision names the version the client was asked about
  * @module
  */
 const variant = "none" as
   | "none"
+  | "overwritesAnything"
   | "holdsByPath"
   | "deletesUnread"
   | "savesDeleted"
@@ -55,6 +57,11 @@ const disk = new Map<Path, File | "none">([
 ]);
 // FileStore's `files`: the file each document holds.
 const held = new Map<Doc, { readonly path: Path; readonly file: File }>();
+// Each writer writes one text here, so a decision names the version it is about by its
+// writer.
+type Writer = Doc | "they" | "nobody";
+// Whether an overwrite replaced a version nobody was asked about.
+let overwroteUnasked = false;
 // Where the catalog has each document, and the path its record names.
 const stage = new Map<Doc, Stage>([
   ["older", "absent"],
@@ -74,12 +81,21 @@ const edited = new Set<File>();
 // Whether a change nobody chose touched a file its document did not write.
 let touchedAnothers = false;
 
-const writer = (file: File) =>
-  file === "older1" || file === "older2"
-    ? "older"
-    : file === "newer1" || file === "newer2"
-      ? "newer"
-      : "they";
+const writer = (file: File | "none"): Writer =>
+  file === "none"
+    ? "nobody"
+    : file === "older1" || file === "older2"
+      ? "older"
+      : file === "newer1" || file === "newer2"
+        ? "newer"
+        : "they";
+
+/** Whose text the file at `path` holds. */
+const writtenAt = (path: Path): Writer => {
+  const file = disk.get(path) ?? "none";
+
+  return file !== "none" && edited.has(file) ? "they" : writer(file);
+};
 
 /** A change of `doc` replaces, moves or removes the file at `path`. */
 const touch = (doc: Doc, path: Path) => {
@@ -223,8 +239,9 @@ export const retry = (doc: Doc) => {
   }
 };
 
-// FileStore.save: it asks unless the path holds the file the document holds.
-export const save = (doc: Doc, decision: "none" | "overwrite") => {
+// FileStore.save: it asks unless the path holds the file the document holds, or the client
+// decided to overwrite the version there.
+export const save = (doc: Doc, decision: "none" | Writer) => {
   if (stage.get(doc) !== "listed" && stage.get(doc) !== "deleting") {
     return;
   }
@@ -238,14 +255,20 @@ export const save = (doc: Doc, decision: "none" | "overwrite") => {
   if (own === undefined) {
     return;
   }
+  const found = writtenAt(own.path);
+  const changed =
+    disk.get(own.path) !== own.file || (own.file !== "none" && edited.has(own.file));
+
   if (
-    decision === "none" &&
-    (disk.get(own.path) !== own.file || (own.file !== "none" && edited.has(own.file)))
+    changed &&
+    (decision === "none" || (decision !== found && variant !== "overwritesAnything"))
   ) {
     return;
   }
   if (decision === "none") {
     touch(doc, own.path);
+  } else if (changed && decision !== found) {
+    overwroteUnasked = true;
   }
   const file = fresh(doc);
 
@@ -311,6 +334,9 @@ export const theyWrite = (path: Path) => {
 /** No save, move or deletion touches a file of another document or program unasked. */
 export const neverTouchesAnothersFile = () => !touchedAnothers;
 
+/** An overwrite replaces only the version the client was asked about. */
+export const overwritesOnlyWhatItAskedAbout = () => !overwroteUnasked;
+
 /**
  * A document that left, or never opened, leaves no file once its deletion is through,
  * apart from one that another program wrote into.
@@ -332,6 +358,9 @@ const writtenBy = (path: Path) => {
 
   return file === "none" ? null : edited.has(file) ? "they" : writer(file);
 };
+
+/** Whose text is where the document's file should be, which a refused save asks about. */
+export const writerAt = (doc: Doc): Writer => writtenAt(held.get(doc)?.path ?? "a");
 
 /**
  * Who wrote the file at each path, which a property test compares with a real directory.

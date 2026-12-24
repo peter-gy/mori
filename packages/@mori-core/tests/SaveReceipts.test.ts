@@ -159,6 +159,7 @@ describe.runIf(birthTimes)("save receipts", () => {
       kind: "conflict",
       gone: false,
       copies: [],
+      found: "theirs",
     });
     expect(await NodeFs.readFile(NodePath.join(root, "a.py"), "utf8")).toBe("theirs");
     expect(await listed()).toEqual(before);

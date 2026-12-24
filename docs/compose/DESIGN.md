@@ -447,7 +447,9 @@ const tier = threshold > 400 ? "premium" : "standard";
 - Saving writes a temporary file in the same directory, syncs it, and exchanges it with the
   notebook file in one step, so the path always names a whole notebook.
   A document whose file changed on disk since the host read or wrote it answers
-  `decision-required` with `reload` and `overwrite`, as `@mori/js` does. Edits accepted while
+  `decision-required` with the options to reload the file or to save over the version it
+  found, as `@mori/js` does. The second option names that version, so the host asks again
+  when the file has changed once more by the time the answer arrives. Edits accepted while
   a save writes stay unsaved, as `saved_etag` reports.
 - Round trips are verified as edit, save, process restart, then snapshot, including a
   document created at the conformance suite's path.

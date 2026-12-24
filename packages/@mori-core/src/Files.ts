@@ -652,14 +652,28 @@ async function yieldPath(full: string, prepared: Prepared) {
 }
 
 /**
+ * The decision to save over the version of a file whose text is `found`, or to write the
+ * file again with null for one that is gone.
+ *
+ * It names the version, because another program can write a later one while a person
+ * decides, and each person may have been asked about another.
+ */
+export const overwriting = (found: string | null): string =>
+  `overwrite-${found === null ? "deleted" : SaveReceipts.hash([found]).slice(0, 12)}`;
+
+/**
  * Saves against the store's last observed revision, or asks the caller to resolve a
  * conflict.
  *
  * The save replaces only the file it read here: a write or a replacement by another
  * program that lands while the save commits makes it answer a {@link Conflict} with
- * their version at the path, including after an `overwrite` decision. A file they wrote
+ * their version at the path, including after the decision to overwrite. A file they wrote
  * in place keeps its identity. The conflict's copies are paths inside `root`. See
  * {@link commitOver} for the steps and their limits.
+ *
+ * A conflict also answers with `found`, the text at the path or null for no file. The
+ * `decision` to replace that version is {@link overwriting} of it, and `reload` takes the
+ * file as it is.
  */
 export async function save(
   root: string,
@@ -670,6 +684,7 @@ export async function save(
   bookmarkState?: string,
 ) {
   const onDisk = await read(root, path);
+  const found = onDisk?.text ?? null;
   const continues =
     onDisk !== null && expected !== undefined && same(onDisk.file, expected.file);
 
@@ -678,8 +693,8 @@ export async function save(
       return { kind: "reloaded", ...onDisk } as const;
     }
 
-    if (decision !== "overwrite") {
-      return { kind: "conflict", gone: onDisk === null, copies: [] } as const;
+    if (decision !== overwriting(found)) {
+      return { kind: "conflict", gone: onDisk === null, copies: [], found } as const;
     }
   }
 
@@ -721,6 +736,7 @@ export async function save(
         kind: "conflict",
         gone: error.gone,
         copies: error.copies.map((copy) => NodePath.relative(root, copy)),
+        found: (await read(root, path))?.text ?? null,
       } as const;
     }
     throw error;

@@ -212,7 +212,12 @@ describe("a save while another program writes the file in place", () => {
     try {
       const result = await Files.save(root, "a.py", "host", base, undefined);
 
-      expect(result).toEqual({ kind: "conflict", gone: false, copies: [] });
+      expect(result).toEqual({
+        kind: "conflict",
+        gone: false,
+        copies: [],
+        found: "peer",
+      });
       expect(await contents()).toBe("peer");
       expect(await versions()).toEqual(["peer"]);
     } finally {
@@ -331,7 +336,8 @@ describe("a save while another program writes the file in place", () => {
     await NodeFs.writeFile(at("a.py"), "theirs");
     when(beforeExchange, peerWrites("peer"));
 
-    const result = await Files.save(root, "a.py", "host", base, "overwrite");
+    const decision = Files.overwriting("theirs");
+    const result = await Files.save(root, "a.py", "host", base, decision);
 
     expect(result).toMatchObject({ kind: "conflict", gone: false });
     expect(await versions()).toEqual(["peer"]);
@@ -429,7 +435,13 @@ describe("a save of a file that is gone", () => {
     const base = await readBase();
     await NodeFs.rm(at("a.py"));
 
-    const result = await Files.save(root, "a.py", "host", base, "overwrite");
+    const result = await Files.save(
+      root,
+      "a.py",
+      "host",
+      base,
+      Files.overwriting(null),
+    );
 
     expect(result).toMatchObject({ kind: "saved" });
     expect(await versions()).toEqual(["host"]);
@@ -440,7 +452,13 @@ describe("a save of a file that is gone", () => {
     await NodeFs.rm(at("a.py"));
     when(temporaryOpened, peerWrites("peer"));
 
-    const result = await Files.save(root, "a.py", "host", base, "overwrite");
+    const result = await Files.save(
+      root,
+      "a.py",
+      "host",
+      base,
+      Files.overwriting(null),
+    );
 
     expect(result).toMatchObject({ kind: "conflict", gone: false });
     expect(await versions()).toEqual(["peer"]);
