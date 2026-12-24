@@ -16,6 +16,7 @@ import { discoverHosts } from "@marimo-team/client/node";
 import { PNG } from "pngjs";
 import * as Shell from "@mori/agent/Shell";
 import type * as Api from "@mori/render/Api";
+import * as Cache from "@mori/render/Cache";
 import { Effect, Exit, Schema, Scope } from "effect";
 import { afterAll, beforeAll, describe, expect, inject, it, vi } from "vite-plus/test";
 import * as Web from "../src/Web.ts";
@@ -252,7 +253,13 @@ describe("the render endpoint", () => {
         renderer: "chromium",
         alt,
       });
-      // The agent renders with a gateway of its own, which knows the host only by URL.
+      // The agent draws in this process and keeps its pictures apart from the machine's,
+      // but not its browser, which it would otherwise download here.
+      await NodeFs.mkdir(NodePath.join(directory, "mori"), { recursive: true });
+      await NodeFs.symlink(
+        NodePath.join(Cache.root(), "browsers"),
+        NodePath.join(directory, "mori", "browsers"),
+      );
       vi.stubEnv("XDG_STATE_HOME", directory);
       vi.stubEnv("XDG_CACHE_HOME", directory);
       const drawn = await Effect.runPromise(
