@@ -243,7 +243,10 @@ MORI_SIM_SEEDS=1-500 pixi run bunx vp test run --project pure packages/@mori-cli
 ```
 
 When you add an operation or a way to fail, give the simulation a step for it in
-[World.ts](packages/@mori-clients/tests/simulation/World.ts), and a promise it checks.
+[World.ts](packages/@mori-clients/tests/simulation/World.ts), and a promise it checks in
+[Promises.ts](packages/@mori-clients/tests/simulation/Promises.ts), in the words of the
+person who relies on it. Then break the operation once and play 500 seeds. If they all
+pass, either no step reaches the mistake or no promise covers it.
 
 ## Commits and PRs
 

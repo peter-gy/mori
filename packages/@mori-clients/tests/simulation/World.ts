@@ -15,7 +15,7 @@ import * as Edit from "../../src/Edit.ts";
 import { Client } from "../../src/Client.ts";
 import type { NotebookClient, Problem, Result } from "../../src/Client.ts";
 import * as Session from "../../src/Session.ts";
-import * as Backend from "@mori/core/Backend";
+import type * as Backend from "@mori/core/Backend";
 import * as Document from "@mori/core/Document";
 import * as DocumentFile from "@mori/core/DocumentFile";
 import * as FileHost from "@mori/core/FileHost";
@@ -24,7 +24,7 @@ import * as Host from "@mori/core/Host";
 import * as Http from "@mori/core/Http";
 import * as Protocol from "@mori/core/Protocol";
 import type * as Records from "@mori/core/Records";
-import * as MockBackend from "@mori/core/testing/MockBackend";
+import type * as MockBackend from "@mori/core/testing/MockBackend";
 import * as Observed from "@mori/core/testing/Observed";
 import type { Fiber } from "effect";
 import {
@@ -40,7 +40,9 @@ import {
 } from "effect";
 import type { TestClock } from "effect/testing";
 import * as Disk from "./Disk.ts";
+import * as Engine from "./Engine.ts";
 import * as History from "./History.ts";
+import * as Promises from "./Promises.ts";
 import * as Wire from "./Wire.ts";
 
 const token = "simulated-token";
@@ -63,6 +65,8 @@ export interface Setting {
   readonly delay: number;
   /** Whether the first notebook has a runtime from the beginning. */
   readonly started: boolean;
+  /** Whether the engine leaves it to the host to see that a run failed. */
+  readonly terse: boolean;
 }
 
 /** What a client does. */
@@ -80,6 +84,8 @@ export type Action =
   | "restart"
   | "execute"
   | "ask"
+  | "show"
+  | "look"
   | "reply"
   | "commit"
   | "emit"
@@ -98,6 +104,7 @@ export type Fault =
   | "lose"
   | "loseReply"
   | "deaf"
+  | "giveUp"
   | "cut"
   | "cutWithin"
   | "end"
@@ -146,16 +153,6 @@ const turn = () =>
 
 const busy = () => process.getActiveResourcesInfo().includes("Immediate");
 
-/** JSON with sorted keys, to compare records whatever built them. */
-const canonical = (value: unknown): string =>
-  JSON.stringify(value, (_key, inner: unknown) =>
-    inner !== null && typeof inner === "object" && !Array.isArray(inner)
-      ? Object.fromEntries(
-          Object.entries(inner).toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
-        )
-      : inner,
-  );
-
 /** The cells a file starts with. */
 const cells = (...codes: ReadonlyArray<string>) =>
   codes.map((code, index) => ({
@@ -164,6 +161,12 @@ const cells = (...codes: ReadonlyArray<string>) =>
     name: "_",
     config: {},
   }));
+
+/** The code of the one cell a new document has. */
+const blank = "let z = 1";
+
+/** The text of a new document's file. */
+const fresh = format.encode({ cells: cells(blank), appConfig: {} });
 
 /** One client with the page it shows. */
 interface Person {
@@ -175,6 +178,8 @@ interface Person {
   read: { readonly id: string; readonly state: Session.NotebookState } | null;
   /** The last request that got no definite answer, to send once more. */
   uncertain: (() => void) | null;
+  /** The requests they still wait for, which they can give up on. */
+  readonly asking: Set<AbortController>;
 }
 
 interface Page {
@@ -182,6 +187,11 @@ interface Page {
   readonly id: string;
   /** The checker of its events. */
   readonly checks: ReturnType<typeof History.check>;
+  /**
+   * Where in the stream the page began to follow without a gap, and the events people
+   * published that it showed since.
+   */
+  followed: { readonly from: number; readonly events: Array<string> } | null;
 }
 
 /** A host with what it runs on, from its start to its end. */
@@ -222,11 +232,15 @@ export class World {
   readonly #broken: Array<string> = [];
   /** Every notebook any host had, by id. */
   readonly histories = new Map<string, History.History>();
+  /** What the engine of each notebook got and reported, by notebook. */
+  readonly #ledgers = new Map<string, Engine.Ledger>();
   /** What the files held, oldest first. */
   readonly #contents: Array<Content> = [];
   readonly #files = new Map<string, string>();
   /** How many calls the disk had answered when the files were last looked at. */
   #seen = -1;
+  /** The notebooks that a person chose to save over whatever is there. */
+  readonly #conceded = new Set<History.History>();
   /** What another program wrote and replaced itself, or a person chose to save over. */
   readonly #replaced = new Set<string>();
   readonly #saves: Array<Saved> = [];
@@ -243,6 +257,28 @@ export class World {
    */
   #runs = 0;
   readonly #emits = new Map<string, number>();
+  /** When someone last asked to stop, restart or delete each document. */
+  readonly #ends = new Map<string, number>();
+  /** The preparations that a stop dropped. */
+  readonly #dropped: Array<{
+    readonly engine: Engine.Ledger;
+    readonly index: number;
+  }> = [];
+  /** The runtimes people were told are stopped. */
+  readonly #halted = new Set<string>();
+  /** The documents whose file another program deleted. */
+  readonly #orphans = new Set<string>();
+  /**
+   * Those of them that nobody has asked to save since, and that no save was on its way to
+   * then, so they hold no file at all.
+   */
+  readonly #fileless = new Set<string>();
+  /** The saves without a definite answer, which may still reach the host. */
+  readonly #saving = new Set<{ readonly id: string }>();
+  /** The paths whose file another program deleted. */
+  readonly #emptied = new Set<string>();
+  /** The paths where people asked for a new document. */
+  readonly #creations = new Set<string>();
   /** Private files a killed host or a full disk may leave. */
   #excused = 0;
 
@@ -269,7 +305,9 @@ export class World {
 
   #say(line: string): void {
     const now = Math.round(this.#clock.currentTimeMillisUnsafe());
-    this.#trace.push(`${String(now).padStart(7)} ${line}`);
+    // The host names the time a file changed at, which is the system's.
+    const timeless = line.replaceAll(/\d\d:\d\d:\d\d/g, "hh:mm:ss");
+    this.#trace.push(`${String(now).padStart(7)} ${timeless}`);
   }
 
   /** Notes promises that did not hold. The step that broke them reports them. */
@@ -351,7 +389,8 @@ export class World {
   /** Writes the first files, starts the host, and has everyone open a notebook. */
   async begin(people: number): Promise<void> {
     this.#write("a.mock", cells("let x = 1", "use x\nshow a", "print hi"), "outside");
-    this.#write("b.mock", cells("let y = 1"), "outside");
+    // One file is just like that of a new document.
+    this.#write("b.mock", cells(blank), "outside");
     Disk.mount(this.#disk);
     this.#start();
     await this.#settle();
@@ -371,6 +410,7 @@ export class World {
         page: null,
         read: null,
         uncertain: null,
+        asking: new Set(),
       });
     }
     await this.#flow(400);
@@ -382,7 +422,13 @@ export class World {
       this.#act({ _tag: "Act", client: 0, action: "start", a: 0, b: 0 });
       await this.#settle();
       await this.#flow(400);
+      // The engine prepares and then starts, each of which takes its delay.
       await this.#pass(this.#setting.delay);
+      await this.#flow(400);
+      await this.#pass(this.#setting.delay);
+      await this.#flow(400);
+      this.#act({ _tag: "Act", client: 0, action: "run", a: 0, b: 2 });
+      await this.#settle();
       await this.#flow(400);
     }
     this.#trace.length = 0;
@@ -409,7 +455,7 @@ export class World {
           project: "p1",
           root,
           formats: [format],
-          cells: cells("let z = 1"),
+          cells: cells(blank),
           backend: (context, save) => this.#engine(engines, number, context, save),
         });
       }),
@@ -450,53 +496,43 @@ export class World {
     context: Backend.Context,
     save: NonNullable<Backend.Backend["save"]>,
   ) {
-    const { delay } = this.#setting;
+    const { delay, terse } = this.#setting;
     const history = new History.History(context.notebookId, life, () =>
       this.#clock.currentTimeMillisUnsafe(),
     );
+    const ledger = new Engine.Ledger();
     this.histories.set(history.id, history);
-    const mock = MockBackend.make({
-      save,
-      startDelay: delay,
-      stopDelay: delay,
-      analysisDelay: delay,
-    });
-    const knob = {
-      id: "knob",
-      value: 0,
-      control: { kind: "number" as const, min: 0, max: 1000, step: 1 },
-    };
+    this.#ledgers.set(history.id, ledger);
 
     return Effect.gen({ self: this }, function* () {
-      const engine = yield* mock.backend({
-        ...context,
-        report: (event) =>
-          context.report(
-            event._tag === "Running"
-              ? Backend.Event.Running({ ...event, bindings: [knob] })
-              : event,
-          ),
+      const { backend, instance } = yield* Engine.make(context, {
+        ledger,
+        save,
+        delay,
+        terse,
+        breaks: (line) => this.#breaks(line),
       });
-      const instance = mock.instances.get(context.notebookId);
 
       if (instance !== undefined) {
         engines.set(context.notebookId, instance);
       }
 
       return {
-        ...engine,
-        commitBinding: () => Effect.sleep(delay),
+        ...backend,
         runCells: (run: Backend.CellRun) =>
           Effect.suspend(() => {
-            this.#breaks(...history.receive(run.runId));
+            const asked = run.cellIds.map(
+              (id) => [id, run.document.cells.get(id)?.code ?? null] as const,
+            );
+            this.#breaks(...history.receive(run.runId, JSON.stringify(asked)));
 
-            return engine.runCells(run);
+            return backend.runCells(run);
           }),
         execute: (run: Backend.CodeRun) =>
           Effect.suspend(() => {
-            this.#breaks(...history.receive(run.runId));
+            this.#breaks(...history.receive(run.runId, run.code));
 
-            return engine.execute?.(run) ?? Effect.void;
+            return backend.execute?.(run) ?? Effect.void;
           }),
       };
     });
@@ -526,6 +562,10 @@ export class World {
         Effect.runPromiseExit(Scope.provide(effect, life.scope));
 
       history.see({ event: "notebook", data: { notebook: record } });
+      // Its file may have gone while the engine loaded.
+      if (history.path !== null && !NodeFs.existsSync(this.#at(history.path))) {
+        this.#orphans.add(history.id);
+      }
       void run(
         Effect.gen({ self: this }, function* () {
           const notebook = yield* host.notebook(history.id);
@@ -662,6 +702,12 @@ export class World {
         }
         continue;
       }
+      if (
+        before !== undefined &&
+        [...this.#conceded].some(({ paths }) => paths.has(path))
+      ) {
+        this.#replaced.add(before);
+      }
       this.#files.set(path, text);
       // A move takes the file as it is, with what another program wrote in it.
       const outside = this.#contents.some(
@@ -708,7 +754,7 @@ export class World {
   #code(kind: number): string {
     const n = (this.#token += 1);
 
-    switch (kind % 9) {
+    switch (kind % 12) {
       case 0:
         return `let x = ${n}`;
       case 1:
@@ -725,6 +771,12 @@ export class World {
         return `sleep 400\nprint ${n}`;
       case 7:
         return `sleep 30000\nprint ${n}`;
+      case 9:
+        return `show big ${n}`;
+      case 10:
+        return `show table ${n}\nsleep 900\nshow table ${n} again`;
+      case 11:
+        return `let x = ${n}\nsleep 40\nshow ${n}`;
       default:
         return "show same";
     }
@@ -743,7 +795,8 @@ export class World {
     const { id } = notebook;
     const session = new Session.NotebookSession(person.client.notebook(id));
     const checks = History.check();
-    person.page = { session, id, checks };
+    const page: Page = { session, id, checks, followed: null };
+    person.page = page;
     this.#say(`${person.name} opens ${notebook.path}`);
     let connected = false;
 
@@ -758,6 +811,13 @@ export class World {
         this.#breaks(
           ...checks.see(event).map((line) => `${person.name} sees: ${line}`),
         );
+        if (event.event === "reset") {
+          page.followed = null;
+        } else if (event.event === "ready") {
+          page.followed ??= { from: History.positionOf(event.id), events: [] };
+        } else if (event.event === "custom") {
+          page.followed?.events.push(JSON.stringify(event.data.custom.data));
+        }
       }
       this.#breaks(
         ...this.#shows(state).map((line) => `${person.name} shows: ${line}`),
@@ -786,14 +846,19 @@ export class World {
   #ask<A, P>(
     person: Person,
     what: string,
-    send: () => Promise<Result<A, P>>,
-    told: (outcome: Result<A, P>) => void = () => {},
+    send: (signal: AbortSignal) => Promise<Result<A, P>>,
+    told: (outcome: Result<A, P>, attempts: number) => void = () => {},
   ): void {
+    let attempts = 0;
     const attempt = () => {
+      attempts += 1;
       this.#say(`${person.name} asks: ${what}`);
       this.#waiting += 1;
-      void send().then(
+      const patience = new AbortController();
+      person.asking.add(patience);
+      void send(patience.signal).then(
         (outcome) => {
+          person.asking.delete(patience);
           this.#waiting -= 1;
           this.#say(
             `${person.name} hears: ${what}: ${outcome.ok ? outcome.status : `${outcome.status} ${JSON.stringify(outcome.problem).slice(0, 160)}`}`,
@@ -806,9 +871,10 @@ export class World {
               this.#breaks(`${person.name} was told that the host failed: ${problem}`);
             }
           }
-          told(outcome);
+          told(outcome, attempts);
         },
         (error: unknown) => {
+          person.asking.delete(patience);
           this.#waiting -= 1;
           person.uncertain = attempt;
           this.#say(`${person.name} never learns: ${what}: ${String(error)}`);
@@ -816,6 +882,11 @@ export class World {
       );
     };
     attempt();
+  }
+
+  /** Notes what a person was told that is not so. */
+  #wrong(person: Person, what: string, found: ReadonlyArray<string>): void {
+    this.#breaks(...found.map((line) => `${person.name} was told of ${what}: ${line}`));
   }
 
   /** Edits, and checks that the host has the edit if it says so and lacks it if not. */
@@ -836,23 +907,23 @@ export class World {
     this.#ask(
       person,
       what,
-      () => page.session.client.edit(planned.success.changes),
+      (signal) => page.session.client.edit(planned.success.changes, { signal }),
       (outcome) => {
         if (history === undefined) {
           return;
         }
         if (outcome.ok) {
-          const { etag, version } = outcome.data.document;
+          const { version } = outcome.data.document;
 
-          if (
-            !history.revisions.some(
-              (revision) => revision.version === version && revision.etag === etag,
-            )
-          ) {
-            this.#breaks(
-              `${person.name} was told of version ${version}, which never was`,
-            );
-          }
+          this.#wrong(
+            person,
+            what,
+            Promises.edited(
+              history,
+              { requestId: outcome.requestId, version },
+              planned.success.changes,
+            ),
+          );
         } else if (
           code !== undefined &&
           code !== "show same" &&
@@ -890,8 +961,13 @@ export class World {
     }
     const history = this.histories.get(page.id);
 
+    /** How many contents the files had had when the person last pressed save. */
+    let written = 0;
     /** The version the page showed when the person last pressed save. */
     let shown = document.version;
+    /** What was saved then, which the host asks about until someone reloads the file. */
+    let held = history?.saved;
+    const saving = { id: page.id };
 
     // Saving over a version lets that one go, and no other.
     for (const { text } of this.#contents) {
@@ -899,18 +975,30 @@ export class World {
         this.#replaced.add(text);
       }
     }
+    if (decisions?.["file"] === Files.overwritingAny && history !== undefined) {
+      this.#conceded.add(history);
+    }
     this.#ask(
       person,
       `save ${page.session.state.notebook?.path} v${document.version}${decisions === undefined ? "" : ` ${decisions["file"]}`}`,
-      () => {
+      (signal) => {
         shown = page.session.state.document?.version ?? shown;
+        written = this.#contents.length;
+        held = history?.saved;
+        this.#fileless.delete(page.id);
+        this.#saving.add(saving);
 
         return page.session.client.save({
+          signal,
           ...(choice % 3 !== 0 && { ifMatch: `"${document.etag}"` }),
           ...(decisions !== undefined && { decisions }),
         });
       },
       (outcome) => {
+        if (outcome.ok || outcome.status < 500) {
+          this.#saving.delete(saving);
+        }
+
         if (outcome.ok) {
           const { saved_etag: saved } = outcome.data.document;
           const revision = history?.revisions.findLast((entry) => entry.etag === saved);
@@ -918,6 +1006,15 @@ export class World {
           if (history === undefined || revision === undefined) {
             this.#breaks(`${person.name} was told ${saved} is saved, which never was`);
             return;
+          }
+          if (
+            choice % 3 !== 0 &&
+            decisions?.["file"] !== "reload" &&
+            saved !== document.etag
+          ) {
+            this.#breaks(
+              `${person.name} saved only the version they read, v${document.version}, and v${revision.version} is saved`,
+            );
           }
           if (revision.version < shown) {
             this.#breaks(
@@ -933,9 +1030,34 @@ export class World {
           const decision = decisionIn(outcome.problem);
 
           const option = at(decision ?? [], choice);
+          const text = this.#files.get(history?.path ?? "");
+
+          if (
+            decision !== null &&
+            text !== undefined &&
+            this.#contents.length === written &&
+            etagOf(text) === history?.saved &&
+            history.saved === held &&
+            // With another document at the path, the file there can be that one's.
+            ![...this.histories.values()].some(
+              (other) =>
+                other !== history &&
+                other.life === history.life &&
+                other.path === history.path,
+            )
+          ) {
+            this.#breaks(
+              `${person.name} was asked about a change to ${history.path} that nobody made`,
+            );
+          }
 
           if (option !== undefined && decisions === undefined) {
             this.#save(person, page, choice, { file: option });
+          } else if (decision?.includes(Files.overwritingAny) === true) {
+            // Their answer came too late, so they have their way or leave it.
+            if (choice % 2 === 0) {
+              this.#save(person, page, choice, { file: Files.overwritingAny });
+            }
           }
         }
       },
@@ -968,6 +1090,8 @@ export class World {
       case "interrupt":
       case "commit":
         return stopped ? "start" : action;
+      case "look":
+        return stopped ? "start" : state.executions.size > 0 ? action : "run";
       case "reply":
         return stopped ? "start" : waiting ? action : "ask";
       case "cancel":
@@ -989,16 +1113,18 @@ export class World {
       return;
     }
     if (action === "createNotebook") {
-      const path = `n${a % 3}${extension}`;
-      this.#ask(person, `create ${path}`, () =>
-        person.client.createNotebook({ project_id: "p1", path }),
+      // Someone makes a document again whose file went, or a new one.
+      const gone = at(
+        [...this.#emptied].filter((path) => !this.#files.has(path)),
+        a,
       );
+      this.#create(person, (b % 3 > 0 ? gone : undefined) ?? `n${a % 3}${extension}`);
       return;
     }
-    if (action === "again") {
+    if (action === "again" && person.uncertain !== null) {
       const again = person.uncertain;
       person.uncertain = null;
-      again?.();
+      again();
       return;
     }
     const { page } = person;
@@ -1013,8 +1139,44 @@ export class World {
     const order = state.document?.order ?? [];
     const cell = at(order, a);
     const say = (what: string) => `${what} in ${state.notebook?.path}`;
+    const history = this.histories.get(page.id);
+    const engine = this.#ledgers.get(page.id);
+
+    if (history === undefined || engine === undefined) {
+      return;
+    }
+    /** Notes that someone asks for the end of what runs. */
+    const ends = () =>
+      this.#ends.set(
+        history.id,
+        Math.max(
+          this.#ends.get(history.id) ?? 0,
+          this.#clock.currentTimeMillisUnsafe(),
+        ),
+      );
+    /** Judges the answer to a request that the host took. */
+    const taken =
+      <A, P>(
+        what: string,
+        judge: (data: A, requestId: string | null) => Array<string>,
+      ) =>
+      (outcome: Result<A, P>) => {
+        if (outcome.ok) {
+          this.#wrong(person, what, judge(outcome.data, outcome.requestId));
+        }
+      };
 
     switch (action) {
+      case "again":
+        // With nothing to repeat, they send a note and leave as it lands, for next time.
+        this.#act({ _tag: "Act", client, action: "emit", a, b });
+        this.#wire.tire(person.name, () => {
+          this.#say(`${person.name} gives up as the answer arrives`);
+          for (const patience of person.asking) {
+            patience.abort();
+          }
+        });
+        break;
       case "close":
         this.#say(`${person.name} closes ${state.notebook?.path}`);
         this.#close(person);
@@ -1026,23 +1188,29 @@ export class World {
         person.read = { id: page.id, state };
         break;
       case "run": {
-        const ids = order.slice(a % Math.max(1, order.length)).slice(0, 1 + (b % 3));
-
-        if (ids.length > 0) {
-          this.#ask(person, say(`run ${ids.join(",")}`), () => {
-            this.#runs += 1;
-            return notebook.run({ cells: ids.map((id) => ({ id })) });
-          });
-        }
+        const from = a % Math.max(1, order.length);
+        this.#run(person, page, order.slice(from, from + 1 + (b % 3)));
         break;
       }
       case "ask":
+      case "show":
       case "execute": {
-        const code = this.#code(action === "ask" ? 4 : b);
-        this.#ask(person, say("execute"), () => {
-          this.#runs += 1;
-          return notebook.execute({ code });
-        });
+        const code = this.#code(
+          action === "ask" ? 4 : action === "show" ? 9 + ((b >> 2) % 2) : b,
+        );
+        this.#ask(
+          person,
+          say("execute"),
+          (signal) => {
+            this.#runs += 1;
+            return notebook.execute({ code, signal });
+          },
+          taken("execute", ({ origin }) =>
+            origin.kind === "code" && origin.code === code
+              ? []
+              : [`it runs ${JSON.stringify(origin)}`],
+          ),
+        );
         break;
       }
       case "edit":
@@ -1118,11 +1286,16 @@ export class World {
 
         if (document !== null) {
           const n = (this.#token += 1);
-          this.#ask(person, say(`configure ${n}`), () =>
-            notebook.configure({
-              base_etag: document.app_config_etag,
-              set: { note: n },
-            }),
+          const what = say(`configure ${n}`);
+          const base = document.app_config_etag;
+          const set = { [`note${b % 2}`]: n };
+          this.#ask(
+            person,
+            what,
+            (signal) => notebook.configure({ base_etag: base, set }, { signal }),
+            taken(what, ({ document: { version } }, requestId) =>
+              Promises.configured(history, { requestId, version }, { base, set }),
+            ),
           );
         }
         break;
@@ -1130,26 +1303,116 @@ export class World {
       case "save":
         this.#save(person, page, a);
         break;
-      case "start":
-        this.#ask(person, say("start"), () => notebook.start());
+      case "start": {
+        let asked = 0;
+        this.#ask(
+          person,
+          say("start"),
+          (signal) => {
+            asked = this.#clock.currentTimeMillisUnsafe();
+            return notebook.start({ signal });
+          },
+          (outcome) => {
+            // A stop or deletion can take this long to reach the host.
+            const stopped = (this.#ends.get(history.id) ?? -Infinity) > asked - 90_000;
+
+            if (outcome.ok && !history.runtimes.has(outcome.data.id)) {
+              this.#wrong(person, "start", ["no page ever shows this runtime"]);
+            }
+            if (!outcome.ok && outcome.status === 409 && !stopped) {
+              this.#wrong(person, "start", ["it was refused, and nobody stopped it"]);
+            }
+          },
+        );
+        // They may change their mind while it is being prepared.
+        if (b % 4 === 0) {
+          this.#act({ _tag: "Act", client, action: "stop", a: 0, b });
+        }
         break;
-      case "stop":
-        this.#ask(person, say("stop"), () => notebook.stop());
+      }
+      case "stop": {
+        let preparing: ReadonlyArray<number> = [];
+        this.#ask(
+          person,
+          say("stop"),
+          (signal) => {
+            ends();
+            preparing = engine.preparations.flatMap((runtime, index) =>
+              runtime === null ? [index] : [],
+            );
+            return notebook.stop({ signal });
+          },
+          (outcome) => {
+            if (outcome.ok) {
+              const { id } = outcome.data;
+              this.#halted.add(id);
+
+              if (!engine.stopped.has(id) && engine.started.has(id)) {
+                this.#wrong(person, "stop", ["the engine never heard of it"]);
+              }
+            } else if (outcome.status === 409) {
+              // What was still being prepared went with the stop.
+              for (const index of preparing) {
+                if (engine.preparations[index] === null) {
+                  this.#dropped.push({ engine, index });
+                }
+              }
+            }
+          },
+        );
         break;
-      case "restart":
-        this.#ask(person, say("restart"), () => notebook.restart());
+      }
+      case "restart": {
+        let before = new Set<string>();
+        this.#ask(
+          person,
+          say("restart"),
+          (signal) => {
+            ends();
+            before = new Set(engine.started);
+            return notebook.restart({ signal });
+          },
+          taken("restart", ({ id }) =>
+            before.has(id) ? ["the runtime is the old one"] : [],
+          ),
+        );
         break;
-      case "interrupt":
-        this.#ask(person, say("interrupt"), () => notebook.interrupt());
+      }
+      case "interrupt": {
+        let before: ReadonlyArray<string> = [];
+        this.#ask(
+          person,
+          say("interrupt"),
+          (signal) => {
+            before = [...history.runs.keys()];
+            return notebook.interrupt({ signal });
+          },
+          taken("interrupt", () =>
+            before.flatMap((id) =>
+              history.runs.get(id)?.status === "completed" ? [] : [`run ${id} goes on`],
+            ),
+          ),
+        );
         break;
+      }
       case "cancel": {
         const runs = [...state.runs.values()];
         const open = runs.filter((run) => run.state.status !== "completed");
         const run = at(open.length > 0 ? open : runs, a);
 
         if (run !== undefined) {
-          this.#ask(person, say(`cancel ${run.id}`), () =>
-            notebook.cancel({ runId: run.id }),
+          const what = say(`cancel ${run.id}`);
+          this.#ask(
+            person,
+            what,
+            (signal) => notebook.cancel({ runId: run.id, signal }),
+            taken(what, () => {
+              const ended = history.runs.get(run.id);
+
+              return ended?.status === "completed" && ended.outcome !== "succeeded"
+                ? []
+                : [`the run is ${ended?.status} ${ended?.outcome}`];
+            }),
           );
         }
         break;
@@ -1163,8 +1426,28 @@ export class World {
           ) ?? at(inputs, a);
 
         if (input !== undefined) {
-          this.#ask(person, say(`reply ${input.id}`), () =>
-            notebook.input(input.id, { value: `v${b}` }),
+          const value = `v${(this.#token += 1)}`;
+          const what = say(`reply ${value} to ${input.id}`);
+          this.#ask(
+            person,
+            what,
+            (signal) => notebook.input(input.id, { value }, { signal }),
+            (outcome, attempts) => {
+              const arrived = engine.answers.get(input.id)?.includes(value) ?? false;
+
+              if (outcome.ok && !arrived) {
+                this.#wrong(person, what, ["the cell never got the answer"]);
+              }
+              if (
+                !outcome.ok &&
+                outcome.status < 500 &&
+                attempts === 1 &&
+                this.#life?.number === history.life &&
+                arrived
+              ) {
+                this.#wrong(person, what, ["it was refused, and the cell got it"]);
+              }
+            },
           );
         }
         break;
@@ -1173,28 +1456,52 @@ export class World {
         const binding = at([...state.bindings.values()], a);
 
         if (binding !== undefined) {
-          const { id, runtime_id, revision } = binding;
-          this.#ask(person, say(`commit ${id} ${b}`), () =>
-            notebook.commitBinding(id, { runtime_id, revision, value: b }),
+          const { id, runtime_id, revision, value: before } = binding;
+          const value = b % 4 === 0 ? before : (this.#token += 1);
+          const what = say(`commit ${JSON.stringify(value)} to ${id}`);
+          this.#ask(
+            person,
+            what,
+            (signal) =>
+              notebook.commitBinding(id, { runtime_id, revision, value }, { signal }),
+            taken(what, (now) => [
+              ...(now.value === value ? [] : [`it holds ${JSON.stringify(now.value)}`]),
+              ...(now.revision === (value === before ? revision : revision + 1)
+                ? []
+                : [`revision ${revision} became ${now.revision}`]),
+              ...(value === before || engine.values.get(runtime_id)?.includes(value)
+                ? []
+                : ["the engine never got it"]),
+            ]),
           );
         }
         break;
       }
+      case "look":
+        if (b % 4 === 1 && ![...state.outputs.values()].some(isLong)) {
+          this.#act({ _tag: "Act", client, action: "show", a: 0, b });
+          break;
+        }
+        this.#inspect(person, page, a, engine, b % 2 === 0);
+        break;
       case "emit": {
         const data = { n: (this.#token += 1) };
         const text = JSON.stringify(data);
-        const history = this.histories.get(page.id);
+        /** How often the page had shown the event when the person last sent it. */
+        let landed = 0;
         this.#ask(
           person,
           say(`emit ${data.n}`),
-          () => {
+          (signal) => {
+            landed =
+              page.followed?.events.filter((entry) => entry === text).length ?? 0;
             this.#emits.set(text, (this.#emits.get(text) ?? 0) + 1);
-            return notebook.emit({ type: "simulated.note", data });
+            return notebook.emit({ type: "simulated.note", data }, { signal });
           },
           (outcome) => {
-            if (outcome.ok && !history?.emitted.has(text)) {
+            if (outcome.ok && (history.emitted.get(text) ?? 0) <= landed) {
               this.#breaks(
-                `${person.name} was told of event ${data.n}, which never was`,
+                `${person.name} was told of event ${data.n}, which was published ${landed} times before and not again`,
               );
             }
           },
@@ -1203,12 +1510,258 @@ export class World {
       }
       case "rename": {
         const path = `m${b % 3}${extension}`;
-        this.#ask(person, say(`rename to ${path}`), () => notebook.update({ path }));
+        const what = say(`rename to ${path}`);
+        this.#ask(
+          person,
+          what,
+          (signal) => notebook.update({ path }, { signal }),
+          taken(what, (record) =>
+            record.path === path && history.paths.has(path)
+              ? []
+              : [`it is at ${record.path}`],
+          ),
+        );
         break;
       }
-      case "deleteNotebook":
-        this.#ask(person, say("delete the notebook"), () => notebook.delete());
+      case "deleteNotebook": {
+        // Two entries of one path look like a mistake, so the older one goes first.
+        const listed = [...person.catalog.state.notebooks.values()];
+        const twin = listed.find(({ id, path }) =>
+          listed.some((other) => other.id !== id && other.path === path),
+        );
+        const target = this.histories.get(twin?.id ?? page.id) ?? history;
+        const what = say(`delete ${target.id} at ${target.path}`);
+        /** The other documents at the path when the person asked, if a file was there. */
+        let beside: ReadonlyArray<History.History> = [];
+        this.#ask(
+          person,
+          what,
+          (signal) => {
+            // A deletion can wait on the disk for as long as it likes.
+            this.#ends.set(target.id, Infinity);
+            beside = this.#files.has(target.path ?? "")
+              ? [...this.histories.values()].filter(
+                  ({ id, life, removed, path }) =>
+                    id !== target.id &&
+                    life === target.life &&
+                    !removed &&
+                    path === target.path,
+                )
+              : [];
+            return person.client.notebook(target.id).delete({ signal });
+          },
+          taken(what, () => {
+            const other = beside.find(({ id }) => !this.#orphans.has(id));
+            // One of them that moved or went meanwhile took the file along.
+            const stayed = beside.every(
+              ({ life, removed, path }) =>
+                life === this.#life?.number && !removed && path === target.path,
+            );
+
+            return [
+              ...this.#remains(target),
+              ...(other !== undefined &&
+              stayed &&
+              this.#fileless.has(target.id) &&
+              !this.#files.has(target.path ?? "")
+                ? [`it had no file, and the one of ${other.id} is gone`]
+                : []),
+            ];
+          }),
+        );
         break;
+      }
+    }
+  }
+
+  /** Creates a document, and checks that it is a new one with a file. */
+  #create(person: Person, path: string): void {
+    const what = `create ${path}`;
+    let listed: ReadonlySet<string> = new Set();
+    this.#ask(
+      person,
+      what,
+      (signal) => {
+        listed = new Set(person.catalog.state.notebooks.keys());
+        this.#creations.add(path);
+
+        return person.client.createNotebook({ project_id: "p1", path }, { signal });
+      },
+      (outcome) => {
+        if (!outcome.ok) {
+          return;
+        }
+        const created = this.histories.get(outcome.data.id);
+
+        if (listed.has(outcome.data.id)) {
+          this.#wrong(person, what, ["it is one that was listed before"]);
+        }
+
+        // A host that stops may no longer list it, and the next one finds the file.
+        if (created?.life === this.#life?.number && !created?.paths.has(path)) {
+          this.#wrong(person, what, ["no such document is listed"]);
+        }
+        // Someone may have moved or deleted it before the answer got through.
+        const now = created?.path ?? path;
+        if (
+          created?.removed !== true &&
+          !this.#files.has(now) &&
+          !this.#emptied.has(now)
+        ) {
+          this.#wrong(person, what, [`there is no file at ${now}`]);
+        }
+      },
+    );
+  }
+
+  /** Runs cells, and checks that a run of their own is what the person is told of. */
+  #run(person: Person, page: Page, ids: ReadonlyArray<string>): void {
+    if (ids.length === 0) {
+      return;
+    }
+    const { client } = page.session;
+    const what = `run ${ids.join(",")} in ${page.session.state.notebook?.path}`;
+    let before = new Set<string>();
+
+    this.#ask(
+      person,
+      what,
+      (signal) => {
+        this.#runs += 1;
+        before = new Set(page.session.state.runs.keys());
+
+        return client.run({ cells: ids.map((id) => ({ id })), signal });
+      },
+      (outcome) => {
+        if (!outcome.ok) {
+          return;
+        }
+        const { id, origin } = outcome.data;
+
+        this.#wrong(person, what, [
+          ...(origin.kind === "cells" && origin.cell_ids.join() === ids.join()
+            ? []
+            : [`it runs ${JSON.stringify(origin)}`]),
+          ...(before.has(id) ? [`it is run ${id}, which the page showed before`] : []),
+        ]);
+      },
+    );
+  }
+
+  /** What is left of a document whose deletion the host confirmed. */
+  #remains(history: History.History): Array<string> {
+    const { path, saved, life } = history;
+    const text = path === null ? undefined : this.#files.get(path);
+    // Another document may have taken the path since, or be about to.
+    const taken =
+      this.#wire.exchanges.some((exchange) => exchange.path === "/notebooks") ||
+      [...this.histories.values()].some(
+        (other) => other !== history && !other.removed && other.path === path,
+      );
+
+    return [
+      ...(history.removed || this.#life?.number !== life ? [] : ["it is still listed"]),
+      ...(taken || text === undefined || etagOf(text) !== saved
+        ? []
+        : [`its file is still at ${path}`]),
+    ];
+  }
+
+  /**
+   * Reads the whole of something a page shows a part of: a long output, a table, or the
+   * value of a variable. What it gets belongs to what the page showed, or it gets nothing.
+   * With `again`, the person runs the cell again while they still read.
+   */
+  #inspect(
+    person: Person,
+    page: Page,
+    pick: number,
+    engine: Engine.Ledger,
+    again: boolean,
+  ): void {
+    const { client, state } = page.session;
+    const looks = [
+      ...[...state.outputs.values()].flatMap((output) => {
+        const { preview, relation } = Session.shown(output);
+
+        return [
+          ...(preview === undefined
+            ? []
+            : [
+                {
+                  what: `text ${output.id}`,
+                  from: output.execution_id,
+                  read: client.readOutput(preview.id, preview.revision),
+                  expected: (text: string) =>
+                    text === engine.executions.get(output.execution_id)?.output ||
+                    // The cell displayed something else since the page showed this.
+                    !text.startsWith(
+                      engine.executions.get(output.execution_id)?.output?.slice(0, 9) ??
+                        "",
+                    ),
+                },
+              ]),
+          ...(relation === undefined
+            ? []
+            : [
+                {
+                  what: `table ${relation.revision}`,
+                  from: output.execution_id,
+                  read: Effect.map(
+                    client.queryRelation(relation.execution_id, relation.revision, {
+                      kind: "page",
+                      offset: 0,
+                      limit: 10,
+                    }),
+                    (result) =>
+                      JSON.stringify(result.kind === "page" ? result.rows : null),
+                  ),
+                  expected: (text: string) =>
+                    text === JSON.stringify([[engine.tables.get(relation.revision)]]),
+                },
+              ]),
+        ];
+      }),
+      ...[...state.variables.values()].map(({ name, revision }) => ({
+        what: `value ${name} of ${revision.execution_id}`,
+        from: revision.execution_id,
+        read: Effect.flatMap(client.readValue(name, revision), (response) =>
+          response.ok
+            ? Effect.promise(() => response.text())
+            : Effect.fail(`refused with ${response.status}`),
+        ),
+        expected: (text: string) =>
+          text ===
+          JSON.stringify(
+            engine.executions.get(revision.execution_id)?.variables.get(name),
+          ),
+      })),
+    ];
+    // Outputs are few beside values, and a table may give way to another one soon.
+    const [first] = looks;
+    const look = pick % 3 === 0 ? first : at(looks, pick);
+
+    if (look === undefined) {
+      const cell = [...state.cells.values()].find(({ code }) =>
+        /^let |show (?:big|table)/.test(code ?? ""),
+      );
+      this.#run(person, page, cell === undefined ? [] : [cell.id]);
+      return;
+    }
+    const { what, from, read, expected } = look;
+    this.#say(`${person.name} reads ${what}`);
+    this.#waiting += 1;
+    void Effect.runPromiseExit<string, unknown>(read).then((exit) => {
+      this.#waiting -= 1;
+      this.#say(`${person.name} gets ${what}: ${exit._tag}`);
+      if (Exit.isSuccess(exit) && !expected(exit.value)) {
+        this.#wrong(person, what, [`it is ${exit.value.slice(0, 80)}`]);
+      }
+    });
+    const cell = state.executions.get(from)?.cell_id ?? null;
+
+    if (again && cell !== null && state.cells.has(cell)) {
+      this.#run(person, page, [cell]);
     }
   }
 
@@ -1245,6 +1798,25 @@ export class World {
         if (person !== undefined) {
           this.#say(`${person.name} hears no answers for a while`);
           this.#wire.deafen(person.name, 62_000);
+        }
+        break;
+      }
+      case "giveUp": {
+        const waiting = this.#people.flatMap(({ name, asking }) =>
+          [...asking].map((patience) => ({ name, patience })),
+        );
+        const tired = at(waiting, pick);
+
+        if (tired !== undefined) {
+          if (pick % 2 === 0) {
+            this.#say(`${tired.name} gives up waiting`);
+            tired.patience.abort();
+          } else {
+            this.#wire.tire(tired.name, () => {
+              this.#say(`${tired.name} gives up as the answer arrives`);
+              tired.patience.abort();
+            });
+          }
         }
         break;
       }
@@ -1356,6 +1928,16 @@ export class World {
       this.#say(`another program deletes ${path}`);
       NodeFs.rmSync(this.#at(path));
       this.#replaced.add(this.#files.get(path) ?? "");
+      this.#emptied.add(path);
+      for (const { id, life, removed, path: held } of this.histories.values()) {
+        if (life === this.#life?.number && !removed && held === path) {
+          this.#orphans.add(id);
+
+          if (![...this.#saving].some((saving) => saving.id === id)) {
+            this.#fileless.add(id);
+          }
+        }
+      }
       this.#files.delete(path);
       return;
     }
@@ -1388,12 +1970,47 @@ export class World {
       case "Act":
         this.#act(step);
         await this.#settle();
+        if (step.action === "look" && step.b % 2 === 0) {
+          // The read and the run that outdates it reach the host together.
+          const name = at(this.#people, step.client)?.name;
+          const [read, run] = this.#wire.exchanges
+            .filter(
+              ({ client, stream, phase }) =>
+                client === name && !stream && phase === "sent",
+            )
+            .slice(-2);
+          await this.#deliver(read?.next() ?? undefined);
+          await this.#deliver(run?.next() ?? undefined);
+        }
         break;
       case "Fault":
         await this.#fault(step.fault, step.pick);
         break;
       case "Outside":
         this.#outside(step.how, step.pick, await this.#within(step));
+        if (step.how === "delete" && step.pick % 2 === 0) {
+          await this.#settle();
+          const [person] = this.#people;
+          const [path] = [...this.#emptied].toReversed();
+
+          // Who misses the file makes the document again, beside the entry that lost it.
+          if (person !== undefined && path !== undefined && !this.#files.has(path)) {
+            this.#create(person, path);
+
+            // They may clean up the old entry then, which has to leave the new file alone.
+            if (step.pick % 4 === 0) {
+              await this.#settle();
+              await this.#flow(80);
+              this.#act({
+                _tag: "Act",
+                client: 0,
+                action: "deleteNotebook",
+                a: 0,
+                b: 0,
+              });
+            }
+          }
+        }
         await this.#settle();
         break;
     }
@@ -1437,6 +2054,11 @@ export class World {
           page.session.state.status === "connected")
           ? []
           : [`${name} waits for its notebook`]),
+        ...(page === null ||
+        page.session.state.phase !== "live" ||
+        page.session.state.analysis?.document_etag === page.session.state.document?.etag
+          ? []
+          : [`${name} waits for the analysis`]),
       ]),
       ...live.flatMap((history) => [
         ...[...history.runs].flatMap(([id, { status }]) =>
@@ -1534,7 +2156,9 @@ export class World {
         }
         const record = History.recordIn<{ id?: string }>(entry);
 
-        return [[`${entry.event} ${record.id ?? ""}`, canonical(record)] as const];
+        return [
+          [`${entry.event} ${record.id ?? ""}`, History.canonical(record)] as const,
+        ];
       }),
     );
   }
@@ -1558,6 +2182,33 @@ export class World {
     }
   }
 
+  /** What the list of documents gets wrong about the documents there are. */
+  #listing(): Array<string> {
+    const listed = [...this.histories.values()].filter(
+      ({ life, removed }) => life === this.#life?.number && !removed,
+    );
+    const open = this.#people.flatMap(({ page }) =>
+      page === null || page.session.state.status === "closed" ? [] : [page.id],
+    );
+    return this.#people.flatMap(({ catalog: { state } }) => [
+      ...same(
+        "documents",
+        state.notebooks.keys(),
+        listed.map(({ id }) => id),
+      ),
+      ...same(
+        "runtimes",
+        state.runtimes.keys(),
+        listed.flatMap(({ runtimeId }) => runtimeId ?? []),
+      ),
+      ...same(
+        "readers of",
+        [...state.attachments.values()].map((entry) => entry.notebook_id),
+        open,
+      ),
+    ]);
+  }
+
   /** Checks that every client shows what the host holds. */
   async #agree(): Promise<void> {
     const catalog = await this.#truth();
@@ -1576,6 +2227,7 @@ export class World {
         catalog,
       );
     }
+    this.#breaks(...this.#listing());
     for (const { name, page } of this.#people) {
       if (page === null || page.session.state.status === "closed") {
         continue;
@@ -1597,6 +2249,36 @@ export class World {
         "mori.binding": state.bindings.values(),
       });
       this.#compare(name, shown, await this.#truth(page.id));
+
+      const history = this.histories.get(page.id);
+      const engine = this.#ledgers.get(page.id);
+
+      if (history === undefined || engine === undefined) {
+        continue;
+      }
+      const events = history.announced
+        .filter(({ position }) => position > (page.followed?.from ?? 0))
+        .map(({ text }) => text);
+
+      this.#breaks(
+        ...Promises.ran(state, history, engine).map((line) => `${name}: ${line}`),
+        ...(page.followed === null || page.followed.events.join() === events.join()
+          ? []
+          : [
+              `${name} followed the events ${events.join()} and saw ${page.followed.events.join()}`,
+            ]),
+        ...(state.attachments.size ===
+        this.#people.filter(
+          (other) =>
+            other.page?.id === page.id && other.page.session.state.status !== "closed",
+        ).length
+          ? []
+          : [`${name} sees ${state.attachments.size} attached`]),
+        ...(state.runtime?.state.status === "ready" &&
+        this.#halted.has(state.runtime.id)
+          ? [`${name} shows runtime ${state.runtime.id} ready after it was stopped`]
+          : []),
+      );
     }
     this.#report();
   }
@@ -1622,6 +2304,16 @@ export class World {
         );
       }
     }
+    for (const { id, path, saved } of listed) {
+      if (
+        path !== null &&
+        saved !== null &&
+        !this.#files.has(path) &&
+        !this.#orphans.has(id)
+      ) {
+        this.#breaks(`${path} is listed as saved and has no file`);
+      }
+    }
     // What another program wrote stays somewhere until someone lets it go: at its path, in
     // a conflict copy, in the private file of a killed save, or in the notebook.
     const kept = new Set(
@@ -1644,10 +2336,13 @@ export class World {
     for (const { history, version, after } of this.#saves) {
       for (const content of this.#contents.slice(after)) {
         const versions = versionsOf(history, content);
-        // New notebooks start alike, so the file may hold another one that has its path.
-        const others = [...this.histories.values()].some(
-          (other) => other !== history && versionsOf(other, content).length > 0,
-        );
+        // New notebooks start alike, so the file may hold another one that has its path,
+        // or one that a host made as it stopped and never listed.
+        const others =
+          (content.text === fresh && this.#creations.has(content.path)) ||
+          [...this.histories.values()].some(
+            (other) => other !== history && versionsOf(other, content).length > 0,
+          );
 
         if (
           !others &&
@@ -1687,6 +2382,23 @@ export class World {
     await this.#rest(60_000);
     await this.#agree();
 
+    for (const { name, page } of this.#people) {
+      if (page === null || page.session.state.status === "closed") {
+        continue;
+      }
+      for (const execution of page.session.state.executions.values()) {
+        if (execution.cell_id === null) {
+          this.#breaks(`${name} still shows scratch code that ended over a minute ago`);
+        }
+      }
+    }
+    for (const { engine, index } of this.#dropped) {
+      const runtime = engine.preparations[index];
+
+      if (typeof runtime === "string") {
+        this.#breaks(`runtime ${runtime} started after a stop dropped its preparation`);
+      }
+    }
     const histories = [...this.histories.values()];
     const made = histories.reduce((sum, { runs }) => sum + runs.size, 0);
 
@@ -1777,6 +2489,13 @@ export class World {
   }
 }
 
+/** What a list shows wrongly of what there is. */
+const same = (what: string, a: Iterable<string>, b: Iterable<string>) => {
+  const [shown, real] = [[...a].toSorted().join(), [...b].toSorted().join()];
+
+  return shown === real ? [] : [`the list shows ${what} ${shown}, not ${real}`];
+};
+
 /** The versions of a notebook that a content of one of its files can be. */
 const versionsOf = ({ paths, revisions }: History.History, { path, etag }: Content) =>
   paths.has(path)
@@ -1801,6 +2520,13 @@ const decisionIn = (problem: Problem): ReadonlyArray<string> | null =>
     ? (problem.decisions[0]?.options.map(({ id }) => id) ?? null)
     : null;
 
+/** Whether a page shows only a part of an output: a table, or a text cut short. */
+const isLong = (output: Parameters<typeof Session.shown>[0]) => {
+  const { relation, preview } = Session.shown(output);
+
+  return relation !== undefined || preview !== undefined;
+};
+
 const single = <A>(record: A | null): ReadonlyArray<A> =>
   record === null ? [] : [record];
 
@@ -1812,7 +2538,7 @@ const shownRecords = (kinds: Readonly<Record<string, Iterable<object>>>) =>
         (record) =>
           [
             `${kind} ${"id" in record ? String(record.id) : ""}`,
-            canonical(record),
+            History.canonical(record),
           ] as const,
       ),
     ),

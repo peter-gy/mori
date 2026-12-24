@@ -14,7 +14,13 @@ import * as Protocol from "@mori/core/Protocol";
 export interface Event {
   readonly event: string;
   readonly data: unknown;
+  /** The cursor, absent within a snapshot. */
+  readonly id?: string | undefined;
 }
+
+/** How far into its stream a cursor is. */
+export const positionOf = (cursor: string | undefined): number =>
+  Number(cursor?.split("-").at(-1) ?? 0);
 
 /** Any record, read by the fields the checks need. */
 interface Fields {
@@ -193,6 +199,16 @@ export const check = () => {
   };
 };
 
+/** JSON with sorted keys, to compare records whatever built them. */
+export const canonical = (value: unknown): string =>
+  JSON.stringify(value, (_key, inner: unknown) =>
+    inner !== null && typeof inner === "object" && !Array.isArray(inner)
+      ? Object.fromEntries(
+          Object.entries(inner).toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+        )
+      : inner,
+  );
+
 /** The kinds that own others and are owned by none the checks follow. */
 const stageless = { run: true, runtime: true };
 
@@ -242,6 +258,11 @@ export interface Revision {
   readonly version: number;
   readonly etag: string;
   readonly key: string | null;
+  /** The etag of each cell, by id. */
+  readonly cells: ReadonlyMap<string, string>;
+  readonly order: string;
+  readonly appConfig: string;
+  readonly config: Protocol.Document["app_config"];
 }
 
 /** What the host published about one notebook, in order. */
@@ -256,14 +277,23 @@ export class History {
     {
       status: string;
       readonly key: string | null;
-      origin: string;
+      /** The cells it names with the code they had when it was accepted, or its code. */
+      readonly work: string;
       outcome: string | null;
     }
   >();
   /** How often each custom event was published, by its data. */
   readonly emitted = new Map<string, number>();
+  /** Where in the stream each custom event is, oldest first. */
+  readonly announced: Array<{ readonly text: string; readonly position: number }> = [];
   /** The runs the backend received. */
   readonly received = new Set<string>();
+  /** Every runtime the host published. */
+  readonly runtimes = new Set<string>();
+  /** Every execution the host published. */
+  readonly executions = new Set<string>();
+  /** The cells that were ever deleted, whose results went with them. */
+  readonly deleted = new Set<string>();
   path: string | null = null;
   /** Every path the notebook had. */
   readonly paths = new Set<string>();
@@ -271,6 +301,8 @@ export class History {
   readonly pending = new Set<string>();
   saved: string | null = null;
   runtime: string | null = null;
+  /** The runtime a page shows, whatever its state. */
+  runtimeId: string | null = null;
   removed = false;
   readonly #cells = new Map<string, Protocol.Cell>();
   /** What each request made, and when. */
@@ -320,6 +352,10 @@ export class History {
       }
       case "cell.removed":
         this.#cells.delete(removedId(event));
+        this.deleted.add(removedId(event));
+        break;
+      case "execution":
+        this.executions.add(recordIn(event).id);
         break;
       case "document":
         broken.push(...this.#document(recordIn<Protocol.Document>(event), key));
@@ -334,10 +370,13 @@ export class History {
         break;
       }
       case "runtime":
+        this.runtimeId = recordIn(event).id;
+        this.runtimes.add(this.runtimeId);
         this.runtime = recordIn(event).state?.status ?? null;
         break;
       case "runtime.removed":
         this.runtime = null;
+        this.runtimeId = null;
         break;
       case "run": {
         const run = recordIn<Protocol.Run>(event);
@@ -349,7 +388,7 @@ export class History {
         this.runs.set(run.id, {
           status: run.state.status,
           key: known?.key ?? key,
-          origin: run.origin.kind,
+          work: known?.work ?? this.#work(run.origin),
           outcome: run.state.status === "completed" ? run.state.outcome.kind : null,
         });
         break;
@@ -357,6 +396,7 @@ export class History {
       case "custom": {
         const text = JSON.stringify(recordIn<{ data: unknown }>(event).data);
         this.emitted.set(text, (this.emitted.get(text) ?? 0) + 1);
+        this.announced.push({ text, position: positionOf(event.id) });
         broken.push(...this.#make(key, "event", text));
         break;
       }
@@ -364,6 +404,19 @@ export class History {
         break;
     }
     return broken;
+  }
+
+  #work(origin: Protocol.RunOrigin): string {
+    switch (origin.kind) {
+      case "code":
+        return origin.code;
+      case "cells":
+        return JSON.stringify(
+          origin.cell_ids.map((id) => [id, this.#cells.get(id)?.code ?? null]),
+        );
+      default:
+        return origin.kind;
+    }
   }
 
   #document(document: Protocol.Document, key: string | null): Array<string> {
@@ -388,13 +441,19 @@ export class History {
       version: document.version,
       etag: document.etag,
       key,
+      cells: new Map(
+        document.order.map((id) => [id, this.#cells.get(id)?.etag ?? ""] as const),
+      ),
+      order: document.order_etag,
+      appConfig: document.app_config_etag,
+      config: document.app_config,
     });
 
     return broken;
   }
 
   /** Records that the backend received a run, and answers the promises that breaks. */
-  receive(runId: string): Array<string> {
+  receive(runId: string, work: string): Array<string> {
     const run = this.runs.get(runId);
     const broken = [
       ...(this.received.has(runId) ? [`run ${runId} reached the backend twice`] : []),
@@ -403,6 +462,9 @@ export class History {
         : []),
       ...(run?.status === "completed"
         ? [`run ${runId} reached the backend after it ended ${run.outcome}`]
+        : []),
+      ...(run !== undefined && run.work !== work
+        ? [`run ${runId} was accepted for ${run.work}, and the backend got ${work}`]
         : []),
     ];
     this.received.add(runId);

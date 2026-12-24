@@ -237,6 +237,9 @@ export class Exchange {
     if (answer === null) {
       return;
     }
+    if (!this.stream && this.#wire.leaves(this.client)) {
+      return;
+    }
     if (!this.stream && this.#wire.isDeaf(this.client)) {
       this.lose();
       return;
@@ -339,6 +342,8 @@ const named = (event: string | null | undefined) =>
 export class Wire {
   handler: Handler | null = null;
   exchanges: Array<Exchange> = [];
+  /** What each client does that gives up when its next answer arrives. */
+  readonly #tired = new Map<string, () => void>();
   /** Until when each client that hears no answers stays so. */
   readonly #deaf = new Map<string, number>();
   /** The key and the body of every request a client sent, oldest first. */
@@ -358,6 +363,20 @@ export class Wire {
     this.#deaf.set(client, this.now() + ms);
   }
 
+  /** Has a client give up at the moment its next answer arrives, so it never hears it. */
+  tire(client: string, giveUp: () => void): void {
+    this.#tired.set(client, giveUp);
+  }
+
+  /** Whether a client gives up instead of hearing an answer. */
+  leaves(client: string): boolean {
+    const giveUp = this.#tired.get(client);
+    this.#tired.delete(client);
+    giveUp?.();
+
+    return giveUp !== undefined;
+  }
+
   isDeaf(client: string): boolean {
     return (this.#deaf.get(client) ?? 0) > this.now();
   }
@@ -365,6 +384,7 @@ export class Wire {
   /** Lets every client hear its answers again. */
   heal(): void {
     this.#deaf.clear();
+    this.#tired.clear();
   }
 
   /** The `fetch` of one client. */
