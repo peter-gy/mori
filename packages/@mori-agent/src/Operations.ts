@@ -5,7 +5,8 @@
  * `Tools` gives a tool, by operation id. A handler gets the ones its tool's variant
  * declares and no client, so a request it did not declare does not compile. A read that
  * got no answer changed nothing. A mutation that got none, or a 5xx, may have been
- * applied, and its failure says so.
+ * applied, and its failure says so. A request ends with the budget of the call that made
+ * it, so an agent hears that much before its client gives up on the call.
  *
  * @module
  */
@@ -23,6 +24,7 @@ import * as Sql from "@mori/protocol/Sql";
 import * as Values from "@mori/protocol/Values";
 import { Effect, Predicate, Schema } from "effect";
 import * as Failure from "./Failure.ts";
+import * as Runs from "./Runs.ts";
 
 const json = Schema.decodeUnknownSync(Schema.Json);
 
@@ -85,27 +87,32 @@ class Unsendable extends Schema.TaggedError<Unsendable>()("@mori/agent/Unsendabl
   message: Schema.String,
 }) {}
 
+const late = () => new Error("The host did not answer in the time this call has.");
+
 /** Asks for a change, and answers the reply with the key the host took it under. */
 const change = <A, P>(send: Send<A, P>) =>
-  Effect.tryPromise({
-    try: (signal) => {
-      try {
-        return send(signal);
-      } catch (error) {
-        throw new Unsendable({
-          message: error instanceof Error ? error.message : String(error),
-        });
-      }
-    },
-    catch: (error) =>
-      Schema.is(Unsendable)(error)
-        ? Failure.local(
-            "The request is not valid",
-            error.message,
-            "Change it as the detail says and call again.",
-          )
-        : Failure.unknown(error),
-  }).pipe(
+  Runs.answered(
+    Effect.tryPromise({
+      try: (signal) => {
+        try {
+          return send(signal);
+        } catch (error) {
+          throw new Unsendable({
+            message: error instanceof Error ? error.message : String(error),
+          });
+        }
+      },
+      catch: (error) =>
+        Schema.is(Unsendable)(error)
+          ? Failure.local(
+              "The request is not valid",
+              error.message,
+              "Change it as the detail says and call again.",
+            )
+          : Failure.unknown(error),
+    }),
+    () => Failure.unknown(late()),
+  ).pipe(
     Effect.flatMap((result) => {
       if (result.ok) {
         return Effect.succeed({ data: result.data, requestId: result.requestId });
@@ -122,7 +129,9 @@ const change = <A, P>(send: Send<A, P>) =>
 const mutate = <A, P>(send: Send<A, P>) => Effect.map(change(send), ({ data }) => data);
 
 const ask = <A, P>(send: Send<A, P>) =>
-  Effect.tryPromise({ try: send, catch: Failure.unreachable }).pipe(
+  Runs.answered(Effect.tryPromise({ try: send, catch: Failure.unreachable }), () =>
+    Failure.unreachable(late()),
+  ).pipe(
     Effect.flatMap((result) =>
       result.ok ? Effect.succeed(result.data) : Effect.fail(unread(result.problem)),
     ),

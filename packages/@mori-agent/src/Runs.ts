@@ -13,6 +13,7 @@ import type { NotebookState } from "@mori/clients/Session";
 import { Context, Effect } from "effect";
 import * as Digest from "./Digest.ts";
 import type * as Hosts from "./Hosts.ts";
+import * as Waits from "./internal/waits.ts";
 
 /**
  * How long one call waits in all, for a runtime, a run, and whatever else, in
@@ -28,10 +29,33 @@ const Deadline = Context.Reference<number>("@mori/agent/Runs/Deadline", {
   defaultValue: () => Infinity,
 });
 
-/** Runs a call whose waits share one {@link Patience}. */
-export const within = <A, E, Req>(call: Effect.Effect<A, E, Req>) =>
+/**
+ * Runs a call whose waits share one {@link Patience}, and `more` milliseconds on top when
+ * the call asked for them.
+ */
+export const within = <A, E, Req>(call: Effect.Effect<A, E, Req>, more = 0) =>
   Effect.flatMap(Patience, (patience) =>
-    Effect.provideService(call, Deadline, Date.now() + patience),
+    Effect.provideService(call, Deadline, Date.now() + patience + more),
+  );
+
+/**
+ * How long a request may take when the call's budget is nearly spent, in milliseconds. A
+ * request cut off at once would leave its outcome open for no reason.
+ */
+const grace = 2500;
+
+/** Sends a request that ends with the call's budget, and then fails with `late`. */
+export const answered = <A, E, Req, Late>(
+  request: Effect.Effect<A, E, Req>,
+  late: () => Late,
+) =>
+  Effect.flatMap(Deadline, (deadline) =>
+    deadline === Infinity
+      ? request
+      : Effect.timeoutOrElse(request, {
+          duration: Math.max(grace, deadline - Date.now()),
+          orElse: () => Effect.fail(late()),
+        }),
   );
 
 /** How long a change waits for a run it may cause to appear. */
@@ -74,6 +98,65 @@ const asking = (state: NotebookState, runId: string) =>
 const settled = (state: NotebookState, runId: string) =>
   state.runs.get(runId)?.state.status === "completed" || asking(state, runId);
 
+/**
+ * How long a runtime may take to follow the one that ended, and a run to follow the
+ * snapshot of a stream that started over, in milliseconds.
+ */
+const succession = 500;
+
+/** Whether the notebook's stream starts over while the scope is open. */
+const startingOver = ({ session }: Hosts.Watched) =>
+  Effect.acquireRelease(
+    Effect.sync(() => {
+      let reset = session.state.phase !== "live";
+      const stop = session.subscribe((_state, event) => {
+        reset ||= event?.event === "reset";
+      });
+      return { stop, happened: () => reset };
+    }),
+    ({ stop }) => Effect.sync(stop),
+  );
+
+/**
+ * Waits until the notebook's runtime is ready or over, and answers what it is then.
+ *
+ * It follows the runtime the notebook has, so one that a person restarts meanwhile counts
+ * once its replacement is ready. `previous` is the runtime that was over before.
+ */
+export const runtime = (opened: Hosts.Watched, previous: string | undefined) =>
+  Effect.gen(function* () {
+    const over = yield* startingOver(opened);
+    let last = previous;
+    for (;;) {
+      const before = last;
+      const settled = yield* until(opened, (state) =>
+        Waits.runtimeSettled(state, { previous: before, reset: over.happened() }),
+      );
+      const now = opened.session.state.runtime;
+      const status = now?.state.status;
+      if (!settled || status === "ready") {
+        return now;
+      }
+      if (now !== null && status !== "ended") {
+        // The next one is on its way already.
+        continue;
+      }
+      const failed =
+        now?.state.status === "ended" && now.state.outcome.kind === "failed";
+      const replaced =
+        !failed &&
+        (yield* until(
+          opened,
+          (state) => state.runtime !== null && state.runtime.id !== now?.id,
+          succession,
+        ));
+      if (!replaced) {
+        return opened.session.state.runtime;
+      }
+      last = now?.id ?? before;
+    }
+  }).pipe(Effect.scoped);
+
 /** What to do about the run a reply shows, or null when nothing is left. */
 const next = (state: NotebookState, run: ReturnType<typeof Digest.runs>) => {
   if (run === null) {
@@ -92,18 +175,41 @@ const next = (state: NotebookState, run: ReturnType<typeof Digest.runs>) => {
     : null;
 };
 
+/** A run as the host answered it, or its id alone when that is all the call knows. */
+interface Started {
+  readonly id: string;
+  readonly runtime_id?: string;
+}
+
 /**
  * The run's results once it completes or asks for input, or how to follow it. With
  * `brief`, each result is a line and the values it bound.
  */
 export const finished = (
   opened: Hosts.Watched,
-  runId: string,
+  { id: runId, runtime_id: runtimeId }: Started,
   options: Digest.RunsOptions = {},
 ) =>
   Effect.gen(function* () {
     yield* Effect.annotateCurrentSpan("run_id", runId);
-    yield* until(opened, (state) => settled(state, runId));
+    const over = yield* startingOver(opened);
+    let followed: Waits.Followed = {
+      id: runId,
+      runtime: runtimeId,
+      seen: false,
+      reached: false,
+      reset: false,
+    };
+    do {
+      yield* until(opened, (state) => {
+        followed = { ...Waits.following(state, followed), reset: over.happened() };
+        return Waits.runOver(state, followed) || asking(state, runId);
+      });
+    } while (
+      // A run the host took while it sent its snapshot comes right after it.
+      Waits.runLost(opened.session.state, followed) &&
+      (yield* until(opened, (state) => state.runs.has(runId), succession))
+    );
     const { state, cursor } = opened.session;
     const record = state.runs.get(runId);
     if (record === undefined) {
@@ -115,7 +221,7 @@ export const finished = (
     }
     const run = Digest.runs(state, [record], options);
     return { run, cursor, next: next(state, run) };
-  });
+  }).pipe(Effect.scoped);
 
 /** A change an agent made. */
 export interface Change {

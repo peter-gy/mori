@@ -210,10 +210,15 @@ const completes = (event: NotebookStreamEvent, id: string | undefined) =>
   event.data.run.id === id &&
   event.data.run.state.status === "completed";
 
-/** Collects a notebook stream's events after `cursor` until a run completes or time runs out. */
+/**
+ * Collects a notebook stream's events after `cursor` until a run completes or time runs
+ * out. The agent's own stream may know that the run is over when nothing after `cursor`
+ * says so, and what is left then ends after a quiet spell.
+ */
 const collect = (
   follow: Follow,
   options: {
+    readonly session: Hosts.Watched["session"];
     readonly cursor: string;
     readonly run: string | undefined;
     readonly timeout: number;
@@ -234,10 +239,26 @@ const collect = (
       done = true;
       clearTimeout(limit);
       clearTimeout(quiet);
+      unsubscribe();
       stream.close();
       resume(Effect.succeed({ events, reset }));
     };
     const limit = setTimeout(() => finish(false), options.timeout);
+    const settle = () => {
+      clearTimeout(quiet);
+      quiet = setTimeout(() => finish(false), 250);
+    };
+    const over = () =>
+      options.run !== undefined &&
+      options.session.state.runs.get(options.run)?.state.status === "completed";
+    const unsubscribe = options.session.subscribe((_state, event) => {
+      if (event?.event === "run" && over()) {
+        settle();
+      }
+    });
+    if (over()) {
+      settle();
+    }
     stream.subscribe(
       (event) => {
         if (event.event === "reset") {
@@ -247,10 +268,9 @@ const collect = (
         events.push(event);
         if (completes(event, options.run)) {
           finish(false);
-        } else if (options.run === undefined) {
+        } else if (options.run === undefined || over()) {
           // Without a run to wait for, a burst of changes ends after a quiet spell.
-          clearTimeout(quiet);
-          quiet = setTimeout(() => finish(false), 250);
+          settle();
         }
       },
       () => finish(false),
@@ -470,18 +490,6 @@ const firstRows = { kind: "page", offset: 0, limit: 50 } as const;
 
 type Start = Pick<Operations.NotebookOperations, "runtime.start">;
 
-/** Waits until the runtime `id` is ready or ended, or the call has waited long enough. */
-const settled = (opened: Hosts.Watched, id: string | undefined) =>
-  Effect.map(
-    Runs.until(
-      opened,
-      ({ runtime }) =>
-        runtime?.id === id &&
-        (runtime?.state.status === "ready" || runtime?.state.status === "ended"),
-    ),
-    () => opened.session.state.runtime,
-  );
-
 const live = ({ session: { state } }: Hosts.Watched) =>
   state.runtime !== null && state.runtime.state.status !== "ended";
 
@@ -496,12 +504,13 @@ const ready = (
   decisions?: Readonly<Record<string, string>>,
 ) =>
   Effect.gen(function* () {
-    let id = opened.session.state.runtime?.id;
+    let previous: string | undefined;
     if (!live(opened)) {
       yield* allow(opened, "runtime.start");
-      id = (yield* operations["runtime.start"](decisions)).id;
+      previous = opened.session.state.runtime?.id;
+      yield* operations["runtime.start"](decisions);
     }
-    const now = yield* settled(opened, id);
+    const now = yield* Runs.runtime(opened, previous);
     if (now?.state.status === "ready") {
       return now;
     }
@@ -876,7 +885,7 @@ export const layer = Tools.toolkit.toLayer(
                   );
                 }).pipe(
                   Effect.mapError((failure) => landed(failure, json(applied))),
-                  Effect.flatMap(({ id }) => Runs.finished(opened, id)),
+                  Effect.flatMap((run) => Runs.finished(opened, run)),
                 )
             : yield* Runs.followups(opened, {
                 before,
@@ -1027,9 +1036,9 @@ export const layer = Tools.toolkit.toLayer(
               const isOver = () =>
                 opened.session.state.runs.get(run ?? "")?.state.status === "completed";
               const { events, reset } = yield* collect(notebook.follow, {
+                session: opened.session,
                 cursor,
-                // A run that is over reports nothing more to wait for.
-                run: isOver() ? undefined : run,
+                run,
                 timeout,
               });
               if (reset) {
@@ -1364,7 +1373,7 @@ export const layer = Tools.toolkit.toLayer(
                     ).pipe(
                       Effect.mapError((failure) => landed(failure, json(committed))),
                       Effect.flatMap((run) =>
-                        Runs.finished(opened, run.id, { brief: true }),
+                        Runs.finished(opened, run, { brief: true }),
                       ),
                     )
                   : yield* Runs.followups(
@@ -1399,7 +1408,7 @@ export const layer = Tools.toolkit.toLayer(
                   (state) => state.inputs.get(action.id)?.status !== "pending",
                   5000,
                 );
-                return json({ input, ...(yield* Runs.finished(opened, run)) });
+                return json({ input, ...(yield* Runs.finished(opened, { id: run })) });
               }
               case "message": {
                 const operations = yield* permit(
@@ -1450,8 +1459,8 @@ export const layer = Tools.toolkit.toLayer(
               });
             }
             yield* ready(opened, operations);
-            const { id } = yield* operations["runtime.run"](requested);
-            return json(yield* Runs.finished(opened, id));
+            const run = yield* operations["runtime.run"](requested);
+            return json(yield* Runs.finished(opened, run));
           }),
         ).pipe(Trace.span("notebook_run")),
 
@@ -1461,8 +1470,8 @@ export const layer = Tools.toolkit.toLayer(
             const { opened, permit } = yield* open({ host, notebook: name });
             const operations = yield* permit(Tools.single.executing);
             yield* ready(opened, operations);
-            const { id } = yield* operations["runtime.execute"](code);
-            return json(yield* Runs.finished(opened, id));
+            const run = yield* operations["runtime.execute"](code);
+            return json(yield* Runs.finished(opened, run));
           }),
         ).pipe(Trace.span("notebook_execute")),
 
@@ -1496,10 +1505,13 @@ export const layer = Tools.toolkit.toLayer(
               }
               case "restart": {
                 const operations = yield* permit(Tools.jobOf(Tools.Control, action));
+                const previous = opened.session.state.runtime?.id;
                 const replacement = yield* operations["runtime.restart"]();
-                const now = yield* settled(opened, replacement.id);
+                const now = yield* Runs.runtime(opened, previous);
                 return json({
-                  runtime: statusOf(now?.id === replacement.id ? now : replacement),
+                  runtime: statusOf(
+                    now === null || now.id === previous ? replacement : now,
+                  ),
                   next:
                     now?.state.status === "ready"
                       ? "The new runtime holds no values. Run the cells you need."
@@ -1523,15 +1535,17 @@ export const layer = Tools.toolkit.toLayer(
         ).pipe(Trace.span("runtime_control")),
 
       notebook_save: ({ host, notebook: name, decisions }) =>
-        Effect.gen(function* () {
-          const { opened, permit } = yield* open({ host, notebook: name });
-          const operations = yield* permit(Tools.single.saving);
-          const { document } = yield* operations["notebook.save"](
-            opened.session.state.document?.etag ?? "*",
-            decisions,
-          );
-          return json({ saved: document.saved_etag === document.etag });
-        }).pipe(Trace.span("notebook_save")),
+        Runs.within(
+          Effect.gen(function* () {
+            const { opened, permit } = yield* open({ host, notebook: name });
+            const operations = yield* permit(Tools.single.saving);
+            const { document } = yield* operations["notebook.save"](
+              opened.session.state.document?.etag ?? "*",
+              decisions,
+            );
+            return json({ saved: document.saved_etag === document.etag });
+          }),
+        ).pipe(Trace.span("notebook_save")),
 
       notebook_create: ({ host: id, project: reference, from }) =>
         Effect.gen(function* () {
@@ -1673,12 +1687,14 @@ export const layer = Tools.toolkit.toLayer(
         }).pipe(Trace.span("data_export")),
 
       notebook_delete: ({ host, notebook: name }) =>
-        Effect.gen(function* () {
-          const { opened, permit } = yield* open({ host, notebook: name });
-          const operations = yield* permit(Tools.single.deleting);
-          yield* operations["notebook.delete"]();
-          return json({ deleted: opened.record.id });
-        }).pipe(Trace.span("notebook_delete")),
+        Runs.within(
+          Effect.gen(function* () {
+            const { opened, permit } = yield* open({ host, notebook: name });
+            const operations = yield* permit(Tools.single.deleting);
+            yield* operations["notebook.delete"]();
+            return json({ deleted: opened.record.id });
+          }),
+        ).pipe(Trace.span("notebook_delete")),
     });
   }),
 );
