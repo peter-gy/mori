@@ -225,6 +225,29 @@ describe("the spool's turns", () => {
     }
   });
 
+  it("deletes a file the disk held on to although nothing uses the spool again", async () => {
+    const directory = await NodeFs.mkdtemp(
+      NodePath.join(NodeOs.tmpdir(), "mori-spool-"),
+    );
+
+    try {
+      const spool = await Effect.runPromise(Spool.make({ directory }));
+      const media = await Effect.runPromise(
+        spool.engine.capture({ notebookId: "n1", name: "x", json: "500" }),
+      );
+      await Effect.runPromise(spool.adopt("n1", "x", media, "revision:x"));
+
+      disk.set("remove", () => Promise.resolve());
+      await Effect.runPromise(spool.release("revision:x"));
+      expect(await filesIn(directory)).toHaveLength(1);
+
+      await until(async () => (await filesIn(directory)).length === 0);
+      expect(spool.resident()).toBe(0);
+    } finally {
+      await NodeFs.rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it("keeps a sound blob whose file the process could not open for a moment", async () => {
     const directory = await NodeFs.mkdtemp(
       NodePath.join(NodeOs.tmpdir(), "mori-spool-"),

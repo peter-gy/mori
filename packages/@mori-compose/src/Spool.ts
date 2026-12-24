@@ -42,6 +42,7 @@
 import * as NodeCrypto from "node:crypto";
 import * as NodeFs from "node:fs/promises";
 import * as NodePath from "node:path";
+import * as NodeTimers from "node:timers";
 import type * as Protocol from "@mori/core/Protocol";
 import * as Value from "@mori/core/Value";
 import * as Table from "@mori/core/Table";
@@ -276,15 +277,38 @@ export const make = Effect.fnUntraced(function* (options: Options) {
   /** The room reserved for the exports of each child out of the process, by notebook. */
   const reservations = new Map<string, number>();
 
+  /** Whether a turn that deletes the leftovers is due, and the wait before the next one. */
+  const sweep = { due: false, wait: 1000 };
+  /**
+   * Takes a turn for the leftovers after a wait that doubles up to 30 seconds, since
+   * nothing else may use the spool again. The timer keeps no process running.
+   */
+  const sweepLater = () => {
+    if (sweep.due) {
+      return;
+    }
+    sweep.due = true;
+    NodeTimers.setTimeout(() => {
+      sweep.due = false;
+      Effect.runFork(cleaning(Effect.void));
+    }, sweep.wait).unref();
+    sweep.wait = Math.min(sweep.wait * 2, 30_000);
+  };
+
   /** Deletes a file, or keeps it charged as a leftover when the deletion fails. */
   const remove = (path: string, bytes: number) =>
     Effect.promise(() =>
       NodeFs.rm(path, { force: true }).then(
         () => {
           leftovers.delete(path);
+
+          if (leftovers.size === 0) {
+            sweep.wait = 1000;
+          }
         },
         () => {
           leftovers.set(path, bytes);
+          sweepLater();
         },
       ),
     );
