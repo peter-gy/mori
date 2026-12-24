@@ -81,12 +81,17 @@ const escape = (text: string) =>
 export function make(comment: string): Format {
   const prefix = comment + " ";
   const quoted = escape(prefix);
+  // JSON may hold line separators such as U+2028, which `.` does not match.
   const marker = new RegExp(
-    "^" + quoted + String.raw`@cell(?:[ \t]+([^\s{][^\s]*))?(?:[ \t]+(\{.*\}))?[ \t]*$`,
+    "^" +
+      quoted +
+      String.raw`@cell(?:[ \t]+([^\s{][^\s]*))?(?:[ \t]+(\{[^\n]*\}))?[ \t]*$`,
   );
-  const appMarker = new RegExp("^" + quoted + String.raw`@app[ \t]+(\{.*\})[ \t]*$`);
+  const appMarker = new RegExp(
+    "^" + quoted + String.raw`@app[ \t]+(\{[^\n]*\})[ \t]*$`,
+  );
   /** A comment line with any backslashes before an `@cell` that may follow them. */
-  const markerLike = new RegExp("^" + quoted + String.raw`(\\*)(@cell.*)$`);
+  const markerLike = new RegExp("^" + quoted + String.raw`(\\*)(@cell[^\n]*)$`);
   const isMarker = (line: string) => marker.test(line);
 
   /** Adds a backslash to a code line that is a marker or an escaped one. */
@@ -214,7 +219,7 @@ export function make(comment: string): Format {
   };
 
   const isDocument = (text: string) => {
-    const first = text.split(/\r?\n/, 1)[0] ?? "";
+    const first = Document.normalize(text).split("\n", 1)[0] ?? "";
 
     return isMarker(first) || first.startsWith(prefix + "@app ");
   };

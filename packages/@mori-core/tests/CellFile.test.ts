@@ -132,3 +132,53 @@ it("reads the marker lines of a hash comment syntax", () => {
   expect(r.encode(r.decode(text))).toBe(text);
   expect(r.isDocument("# regular comment")).toBe(false);
 });
+
+it("keeps app config and settings that hold a line separator", () => {
+  const appConfig = { "mori.guide": "first\u2028second\u2029third" };
+  const cells = [
+    { id: Protocol.Schemas.CellId.make("a"), name: "a", code: "1", config: {} },
+  ];
+
+  expect(format.decode(format.encode({ appConfig, cells }))).toEqual({
+    appConfig,
+    cells,
+  });
+});
+
+it("reads a file that starts with a byte order mark", () => {
+  const marked = "\uFEFF// @cell a\r\n1\r\n";
+
+  expect(format.isDocument(marked)).toBe(true);
+  expect(format.decode(marked)).toEqual(format.decode("// @cell a\n1\n"));
+});
+
+it("reads back every cell of a few lines", () => {
+  const lines = [
+    "",
+    "x",
+    "// @cell",
+    String.raw`// \@cell a`,
+    "// @app {}",
+    "// @cell {",
+  ];
+  const codes = lines.flatMap((a) => [
+    a,
+    ...lines.flatMap((b) => [`${a}\n${b}`, ...lines.map((c) => `${a}\n${b}\n${c}`)]),
+  ]);
+  const lost = codes.filter((code) => {
+    const written = format.encode({
+      appConfig: {},
+      cells: [code, "next"].map((text, index) => ({
+        id: Protocol.Schemas.CellId.make(`c${index}`),
+        code: text,
+      })),
+    });
+
+    return (
+      JSON.stringify(format.decode(written).cells.map((cell) => cell.code)) !==
+      JSON.stringify([code, "next"])
+    );
+  });
+
+  expect(lost).toEqual([]);
+});

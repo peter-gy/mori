@@ -138,8 +138,9 @@ function canonical(value: unknown): string {
   return JSON.stringify(value);
 }
 
-/** Converts `\r\n` and `\r` line endings to `\n`. */
-export const normalize = (code: string): string => code.replaceAll(/\r\n?/g, "\n");
+/** Converts `\r\n` and `\r` line endings to `\n` and drops a leading byte order mark. */
+export const normalize = (code: string): string =>
+  code.replace(/^\uFEFF/, "").replaceAll(/\r\n?/g, "\n");
 
 /** The settings of a cell that sets none. */
 export const defaultConfig: Protocol.CellConfig = {
