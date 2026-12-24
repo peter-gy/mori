@@ -8,8 +8,14 @@
  * never, and a reload forgets everything but what the tab stored. The peer is anyone
  * else on the cell, such as a second tab, whose drafts this one never sees.
  *
- * @covers apps/@mori-web/src/views/notebook/DraftEdits.ts
- * @covers apps/@mori-web/src/views/notebook/Drafts.ts
+ * @covers apps/@mori-web/src/views/notebook/DraftEdits.ts#typed ef0d6b15d4ff3a36
+ * @covers apps/@mori-web/src/views/notebook/DraftEdits.ts#baseOf ff585a954d944c55
+ * @covers apps/@mori-web/src/views/notebook/DraftEdits.ts#refused 3fe5fbca6894c981
+ * @covers apps/@mori-web/src/views/notebook/DraftEdits.ts#accepted 99ec01118ded2b8c
+ * @covers apps/@mori-web/src/views/notebook/DraftEdits.ts#landed f2d5c2bac887c008
+ * @covers apps/@mori-web/src/views/notebook/Drafts.ts#StoreDrafts 87a94c4ead70ce72
+ * @covers apps/@mori-web/src/views/notebook/Drafts.ts#Drafts a7e3338934e5c930
+ * @covers apps/@mori-web/src/views/notebook/NotebookView.ts#NotebookViewUpdate.run 69a1fa7de9d8d79d
  * @bounds one tab, one cell, two texts typed, the second while an edit is out, one edit and one change of settings by a peer, one reload
  * @omits A crash between a keystroke and its storage, which run in one task. A host's restart, which gives cells new ids: `Drafts.test.ts` checks which cell each draft finds. Deleting the cell, which keeps the draft and offers it back.
  * @mutation forgetsOnReload typedCodeIsKept the tab's storage, so a reload starts without drafts
@@ -240,6 +246,13 @@ export const reload = () => {
   answered = "";
   shown = host;
   settle();
+};
+
+// A page with no unsent code and no edit on its way can stay as it is.
+export const rests = () => {
+  if (draft === null && sending === null && request === null) {
+    process.exit();
+  }
 };
 
 // Rules
