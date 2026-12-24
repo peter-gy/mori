@@ -50,6 +50,61 @@ describe("notebook files", () => {
   });
 });
 
+const code = (text: string) => Format.parse(text).cells.map((cell) => cell.code);
+
+describe("what a person typed", () => {
+  it("keeps text after a delimiter, in a file and at the top of a cell", () => {
+    expect(code(">>>markdown # Orders\nAll of them.\n")).toEqual([
+      ">>>markdown\n# Orders\nAll of them.",
+    ]);
+    const typed = ">>>markdown # Orders\nAll of them.";
+    const cell = { id: Protocol.Schemas.CellId.make("a"), code: typed };
+
+    expect(Format.split(typed)).toEqual({ kind: "malloy", marked: false, body: typed });
+    expect(code(Format.format({ cells: [cell], appConfig: {} }))).toEqual([typed]);
+  });
+
+  it("keeps app config that holds a line separator", () => {
+    const appConfig = { "mori.guide": "first\u2028second" };
+
+    expect(Format.parse(Format.format({ cells: [], appConfig }))).toEqual({
+      cells: [],
+      appConfig,
+    });
+  });
+
+  it("reads back every cell of a few lines", () => {
+    const lines = [
+      "",
+      "run: x",
+      ">>>malloy",
+      ">>>markdown a",
+      String.raw`\>>>sql`,
+      "// @app {}",
+    ];
+    const codes = lines.flatMap((a) => [
+      a,
+      ...lines.flatMap((b) => [`${a}\n${b}`, ...lines.map((c) => `${a}\n${b}\n${c}`)]),
+    ]);
+    const lost = codes.filter((typed) => {
+      // A cell that starts with the delimiter of its own kind reads as what follows it.
+      const { kind, marked, body } = Format.split(typed);
+      const kept = kind === "malloy" && marked ? body : typed;
+      const cells = [typed, "run: next"].map((text, index) => ({
+        id: Protocol.Schemas.CellId.make(`c${index}`),
+        code: text,
+      }));
+
+      return (
+        JSON.stringify(code(Format.format({ cells, appConfig: {} }))) !==
+        JSON.stringify([kept, "run: next"])
+      );
+    });
+
+    expect(lost).toEqual([]);
+  });
+});
+
 describe("model files", () => {
   const model = [
     "##! experimental.givens",
@@ -87,5 +142,13 @@ describe("model files", () => {
 
   it("writes an unchanged model byte for byte", () => {
     expect(Format.formatModel(Format.parseModel(model))).toBe(model);
+  });
+
+  it("writes a model that starts with blank lines byte for byte", () => {
+    for (const blank of ["", "\n", "\n\n", "\n\n\n"]) {
+      const text = `${blank}source: a is b\n\n\nquery: c is a -> d\n`;
+
+      expect(Format.formatModel(Format.parseModel(text))).toBe(text);
+    }
   });
 });

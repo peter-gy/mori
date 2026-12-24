@@ -54,10 +54,11 @@ export interface Split {
 const kindOf = (written: string | undefined): Kind =>
   written === "markdown" || written === "sql" ? written : "malloy";
 
-const delimiter = /^>>>(malloy|markdown|sql)\b(.*)$/;
+// JSON may hold line separators such as U+2028, which `.` does not match.
+const delimiter = /^>>>(malloy|markdown|sql)\b([^\n]*)$/;
 const cellComment =
-  /^\s*(?:\/\/|--)\s*@cell(?:[ \t]+([^\s{][^\s]*))?(?:[ \t]+(\{.*\}))?\s*$/;
-const appMarker = /^\/\/ @app[ \t]+(\{.*\})[ \t]*$/;
+  /^\s*(?:\/\/|--)\s*@cell(?:[ \t]+([^\s{][^\s]*))?(?:[ \t]+(\{[^\n]*\}))?\s*$/;
+const appMarker = /^\/\/ @app[ \t]+(\{[^\n]*\})[ \t]*$/;
 const settingsFields = Protocol.Schemas.CellConfig.fields;
 const decodeConfig = Schema.decodeUnknownSync(
   Schema.fromJsonString(
@@ -73,18 +74,22 @@ const decodeApp = Schema.decodeUnknownSync(
   Schema.fromJsonString(Schema.Record(Schema.String, Schema.Json)),
 );
 
+/** Whether the text after a delimiter is blank or a cell comment. */
+const isMarker = (rest = "") => rest.trim() === "" || cellComment.test(rest);
+
 /**
  * A cell's kind and the code its engine reads.
  *
  * A first line of `>>>markdown` or `>>>sql` marks the cell, and its body starts on the
- * second line. A first line of `>>>malloy` is dropped the same way.
+ * second line. A first line of `>>>malloy` is dropped the same way. A line that goes on
+ * with other text than a cell comment is code, so the text is never dropped with it.
  */
 export function split(code: string): Split {
   const end = code.indexOf("\n");
   const first = end === -1 ? code : code.slice(0, end);
   const found = delimiter.exec(first);
 
-  if (found === null) {
+  if (found === null || !isMarker(found[2])) {
     return { kind: "malloy", marked: false, body: code };
   }
 
@@ -180,7 +185,8 @@ export function parse(text: string): Contents {
         kind: kindOf(found[1]),
         name: marker?.[1],
         settings: marker?.[2],
-        body: [],
+        // Another program may write text after the delimiter, which the cell keeps.
+        body: isMarker(found[2]) ? [] : [(found[2] ?? "").trim()],
       });
     } else if (current) {
       current.body.push(unescape(line));
@@ -312,7 +318,8 @@ export function parseModel(text: string): Contents {
       top--;
     }
 
-    if (top > (boundaries.at(-1) ?? 0) && (lines[top - 1] ?? "").trim() === "") {
+    // The blank line separates two cells, so the one above holds at least one line.
+    if (top - 1 > (boundaries.at(-1) ?? 0) && (lines[top - 1] ?? "").trim() === "") {
       boundaries.push(top);
     }
   }
