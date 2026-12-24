@@ -127,8 +127,15 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
     /** Counts launches and stops, so a launch or session of an ended runtime is ignored. */
     let generation = 0;
     let launching: Fiber.Fiber<void> | null = null;
-    /** The latest revision the document analyzed. */
+    /** The latest revision of the document that a run or an analysis came with. */
     let committed = ctx.document;
+
+    // A run can arrive before the analysis of its revision, and the analysis after it.
+    const seen = (document: Document.State) => {
+      if (document.version >= committed.version) {
+        committed = document;
+      }
+    };
 
     const forgetAll = () => {
       results.clear();
@@ -388,7 +395,7 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
           display(work.runId, cell.id, executionId, result);
 
           for (const variable of result.variables) {
-            results.bind(variable.name, cell.id, executionId);
+            results.bind(variable.name, cell, executionId);
             report(Backend.Event.VariableBound({ executionId, ...variable }));
           }
 
@@ -415,6 +422,7 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
     const runCells = Effect.fnUntraced(function* (run: Backend.CellRun, work: Work) {
       const graph = analyze(run.document);
 
+      seen(run.document);
       yield* prune(run.document, graph);
       const cells = Graph.plan(run, graph, results, options.onCellChange);
       const executions = cells.map((cell) => ({
@@ -770,7 +778,7 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
         Effect.suspend(() => {
           const graph = analyze(document);
 
-          committed = document;
+          seen(document);
 
           return pruneDeleted.pipe(Effect.as(graph.cells));
         }),

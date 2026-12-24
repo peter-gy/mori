@@ -1,0 +1,250 @@
+/**
+ * What a `Cells` engine and its notebook agree on while cells are deleted, runtimes are
+ * replaced, and clients commit live values during a run.
+ */
+import { describe as group, expect, it } from "@effect/vitest";
+import type * as Bindings from "@mori/protocol/Bindings";
+import { Deferred, Effect, Stream } from "effect";
+import * as Cells from "../src/Cells.ts";
+import type * as Engine from "../src/Engine.ts";
+import * as Host from "../src/Host.ts";
+import type * as Protocol from "../src/Protocol.ts";
+import { Schemas } from "../src/Protocol.ts";
+import type * as Records from "../src/Records.ts";
+import type * as Transfer from "../src/Transfer.ts";
+import { body, cell, cellId, project, projectId } from "./fixtures.ts";
+
+const n1 = "n1";
+
+const engine: Engine.Engine = {
+  kind: "words",
+  name: "Words",
+  description: "Cells written as `defines <- reads`",
+  language: "plaintext",
+  logos: [],
+  extensions: ["words"],
+  guides: { host: { title: "Words", body: "" }, cells: "" },
+  load: () => Promise.reject(new Error("The test holds the backend itself")),
+};
+
+const control: Bindings.Control = { kind: "json" };
+const words = (text: string) => text.split(" ").filter((word) => word !== "");
+
+/** Reads `total <- price tax`, `export name`, or `live name <json>`. */
+const parse = (code: string): Cells.Cell => {
+  const [form, name = "", ...rest] = code.split(" ");
+
+  if (form === "export") {
+    return { defs: [], reads: [name], error: null, form: { kind: "export", name } };
+  }
+
+  if (form === "live") {
+    const value: Protocol.Json = JSON.parse(rest.join(" "));
+
+    return {
+      defs: [name],
+      reads: [],
+      error: null,
+      form: { kind: "live", name, value, control, problem: null },
+    };
+  }
+  const [defines = "", reads = ""] = code.split("<-");
+
+  return { defs: words(defines), reads: words(reads), error: null, form: null };
+};
+
+/** A gate a test holds closed while a step of the engine waits at it. */
+const gate = () => {
+  const entered = Deferred.makeUnsafe<void>();
+  const release = Deferred.makeUnsafe<void>();
+
+  return {
+    entered: Deferred.await(entered),
+    open: Deferred.succeed(release, undefined),
+    pass: Effect.andThen(Deferred.succeed(entered, undefined), Deferred.await(release)),
+  };
+};
+
+/** What the sessions of a test's engine do, and wait for. */
+interface Script {
+  /** Waits before an execution of the cell labelled so ends. */
+  readonly running?: (label: string, session: number) => Effect.Effect<void>;
+  /** Waits before the session's `stop` returns. */
+  readonly closing?: (session: number) => Effect.Effect<void>;
+  readonly spool?: Transfer.Spool;
+  readonly onCellChange?: "autorun" | "lazy";
+}
+
+const setup = Effect.fnUntraced(function* (
+  cells: Readonly<Record<string, string>>,
+  script: Script = {},
+) {
+  /** Each execution as `session label reads`, once it ended. */
+  const ran: Array<string> = [];
+  const launches: Array<Cells.Launch<Cells.Cell>> = [];
+  const launch: Cells.Spec<Cells.Cell>["launch"] = (context) =>
+    Effect.gen(function* () {
+      const session = launches.push(context);
+      const namespace = new Map<string, string>();
+      const succeed = (variables: ReadonlyArray<string>): Cells.Done => ({
+        updated: [],
+        result: {
+          status: "succeeded",
+          output: null,
+          json: "1",
+          variables: variables.map((name) => ({
+            name,
+            type: "word",
+            preview: namespace.get(name) ?? "",
+          })),
+        },
+      });
+
+      yield* Effect.addFinalizer(() => script.closing?.(session) ?? Effect.void);
+
+      return {
+        run: ({ label, inputs, outputs }) =>
+          Effect.gen(function* () {
+            const read = inputs.map((name) => `${name}=${namespace.get(name) ?? "?"}`);
+
+            yield* script.running?.(label, session) ?? Effect.void;
+            for (const name of outputs) {
+              namespace.set(name, label);
+            }
+            ran.push([session, label, ...read].join(" "));
+
+            return succeed(outputs);
+          }),
+        load: ({ name, text }) =>
+          Effect.sync(() => {
+            namespace.set(name, text);
+            ran.push(`${session} ${name}=${text}`);
+
+            return succeed([name]);
+          }),
+        export: () => Effect.sync(() => succeed([])),
+        assign: (name, text) => Effect.sync(() => void namespace.set(name, text)),
+        forget: (names) =>
+          Effect.sync(() => names.forEach((name) => namespace.delete(name))),
+        read: () => Effect.succeed(null),
+      };
+    });
+  const backend = Cells.backend(
+    engine,
+    {
+      comment: "#",
+      parse,
+      launch,
+      forms: { accepts: () => false, load: () => "", export: () => "" },
+    },
+    { onCellChange: script.onCellChange ?? "autorun", spool: script.spool },
+  );
+  const host = yield* Host.make();
+
+  yield* host.addProject(project, { backend });
+  const notebook = yield* host.registerNotebook({
+    projectId,
+    id: Schemas.NotebookId.make(n1),
+    name: "Words",
+    cells: Object.entries(cells).map(([id, code]) => cell(id, code)),
+    backend,
+  });
+  const start = Effect.gen(function* () {
+    const { runtime } = yield* host.start({ key: null, notebookId: n1, body: {} });
+
+    yield* notebook.awaitRuntime(runtime.id);
+
+    return runtime.id;
+  });
+  const run = (id: string) =>
+    host.run({ key: null, notebookId: n1, body: { cells: [{ id: cellId(id) }] } });
+  const finish = (id: string) =>
+    Effect.flatMap(run(id), ({ id: runId }) => notebook.awaitRun(runId));
+  const edit = (changes: ReadonlyArray<Protocol.Change>) =>
+    host.edit({ key: null, notebookId: n1, body: { changes } });
+  /** The snapshot a client that opens the stream now receives. */
+  const snapshot = Effect.scoped(
+    Effect.gen(function* () {
+      const events = yield* host.events({ notebookId: n1 });
+
+      return yield* Stream.runCollect(
+        events.pipe(Stream.takeUntil((entry) => entry.event === "ready")),
+      );
+    }),
+  );
+
+  yield* start;
+
+  return { host, notebook, launches, ran, start, run, finish, edit, snapshot };
+});
+
+/** Lets the notebook's fibers and its engine's run until nothing is left to do. */
+const quiet = Effect.repeat(Effect.yieldNow, { times: 200 });
+
+const deleteCell = (id: string): Protocol.Change => ({
+  kind: "delete_cell",
+  id: cellId(id),
+  base_etag: "*",
+});
+
+const records = <A>(entries: ReadonlyArray<Records.Entry>, kind: string) =>
+  entries.flatMap((entry) => (entry.event === kind ? [body<A>(entry)] : []));
+
+group("a cell deleted during a run", () => {
+  it.live("leaves no result behind when it was still queued", () =>
+    Effect.gen(function* () {
+      const held = gate();
+      const s = yield* setup(
+        { a: "x <-", b: "y <-" },
+        { running: (label) => (label === "a" ? held.pass : Effect.void) },
+      );
+
+      yield* s.run("a");
+      yield* held.entered;
+      const queued = yield* s.run("b");
+      yield* s.edit([deleteCell("b")]);
+      yield* held.open;
+      yield* s.notebook.awaitRun(queued.id);
+      yield* quiet;
+
+      const entries = yield* s.snapshot;
+      expect(
+        records<Protocol.Execution>(entries, "execution").map((item) => item.cell_id),
+      ).toEqual(["a"]);
+      expect(
+        records<Protocol.Variable>(entries, "variable").map((item) => item.name),
+      ).toEqual(["x"]);
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("runs again for its readers once an undo brought it back", () =>
+    Effect.gen(function* () {
+      const held = gate();
+      const s = yield* setup(
+        { a: "x <-", b: "y <- x", c: "z <-" },
+        { running: (label) => (label === "c" ? held.pass : Effect.void) },
+      );
+
+      yield* s.finish("a");
+      const long = yield* s.run("c");
+      yield* held.entered;
+      yield* s.edit([deleteCell("a")]);
+      yield* s.edit([{ kind: "create_cell", cell: cell("a", "x <-") }]);
+      yield* held.open;
+      yield* s.notebook.awaitRun(long.id);
+      yield* s.finish("b");
+
+      // The deletion took the result of `a`, so what `b` read must be a new one.
+      const entries = yield* s.snapshot;
+      const read = records<Protocol.Execution>(entries, "execution").find(
+        (item) => item.cell_id === "b",
+      );
+      const x = records<Protocol.Variable>(entries, "variable").find(
+        (item) => item.name === "x",
+      );
+
+      expect(x).toBeDefined();
+      expect(read?.state).toMatchObject({ depends_on: { x: x?.revision } });
+    }).pipe(Effect.scoped),
+  );
+});

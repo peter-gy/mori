@@ -48,6 +48,8 @@ interface TrackedRun {
   readonly requestId: string | null;
   readonly executions: Set<string>;
   readonly retired: Set<string>;
+  /** The cells deleted since the run was accepted, whose results it no longer shows. */
+  readonly deleted: Set<string>;
   /** The worst ending of any member, including members since removed. */
   worst: "failed" | "cancelled" | null;
 }
@@ -253,6 +255,7 @@ export class Executions {
       requestId,
       executions: new Set(),
       retired: new Set(),
+      deleted: new Set(),
       worst: null,
     });
 
@@ -288,7 +291,11 @@ export class Executions {
         continue;
       }
 
-      if (entry.cellId !== null) {
+      // A run goes on with the cells it was accepted with. The execution of one deleted
+      // since then shows until the run ends, and no cell retains it.
+      const shown = entry.cellId !== null && !tracked.deleted.has(entry.cellId);
+
+      if (entry.cellId !== null && shown) {
         const previousId = this.#cells.get(entry.cellId);
         const previous =
           previousId === undefined ? undefined : this.#results.get(previousId);
@@ -337,7 +344,7 @@ export class Executions {
         seq: 0,
       });
 
-      if (execution.cell_id !== null) {
+      if (execution.cell_id !== null && shown) {
         this.#cells.set(execution.cell_id, execution.id);
       }
       tracked.executions.add(execution.id);
@@ -860,8 +867,16 @@ export class Executions {
     return changes;
   }
 
-  /** Removes a deleted cell's completed result. A running one stays until its run ends. */
+  /**
+   * Removes a deleted cell's completed result. One that has not completed, or that an
+   * unfinished run has yet to plan, stays until its run ends.
+   */
   removeCell(cellId: string): Array<Change> {
+    for (const { run, deleted } of this.#runs.values()) {
+      if (run.state.status !== "completed") {
+        deleted.add(cellId);
+      }
+    }
     const current = this.#cells.get(cellId);
     this.#cells.delete(cellId);
     const changes = this.#retirePrevious(cellId);

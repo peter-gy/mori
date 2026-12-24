@@ -762,7 +762,7 @@ export const make = (options: Options): Backend.Make =>
         }
 
         for (const { name, value } of ended.success) {
-          results.bind(name, cell.id, executionId);
+          results.bind(name, cell, executionId);
           values.set(name, value);
           report(
             Backend.Event.VariableBound({
@@ -814,6 +814,7 @@ export const make = (options: Options): Backend.Make =>
         },
         etag: Protocol.Schemas.Etag.make("scratch"),
         version: 0,
+        created: 0,
         code_fingerprint: Protocol.Schemas.CodeFingerprint.make(fingerprint(run.code)),
       };
       const ended = yield* Effect.result(

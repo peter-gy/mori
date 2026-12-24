@@ -49,6 +49,12 @@ export interface Cell {
   readonly code_fingerprint: Protocol.CodeFingerprint;
   /** The document version at which the cell was created or last changed. */
   readonly version: number;
+  /**
+   * The document version at which the cell was created. A cell that was deleted and
+   * created again under its id, as an undo does, has a later one, so nothing takes the
+   * results of the deleted cell for its own.
+   */
+  readonly created: number;
 }
 
 /** The document at one revision. */
@@ -173,6 +179,7 @@ function makeCell(
     etag: etag([etag(code), name, ...values.map((v) => JSON.stringify(v))].join("\n")),
     code_fingerprint: Schemas.CodeFingerprint.make(fingerprint(code)),
     version,
+    created: version,
   };
 }
 
@@ -290,7 +297,12 @@ function commit(
 
   for (const cell of staged) {
     const previous = state.cells.get(cell.id);
-    cells.set(cell.id, previous?.etag === cell.etag ? previous : { ...cell, version });
+    cells.set(
+      cell.id,
+      previous?.etag === cell.etag
+        ? previous
+        : { ...cell, version, created: previous?.created ?? version },
+    );
   }
 
   const next = revised ? { ...candidate, cells, version } : state;

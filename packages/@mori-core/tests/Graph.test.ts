@@ -278,7 +278,7 @@ it.prop(
 
           expect(results.inputs(analysis?.refs ?? [])).toEqual(dependsOn);
           for (const name of analysis?.defs ?? []) {
-            results.bind(name, cell.id, id);
+            results.bind(name, cell, id);
             variables.set(name, {
               cell: cell.id,
               revision: { execution_id: id, update: 0 },
@@ -344,7 +344,7 @@ it("keeps a result current when its cell both reads and calls a name", () => {
 
   for (const cell of cells.cells.values()) {
     results.succeed(cell, results.inputs(graph.cells[cell.id]?.refs ?? []));
-    results.bind(cell.id, cell.id, Ids.execution());
+    results.bind(cell.id, cell, Ids.execution());
   }
   const [, reader] = [...cells.cells.values()];
 
@@ -374,7 +374,7 @@ it("plans the requested cells, their readers, and the ancestors without a curren
 
     if (cell !== undefined) {
       results.succeed(cell, results.inputs(graph.cells[id]?.refs ?? []));
-      results.bind(id, cell.id, Ids.execution());
+      results.bind(id, cell, Ids.execution());
     }
   }
   expect(planned("c", "lazy")).toEqual(["c"]);

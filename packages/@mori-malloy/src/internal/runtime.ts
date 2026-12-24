@@ -855,7 +855,7 @@ export const make = (options: Options): Backend.Make =>
         }
 
         for (const binding of ended.success) {
-          cellResults.bind(binding.name, cell.id, executionId);
+          cellResults.bind(binding.name, cell, executionId);
           report(Backend.Event.VariableBound({ executionId, ...binding }));
         }
         cellResults.succeed(cell, dependsOn);

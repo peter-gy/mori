@@ -426,11 +426,15 @@ export const sameRevision = (
  * The methods that take names out answer them, so the engine drops their values too.
  */
 export class Results {
-  readonly #owners = new Map<string, Protocol.CellId>();
+  readonly #owners = new Map<string, Pick<Document.Cell, "id" | "created">>();
   readonly #revisions = new Map<string, Protocol.Revision>();
   readonly #read = new Map<
     string,
-    { readonly fingerprint: string; readonly inputs: Inputs }
+    {
+      readonly fingerprint: string;
+      readonly created: number;
+      readonly inputs: Inputs;
+    }
   >();
 
   /** The revision `name` holds, or undefined while it is unbound. */
@@ -450,9 +454,9 @@ export class Results {
     return this.#read.has(cellId);
   }
 
-  /** Records that an execution of `cellId` bound `name`. */
-  bind(name: string, cellId: Protocol.CellId, executionId: Protocol.ExecutionId): void {
-    this.#owners.set(name, cellId);
+  /** Records that an execution of `cell` bound `name`. */
+  bind(name: string, cell: Document.Cell, executionId: Protocol.ExecutionId): void {
+    this.#owners.set(name, { id: cell.id, created: cell.created });
     this.#revisions.set(name, { execution_id: executionId, update: 0 });
   }
 
@@ -470,7 +474,11 @@ export class Results {
 
   /** Records that an execution of `cell` succeeded after reading `inputs`. */
   succeed(cell: Document.Cell, inputs: Inputs): void {
-    this.#read.set(cell.id, { fingerprint: cell.code_fingerprint, inputs });
+    this.#read.set(cell.id, {
+      fingerprint: cell.code_fingerprint,
+      created: cell.created,
+      inputs,
+    });
   }
 
   /** Drops the results of cells a run plans, whose executions retire, with their names. */
@@ -479,24 +487,28 @@ export class Results {
       this.#read.delete(id);
     }
 
-    return this.#unbind((_name, owner) => cellIds.has(owner));
+    return this.#unbind((_name, owner) => cellIds.has(owner.id));
   }
 
   /**
    * Drops the results of cells that left `document`, and the names whose cell left it
-   * or, given the document's `graph`, no longer defines them.
+   * or, given the document's `graph`, no longer defines them. A cell deleted and created
+   * again under its id left it.
    */
   prune(document: Document.State, graph?: Pick<Graph, "cells">): Array<string> {
-    for (const id of this.#read.keys()) {
-      if (!document.cells.has(id)) {
+    const holds = (id: string, created: number) =>
+      document.cells.get(id)?.created === created;
+
+    for (const [id, { created }] of this.#read) {
+      if (!holds(id, created)) {
         this.#read.delete(id);
       }
     }
 
     return this.#unbind(
       (name, owner) =>
-        !document.cells.has(owner) ||
-        (graph !== undefined && !(graph.cells[owner]?.defs ?? []).includes(name)),
+        !holds(owner.id, owner.created) ||
+        (graph !== undefined && !(graph.cells[owner.id]?.defs ?? []).includes(name)),
     );
   }
 
@@ -544,15 +556,16 @@ export class Results {
         !cell.config.disabled &&
         blocking(analysis) === undefined &&
         last.fingerprint === cell.code_fingerprint &&
+        last.created === cell.created &&
         Object.keys(last.inputs).length === refs.size &&
         [...refs].every(
           (name) =>
             Object.hasOwn(last.inputs, name) &&
             sameRevision(this.#revisions.get(name), last.inputs[name]) &&
             // The cell that bound the name may define it no more, and is no parent then.
-            isCurrent(this.#owners.get(name) ?? null),
+            isCurrent(this.#owners.get(name)?.id ?? null),
         ) &&
-        analysis.defs.every((name) => this.#owners.get(name) === id) &&
+        analysis.defs.every((name) => this.#owners.get(name)?.id === id) &&
         (analysis.parents ?? []).every(isCurrent);
 
       known.set(id, current);
@@ -563,7 +576,9 @@ export class Results {
     return isCurrent;
   }
 
-  #unbind(leaves: (name: string, owner: Protocol.CellId) => boolean): Array<string> {
+  #unbind(
+    leaves: (name: string, owner: Pick<Document.Cell, "id" | "created">) => boolean,
+  ): Array<string> {
     const gone = [...this.#owners].flatMap(([name, owner]) =>
       leaves(name, owner) ? [name] : [],
     );

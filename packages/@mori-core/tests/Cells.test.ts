@@ -188,3 +188,66 @@ it.live("loads a live value again when a client commits another during its load"
     ]);
   }).pipe(Effect.scoped),
 );
+
+it.live("keeps what a new cell bound when its run came before its analysis", () =>
+  Effect.gen(function* () {
+    const reports: Array<Backend.Event> = [];
+    const notebookId = Schemas.NotebookId.make("n1");
+    const id = Schemas.CellId.make("a");
+    const before = Document.make({ notebookId, cells: [] });
+    const edited = Document.apply(before, [
+      { kind: "create_cell", cell: { id, code: "x" } },
+    ]);
+
+    if (edited._tag !== "Applied") {
+      throw new Error("The edit did not apply");
+    }
+    const backend = yield* Cells.backend(
+      engine,
+      {
+        comment: "#",
+        parse: () => ({ defs: ["x"], reads: [], error: null, form: null }),
+        launch: () =>
+          Effect.succeed({
+            ...session,
+            run: () =>
+              Effect.succeed({
+                result: {
+                  status: "succeeded",
+                  output: null,
+                  variables: [{ name: "x", type: "number", preview: "1" }],
+                },
+                updated: [],
+              }),
+          }),
+        forms: { accepts: () => false, load: () => "", export: () => "" },
+      },
+      { onCellChange: "autorun" },
+    )({
+      notebookId,
+      document: before,
+      report: (event) =>
+        Effect.sync(() => {
+          reports.push(event);
+        }),
+    });
+
+    yield* backend.start(Ids.runtime(), undefined);
+    yield* Effect.repeat(Effect.yieldNow, { times: 20 });
+    yield* backend.runCells({
+      runId: Ids.run(),
+      document: edited.state,
+      cellIds: [id],
+    });
+    yield* Effect.repeat(Effect.yieldNow, { times: 50 });
+
+    expect(reports.map((event) => event._tag)).toEqual([
+      "Running",
+      "Planned",
+      "Started",
+      "VariableBound",
+      "Completed",
+      "RunDone",
+    ]);
+  }).pipe(Effect.scoped),
+);
