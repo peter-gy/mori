@@ -13,9 +13,10 @@
  * and whose path a request's path must equal or continue past a `/`. A request URL
  * passes when it parses the same way for mori and for curl: no user name or password,
  * no backslash, white space, or control character, and a host spelled as a name, an
- * IPv4 address in dotted decimal, or a bracketed IPv6 address. Its path may not step out
- * with an encoded slash, as `/api/..%2fadmin` does on a server that decodes it before it
- * resolves the `..`. With `allow`, a cell
+ * IPv4 address in dotted decimal, or a bracketed IPv6 address. Its path may hold no
+ * segment that some server reads as `..`, as one that decodes the path before it resolves
+ * it reads `/api/..%2fadmin`, and one that drops path parameters `/api/..;/admin`. With
+ * `allow`, a cell
  * may set only the options in `allowedOptions` and the file options `hostFiles`
  * allows, and its URLs may read no name
  * the cell itself defines, through `[Options]` variables or the captures of an earlier
@@ -132,12 +133,54 @@ export function prefixes(allow: ReadonlyArray<string>): ReadonlyArray<Prefix> | 
   return parsed;
 }
 
-/** Whether a server that decodes the path first could read a `..` in it. */
-const climbs = (pathname: string) =>
-  pathname
-    .replaceAll(/%2e/gi, ".")
-    .split(/\/|%2f|%5c/i)
-    .includes("..");
+/** Overlong UTF-8 of the three characters, which lax decoders accept. */
+const overlong = [
+  [/%c0%ae|%e0%80%ae|%f0%80%80%ae/gi, "."],
+  [/%c0%af|%e0%80%af|%f0%80%80%af/gi, "/"],
+  [/%c1%9c|%e0%81%9c|%f0%80%81%9c/gi, "\\"],
+] as const;
+
+/** A path with one layer of its escapes decoded, as leniently as any server does. */
+function decoded(path: string): string {
+  let text = path;
+
+  for (const [bytes, character] of overlong) {
+    text = text.replaceAll(bytes, character);
+  }
+
+  return text
+    .replaceAll(/%u([0-9a-f]{4})/gi, (_, hex: string) =>
+      String.fromCodePoint(Number.parseInt(hex, 16)),
+    )
+    .replaceAll(/(?:%[0-9a-f]{2})+/gi, (bytes) =>
+      Buffer.from(bytes.replaceAll("%", ""), "hex").toString("utf8"),
+    );
+}
+
+/**
+ * Whether some server could read a `..` in the path.
+ *
+ * Servers and the proxies in front of them decode a path once or more, take a backslash
+ * or a compatible form of a dot or slash for the plain one, skip white space and control
+ * characters, and end a segment at its parameters or at an encoded `?`, `#`, or null.
+ */
+function climbs(pathname: string): boolean {
+  let path = pathname;
+
+  // Each layer shortens the text, so this ends.
+  for (let next = decoded(path); next !== path; next = decoded(path)) {
+    path = next;
+  }
+
+  return path
+    .normalize("NFKC")
+    .split(/[/\\\u2044\u2215]/)
+    .some((segment) => {
+      const [name = ""] = segment.split(/[;?#\0]/);
+
+      return name.replaceAll(/[\s\p{Cc}]/gu, "") === "..";
+    });
+}
 
 /** Whether `url` lies under one of the prefixes. */
 export function permits(allow: ReadonlyArray<Prefix>, text: string): boolean {
