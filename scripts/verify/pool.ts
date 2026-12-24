@@ -3,6 +3,7 @@
  *
  * @module
  */
+import * as NodeOs from "node:os";
 import * as NodeWorker from "node:worker_threads";
 import * as Model from "./model.ts";
 
@@ -18,18 +19,42 @@ export interface Pool extends AsyncDisposable {
   readonly check: (job: Job) => Promise<Model.Run>;
 }
 
-/** Makes a pool of `size` threads that gives up on a check after `limit` seconds. */
-export const make = (size: number, limit: number): Pool => {
+// The most a check of any spec here kept alive was 0.8 GB, a third of it tla-ts itself.
+const heap = 1536;
+
+// A thread also holds about 200 MB outside its heap, and new objects before they age.
+const perThread = 2 * 1024 ** 3;
+
+// tla-ts keeps about 6 MB of every check, which a thread gives back only by ending.
+const checksPerThread = 40;
+
+/**
+ * How many threads fit into three quarters of the memory this process may use, which a
+ * container or a service can set below the machine's.
+ */
+export const capacity = (
+  memory = Math.min(
+    NodeOs.totalmem(),
+    process.constrainedMemory() || Number.POSITIVE_INFINITY,
+  ),
+) => Math.max(1, Math.floor((memory * 0.75) / perThread));
+
+/**
+ * Makes a pool of `size` threads that gives up on a check after `limit` seconds, or once
+ * it needs more than `megabytes` of heap.
+ */
+export const make = (size: number, limit: number, megabytes = heap): Pool => {
   const waiting: Array<Job & { readonly done: (run: Model.Run) => void }> = [];
   const idle: Array<NodeWorker.Worker> = [];
-  const all = new Set<NodeWorker.Worker>();
+  // Every thread that has not ended, with how many checks it ran.
+  const all = new Map<NodeWorker.Worker, number>();
 
   const start = () => {
     const thread = new NodeWorker.Worker(new URL("./worker.ts", import.meta.url), {
       // Deep specs need the stack tla-ts gives its own threads.
-      resourceLimits: { stackSizeMb: 8, maxOldGenerationSizeMb: 4096 },
+      resourceLimits: { stackSizeMb: 8, maxOldGenerationSizeMb: megabytes },
     });
-    all.add(thread);
+    all.set(thread, 0);
     return thread;
   };
 
@@ -49,14 +74,19 @@ export const make = (size: number, limit: number): Pool => {
     const settle = (run: Model.Run, reusable: boolean) => {
       clearTimeout(timer);
       thread.off("message", answer).off("error", crash).off("exit", exit);
-      if (reusable) {
-        idle.push(thread);
-      } else {
-        all.delete(thread);
-        void thread.terminate();
-      }
+      const checks = (all.get(thread) ?? 0) + 1;
+      all.set(thread, checks);
       job.done(run);
-      next();
+      if (reusable && checks < checksPerThread) {
+        idle.push(thread);
+        next();
+        return;
+      }
+      // The next thread starts once this one gave its memory back.
+      void thread.terminate().then(() => {
+        all.delete(thread);
+        next();
+      });
     };
     const stop = (message: string) =>
       settle(Model.unfinished(message, Math.round(performance.now() - started)), false);
@@ -69,7 +99,14 @@ export const make = (size: number, limit: number): Pool => {
     };
     const answer = (message: Model.Run | "ready") =>
       message === "ready" ? begin() : settle(message, true);
-    const crash = (error: unknown) => stop(String(error));
+    const crash = (error: unknown) =>
+      stop(
+        error instanceof Error &&
+          "code" in error &&
+          error.code === "ERR_WORKER_OUT_OF_MEMORY"
+          ? `it needed more than the ${megabytes} MB of memory a check may use`
+          : String(error),
+      );
     const exit = (code: number) =>
       stop(`the checking thread stopped with code ${code}`);
     thread.on("message", answer).on("error", crash).on("exit", exit);
@@ -87,7 +124,7 @@ export const make = (size: number, limit: number): Pool => {
         next();
       }),
     [Symbol.asyncDispose]: async () => {
-      await Promise.all([...all].map((thread) => thread.terminate()));
+      await Promise.all([...all.keys()].map((thread) => thread.terminate()));
       all.clear();
     },
   };
