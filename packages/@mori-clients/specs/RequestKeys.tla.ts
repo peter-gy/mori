@@ -10,6 +10,9 @@
  *
  * @covers packages/@mori-clients/src/internal/keys.ts fc44e76ed17c92ab
  * @covers packages/@mori-clients/src/Mutations.ts#make 80f19450cd261a52
+ * @covers packages/@mori-clients/src/Mutations.ts#evades c337ce8355d82f5c
+ * @covers packages/@mori-clients/src/Mutations.ts#unheard 150aa2b44093189d
+ * @covers packages/@mori-clients/src/Mutations.ts#intents 742631d8a6383e7b
  * @covers packages/@mori-core/src/Idempotency.ts#make c59249db13743dd0
  * @bounds three calls, one of them an interrupt, two tries each, two faults of the network, and four with `--full`
  * @omits A host that restarts and forgets every key at once. Its runs end with it.

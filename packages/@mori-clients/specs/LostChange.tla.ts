@@ -12,6 +12,7 @@
  *
  * @covers packages/@mori-clients/src/internal/shown.ts#replacedEdit a6a6d80ea2c0f76d
  * @covers packages/@mori-clients/src/internal/shown.ts#later 1c35c64087927c42
+ * @covers packages/@mori-clients/src/internal/shown.ts#see af57d27b8bb4821c
  * @covers packages/@mori-clients/src/internal/already.ts d00b0f46bbf6d924
  * @covers packages/@mori-clients/src/Client.ts#already a4bd61ef678de04e
  * @covers packages/@mori-clients/src/Mutations.ts#make.mutate d31e5c51c27f0f80
@@ -24,7 +25,7 @@
  * @mutation ignoresTheStream savedMeansSaved Without that word, an answer would stand after the client saw the change taken back.
  * @mutation remakesWithinACall undoesOnlyWhenAsked A call's own second try would undo what another client did after the first.
  * @mutation reportsStale refusedMeansDifferent An edit that a restarted host already holds would be reported as refused.
- * @finding forgets undoesOnlyWhenAsked A host that restarted has forgotten the first try. If another client took the change back unseen, before or after, the cell has the content and etag the client read, so the edit is made again.
+ * @finding forgets undoesOnlyWhenAsked A call tries again after its host restarted, which forgets keys, and after another client took the change back. The cell has the content and etag the client read, so the edit is made. A host that kept no record cannot tell, and to report such a try as unknown would do so for every restart during an edit.
  * @module
  */
 import * as Already from "../src/internal/already.ts";
