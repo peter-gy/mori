@@ -6,11 +6,12 @@
 import * as NodeFs from "node:fs/promises";
 import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
+import * as NodeTimers from "node:timers/promises";
 import { afterEach, assert, beforeEach, describe, expect, it } from "@effect/vitest";
 import { vi } from "vite-plus/test";
 import * as Document from "@mori/core/Document";
 import { Protocol } from "@mori/core";
-import { Effect } from "effect";
+import { Effect, Fiber } from "effect";
 import type * as Names from "../../@mori-core/src/internal/names.ts";
 import * as Sidecar from "../src/internal/sidecar.ts";
 
@@ -113,6 +114,34 @@ describe("a sidecar save", () => {
       expect(yield* Effect.promise(() => NodeFs.readFile(file, "utf8"))).toContain(
         "SELECT 3",
       );
+    }),
+  );
+
+  it.effect("asks nothing after a client left while its save was written", () =>
+    Effect.gen(function* () {
+      const file = NodePath.join(dir, "shop.duckdb.mori.json");
+      const sidecar = yield* Sidecar.open(file, [cell("SELECT 1")]);
+      yield* sidecar.save(document("SELECT 2"), {});
+      const reached = Promise.withResolvers<void>();
+      const go = Promise.withResolvers<void>();
+      exchanging.work = () => {
+        reached.resolve();
+        return go.promise;
+      };
+      const saving = yield* Effect.forkChild(sidecar.save(document("SELECT 3"), {}));
+      yield* Effect.promise(() => reached.promise);
+      const leaving = yield* Effect.forkChild(Fiber.interrupt(saving));
+      yield* Effect.yieldNow;
+      go.resolve();
+      yield* Fiber.join(leaving);
+      // The abandoned save may still be writing.
+      yield* Effect.promise(() => NodeTimers.setTimeout(50));
+
+      expect(
+        yield* Effect.result(sidecar.save(document("SELECT 4"), {})),
+      ).toMatchObject({
+        _tag: "Success",
+      });
     }),
   );
 });

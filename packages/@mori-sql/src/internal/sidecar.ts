@@ -78,54 +78,56 @@ export const open = Effect.fnUntraced(function* (
   const initial = yield* attempt(async () => decode(previous));
   const lock = yield* Semaphore.make(1);
 
-  const save: NonNullable<Backend.Backend["save"]> = Effect.fnUntraced(function* (
-    document,
-    decisions,
-  ) {
-    const current = yield* attempt(read);
+  const save: NonNullable<Backend.Backend["save"]> = Effect.fnUntraced(
+    function* (document, decisions) {
+      const current = yield* attempt(read);
 
-    if (current !== previous) {
-      if (decisions.sidecar === "reload") {
-        const content = yield* attempt(async () => decode(current));
+      if (current !== previous) {
+        if (decisions.sidecar === "reload") {
+          const content = yield* attempt(async () => decode(current));
 
-        return {
-          kind: "reloaded" as const,
-          ...content,
-          adopted: Effect.sync(() => {
-            previous = current;
-          }),
-        };
+          return {
+            kind: "reloaded" as const,
+            ...content,
+            adopted: Effect.sync(() => {
+              previous = current;
+            }),
+          };
+        }
+
+        if (decisions.sidecar !== "overwrite") {
+          return yield* changed();
+        }
       }
 
-      if (decisions.sidecar !== "overwrite") {
-        return yield* changed();
+      const raw =
+        JSON.stringify(
+          {
+            version: 1,
+            cells: document.cells
+              .values()
+              .filter((c) => base.cells.get(c.id)?.etag !== c.etag)
+              .map(Document.cellInput)
+              .toArray(),
+            order: [...document.cells.keys()],
+            removed: [...base.cells.keys()].filter((id) => !document.cells.has(id)),
+            appConfig: document.appConfig,
+          },
+          null,
+          2,
+        ) + "\n";
+
+      const saved = yield* attempt(() => Files.replaceAt(file, raw, current));
+
+      if (saved.kind === "conflict") {
+        return yield* changed(saved.copies);
       }
-    }
-
-    const raw =
-      JSON.stringify(
-        {
-          version: 1,
-          cells: document.cells
-            .values()
-            .filter((c) => base.cells.get(c.id)?.etag !== c.etag)
-            .map(Document.cellInput)
-            .toArray(),
-          order: [...document.cells.keys()],
-          removed: [...base.cells.keys()].filter((id) => !document.cells.has(id)),
-          appConfig: document.appConfig,
-        },
-        null,
-        2,
-      ) + "\n";
-
-    const saved = yield* attempt(() => Files.replaceAt(file, raw, current));
-
-    if (saved.kind === "conflict") {
-      return yield* changed(saved.copies);
-    }
-    previous = raw;
-  }, lock.withPermits(1));
+      previous = raw;
+    },
+    // A write that finishes after its client left has to be known to the next save.
+    Effect.uninterruptible,
+    lock.withPermits(1),
+  );
 
   return { ...initial, save };
 });
