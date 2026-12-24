@@ -146,7 +146,17 @@ export function preview(value: unknown): string {
     : text + suffix;
 }
 
-/** A JSON value standing for `value`, cut off at `depth` levels and 200 items. */
+/** The items of a list or fields of an object that its JSON shows. */
+const shownItems = 200;
+
+/** Says how many of `count` items the JSON leaves out, or nothing when it shows all. */
+const left = (count: number) =>
+  count > shownItems ? [`… ${(count - shownItems).toLocaleString("en-US")} more`] : [];
+
+/**
+ * A JSON value standing for `value`, cut off at `depth` levels and {@link shownItems}
+ * items, with a last item that says how many it leaves out.
+ */
 function toJson(value: unknown, depth: number, seen: Set<object>): Json {
   if (value === null || Predicate.isString(value) || Predicate.isBoolean(value)) {
     return value;
@@ -180,15 +190,26 @@ function toJson(value: unknown, depth: number, seen: Set<object>): Json {
   let json: Json;
 
   if (Array.isArray(value)) {
-    json = value.slice(0, 200).map((item: unknown) => toJson(item, depth - 1, seen));
+    json = [
+      ...value
+        .slice(0, shownItems)
+        .map((item: unknown) => toJson(item, depth - 1, seen)),
+      ...left(value.length),
+    ];
   } else if (Predicate.isDate(value)) {
     json = Number.isNaN(value.getTime()) ? "Invalid Date" : value.toISOString();
   } else {
-    json = Object.fromEntries(
-      Object.entries(value)
-        .slice(0, 200)
-        .map(([key, item]: [string, unknown]) => [key, toJson(item, depth - 1, seen)]),
-    );
+    const entries = Object.entries(value);
+    const fields: ReadonlyArray<readonly [string, Json]> = [
+      ...entries
+        .slice(0, shownItems)
+        .map(
+          ([key, item]: [string, unknown]) =>
+            [key, toJson(item, depth - 1, seen)] as const,
+        ),
+      ...left(entries.length).map((text) => ["…", text] as const),
+    ];
+    json = Object.fromEntries(fields);
   }
 
   seen.delete(value);
