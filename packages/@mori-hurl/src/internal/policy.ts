@@ -13,7 +13,9 @@
  * and whose path a request's path must equal or continue past a `/`. A request URL
  * passes when it parses the same way for mori and for curl: no user name or password,
  * no backslash, white space, or control character, and a host spelled as a name, an
- * IPv4 address in dotted decimal, or a bracketed IPv6 address. With `allow`, a cell
+ * IPv4 address in dotted decimal, or a bracketed IPv6 address. Its path may not step out
+ * with an encoded slash, as `/api/..%2fadmin` does on a server that decodes it before it
+ * resolves the `..`. With `allow`, a cell
  * may set only the options in `allowedOptions` and the file options `hostFiles`
  * allows, and its URLs may read no name
  * the cell itself defines, through `[Options]` variables or the captures of an earlier
@@ -130,12 +132,20 @@ export function prefixes(allow: ReadonlyArray<string>): ReadonlyArray<Prefix> | 
   return parsed;
 }
 
+/** Whether a server that decodes the path first could read a `..` in it. */
+const climbs = (pathname: string) =>
+  pathname
+    .replaceAll(/%2e/gi, ".")
+    .split(/\/|%2f|%5c/i)
+    .includes("..");
+
 /** Whether `url` lies under one of the prefixes. */
 export function permits(allow: ReadonlyArray<Prefix>, text: string): boolean {
   const url = parse(text);
 
   return (
     url !== undefined &&
+    !climbs(url.pathname) &&
     allow.some(
       (prefix) =>
         url.protocol === prefix.protocol &&
