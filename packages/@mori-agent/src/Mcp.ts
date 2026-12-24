@@ -23,6 +23,7 @@ import {
   Effect,
   Layer,
   Logger,
+  Option,
   PlatformError,
   Schedule,
   Schema,
@@ -31,6 +32,7 @@ import {
   Stream,
 } from "effect";
 import { McpProtocol, McpSchema, McpServer } from "effect/ai";
+import { HttpServerRequest } from "effect/http";
 import type { HttpRouter } from "effect/http";
 import * as Handlers from "./Handlers.ts";
 import * as Hosts from "./Hosts.ts";
@@ -44,13 +46,19 @@ import * as Tools from "./Tools.ts";
 /** The server's name and version as MCP clients see them. */
 export const server = { name: "mori", version: "0.2.0" };
 
-/** Supported MCP protocol revisions, newest first. */
-export const protocols = [
-  McpProtocol.v2026_07_28,
+/**
+ * The MCP protocol revisions served over HTTP, newest first. All of them open a session,
+ * which says whose read vouches for an edit. Revision 2026-07-28 has none, so a client
+ * that speaks it falls back to one of these.
+ */
+const sessionful = [
   McpProtocol.v2025_11_25,
   McpProtocol.v2025_06_18,
   McpProtocol.v2025_03_26,
 ] as const;
+
+/** The MCP protocol revisions served over stdio, which has one client, newest first. */
+export const protocols = [McpProtocol.v2026_07_28, ...sessionful] as const;
 
 /**
  * What an agent reads when it connects: what mori is, the hosts running now with the
@@ -361,9 +369,57 @@ export interface HttpOptions extends Options {
   readonly allowedOrigins?: ReadonlyArray<string> | undefined;
 }
 
-const localServices = (options: Options) =>
+/** How many MCP sessions keep their reads. The one used longest ago goes first. */
+const sessionLimit = 1000;
+
+/**
+ * What the agent of each MCP session read, for a server that several agents share. One
+ * agent's read never vouches for another's edit, and each hears the guides itself.
+ */
+const sessionReads = Layer.sync(Reads.Service, () => {
+  const sessions = new Map<string, Reads.Interface>();
+  const sessionless = Reads.unrecorded(
+    "This request names no MCP session, so mori cannot tell that you read it. Connect again and pass the `Mcp-Session-Id` the server answers.",
+  );
+  const readsOf = (session: string) => {
+    const reads = sessions.get(session) ?? Reads.inMemory();
+    sessions.delete(session);
+    sessions.set(session, reads);
+    for (const oldest of sessions.keys()) {
+      if (sessions.size <= sessionLimit) {
+        break;
+      }
+      sessions.delete(oldest);
+    }
+    return reads;
+  };
+  const mine = Effect.map(
+    Effect.serviceOption(HttpServerRequest.HttpServerRequest),
+    (request) => {
+      const session = Option.getOrUndefined(request)?.headers["mcp-session-id"];
+      return session === undefined ? sessionless : readsOf(session);
+    },
+  );
+  return Reads.Service.of({
+    get: (notebook) => Effect.flatMap(mine, (reads) => reads.get(notebook)),
+    update: (notebook, change) =>
+      Effect.flatMap(mine, (reads) => reads.update(notebook, change)),
+    // A stream that reset lost what every agent read of the notebook.
+    forget: (notebook) =>
+      Effect.suspend(() =>
+        Effect.forEach([...sessions.values()], (reads) => reads.forget(notebook), {
+          discard: true,
+        }),
+      ),
+    seen: Effect.flatMap(mine, (reads) => reads.seen),
+    see: (sections) => Effect.flatMap(mine, (reads) => reads.see(sections)),
+    unkept: Effect.flatMap(mine, (reads) => reads.unkept),
+  });
+});
+
+const localServices = (options: Options, reads: Layer.Layer<Reads.Service>) =>
   Layer.mergeAll(
-    Reads.memory,
+    reads,
     Local.layer(options).pipe(Layer.provide(Layer.succeed(Local.Web, options.web))),
   );
 
@@ -390,13 +446,13 @@ export const layer = (options: Options) =>
     Layer.provide(stdio),
     // Standard output carries the protocol, so logs go to standard error.
     Layer.provide(Layer.succeed(Logger.LogToStderr, true)),
-    Layer.provide(localServices(options)),
+    Layer.provide(localServices(options, Reads.memory)),
   );
 
 /**
  * Registers mori's MCP server on an Effect `HttpRouter` over Streamable HTTP (default
  * `/mcp`), sharing the exact same tools, visibility, resources, prompts, and skill as
- * stdio `mori mcp`.
+ * stdio `mori mcp`. Each session is an agent of its own, which replaces only what it read.
  *
  * It answers any request without an `Origin`, so put `Http.guard` from `@mori/core/Http`
  * in front of it: its tools run code on every host they reach.
@@ -412,9 +468,9 @@ export const layerHttp = (options: HttpOptions) =>
         description:
           "Work with the notebooks of every mori and marimo host on this machine",
         instructions: instructions(found),
-        protocols,
+        protocols: sessionful,
         allowedOrigins: options.allowedOrigins,
         registrations: registrations(hosts, found.hosts),
       });
     }),
-  ).pipe(Layer.provide(localServices(options)));
+  ).pipe(Layer.provide(localServices(options, sessionReads)));

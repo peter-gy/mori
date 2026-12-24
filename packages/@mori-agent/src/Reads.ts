@@ -12,9 +12,10 @@
  * hold something else now.
  *
  * The service also remembers which guide sections the agent was given, so a later
- * read gives only the guidance it has not seen. {@link memory} keeps both for one
- * session, `Local.reads` in a file that one agent's separate `mori agent` calls share,
- * and {@link unnamed} nowhere, for a call that does not say whose it is.
+ * read gives only the guidance it has not seen. {@link memory} keeps both for a process
+ * that serves one agent, `Mcp.layerHttp` for each MCP session it serves, `Local.reads` in
+ * a file that one agent's separate `mori agent` calls share, and {@link unnamed} nowhere,
+ * for a call that does not say whose it is.
  *
  * @module
  */
@@ -266,8 +267,8 @@ export const make = ({ load, change, explain }: Store) => {
   });
 };
 
-/** Reads kept for the life of the process, as one MCP session keeps them. */
-export const memory = Layer.sync(Service, () => {
+/** Keeps reads in memory. */
+export const inMemory = (): Interface => {
   let kept = nothing;
   return make({
     load: () => kept,
@@ -276,7 +277,21 @@ export const memory = Layer.sync(Service, () => {
     },
     explain: String,
   });
-});
+};
+
+/** Reads kept for the life of the process, which serves one agent. */
+export const memory = Layer.sync(Service, inMemory);
+
+/** Records nothing, for a call that does not say whose it is. `why` is what to do about it. */
+export const unrecorded = (why: string): Interface =>
+  Service.of({
+    get: () => Effect.succeed(empty),
+    update: () => Effect.void,
+    forget: () => Effect.void,
+    seen: Effect.succeed(new Set<string>()),
+    see: () => Effect.void,
+    unkept: Effect.succeed(why),
+  });
 
 /**
  * Records nothing, for a `mori agent` call without a name. Two agents would share what
@@ -284,14 +299,7 @@ export const memory = Layer.sync(Service, () => {
  */
 export const unnamed = Layer.succeed(
   Service,
-  Service.of({
-    get: () => Effect.succeed(empty),
-    update: () => Effect.void,
-    forget: () => Effect.void,
-    seen: Effect.succeed(new Set<string>()),
-    see: () => Effect.void,
-    unkept: Effect.succeed(
-      "mori agent keeps what you read under your name, and this call has none. Choose one no other agent uses, such as `--name <task>-<4 random letters>`. Read again as `mori agent --name <name> notebook_read …`, then retry, and pass the same --name on every call.",
-    ),
-  }),
+  unrecorded(
+    "mori agent keeps what you read under your name, and this call has none. Choose one no other agent uses, such as `--name <task>-<4 random letters>`. Read again as `mori agent --name <name> notebook_read …`, then retry, and pass the same --name on every call.",
+  ),
 );
