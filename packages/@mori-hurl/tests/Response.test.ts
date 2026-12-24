@@ -1,14 +1,18 @@
 import { expect, it } from "@effect/vitest";
 import * as Bundle from "@mori/protocol/Bundle";
+import * as Http from "@mori/protocol/Http";
 import type * as Hurl from "../src/Hurl.ts";
 import * as Response from "../src/internal/response.ts";
 
-const call = (type: string): Hurl.Call => ({
+const call = (
+  type: string,
+  headers: Hurl.Call["response"]["headers"] = [],
+): Hurl.Call => ({
   request: { method: "GET", url: "http://localhost/", headers: [] },
   response: {
     status: 200,
     http_version: "HTTP/1.1",
-    headers: [{ name: "Content-Type", value: type }],
+    headers: [{ name: "Content-Type", value: type }, ...headers],
   },
   timings: {
     begin_call: "2026-01-01T00:00:00Z",
@@ -66,4 +70,29 @@ it("shows a table past the viewer's limits without its rows and says why", () =>
 
   expect(rows).toBeUndefined();
   expect(JSON.stringify(media)).toContain("so this table has no viewer");
+});
+
+/** When a text response with one header stops being fresh. */
+const expires = (name: string, value: string) => {
+  const { media } = Response.show(
+    call("text/plain", [{ name, value }]),
+    new TextEncoder().encode("kept"),
+    1,
+    (text) => text,
+  );
+
+  expect(Bundle.plainText(media)).toBe("kept");
+  return Http.detach(media).exchange?.cache.expires_at;
+};
+
+it("shows a response whose lifetime ends past every date", () => {
+  expect(expires("Cache-Control", "max-age=9223372036854775807")).toBe(
+    "9999-12-31T23:59:59.999Z",
+  );
+  expect(expires("Cache-Control", "max-age=-9223372036854775808")).toBe(
+    "1970-01-01T00:00:00.000Z",
+  );
+  expect(expires("Expires", "Fri, 01 Jan 20000 00:00:00 GMT")).toBe(
+    "9999-12-31T23:59:59.999Z",
+  );
 });

@@ -59,8 +59,12 @@ function seconds(directives: ReadonlyArray<string>, name: string) {
   return directive !== undefined && Number.isFinite(value) ? value : undefined;
 }
 
+/** The last moment ISO 8601 spells with a four-digit year. */
+const latest = Date.parse("9999-12-31T23:59:59.999Z");
+
+/** Spells a time, moved into the years 1970 to 9999, since a server names any lifetime. */
 const timestamp = (time: number) =>
-  Schemas.Timestamp.make(new Date(time).toISOString());
+  Schemas.Timestamp.make(new Date(Math.max(0, Math.min(time, latest))).toISOString());
 
 /** When the response stops being fresh, after RFC 9111, or null when it gives no lifetime. */
 function expiry(call: Hurl.Call): typeof Schemas.Timestamp.Type | null {
