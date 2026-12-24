@@ -179,6 +179,12 @@ export const restore = () => {
   }
 };
 
+/** The order the page draws: the lifted cell's, then the move under way, then the stream's. */
+const drawn = (): Order =>
+  lifted?.order ??
+  (variant === "showsTheStream" ? undefined : pending?.order) ??
+  stream.order;
+
 const quiet = () =>
   request === null && answer === null && stream.version === host.version;
 
@@ -201,11 +207,4 @@ export const movesArriveOrAreRefused = () =>
 export const peersAreNotOverwritten = () => !overwrote;
 
 /** A move stays on screen from the drop on, unless a peer moved cells too. */
-export const moveStaysOnScreen = () =>
-  peer !== "none" ||
-  told ||
-  isPlaced(
-    lifted?.order ??
-      (variant === "showsTheStream" ? undefined : pending?.order) ??
-      stream.order,
-  );
+export const moveStaysOnScreen = () => peer !== "none" || told || isPlaced(drawn());

@@ -172,15 +172,6 @@ export const liveSessionsShared = () =>
     (session) => !ended.has(session) && links.some((link) => holds(link, session)),
   ).length <= 1;
 
-/** A session's user count is the number of links that follow or await it. */
-export const usersCounted = () =>
-  sessions.every(
-    (session) =>
-      session >= opened ||
-      variant === "leaksEndedLink" ||
-      users.get(session) === links.filter((link) => holds(link, session)).length,
-  );
-
 /** A session nobody follows or awaits is closed, so its source sees no reader left. */
 export const noAbandonedSession = () =>
   sessions.every(
@@ -188,6 +179,14 @@ export const noAbandonedSession = () =>
       session >= opened ||
       ended.has(session) ||
       links.some((link) => holds(link, session)),
+  );
+
+/** A session's user count is the number of links that follow or await it. */
+export const usersCounted = () =>
+  sessions.every(
+    (session) =>
+      session >= opened ||
+      users.get(session) === links.filter((link) => holds(link, session)).length,
   );
 
 const everyLinkFollows = () =>

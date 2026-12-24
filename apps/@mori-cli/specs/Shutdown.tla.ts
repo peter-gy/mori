@@ -182,7 +182,8 @@ export const signal = () => {
     return;
   }
   if ((noticed && variant !== "neverForces") || variant === "firstOnly") {
-    ended = "forced";
+    // `killed` holds a forced end to what an end by itself has to leave.
+    ended = variant === "killed" ? "itself" : "forced";
   }
 };
 
@@ -234,8 +235,7 @@ export const exit = () => {
 
 /** A process that stopped by itself left no process, record or half-written folder. */
 export const nothingStaysBehind = () =>
-  ended === "no" ||
-  (ended !== "itself" && variant !== "killed") ||
+  ended !== "itself" ||
   (browser !== "open" &&
     examples !== "staged" &&
     hosts.every((host) => step[host] === "waiting" || step[host] === "released"));
