@@ -164,9 +164,20 @@ const abortable = <A, E>(signal: AbortSignal, step: Effect.Effect<A, E>) =>
         ),
   );
 
-/** What a cell says of the table it defines and shows, once something changed it. */
-const agedTable =
-  "The table has changed since this run. The rows shown are those of the run.\n";
+const waitingForRead =
+  "This run waits for someone's read of a temporary relation, which runs inside the open transaction. Interrupt stops the read and rolls the transaction back.\n";
+
+/** A table's output, which says so when its rows are no longer those of the table. */
+const shown = (
+  { media, relation }: Pick<Evaluated, "media" | "relation">,
+  since?: Relations.SinceRun,
+) =>
+  since === undefined
+    ? { media, relation }
+    : {
+        media: media && Render.sinceRun(media, since),
+        relation: relation && { ...relation, since_run: since },
+      };
 
 export const makeRuntime = Effect.fnUntraced(function* (
   driver: Driver,
@@ -180,7 +191,7 @@ export const makeRuntime = Effect.fnUntraced(function* (
   const permit = yield* Semaphore.make(1);
   const watcher = yield* Semaphore.make(1);
   const retained = Retained.make(driver.releaseRelation);
-  const bindings = Bindings.make();
+  const bindings = Bindings.make(driver.catalog.database);
   const { catalog } = driver;
   // The runs have a scope of their own, so the backend can close without a run whose
   // statement never settles.
@@ -206,35 +217,85 @@ export const makeRuntime = Effect.fnUntraced(function* (
   });
 
   /**
-   * Tells clients which names hold other values than their readers saw. `cell` made the
-   * changes, so its result stays current. Answers the names it changed.
+   * The outputs that show a table their cell defines. Such a result reads as current
+   * whatever other cells do to the table, as the protocol has it, so the output says
+   * once its rows are old, and takes that back when a rollback undoes the change.
    */
-  /**
-   * The executions that show the rows of a table their cell defines. Such a result reads
-   * as current whatever other cells do to the table, as the protocol has it, so the rows
-   * get a word beside them once they are old.
-   */
-  const shownTables = new Map<Protocol.CellId, Protocol.ExecutionId>();
-  const agedTables = (updated: ReadonlySet<string>) => {
-    const owners = new Set([...updated].map(bindings.owner));
+  const shownTables = new Map<
+    Protocol.CellId,
+    {
+      readonly executionId: Protocol.ExecutionId;
+      readonly output: Pick<Evaluated, "media" | "relation">;
+      readonly aged: {
+        readonly since: Relations.SinceRun;
+        /** The transaction that was open as the table changed, or null without one. */
+        readonly transaction: number | null;
+      } | null;
+    }
+  >();
+  const age = (
+    rewritten: ReadonlyMap<string, Relations.SinceRun>,
+    restored: ReadonlyMap<string, number> = new Map(),
+  ) => {
+    const events: Array<Backend.Event> = [];
 
-    return [...shownTables].flatMap(([owner, executionId]) => {
-      if (!owners.has(owner)) {
-        return [];
+    for (const [cell, table] of shownTables) {
+      const { aged, executionId, output } = table;
+      const held = bindings.namesOf(cell);
+      const changes = held.flatMap((name) => rewritten.get(name) ?? []);
+      // A rollback comes first, since the same cell can write again after it.
+      const back =
+        aged !== null && held.some((name) => restored.get(name) === aged.transaction);
+      let next = back ? null : aged;
+      if (changes.length > 0 && next?.since !== "changed") {
+        const since = changes.includes("changed") ? "changed" : "may-have-changed";
+        next = { since, transaction: next ? next.transaction : bindings.transaction() };
       }
-      shownTables.delete(owner);
-      return [
-        Backend.Event.ConsoleAppended({
-          executionId,
-          content: { kind: "text", stream: "stdout", text: agedTable },
-        }),
-      ];
-    });
+      if (next !== aged) {
+        shownTables.set(cell, { ...table, aged: next });
+      }
+      if (next?.since !== aged?.since) {
+        events.push(
+          Backend.Event.OutputDisplayed({ executionId, ...shown(output, next?.since) }),
+        );
+      }
+    }
+    return events;
   };
 
-  const publish = (cell?: Protocol.CellId) =>
+  /** Gives the session's settings a new revision, bound by the run that changed them. */
+  const resettle = (
+    runtimeId: Protocol.RuntimeId,
+    by?: { readonly cell: Document.Cell; readonly executionId: Protocol.ExecutionId },
+  ): Array<Backend.Event> => {
+    const name = Bindings.settings;
+    const bound = bindings.revision(name) !== null;
+
+    if (by === undefined) {
+      return [];
+    }
+    bindings.bind(name, by.cell, by.executionId);
+    return [
+      ...(bound ? [Backend.Event.VariableUnbound({ runtimeId, name })] : []),
+      Backend.Event.VariableBound({
+        executionId: by.executionId,
+        name,
+        type: "SETTINGS",
+        preview: Text.clip(by.cell.code),
+      }),
+    ];
+  };
+
+  /**
+   * Tells clients which names hold other values than their readers saw. The cell `by`
+   * made the changes, so its result stays current. Answers the names it changed.
+   */
+  const publish = (by?: {
+    readonly cell: Document.Cell;
+    readonly executionId: Protocol.ExecutionId;
+  }) =>
     Effect.suspend(() => {
-      const { updated, unbound } = bindings.publish();
+      const { updated, unbound, rewritten, restored, resettled } = bindings.publish();
       const runtimeId = current;
       if (!live || runtimeId === null) {
         return Effect.succeed(updated);
@@ -243,9 +304,10 @@ export const makeRuntime = Effect.fnUntraced(function* (
         [
           ...unbound.map((name) => Backend.Event.VariableUnbound({ runtimeId, name })),
           ...[...updated].map((name) =>
-            Backend.Event.VariableUpdated({ runtimeId, name, exemptCell: cell }),
+            Backend.Event.VariableUpdated({ runtimeId, name, exemptCell: by?.cell.id }),
           ),
-          ...agedTables(updated),
+          ...(resettled ? resettle(runtimeId, by) : []),
+          ...age(rewritten, restored),
         ],
         report,
         { discard: true },
@@ -310,14 +372,15 @@ export const makeRuntime = Effect.fnUntraced(function* (
     const sampled = generation;
     const changed = yield* driver.external.changes(borrow);
 
-    for (const name of bindings.holders(
-      changed.map((table) => qualified(["main", table])),
-    )) {
-      if (generation !== sampled) {
-        return;
+    for (const { table, certain } of changed) {
+      for (const name of bindings.holders([qualified(["main", table])])) {
+        if (generation !== sampled) {
+          return;
+        }
+        yield* update(name);
+        const since = certain ? "changed" : "may-have-changed";
+        yield* Effect.forEach(age(new Map([[name, since]])), report, { discard: true });
       }
-      yield* update(name);
-      yield* Effect.forEach(agedTables(new Set([name])), report, { discard: true });
     }
   });
 
@@ -399,9 +462,9 @@ export const makeRuntime = Effect.fnUntraced(function* (
    */
   const account = Effect.fnUntraced(function* (
     mutating: boolean,
-    cell?: Protocol.CellId,
+    by?: Parameters<typeof publish>[0],
   ) {
-    const own = yield* publish(cell);
+    const own = yield* publish(by);
     if (mutating && driver.external) {
       // The run holds the session.
       yield* look(refresh(Effect.map(Option.some)));
@@ -741,7 +804,12 @@ export const makeRuntime = Effect.fnUntraced(function* (
       const source = relations.get(cell.id);
       const relation = Analysis.catalogSource(source, parsed.text, catalog.engine);
       const binding = Analysis.bindingName(parsed, cell.name);
-      const dependsOn = bindings.inputs(node.refs);
+      const inputs = bindings.inputs(node.refs);
+      // A query that reads no cell's relation still answers by the session's settings.
+      const dependsOn =
+        parsed.kind === "sql" && Object.values(inputs).every((read) => read === null)
+          ? { ...inputs, ...bindings.inputs([Bindings.settings]) }
+          : inputs;
       const info = Analysis.analyzeCell(cell.code, catalog.engine);
       const spool = options.spool;
       const diagnosed = node.diagnostics.some((d) => d.severity === "error");
@@ -765,7 +833,7 @@ export const makeRuntime = Effect.fnUntraced(function* (
               }),
       );
 
-      const own = yield* account(!relation && info.mutating, cell.id);
+      const own = yield* account(!relation && info.mutating, { cell, executionId });
 
       if (executed === undefined) {
         yield* abandon(executionId);
@@ -808,7 +876,7 @@ export const makeRuntime = Effect.fnUntraced(function* (
       });
 
       if (done.table) {
-        shownTables.set(cell.id, executionId);
+        shownTables.set(cell.id, { executionId, output: done, aged: null });
       } else {
         shownTables.delete(cell.id);
       }
@@ -844,6 +912,9 @@ export const makeRuntime = Effect.fnUntraced(function* (
         );
       }
 
+      if (bindings.boundBy(Bindings.settings, executionId)) {
+        delete dependsOn[Bindings.settings];
+      }
       for (const name of own) {
         // The cell read these before it changed them, and no other name.
         if (Object.hasOwn(dependsOn, name)) {
@@ -864,6 +935,9 @@ export const makeRuntime = Effect.fnUntraced(function* (
     return failed ? "failed" : "succeeded";
   });
 
+  const fingerprintOf = (run: Backend.CodeRun) =>
+    Protocol.Schemas.CodeFingerprint.make(Cell.fingerprint(run.code, catalog.engine));
+
   const executeCode = Effect.fnUntraced(function* (
     run: Backend.CodeRun,
     signal: AbortSignal,
@@ -876,9 +950,7 @@ export const makeRuntime = Effect.fnUntraced(function* (
           {
             id: executionId,
             cellId: null,
-            codeFingerprint: Protocol.Schemas.CodeFingerprint.make(
-              Cell.fingerprint(run.code, catalog.engine),
-            ),
+            codeFingerprint: fingerprintOf(run),
           },
         ],
       }),
@@ -957,25 +1029,80 @@ export const makeRuntime = Effect.fnUntraced(function* (
     return "succeeded";
   });
 
+  /**
+   * Says on a run that waits for a client's read inside the open transaction what it
+   * waits for, with an execution that stands in until the run can plan its own. Answers
+   * how to take it back.
+   */
+  const explainWait = Effect.fnUntraced(function* (
+    runId: Protocol.RunId,
+    planned: Omit<Backend.PlannedExecution, "id">,
+    told: (executionId: Protocol.ExecutionId) => void,
+  ) {
+    if (driver.guests?.reading() !== true) {
+      return;
+    }
+    const executionId = Ids.execution();
+    told(executionId);
+    yield* report(
+      Backend.Event.Planned({ runId, executions: [{ id: executionId, ...planned }] }),
+    );
+    yield* report(Backend.Event.Started({ executionId }));
+    yield* report(
+      Backend.Event.ConsoleAppended({
+        executionId,
+        content: { kind: "text", stream: "stderr", text: waitingForRead },
+      }),
+    );
+  }, Effect.uninterruptible);
+
   /** Hands a run to the runner, which holds the session until its work is done. */
   const accept = (
     runId: Protocol.RunId,
+    planned: Omit<Backend.PlannedExecution, "id">,
     work: (signal: AbortSignal) => Effect.Effect<Runner.Outcome>,
   ) =>
     runner.accept(runId, (signal) =>
-      Effect.suspend(() => {
-        holdsSession = true;
-        return work(signal);
-      }).pipe(
-        Effect.ensuring(
-          // A run can end before a cell accounts for what dropping its views left.
-          Effect.suspend(() => {
-            holdsSession = false;
-            return publish();
-          }),
-        ),
-        permit.withPermits(1),
-      ),
+      Effect.gen(function* () {
+        let stand: Protocol.ExecutionId | undefined;
+        const waiting = yield* Effect.forkChild(
+          Effect.sleep(1000).pipe(
+            Effect.andThen(
+              explainWait(runId, planned, (executionId) => {
+                stand = executionId;
+              }),
+            ),
+          ),
+        );
+        return yield* Effect.gen(function* () {
+          holdsSession = true;
+          yield* Fiber.interrupt(waiting);
+          if (stand !== undefined) {
+            yield* report(
+              Backend.Event.Completed({
+                executionId: stand,
+                dependsOn: {},
+                outcome: {
+                  kind: "skipped",
+                  reason: "superseded",
+                  message: "The read ended, and the run goes on.",
+                  related: [],
+                },
+              }),
+            );
+          }
+          return yield* work(signal);
+        }).pipe(
+          Effect.ensuring(
+            // A run can end before a cell accounts for what dropping its views left.
+            Effect.suspend(() => {
+              holdsSession = false;
+              return publish();
+            }),
+          ),
+          permit.withPermits(1),
+        );
+      }),
     );
 
   // Closing waits for the active run and whoever else holds the session, but no longer
@@ -1134,8 +1261,21 @@ export const makeRuntime = Effect.fnUntraced(function* (
           }),
         );
       }),
-    runCells: (run) => accept(run.runId, (signal) => execute(run, signal)),
-    execute: (run) => accept(run.runId, (signal) => executeCode(run, signal)),
+    runCells: (run) => {
+      const cellId = run.cellIds[0] ?? null;
+      const cell = cellId === null ? undefined : run.document.cells.get(cellId);
+      const codeFingerprint =
+        cell?.code_fingerprint ?? Protocol.Schemas.CodeFingerprint.make("");
+      return accept(run.runId, { cellId, codeFingerprint }, (signal) =>
+        execute(run, signal),
+      );
+    },
+    execute: (run) =>
+      accept(
+        run.runId,
+        { cellId: null, codeFingerprint: fingerprintOf(run) },
+        (signal) => executeCode(run, signal),
+      ),
     interrupt,
     cancel: (id) =>
       Effect.suspend(() => (runner.active()?.runId === id ? cancel : Effect.void)),

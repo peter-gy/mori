@@ -54,6 +54,18 @@ export const ExportFormat = Schema.Literal("parquet").annotate({
 });
 export type ExportFormat = typeof ExportFormat.Type;
 
+/** What became of the relation whose rows a table holds, once its run ended. */
+export const SinceRun = Schema.Literals(["changed", "may-have-changed"]).annotate({
+  identifier: "MoriRelationSinceRun",
+  description:
+    "`changed` when the relation has other rows now, and `may-have-changed` when the host cannot tell.",
+});
+export type SinceRun = typeof SinceRun.Type;
+
+/** The sentence a client shows beside the rows of a table with `since_run`. */
+export const sinceRunText = (since: SinceRun) =>
+  `The table ${since === "changed" ? "has" : "may have"} changed since this run. These are the rows of the run.`;
+
 /**
  * The table retained by a backend at one immutable revision. `truncated` marks a
  * retained prefix of a larger result, and `rows` then counts the retained rows.
@@ -74,6 +86,12 @@ export const Descriptor = Schema.Struct({
     Schema.Literal(true).annotateKey({
       description:
         "Present when the host retained only the leading rows of a larger result.",
+    }),
+  ),
+  since_run: Schema.optionalKey(
+    SinceRun.annotateKey({
+      description:
+        "Present when the rows were read from a relation that changed, or may have, after the run. The rows stay those of the run.",
     }),
   ),
   export: Schema.optionalKey(

@@ -27,6 +27,8 @@ export interface Settled {
   readonly state: State;
   /** The names whose values the statement changed, or may have. */
   readonly wrote: ReadonlyArray<string>;
+  /** Whether it changed how the session answers: `values` of queries, or `names`. */
+  readonly setting?: "values" | "names" | null | undefined;
 }
 
 interface Frame<Cell, Views> {
@@ -50,6 +52,8 @@ export interface Undone<Cell, Views> {
   readonly cells: ReadonlyArray<Cell>;
   /** The names other cells may have read since they changed, which changed back. */
   readonly published: ReadonlyArray<string>;
+  /** False after a COMMIT nobody answered for, which may have kept it all. */
+  readonly certain: boolean;
 }
 
 /** A session after a statement or a loss. */
@@ -83,6 +87,7 @@ const undo = <Cell, Views>(
   views: [frames[0]?.views ?? views],
   cells: frames.flatMap((item) => item.cells),
   published: published(frames),
+  certain: true,
 });
 
 const keeps = (control: Control | null) =>
@@ -136,7 +141,7 @@ export const settle = <Cell, Views>(
       ? {
           ...nothing,
           transaction: [],
-          undone: { ...undone, views: [...undone.views, views] },
+          undone: { ...undone, views: [...undone.views, views], certain: false },
           written: unpublished(transaction),
         }
       : { ...nothing, transaction: [], undone };
@@ -194,7 +199,10 @@ export const lose = <Cell, Views>(
   views: Views,
 ): Step<Cell, Views> => ({
   transaction: [],
-  undone: undo(transaction, views),
+  undone: {
+    ...undo(transaction, views),
+    certain: unsettled === null || !keeps(unsettled.control),
+  },
   written:
     unsettled !== null && (transaction.length === 0 || keeps(unsettled.control))
       ? [...unpublished(transaction), ...unsettled.wrote]

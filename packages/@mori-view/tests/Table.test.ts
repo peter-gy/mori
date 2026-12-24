@@ -84,6 +84,20 @@ it("uses a retained descriptor only for the displayed execution and advertised o
       tableActions,
     )?.truncated,
   );
+  const aged = {
+    ...output,
+    media: Relations.attach(
+      { mimetype: "text/html", data: "<table></table>" },
+      { ...descriptor, since_run: "changed" },
+    ),
+  };
+  assert.equal(
+    Table.source(
+      projected({ ...results, outputs: new Map([[output.id, aged]]) }).cells[0].output,
+      tableActions,
+    )?.since_run,
+    "changed",
+  );
   const recycledId = Schema.decodeUnknownSync(Schemas.Output)({
     ...output,
     execution_id: next.id,

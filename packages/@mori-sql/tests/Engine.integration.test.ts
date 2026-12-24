@@ -319,7 +319,7 @@ it("invalidates a large SQLite table after an update beyond the sample budget", 
             await run(external.observe("readings"));
             writer.exec("UPDATE readings SET n=-1 WHERE rowid=10000");
             expect(await run(external.changes(Effect.map(Option.some)))).toEqual([
-              "readings",
+              { table: "readings", certain: false },
             ]);
             expect(await run(external.changes(Effect.map(Option.some)))).toEqual([]);
           });

@@ -3,8 +3,9 @@ import * as Arrow from "apache-arrow";
 import type * as Backend from "@mori/core/Backend";
 import * as Document from "@mori/core/Document";
 import * as Protocol from "@mori/core/Protocol";
-import { Effect } from "effect";
+import { Context, Effect } from "effect";
 import * as DuckDb from "../src/DuckDbBackend.ts";
+import { SqlEngine } from "../src/Features.ts";
 import * as Sqlite from "../src/SqliteBackend.ts";
 import { makeRuntime, seed } from "../src/internal/runtime.ts";
 import type { Driver } from "../src/internal/driver.ts";
@@ -246,7 +247,23 @@ export const start = Effect.fnUntraced(function* (
     document = documentOf(next);
   };
 
+  const service = Context.get(backend.services, SqlEngine);
+  const { catalog, queryCatalog } = service;
+  if (catalog === undefined || queryCatalog === undefined) {
+    return yield* Effect.die(new Error("The backend serves no catalog"));
+  }
+
   return {
+    /** The catalog as the Database pane reads it. */
+    sql: { queryCatalog },
+    relation: (name: string) =>
+      Effect.flatMap(catalog(document), ({ relations }) => {
+        const found = relations.find((relation) => relation.name === name);
+        return found
+          ? Effect.succeed(found)
+          : Effect.die(new Error(`The catalog lists no ${name}`));
+      }),
+    awaited,
     backend,
     checkExternalChanges,
     current,

@@ -1870,6 +1870,11 @@ export const RelationTable = RelationTableDef.make({
           })
           .children(
             Caption(h, model, view, menu),
+            props.data.since_run !== undefined &&
+              h.p
+                .class("relation-since")
+                .attr("role", "note")
+                .children(Relations.sinceRunText(props.data.since_run)),
             SqlPanel(h, model),
             h.div
               .class("relation-scroll")

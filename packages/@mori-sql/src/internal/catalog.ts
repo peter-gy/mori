@@ -91,6 +91,12 @@ export const make = ({ driver, permit, relations, session }: Options) => {
         detail: "Expected a catalog relation and valid column ordinals.",
       });
     }
+    const refused = isTemporary(relation)
+      ? driver.guests?.refuses(relation, request.query)
+      : undefined;
+    if (refused !== undefined) {
+      return yield* new Protocol.Problems.InvalidRequestProblem({ detail: refused });
+    }
     const result = yield* Effect.result(driver.queryCatalog(relation, request.query));
     const after = yield* find;
     if (after === undefined) {

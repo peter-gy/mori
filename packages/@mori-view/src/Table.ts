@@ -58,6 +58,7 @@ export function source(
       columns: relation.columns,
       rows: relation.rows,
       ...(relation.truncated && { truncated: relation.truncated }),
+      ...(relation.since_run && { since_run: relation.since_run }),
       source:
         operations.includes("mori.relation.export") &&
         relation.export?.includes("parquet") === true

@@ -7,7 +7,9 @@ import * as Os from "node:os";
 import * as Path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "@effect/vitest";
-import { Arbitrary, Effect, Fiber, Schema } from "effect";
+import type * as Relations from "@mori/protocol/Relations";
+import * as Sql from "@mori/protocol/Sql";
+import { Arbitrary, Effect, Fiber, Option, Schema } from "effect";
 import type { Driver } from "../src/internal/driver.ts";
 import { start } from "./session.ts";
 
@@ -130,29 +132,103 @@ describe.each(["sqlite", "duckdb"] as const)("a %s reader", (engine) => {
     }).pipe(Effect.scoped),
   );
 
-  it.live("tells of the rows a cell shows of its table once they are old", () =>
-    Effect.gen(function* () {
-      const s = yield* start(engine, cells);
-      yield* s.run("made");
-      const told = () =>
-        s.events.flatMap((event) =>
-          event._tag === "ConsoleAppended" && event.content.kind === "text"
-            ? [event.executionId, event.content.text]
-            : [],
-        );
-      const made = s.events.find((event) => event._tag === "Planned");
-      expect(told()).toEqual([]);
-      yield* runs(s, "writer", "INSERT INTO t VALUES (1)");
-      yield* runs(s, "writer", "INSERT INTO t VALUES (2)");
+  const made = "CREATE TABLE t AS SELECT 1 AS x";
+  /** What the table of cell `made` says of its rows after each cell ran. */
+  const since = Effect.fnUntraced(function* (
+    codes: Readonly<Record<string, string>>,
+    ...ids: ReadonlyArray<string>
+  ) {
+    const s = yield* start(engine, { made }, { onCellChange: "lazy" });
+    yield* s.run("made");
+    const first = s.events.find((event) => event._tag === "Planned");
+    const execution = first?._tag === "Planned" ? first.executions[0]?.id : undefined;
+    s.edit({ made, ...codes });
+    const said: Array<string | undefined> = [];
+    for (const id of ids) {
+      expect((yield* s.run(id)).outcome, id).toBe("succeeded");
+      const output = s.events.findLast(
+        (event) => event._tag === "OutputDisplayed" && event.executionId === execution,
+      );
+      if (output?._tag !== "OutputDisplayed" || !output.relation) {
+        throw new Error("The cell shows no table");
+      }
+      const { since_run } = output.relation;
+      // A client that draws no tables reads the same in the HTML.
+      expect(output.media?.data.includes("changed since this run")).toBe(
+        since_run !== undefined,
+      );
+      said.push(since_run);
+    }
+    return { s, said };
+  });
 
-      expect(told()).toEqual([
-        made?._tag === "Planned" && made.executions[0]?.id,
-        expect.stringContaining("The table has changed since this run."),
-      ]);
+  it.live("says beside the rows of a table that it changed, until that is undone", () =>
+    Effect.gen(function* () {
+      const { s, said } = yield* since(
+        {
+          open: "BEGIN",
+          writer: "INSERT INTO t VALUES (2)",
+          undo: "ROLLBACK",
+          again: "INSERT INTO t VALUES (3)",
+        },
+        "open",
+        "writer",
+        "undo",
+        "again",
+      );
+
+      expect(said).toEqual([undefined, "changed", undefined, "changed"]);
       // The cell that defines the table is not wrong, so its readers can be current.
-      expect(yield* count(s)).toBe("2");
       expect(s.current("made")).toBe(true);
-      expect(s.current("reader")).toBe(true);
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("says it again for a cell that rolls back and writes once more", () =>
+    Effect.gen(function* () {
+      const { said } = yield* since(
+        {
+          open: "BEGIN; INSERT INTO t VALUES (2)",
+          again: "ROLLBACK; BEGIN; INSERT INTO t VALUES (3)",
+          undo: "ROLLBACK",
+        },
+        "open",
+        "again",
+        "undo",
+      );
+      expect(said).toEqual(["changed", "changed", undefined]);
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("keeps what it said before a transaction that is rolled back", () =>
+    Effect.gen(function* () {
+      const { said } = yield* since(
+        {
+          writer: "INSERT INTO t VALUES (2)",
+          open: "BEGIN; INSERT INTO t VALUES (3)",
+          undo: "ROLLBACK",
+        },
+        "writer",
+        "open",
+        "undo",
+      );
+      expect(said).toEqual(["changed", "changed", "changed"]);
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("says nothing of a table for a statement that leaves it alone", () =>
+    Effect.gen(function* () {
+      const { said } = yield* since(
+        {
+          none: "DELETE FROM t WHERE x = 99",
+          elsewhere:
+            engine === "duckdb"
+              ? "CREATE SCHEMA o; CREATE TABLE o.t AS SELECT 1 AS x"
+              : "CREATE TABLE o AS SELECT 1 AS x",
+        },
+        "none",
+        "elsewhere",
+      );
+      expect(said).toEqual([undefined, undefined]);
     }).pipe(Effect.scoped),
   );
 
@@ -427,6 +503,44 @@ const changing: Readonly<
       reader: "SELECT count(*) AS n FROM other.t",
       cell: "DETACH other",
     },
+    "replaces a macro": {
+      codes: { macro: "CREATE MACRO f(a) AS a + 1" },
+      reader: "SELECT f(1) AS y",
+      cell: "CREATE OR REPLACE MACRO f(a) AS a + 2",
+    },
+    "replaces a macro from outside the cells": {
+      codes: { macro: "CREATE MACRO f(a) AS a + 1" },
+      reader: "SELECT f(1) AS y",
+      scratch: "CREATE OR REPLACE MACRO f(a) AS a + 2",
+    },
+    "drops a macro": {
+      codes: { macro: "CREATE MACRO f(a) AS a + 1" },
+      reader: "SELECT f(1) AS y",
+      cell: "DROP MACRO f",
+    },
+    "fills a table a prepared query reads": {
+      codes: { ...table, prepared: "PREPARE held AS SELECT count(*) AS n FROM t" },
+      reader: "EXECUTE held",
+      cell: "INSERT INTO t VALUES (1)",
+    },
+    "fills a table named in a string": {
+      reader: "SELECT count(*) AS n FROM query_table('t')",
+      cell: "INSERT INTO t VALUES (1)",
+    },
+    "sets a variable": {
+      codes: { variable: "SET VARIABLE k = 1" },
+      reader: "SELECT getvariable('k') AS k",
+      cell: "SET VARIABLE k = 2",
+    },
+    "sets a time zone": {
+      codes: { zone: "SET TimeZone = 'UTC'" },
+      reader: "SELECT CAST(TIMESTAMPTZ '2026-01-01 00:00:00+00' AS VARCHAR) AS z",
+      cell: "SET TimeZone = 'Asia/Tokyo'",
+    },
+    "searches another schema first": {
+      codes: { ...table, other: "CREATE SCHEMA b; CREATE TABLE b.t AS SELECT 5 AS x" },
+      cell: "SET search_path = 'b,main'",
+    },
     "replaces a stored view": {
       codes: { view: "CREATE VIEW v AS SELECT 1 AS x" },
       reader: "SELECT x FROM v",
@@ -447,6 +561,11 @@ const changing: Readonly<
   },
   sqlite: {
     ...everywhere,
+    "tells letters of both cases apart": {
+      codes: { made: "CREATE TABLE t AS SELECT 'A' AS x" },
+      reader: "SELECT count(*) AS n FROM t WHERE x LIKE 'a'",
+      cell: "PRAGMA case_sensitive_like = ON",
+    },
     "fills a full-text table": {
       codes: { made: "CREATE VIRTUAL TABLE t USING fts5(x)" },
       cell: "INSERT INTO t VALUES ('a')",
@@ -471,6 +590,9 @@ const changing: Readonly<
 const harmless = {
   "asks for a table that is there": {
     scratch: "CREATE TABLE IF NOT EXISTS t(x INTEGER)",
+  },
+  "matches none of its rows": {
+    cell: "DELETE FROM t WHERE x = 55",
   },
   "fills another table": {
     codes: { ...table, other: "CREATE TABLE o(x INTEGER)" },
@@ -895,4 +1017,161 @@ describe("a DuckDB transaction that a cell left open", () => {
       expect((yield* copied.read("reader"))?.first).toBe("1");
     }).pipe(Effect.scoped),
   );
+
+  it.live("shows a temporary table and nothing that has to be stopped", () =>
+    Effect.gen(function* () {
+      const codes = {
+        held: "CREATE TEMP TABLE held AS SELECT 1 AS x",
+        view: "CREATE TEMP VIEW wide AS SELECT 1 AS x",
+        open: "BEGIN",
+      };
+      const s = yield* start("duckdb", codes, { onCellChange: "lazy" });
+      yield* s.run("held", "view");
+      const asks = Effect.fnUntraced(function* (name: string, query: Relations.Query) {
+        const relation = yield* s.relation(name);
+        const { reference, revision = Sql.Revision.make("none") } = relation;
+        const answer = yield* Effect.result(
+          s.sql.queryCatalog({ reference, revision, query }),
+        );
+        return answer._tag === "Success" ? "answered" : answer.failure;
+      });
+      const sorted: Relations.Query = {
+        ...page,
+        sort: [{ column: 0, direction: "asc" }],
+      };
+      expect(yield* asks("held", sorted)).toBe("answered");
+      yield* s.run("open");
+
+      expect(yield* asks("held", page)).toBe("answered");
+      for (const refused of [
+        yield* asks("held", sorted),
+        yield* asks("held", { kind: "profile", column: 0 }),
+        yield* asks("wide", page),
+      ]) {
+        expect(refused).toMatchObject({
+          detail: expect.stringContaining("A transaction is open"),
+        });
+      }
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("says on a waiting run which read it waits for, and how to end it", () =>
+    Effect.gen(function* () {
+      const codes = {
+        size: "CREATE TABLE size(x BIGINT)",
+        // Nothing to sort until the table has a row, and then far too much.
+        big: "SELECT hash(a.x + b.range) AS h FROM size a, range(40000000000) b ORDER BY h",
+        open: "BEGIN; INSERT INTO size VALUES (1)",
+        next: "SELECT 1 AS one",
+        undo: "ROLLBACK",
+      };
+      const s = yield* start("duckdb", codes, { onCellChange: "lazy" });
+      yield* s.run("size");
+      yield* s.run("big");
+      yield* s.run("open");
+      const reading = yield* Effect.forkChild(Effect.result(s.read("big")));
+      yield* Effect.sleep(100);
+      yield* Effect.forkChild(Fiber.interrupt(reading));
+      const next = yield* s.submit("next");
+      const console = yield* s.awaited((event) =>
+        event._tag === "ConsoleAppended" && event.content.kind === "text"
+          ? event.content.text
+          : undefined,
+      );
+      expect(console).toContain("waits for someone's read");
+      expect(console).toContain("Interrupt stops the read");
+      yield* s.backend.interrupt;
+
+      expect(yield* next.done).toBe("cancelled");
+      expect((yield* s.run("undo")).outcome).toBe("succeeded");
+      expect((yield* s.run("next")).outcome).toBe("succeeded");
+    }).pipe(Effect.scoped),
+  );
 });
+
+describe("a scratch SQLite database", () => {
+  it.live.each([
+    ["journal_mode", "DELETE"],
+    ["journal_mode", "MEMORY"],
+    ["locking_mode", "EXCLUSIVE"],
+  ])("goes on after PRAGMA %s = %s", ([name, value]) =>
+    Effect.gen(function* () {
+      const s = yield* start("sqlite", {
+        mode: `PRAGMA ${name} = ${value}`,
+        table: "CREATE TABLE t AS SELECT 1 AS x",
+        spelled: `PRAGMA main.${name}(${value})`,
+      });
+      expect((yield* s.run("mode")).outcome).toBe("succeeded");
+      expect((yield* s.run("table")).outcome).toBe("succeeded");
+      expect((yield* s.run("spelled")).outcome).toBe("succeeded");
+      // The other processes still read beside the session.
+      const { relations } = yield* s.driver.inspect;
+      expect(relations.map((relation) => relation.name)).toEqual(["t"]);
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("lists its tables while a cell writes more than memory holds", () =>
+    Effect.gen(function* () {
+      const fill =
+        "INSERT INTO t WITH RECURSIVE r(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM r WHERE i < 60000) SELECT randomblob(1000) FROM r";
+      const s = yield* start("sqlite", { made: "CREATE TABLE t(x)" });
+      yield* s.run("made");
+      yield* s.driver.execute("BEGIN");
+      yield* s.driver.execute(fill);
+      const { relations } = yield* s.driver.inspect;
+      yield* s.driver.execute("COMMIT");
+
+      expect(relations.map((relation) => relation.name)).toEqual(["t"]);
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("gives back the space of a table that is dropped", () =>
+    Effect.gen(function* () {
+      const s = yield* start("sqlite", {});
+      const pages = Effect.map(
+        s.driver.execute("SELECT page_count AS n FROM pragma_page_count"),
+        ({ rows }) => Number(rows[0]?.[0]),
+      );
+      yield* s.driver.execute(
+        "CREATE TABLE t AS WITH RECURSIVE r(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM r WHERE i < 2000) SELECT randomblob(1000) AS x FROM r",
+      );
+      expect(yield* pages).toBeGreaterThan(400);
+      yield* s.driver.execute("DROP TABLE t");
+
+      expect(yield* pages).toBeLessThan(10);
+    }).pipe(Effect.scoped),
+  );
+});
+
+it.live("keeps a cell's commit beside a check for the next check", () =>
+  Effect.gen(function* () {
+    const path = Path.join(yield* directory, "notes.db");
+    using other = new DatabaseSync(path);
+    // With a log the check and the cell do not wait for each other.
+    other.exec(
+      "PRAGMA journal_mode = WAL; CREATE TABLE t(x); CREATE TABLE o(x); INSERT INTO t WITH RECURSIVE r(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM r WHERE i < 5000) SELECT i FROM r",
+    );
+    const s = yield* start("sqlite", {}, { path });
+    const external = s.driver.external;
+    if (external === undefined) {
+      throw new Error("Expected change detection for a database file");
+    }
+    const check = external.changes(Effect.map(Option.some));
+    yield* s.driver.execute("INSERT INTO o VALUES (0)");
+    yield* check;
+    yield* s.driver.execute("INSERT INTO o VALUES (1)");
+    // Another cell commits once the check has asked the session and before it ends.
+    let committed = false;
+    yield* external.changes((call) =>
+      Effect.map(call, Option.some).pipe(
+        Effect.tap(() => {
+          committed = true;
+          return Effect.orDie(s.driver.execute("INSERT INTO o VALUES (2)"));
+        }),
+      ),
+    );
+    expect(committed).toBe(true);
+
+    expect(yield* check).toEqual([]);
+  }).pipe(Effect.scoped),
+);

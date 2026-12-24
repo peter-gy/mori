@@ -12,15 +12,15 @@
  * writes the table over several statements, and the reader is another cell that runs
  * between them.
  *
- * @covers packages/@mori-sql/src/internal/bindings.ts#make.apply 0d048346709e9a47
- * @covers packages/@mori-sql/src/internal/bindings.ts#make.publish e709276b3ba9dda3
- * @covers packages/@mori-sql/src/internal/transaction.ts 68b71377d876c10d
- * @covers packages/@mori-sql/src/internal/runtime.ts#makeRuntime.publish 5c981ea49b83bbb5
- * @covers packages/@mori-sql/src/internal/runtime.ts#makeRuntime.account 280dee73db70c98d
+ * @covers packages/@mori-sql/src/internal/bindings.ts#make.apply a43eeb9a0c117119
+ * @covers packages/@mori-sql/src/internal/bindings.ts#make.publish 81008e01c126a65b
+ * @covers packages/@mori-sql/src/internal/transaction.ts 954191b914db771b
+ * @covers packages/@mori-sql/src/internal/runtime.ts#makeRuntime.publish ecc56c783586f3b9
+ * @covers packages/@mori-sql/src/internal/runtime.ts#makeRuntime.account 9eeb333341a2c76b
  * @covers packages/@mori-sql/src/internal/runtime.ts#makeRuntime.discard ae146222d935aa7e
- * @covers packages/@mori-sql/src/DuckDbBackend.ts#open.statement 97135ee220a9b7bf
+ * @covers packages/@mori-sql/src/DuckDbBackend.ts#open.statement 8b2bb62620035b82
  * @covers packages/@mori-sql/src/DuckDbBackend.ts#open.guarded c447b60898f8b0f1
- * @covers packages/@mori-sql/src/DuckDbBackend.ts#open.reading 55a8c4527005a003
+ * @covers packages/@mori-sql/src/DuckDbBackend.ts#open.reading 9c02d16d9464f11e
  * @covers packages/@mori-sql/src/internal/session.ts#evaluate b48a2eb367e0bbc6
  * @bounds one table and one reader, one change of its rows, or two with `--full`, and one savepoint at a time
  *   in any number of transactions
@@ -30,16 +30,18 @@
  * @mutation trustsInterrupts oldRowsSaySo an interrupted statement counts as undone
  * @mutation forgetsCancelled oldRowsSaySo a cancelled cell publishes nothing
  * @mutation trustsCommit successMeansKept a COMMIT asks whether the transaction was aborted
- * @mutation readsUntold heldResultHasItsView a client's read that aborts the transaction is told
+ * @mutation readsUntold freshRowsSayNothing a client's read that aborts the transaction is told
  * @mutation rollbackYields failedCellLeavesNoTransaction no interrupt stops a ROLLBACK
- * @mutation missesRollback heldResultHasItsView a rollback forgets no result
- * @mutation missesSavepoint heldResultHasItsView a return to a savepoint forgets no result
+ * @mutation missesRollback freshRowsSayNothing a rollback forgets no result
+ * @mutation missesSavepoint freshRowsSayNothing a return to a savepoint forgets no result
  * @mutation forgetsPublished currentReaderSawTheRows a rollback leaves the names it changed back as they were
- * @mutation losesSilently heldResultHasItsView a killed session goes untold
+ * @mutation losesSilently freshRowsSayNothing a killed session goes untold
  * @mutation bindsUntracked everyViewIsKnown a cell that fails leaks the view it bound
  * @mutation publishesAtOnce undoneScriptOutdatesNothing each statement publishes its changes
  * @mutation leavesOpen failedCellLeavesNoTransaction a cell that fails keeps the transaction it opened
  * @mutation agesSilently oldRowsSaySo a cell that shows the table it defines says that its rows are old
+ * @mutation keepsLostCells heldResultHasItsView a rollback forgets the results of the cells inside it
+ * @mutation keepsTheWord freshRowsSayNothing a rollback takes back what the cell said of its rows
  * @finding definerStaysCurrent oldRowsSaySo a cell that defines a table reads as current with the rows of its run, since the protocol judges a result by what it read. Only the word beside the rows tells
  * @module
  */
@@ -61,6 +63,8 @@ const variant = "none" as
   | "publishesAtOnce"
   | "leavesOpen"
   | "agesSilently"
+  | "keepsLostCells"
+  | "keepsTheWord"
   | "definerStaysCurrent";
 
 const tier = "quick" as "quick" | "full";
@@ -98,8 +102,12 @@ let result: "none" | "current" | "outdated" = "none";
 let held = false;
 let saw: Rows = 0;
 // Whether the cell that defines the table, and shows it as it was at first, says that
-// the table changed since.
-let aged = false;
+// the table changed since. It takes that back when a rollback undoes the change, unless it was so before.
+let aged: "no" | "inside" | "yes" | "maybe" = "no";
+let restored = false;
+let rewritten = false;
+let uncertain = false;
+let unanswered = false;
 
 // The cell that writes, and whether it opened the transaction that is open.
 let cell: "idle" | "running" = "idle";
@@ -118,13 +126,23 @@ const publish = () => {
   const told = Transaction.publish(transaction);
   transaction = told.transaction;
   const updated = changed || told.names.length > 0;
+  rewritten = rewritten || told.names.length > 0;
   if (result === "current" && updated) {
     result = "outdated";
     saw = 0;
   }
   const says = variant !== "agesSilently" && variant !== "definerStaysCurrent";
-  aged = aged || (updated && says);
+  // `age` in runtime.ts takes back what a rollback undid and then says what is new.
+  if (restored && aged === "inside" && variant !== "keepsTheWord") {
+    aged = "no";
+  }
+  if (rewritten && says && (aged === "no" || (aged === "maybe" && !uncertain))) {
+    aged = uncertain ? "maybe" : transaction.length > 0 ? "inside" : "yes";
+  }
+  rewritten = false;
   changed = false;
+  restored = false;
+  uncertain = false;
 };
 
 // `make.apply` in `bindings.ts`.
@@ -132,12 +150,23 @@ const follow = (step: Transaction.Step<"reader" | "writer", boolean>) => {
   transaction = step.transaction;
   opened = opened && transaction.length > 0;
   changed = changed || step.written.length > 0;
+  rewritten = rewritten || step.written.length > 0;
   const missed = step.transaction.length > 0 ? "missesSavepoint" : "missesRollback";
   if (step.undone !== null && variant !== missed) {
     knowsView = step.undone.views.includes(true);
-    held = held && !step.undone.cells.includes("reader");
+    const lost = step.undone.cells.includes("reader") && variant !== "keepsLostCells";
+    held = held && !lost;
     changed =
       changed || (step.undone.published.length > 0 && variant !== "forgetsPublished");
+    const kept =
+      step.written.length > 0 ||
+      transaction.some(
+        (frame) => frame.published.length > 0 || frame.unpublished.length > 0,
+      );
+    restored =
+      restored || (step.undone.certain && step.undone.published.length > 0 && !kept);
+  } else if (transaction.length === 0 && aged === "inside" && !restored) {
+    aged = "yes";
   }
   if (variant === "publishesAtOnce") {
     publish();
@@ -149,6 +178,8 @@ const tell = (
   outcome: Transaction.Settled["outcome"],
   wrote: ReadonlyArray<"t"> = [],
 ) => {
+  uncertain = uncertain || outcome === "unknown";
+  unanswered = unanswered || outcome === "unknown";
   const state = aborted ? "aborted" : snapshots.length > 0 ? "open" : "none";
   follow(
     Transaction.settle(transaction, { control, outcome, state, wrote }, knowsView),
@@ -392,6 +423,7 @@ export const kill = (committed: boolean) => {
     const unsettled = committed
       ? ({ control: { kind: "commit" }, wrote: [] } as const)
       : null;
+    unanswered = unanswered || unsettled !== null;
     follow(Transaction.lose(transaction, unsettled, knowsView));
   }
   account();
@@ -425,7 +457,12 @@ export const read = (succeeds: boolean) => {
 export const currentReaderSawTheRows = () =>
   cell === "running" || !readerIsCurrent() || saw === rows;
 
-export const oldRowsSaySo = () => cell === "running" || aged || rows === 0;
+export const oldRowsSaySo = () => cell === "running" || aged !== "no" || rows === 0;
+
+// Rows that are those of the table say nothing, unless a COMMIT nobody answered for may
+// have kept the change.
+export const freshRowsSayNothing = () =>
+  cell === "running" || rows !== 0 || aged === "no" || unanswered;
 
 // The runtime reruns no cell whose result it holds, so what the cell bound has to exist.
 export const heldResultHasItsView = () =>

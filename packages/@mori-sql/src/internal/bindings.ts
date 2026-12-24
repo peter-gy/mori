@@ -13,35 +13,22 @@ type Inputs = Record<string, Protocol.Revision | null>;
 const same = (a: Protocol.Revision | null, b: Protocol.Revision | null) =>
   a?.execution_id === b?.execution_id && a?.update === b?.update;
 
-const partsOf = (name: string) =>
-  (readName(tokenize(name).tokens, 0)?.parts ?? [name]).map((part) =>
-    part.toLowerCase(),
-  );
+/**
+ * The name whose revision stands for the session's settings. Results that read no
+ * relation depend on it, so a change of a time zone or a variable outdates them.
+ */
+export const settings = "session settings";
 
 type Parts = ReadonlyArray<string>;
 
+const partsOf = (name: string): Parts =>
+  (name === settings || name.endsWith("()")
+    ? [name]
+    : (readName(tokenize(name).tokens, 0)?.parts ?? [name])
+  ).map((part) => part.toLowerCase());
+
 const endsWith = (long: Parts, short: Parts) =>
   short.every((part, i) => part === long[long.length - short.length + i]);
-
-/** `shop.main.t` without the schema that `shop.t` leaves out. */
-const brief = (parts: Parts) =>
-  parts.length === 3 && parts[1] === "main" ? [parts[0], parts[2]] : parts;
-
-/**
- * Whether two spellings can name one relation. A name without its schema or database
- * reads as any relation of that name, since a session decides which one it finds first.
- * A last part `*` stands for everything in its schema or database.
- */
-const sameRelation = (written: Parts, held: Parts) => {
-  if (written.at(-1) === "*") {
-    return held.slice(0, -1).includes(written.at(-2) ?? "");
-  }
-  return (
-    endsWith(written, held) ||
-    endsWith(held, written) ||
-    endsWith(brief(written), brief(held))
-  );
-};
 
 /** What the cells and scratch code of a run did to names that others bound. */
 export interface Published {
@@ -49,9 +36,38 @@ export interface Published {
   readonly updated: ReadonlySet<string>;
   /** The names whose values left the session. */
   readonly unbound: ReadonlyArray<string>;
+  /** The updated names whose relations changed, and whether that is certain. */
+  readonly rewritten: ReadonlyMap<string, "changed" | "may-have-changed">;
+  /** The names a rollback gave the values from before the numbered transaction. */
+  readonly restored: ReadonlyMap<string, number>;
+  /** Whether the session answers queries in another way now. */
+  readonly resettled: boolean;
 }
 
-export const make = () => {
+/** Makes the bindings of a session whose own database is called `database`. */
+export const make = (database?: string) => {
+  const defaults = new Set(["main", "temp", "memory", database?.toLowerCase()]);
+  /** A relation's parts without the database and schema a session takes by itself. */
+  const plain = (parts: Parts) =>
+    parts.filter((part, i) => i === parts.length - 1 || !defaults.has(part));
+  /** Whether the session looks for names in other schemas than it began with. */
+  let searches = false;
+
+  /**
+   * Whether two spellings can name one relation. Once the session searches elsewhere, a
+   * name without its schema reads as any relation of that name. A last part `*` stands
+   * for everything in its schema or database.
+   */
+  const sameRelation = (written: Parts, held: Parts) => {
+    if (written.at(-1) === "*") {
+      return held.slice(0, -1).includes(written.at(-2) ?? "");
+    }
+    const [a, b] = [plain(written), plain(held)];
+    return searches
+      ? endsWith(a, b) || endsWith(b, a)
+      : a.length === b.length && endsWith(a, b);
+  };
+
   /** The names cells defined, each with its cell and the revision readers record. */
   const names = new Map<
     string,
@@ -84,6 +100,10 @@ export const make = () => {
   let opened = 0;
   /** What the next {@link Published} tells. */
   const changed = new Set<string>();
+  const undone = new Set<string>();
+  const uncertain = new Set<string>();
+  const restored = new Map<string, number>();
+  let resettled = false;
   const unbound = new Set<string>();
 
   const revision = (name: string) => names.get(name)?.revision ?? null;
@@ -124,7 +144,7 @@ export const make = () => {
   };
 
   const apply = ({
-    undone,
+    undone: back,
     written,
     transaction: next,
   }: Transaction.Step<Protocol.CellId, ReadonlyMap<string, Protocol.CellId>>) => {
@@ -135,11 +155,18 @@ export const make = () => {
     for (const name of written) {
       changed.add(name);
     }
-    if (undone !== null) {
-      views = new Map(undone.views.flatMap((held) => [...held]));
-      forget(new Set(undone.cells));
-      for (const name of undone.published) {
-        changed.add(name);
+    if (back !== null) {
+      views = new Map(back.views.flatMap((held) => [...held]));
+      forget(new Set(back.cells));
+      const kept = new Set([
+        ...written,
+        ...next.flatMap((frame) => [...frame.published, ...frame.unpublished]),
+      ]);
+      for (const name of back.published) {
+        undone.add(name);
+        if (back.certain && !kept.has(name)) {
+          restored.set(name, opened);
+        }
       }
     }
   };
@@ -150,8 +177,12 @@ export const make = () => {
     views: () => views,
     /** The revision a reader of `name` depends on now, or null while it is unbound. */
     revision,
-    /** The cell that bound `name`. */
-    owner: (name: string) => names.get(name)?.cell,
+    /** The names `cell` bound. */
+    namesOf: (cell: Protocol.CellId) =>
+      [...names].flatMap(([name, held]) => (held.cell === cell ? [name] : [])),
+    /** Whether `execution` bound `name`. */
+    boundBy: (name: string, execution: Protocol.ExecutionId) =>
+      names.get(name)?.revision.execution_id === execution,
     /** The revisions a reader of `refs` depends on now. */
     inputs: (refs: ReadonlyArray<string>): Inputs =>
       Object.fromEntries(refs.map((name) => [name, revision(name)])),
@@ -252,16 +283,25 @@ export const make = () => {
     /** Follows what the session did, whoever asked for it. */
     follow(event: SessionEvent) {
       if (event.kind === "settled") {
-        apply(
-          Transaction.settle(
-            transaction,
-            { ...event, wrote: holders(event.wrote) },
-            views,
-          ),
-        );
+        const wrote = holders(event.wrote);
+        if (searches || event.outcome === "unknown") {
+          for (const name of wrote) {
+            uncertain.add(name);
+          }
+        }
+        if (event.setting) {
+          resettled = true;
+          searches ||= event.setting === "names";
+        }
+        apply(Transaction.settle(transaction, { ...event, wrote }, views));
         return;
       }
       const { temporary, unsettled } = event;
+      // The new session starts with the settings of every session.
+      if (names.delete(settings)) {
+        unbound.add(settings);
+        resettled = true;
+      }
       apply(
         Transaction.lose(
           transaction,
@@ -285,13 +325,28 @@ export const make = () => {
     /** Advances the names whose values changed and answers what clients have to hear. */
     publish(): Published {
       const { names: written, transaction: next } = Transaction.publish(transaction);
+      const rewritten = new Map(
+        [...changed, ...written].map((name) => [
+          name,
+          uncertain.has(name) ? ("may-have-changed" as const) : ("changed" as const),
+        ]),
+      );
       const updated = new Set(
-        [...changed, ...written].filter((name) => names.has(name)),
+        [...rewritten.keys(), ...undone, ...(resettled ? names.keys() : [])].filter(
+          (name) => names.has(name),
+        ),
       );
       const told = {
         updated,
         unbound: [...unbound].filter((name) => !names.has(name)),
+        rewritten,
+        restored: new Map(restored),
+        resettled,
       };
+      resettled = false;
+      undone.clear();
+      uncertain.clear();
+      restored.clear();
       transaction = next;
       changed.clear();
       unbound.clear();
@@ -301,10 +356,21 @@ export const make = () => {
       return told;
     },
     clear() {
-      for (const held of [names, parameters, results, changed, unbound]) {
+      for (const held of [
+        names,
+        parameters,
+        results,
+        changed,
+        undone,
+        uncertain,
+        restored,
+        unbound,
+      ]) {
         held.clear();
       }
       views = new Map();
+      searches = false;
+      resettled = false;
       transaction = [];
     },
   };

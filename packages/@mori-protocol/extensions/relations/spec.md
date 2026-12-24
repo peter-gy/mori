@@ -24,6 +24,7 @@ The output's media is a [marimo mimebundle](../../src/Bundle.ts), media type `ap
 - `revision` names one immutable table. Within an execution, the same revision always holds the same rows and columns.
 - `columns` lists each column's display name and engine type. Requests address columns by zero-based ordinal, because names may repeat or be empty.
 - `rows` MUST count the rows the host retained. When it retained only the leading rows of a larger result, it sets `truncated: true`.
+- `since_run` says that the relation behind the rows is no longer as the run read it: `changed`, or `may-have-changed` when the host cannot tell. A cell that defines a table and shows it stays current when another cell writes to the table, so the host SHOULD set the field then, and drop it when the change is undone. It republishes the output with the same `revision`, because the rows stay those of the run. A client that draws the table SHOULD say so beside it.
 - `export` lists the formats `mori.relation.export` writes for this table. A composite notebook lists `parquet` for a table its SQL engine holds and nothing for one its JavaScript engine holds, because only the engine that holds the rows can write them.
 
 The output MUST carry HTML or text beside the descriptor, so a client that does not know `mori.relation` draws something. `Relations.attach` writes the column names and row count as `text/plain` for a table without media.

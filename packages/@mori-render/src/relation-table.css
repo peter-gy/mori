@@ -98,6 +98,12 @@
   color: var(--signal-ink);
 }
 
+.relation-since {
+  margin: 0;
+  padding: 4px 8px;
+  color: var(--signal-ink);
+}
+
 .relation-selection {
   display: inline-flex;
   align-items: center;

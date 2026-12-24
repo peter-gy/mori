@@ -117,6 +117,60 @@ export function transactionControl({ tokens }: Pick<Statement, "tokens">) {
   }
 }
 
+/** SQLite settings that change what the same query answers. */
+const sqliteSettings = new Set([
+  "CASE_SENSITIVE_LIKE",
+  "FULL_COLUMN_NAMES",
+  "REVERSE_UNORDERED_SELECTS",
+  "SHORT_COLUMN_NAMES",
+]);
+/** DuckDB settings that change how fast a query answers, and nothing it answers. */
+const duckdbLimits = new Set([
+  "ENABLE_PROGRESS_BAR",
+  "MAX_MEMORY",
+  "MEMORY_LIMIT",
+  "TEMP_DIRECTORY",
+  "THREADS",
+  "WORKER_THREADS",
+]);
+
+/**
+ * Reads whether a statement changes how the session answers others: the `values` of any
+ * query, such as a time zone, or the `names` a query finds, such as a search path.
+ */
+export function sessionSetting(
+  { tokens }: Pick<Statement, "tokens">,
+  dialect: Dialect,
+): "values" | "names" | null {
+  const words = tokens.map(keyword);
+  const [first] = words;
+
+  if (dialect === "sqlite") {
+    const at = tokens[2]?.value === "." ? 3 : 1;
+    return first === "PRAGMA" &&
+      sqliteSettings.has(words[at] ?? "") &&
+      tokens.length > at + 1
+      ? "values"
+      : null;
+  }
+  if (first === "USE") {
+    return "names";
+  }
+  const assigns = first === "PRAGMA" && tokens.some((token) => symbol(token, "="));
+  if (first !== "SET" && first !== "RESET" && !assigns) {
+    return null;
+  }
+  const scoped = ["GLOBAL", "LOCAL", "SESSION"].includes(words[1] ?? "");
+  const name = words[scoped ? 2 : 1] ?? "";
+  if (duckdbLimits.has(name)) {
+    return null;
+  }
+  return name === "SCHEMA" || name === "SEARCH_PATH" ? "names" : "values";
+}
+
+/** The name under which a macro or a prepared statement is tracked. */
+const callable = (name: string) => name.toLowerCase() + "()";
+
 /** Places a diagnostic in editor coordinates, including the Python wrapper. */
 export function diagnostic(
   code: string,
@@ -181,7 +235,7 @@ function inspect(
     if (symbol(t, "(")) {
       stack.push(i);
       if (identifier(tokens[i - 1])) {
-        calls.add(tokens[i - 1].value.toLowerCase());
+        calls.add(callable(tokens[i - 1].value));
       }
     }
 
@@ -385,6 +439,41 @@ function inspect(
   const main = scope(0, tokens.length, new Set());
   const op = head(main);
 
+  // DuckDB takes the relation as a string here, and some of its pragmas do.
+  for (const [i, t] of tokens.entries()) {
+    const word = keyword(t);
+
+    if (
+      dialect !== "sqlite" &&
+      symbol(tokens[i + 1], "(") &&
+      (["QUERY_TABLE", "QUERY"].includes(word) || (op === "PRAGMA" && i === main + 1))
+    ) {
+      for (const { kind, value } of tokens.slice(i + 2, ends.get(i + 1))) {
+        const inner = kind === "string" ? tokenize(value, dialect).tokens : [];
+        const names =
+          word === "QUERY"
+            ? inspect(inner, dialect, () => undefined).reads
+            : [readName(inner, 0)?.name ?? ""];
+
+        for (const name of names) {
+          if (name !== "") {
+            reads.add(name);
+          }
+        }
+      }
+    }
+  }
+
+  if (dialect !== "sqlite" && (op === "PREPARE" || op === "EXECUTE")) {
+    const name = tokens[main + 1]?.value ?? "";
+
+    if (op === "PREPARE") {
+      macro = callable(name);
+    } else {
+      calls.add(callable(name));
+    }
+  }
+
   let kind: StatementKind =
     ["SELECT", "FROM", "VALUES", "TABLE", "EXPLAIN"].includes(op) ||
     (dialect !== "sqlite" &&
@@ -418,9 +507,12 @@ function inspect(
     }
 
     if (["MACRO", "FUNCTION"].includes(head(i))) {
-      macro = readName(tokens, i + 1)
-        ?.parts.at(-1)
-        ?.toLowerCase();
+      const at = head(i + 1) === "IF" ? i + 4 : i + 1;
+
+      macro = callable(readName(tokens, at)?.parts.at(-1) ?? "");
+      if (replace) {
+        replacement = macro;
+      }
     }
 
     if (["TABLE", "VIEW"].includes(head(i))) {
@@ -464,7 +556,17 @@ function inspect(
     }
   }
 
-  if (op === "DROP" || op === "ALTER" || op === "TRUNCATE") {
+  const dropsMacro = op === "DROP" && ["MACRO", "FUNCTION"].includes(head(main + 1));
+
+  if (dropsMacro) {
+    const at = ["TABLE"].includes(head(main + 2)) ? main + 3 : main + 2;
+    const name = readName(tokens, head(at) === "IF" ? at + 2 : at)?.parts.at(-1);
+
+    if (name !== undefined) {
+      reads.add(callable(name));
+      writes.add(callable(name));
+    }
+  } else if (op === "DROP" || op === "ALTER" || op === "TRUNCATE") {
     let i = op === "TRUNCATE" && head(main + 1) !== "TABLE" ? main + 1 : main + 2;
 
     if (head(i) === "IF") {
@@ -530,6 +632,8 @@ export function analyzeCell(code: string, dialect?: Dialect) {
   const calls = new Set<string>();
   /** What each macro of the cell reads, which its callers read through it. */
   const macros = new Map<string, ReadonlyArray<string>>();
+  /** The relations its macros read when somebody calls them, and the cell does not. */
+  const deferred = new Set<string>();
   /** The temporary relations earlier statements of this cell made. */
   const temporary = new Set<string>();
   const binding = bindingName(parsed);
@@ -592,7 +696,7 @@ export function analyzeCell(code: string, dialect?: Dialect) {
 
       for (const n of info.reads) {
         if (!local.has(n.toLowerCase())) {
-          refs.add(n);
+          (info.macro === undefined ? refs : deferred).add(n);
         }
       }
 
@@ -607,11 +711,14 @@ export function analyzeCell(code: string, dialect?: Dialect) {
       for (const n of info.creates) {
         creates.add(n);
       }
-      for (const n of info.calls) {
-        calls.add(n);
-      }
-      if (info.macro !== undefined) {
+      if (info.macro === undefined) {
+        for (const n of info.calls) {
+          calls.add(n);
+        }
+      } else {
         macros.set(info.macro, [...info.reads, ...info.calls]);
+        defs.add(info.macro);
+        creates.add(info.macro);
       }
 
       target = [...info.definitions][0];
@@ -645,6 +752,7 @@ export function analyzeCell(code: string, dialect?: Dialect) {
     creates: [...creates],
     calls: [...calls],
     macros,
+    deferred: [...deferred],
     statementKind,
     replacements,
     target,
@@ -767,7 +875,9 @@ export function analyzeDocument(
     }
 
     for (const name of defs) {
-      const parts = readName(tokenize(name, dialect).tokens, 0)?.parts;
+      const parts = name.endsWith("()")
+        ? undefined
+        : readName(tokenize(name, dialect).tokens, 0)?.parts;
 
       if (!relation || parts?.length !== 1 || name === binding) {
         register(owners, name, cell.id);
@@ -809,14 +919,13 @@ export function analyzeDocument(
   };
 
   const macros = new Map([...source.values()].flatMap(({ info }) => [...info.macros]));
-  /** What the macros among `calls` read, also through each other. */
+  /** The macros among `calls` and what they read, also through each other. */
   const through = (calls: ReadonlyArray<string>) => {
-    const seen = new Set(calls);
-    const found = new Set<string>();
+    const found = new Set(calls);
 
-    for (const name of seen) {
+    for (const name of found) {
       for (const read of macros.get(name) ?? []) {
-        (macros.has(read) ? seen : found).add(read);
+        found.add(read);
       }
     }
     return [...found].filter((name) => candidatesOf(name) !== undefined);
@@ -854,8 +963,20 @@ export function analyzeDocument(
       }
     }
 
-    // The cell that makes a macro reads nothing itself.
-    const reads = [...info.refs, ...through(info.macros.size > 0 ? [] : info.calls)];
+    const reads = [
+      ...info.refs,
+      ...through(info.calls).filter((name) => !info.macros.has(name)),
+    ];
+
+    // A macro is made after the relations it names and reads them for its callers alone,
+    // so a change of one leaves the cell that makes the macro as it is.
+    for (const name of info.deferred) {
+      for (const id of candidatesOf(name) ?? []) {
+        if (id !== cell.id) {
+          parents.add(id);
+        }
+      }
+    }
 
     for (const name of reads) {
       const key = name.toLowerCase(),

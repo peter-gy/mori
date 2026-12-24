@@ -8,9 +8,15 @@ import {
 } from "@duckdb/node-api";
 import type { DuckDBConnection, DuckDBResult } from "@duckdb/node-api";
 import { Effect, Predicate, Schema } from "effect";
+import type { Query } from "@mori/protocol/Relations";
 import * as Results from "./DuckDbResults.ts";
-import type { CatalogRelation, Column } from "./Render.ts";
-import { analyzeCell, splitStatements, transactionControl } from "./SqlAnalysis.ts";
+import type { CatalogRelation, Column, Result } from "./Render.ts";
+import {
+  analyzeCell,
+  sessionSetting,
+  splitStatements,
+  transactionControl,
+} from "./SqlAnalysis.ts";
 import type { Statement } from "./SqlAnalysis.ts";
 import { keyword, qualified, quote } from "@mori/sql-language/Lexer";
 import { attachmentPath } from "./internal/attachment.ts";
@@ -30,6 +36,13 @@ function text(value: unknown): string {
 
   return value;
 }
+
+/** Whether a query pages rows as they lie, which takes DuckDB no pass over them all. */
+const isFirstLook = (query: Query) =>
+  query.kind === "page" &&
+  !query.sort?.length &&
+  !query.filters?.length &&
+  !query.search;
 
 /** The parse error DuckDB serializes for a statement it rejects. */
 const decodeIssue = Schema.decodeUnknownSync(
@@ -155,6 +168,7 @@ async function inspect(
       return names.length ? database + "." + schema : schema;
     }),
     version: text((await rows("SELECT version() AS version"))[0].version),
+    database: text((await rows("SELECT current_database() AS name"))[0].name),
   };
 }
 
@@ -285,8 +299,8 @@ export const open = Effect.fnUntraced(function* (
 
     switch (keyword(first)) {
       case "PREPARE":
-        prepared.set(name, changes);
-        return [];
+        prepared.set(name, writes);
+        return creates;
       case "EXECUTE":
         return prepared.get(name) ?? [];
       case "EXPLAIN":
@@ -339,32 +353,42 @@ export const open = Effect.fnUntraced(function* (
       guarded(() => Relations.interruptible(execution, signal, () => work(signal))),
     );
 
+  let guests = 0;
   /**
    * Runs a read that someone beside the running cell asked for. An interrupt would abort
    * an open transaction, so a read that is abandoned inside one ends between two chunks.
    */
   const reading = <A>(work: (signal: AbortSignal) => Promise<A>) =>
-    Effect.suspend(() =>
-      state === "none"
-        ? session(work)
-        : settled((signal) => guarded(() => work(signal))),
-    );
+    Effect.suspend(() => {
+      if (state === "none") {
+        return session(work);
+      }
+      return settled(async (signal) => {
+        guests += 1;
+        try {
+          return await guarded(() => work(signal));
+        } finally {
+          guests -= 1;
+        }
+      });
+    });
 
   /**
    * Runs one statement and tells the listener what it left. DuckDB undoes a statement
    * that fails, and such a failure aborts an open transaction. One that was interrupted
    * may have committed before the interrupt reached it.
    */
-  const statement = async <A>(
+  const statement = async (
     sql: string,
     signal: AbortSignal,
-    read: (result: DuckDBResult) => Promise<A>,
+    read: (result: DuckDBResult) => Promise<Result>,
   ) => {
     const [parsed] = splitStatements(sql, "duckdb");
     const control = parsed ? transactionControl(parsed) : null;
     const changes = parsed ? changesOf(parsed) : [];
     let outcome: Settled["outcome"] = "failed";
     let started = false;
+    let none = false;
     try {
       if (control?.kind === "commit" && state !== "none") {
         await refresh();
@@ -382,6 +406,9 @@ export const open = Effect.fnUntraced(function* (
         );
       }
       outcome = "succeeded";
+      none =
+        result.returnType === ResultReturnType.CHANGED_ROWS &&
+        value.rows[0]?.[0] === "0";
       return value;
     } catch (error) {
       const interrupted = error instanceof Error && /^INTERRUPT/i.test(error.message);
@@ -397,7 +424,9 @@ export const open = Effect.fnUntraced(function* (
       tell({
         control,
         outcome,
-        wrote: outcome === "failed" ? [] : changes,
+        wrote: outcome === "failed" || none ? [] : changes,
+        setting:
+          parsed && outcome !== "failed" ? sessionSetting(parsed, "duckdb") : null,
       });
     }
   };
@@ -488,6 +517,13 @@ export const open = Effect.fnUntraced(function* (
               db.closeSync();
             }
           }),
+    guests: {
+      refuses: (relation, query) =>
+        state === "none" || (relation.kind === "table" && isFirstLook(query))
+          ? undefined
+          : "A transaction is open, and stopping a long read would roll it back. Until it ends, this pane shows the rows of temporary tables, without sorting, searching, filtering, or profiles. Run COMMIT or ROLLBACK to end it.",
+      reading: () => guests > 0,
+    },
     previewSqlDraft: Preview.preview(instance),
     queryRelation: (relation, request) =>
       settled((signal) => results.query(relation, request, signal)),

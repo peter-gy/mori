@@ -215,11 +215,15 @@ type Handlers = {
 };
 
 const handlers: Handlers = {
-  async open({ path, readWrite, disposable, attachments, views }) {
-    db = new DatabaseSync(path, { readOnly: path !== ":memory:" && !readWrite });
+  async open({ path, readWrite, disposable, timeout, attachments, views }) {
+    db = new DatabaseSync(path, {
+      readOnly: path !== ":memory:" && !readWrite,
+      timeout,
+    });
 
     if (disposable) {
-      db.exec("PRAGMA synchronous = OFF");
+      // The log gives its space back as well once its pages are in the file.
+      db.exec("PRAGMA synchronous = OFF; PRAGMA journal_size_limit = 0");
     }
     const sources = attachments.map(decodeAttachment);
     await attach(db, sources);

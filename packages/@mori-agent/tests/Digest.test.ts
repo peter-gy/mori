@@ -1,6 +1,7 @@
 /** What an agent reads of outputs and values. */
 import * as Table from "@mori/core/Table";
 import { expect, it } from "@effect/vitest";
+import * as Relations from "@mori/protocol/Relations";
 import * as Digest from "../src/Digest.ts";
 
 /** A decimal's unscaled value as Arrow holds it. */
@@ -81,4 +82,16 @@ it("cuts text between characters and reads the entities of HTML", () => {
       data: "<p>it&#x27;s &#39;&lt;b&gt;&#39; &amp;lt; &#8364;5 &#x110000;</p>",
     })?.text,
   ).toBe("it's '<b>' &lt; €5 &#x110000;");
+});
+
+it("tells in one line that a table changed since its run", () => {
+  const table = {
+    revision: Relations.Revision.make("r1"),
+    columns: [{ name: "x", type: "INTEGER" }],
+    rows: 1,
+  };
+  expect(Digest.tableLine(table)).toBe("table: 1 row × 1 column (x)");
+  expect(Digest.tableLine({ ...table, since_run: "changed" })).toBe(
+    "table: 1 row × 1 column (x), has changed since this run",
+  );
 });

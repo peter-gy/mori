@@ -2,8 +2,14 @@
 import * as Child from "node:child_process";
 import { DatabaseSync, backup } from "node:sqlite";
 import { Effect, Option, Semaphore } from "effect";
-import { analyzeCell, splitStatements, transactionControl } from "./SqlAnalysis.ts";
-import { qualified, tokenize } from "@mori/sql-language/Lexer";
+import {
+  analyzeCell,
+  sessionSetting,
+  splitStatements,
+  transactionControl,
+} from "./SqlAnalysis.ts";
+import type { Statement } from "./SqlAnalysis.ts";
+import { keyword, qualified, quote, tokenize } from "@mori/sql-language/Lexer";
 import { encodeAttachment } from "./internal/attachment.ts";
 import type { Attachment } from "./internal/attachment.ts";
 import { attempt, backendError, settled } from "./internal/driver.ts";
@@ -58,11 +64,35 @@ function issueOf(sql: string, message: string): Issue {
   return { kind, message, ...(offset !== undefined && { offset }) };
 }
 
+/** Milliseconds a statement waits while another connection holds the lock it needs. */
+const lockWait = 10_000;
+
+/** As {@link lockWait} for the analysis connection, whose wait stops the whole host. */
+const hostLockWait = 1000;
+
+/**
+ * The value a statement asks SQLite to keep its journal or its locks in, or undefined.
+ * A scratch database belongs to several processes at once, which need the modes it has.
+ */
+function sharingMode({ tokens }: Statement) {
+  const at = tokens[2]?.value === "." ? 3 : 1;
+  const name = keyword(tokens[at]).toLowerCase();
+  const value = tokens[at + 2]?.value;
+
+  return keyword(tokens[0]) === "PRAGMA" &&
+    (name === "journal_mode" || name === "locking_mode") &&
+    value !== undefined &&
+    /^\w+$/.test(value)
+    ? { name, value: value.toLowerCase() }
+    : undefined;
+}
+
 /** The database of a process that reads files each call names. */
 const scratch = (): Database => ({
   path: ":memory:",
   readWrite: false,
   disposable: false,
+  timeout: 0,
   attachments: [],
   views: [],
 });
@@ -97,15 +127,23 @@ export const open = Effect.fnUntraced(function* (
   // Several processes read a scratch database, and it outlives the one that runs its
   // cells, so it is a private file. Its write-ahead log lets them read during a write.
   const stored = memory ? files.scratch : path;
+  // The analysis connection reads on the host's own thread, so it waits for nobody
+  // unless the readers of a scratch database have to take turns.
+  let timeout = 0;
   if (memory) {
     yield* sync(() => {
       using made = new DatabaseSync(stored);
-      made.exec("PRAGMA journal_mode = WAL");
+      // The file gives back the space of what is dropped or deleted.
+      made.exec("PRAGMA auto_vacuum = FULL");
+      const mode = made.prepare("PRAGMA journal_mode = WAL").get()?.journal_mode;
+      // A folder without shared memory keeps no log, and readers then take turns with
+      // the cell that writes.
+      timeout = mode === "wal" ? 0 : hostLockWait;
     });
   }
 
   const db = yield* Effect.acquireRelease(
-    sync(() => new DatabaseSync(stored, { readOnly: true })),
+    sync(() => new DatabaseSync(stored, { readOnly: true, timeout })),
     (db) => Effect.sync(() => db.close()),
   );
 
@@ -126,7 +164,7 @@ export const open = Effect.fnUntraced(function* (
   let temporary: ReadonlyArray<string> = [];
   let listener: ((event: SessionEvent) => void) | undefined;
   /** The statement the session is running, unless it only reads. */
-  let running: Pick<Settled, "control" | "wrote"> | null = null;
+  let running: Pick<Settled, "control" | "wrote" | "setting"> | null = null;
 
   const commits = memory ? undefined : watchCommits(db);
 
@@ -135,19 +173,20 @@ export const open = Effect.fnUntraced(function* (
       path: stored,
       readWrite: readWrite || memory,
       disposable: memory,
+      timeout: lockWait,
       attachments: sources,
       views,
     }),
     abandoned: "finish",
     onOpen: (version) => commits?.opened(version),
     onSession: (held) => {
-      const { control = null } = running ?? {};
+      const { control = null, setting = null } = running ?? {};
       if (running !== null) {
         commits?.settled(held.settled);
       }
       // Its answer is here, so a process that closes now takes nothing uncertain along.
       running = null;
-      listener?.({ kind: "settled", control, ...held.settled });
+      listener?.({ kind: "settled", control, setting, ...held.settled });
       temporary = held.temporary ?? temporary;
       views = held.views ?? views;
     },
@@ -166,6 +205,7 @@ export const open = Effect.fnUntraced(function* (
       path: stored,
       readWrite: false,
       disposable: false,
+      timeout: lockWait,
       attachments: sources,
       views: [],
     }),
@@ -203,6 +243,15 @@ export const open = Effect.fnUntraced(function* (
         })),
       ),
     execute: (sql, revision) => {
+      const [asked] = memory ? splitStatements(sql, "sqlite") : [];
+      const mode = asked && sharingMode(asked);
+      if (mode !== undefined) {
+        // SQLite answers with the mode that holds now, and a cell reads the one it asked.
+        return driver.execute(
+          "SELECT '" + mode.value + "' AS " + quote(mode.name),
+          revision,
+        );
+      }
       const { statementKind, writes } = analyzeCell(sql, "sqlite");
       const reads = statementKind === "select";
       const run = (request: Calls["execute"]["request"]) =>
@@ -213,6 +262,7 @@ export const open = Effect.fnUntraced(function* (
             : {
                 control: statement ? transactionControl(statement) : null,
                 wrote: writes,
+                setting: statement ? sessionSetting(statement, "sqlite") : null,
               };
           return session.call("execute", request);
         }).pipe(
@@ -299,7 +349,7 @@ export const open = Effect.fnUntraced(function* (
   }
 
   const watcher = yield* start({
-    database: () => ({ ...scratch(), path }),
+    database: () => ({ ...scratch(), path, timeout: lockWait }),
     abandoned: "stop",
   });
   /** Every table of the file, with those the session's cells made. */
@@ -367,10 +417,14 @@ export const open = Effect.fnUntraced(function* (
           }
           const names = yield* sync(tables);
           const taken = yield* hash(names);
-          const changed = [...new Set([...names, ...hashes.keys()])].filter((name) => {
-            const value = taken.get(name);
-            return value === "over-budget" || value !== hashes.get(name);
-          });
+          const changed = [...new Set([...names, ...hashes.keys()])].flatMap(
+            (table) => {
+              const value = taken.get(table);
+              return value === "over-budget" || value !== hashes.get(table)
+                ? [{ table, certain: value !== "over-budget" }]
+                : [];
+            },
+          );
           hashes.clear();
           for (const [table, value] of taken) {
             hashes.set(table, value);

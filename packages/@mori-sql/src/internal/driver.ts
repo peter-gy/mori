@@ -146,6 +146,19 @@ export interface Driver {
     Protocol.Media,
     Protocol.Problems.InvalidRequestProblem | Protocol.Problems.ConflictProblem
   >;
+  /**
+   * The reads of others inside an open transaction, for an engine that cannot stop one
+   * without losing the transaction.
+   */
+  readonly guests?: {
+    /** Answers why a read of a temporary relation has to wait for the end. */
+    readonly refuses: (
+      relation: Render.CatalogRelation,
+      query: Relations.Query,
+    ) => string | undefined;
+    /** Whether such a read holds the session now. */
+    readonly reading: () => boolean;
+  };
   /** Finds what other programs commit, for an engine that admits them. */
   readonly external?: {
     /** Captures a change-detection baseline when a table is first evaluated. */
@@ -156,6 +169,8 @@ export interface Driver {
      * moment. When `borrow` answers nothing, a check that has to know leaves the commits
      * to the next one.
      */
-    readonly changes: (borrow: Borrow) => Reply<ReadonlyArray<string>>;
+    readonly changes: (
+      borrow: Borrow,
+    ) => Reply<ReadonlyArray<{ readonly table: string; readonly certain: boolean }>>;
   };
 }

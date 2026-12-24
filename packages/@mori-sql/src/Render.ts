@@ -3,7 +3,7 @@ import * as Path from "node:path";
 import { escapeHtml as escape, markdown } from "./internal/markdown.ts";
 import type * as Protocol from "@mori/core/Protocol";
 import * as Bundle from "@mori/protocol/Bundle";
-import type { Descriptor } from "@mori/protocol/Relations";
+import * as Relations from "@mori/protocol/Relations";
 import * as Text from "@mori/relations/Text";
 
 /** A result column and its database constraints. */
@@ -22,7 +22,7 @@ export interface Result {
   rows: Array<Array<string | null>>;
   count: number;
   truncated?: boolean;
-  relation?: Descriptor;
+  relation?: Relations.Descriptor;
 }
 
 /** A relation as recorded by the database catalog. */
@@ -53,6 +53,8 @@ export interface Catalog {
   engine: "duckdb" | "sqlite";
   version: string;
   path: string;
+  /** What the engine calls the database, when a name can say it. */
+  database?: string | undefined;
   relations: Array<CatalogRelation>;
 }
 
@@ -143,6 +145,15 @@ export function resultTable(
 
   return { mimetype: "text/html", data: parts.join("\n") };
 }
+
+/** Says beside a table's rows what became of the relation since they were read. */
+export const sinceRun = (
+  media: Protocol.Media,
+  since: Relations.SinceRun,
+): Protocol.Media => ({
+  ...media,
+  data: "<p><em>" + escape(Relations.sinceRunText(since)) + "</em></p>\n" + media.data,
+});
 
 /** Renders SQL errors with their statement source. */
 export const sqlError = (message: string, sql: string): Protocol.Media => ({

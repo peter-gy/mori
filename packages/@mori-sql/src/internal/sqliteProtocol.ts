@@ -12,6 +12,8 @@ export interface Database {
   readonly readWrite: boolean;
   /** Whether nothing reads the database after a crash of the machine. */
   readonly disposable: boolean;
+  /** Milliseconds to wait for a lock another process holds. */
+  readonly timeout: number;
   readonly attachments: ReadonlyArray<EncodedAttachment>;
   readonly views: ReadonlyArray<View>;
 }

@@ -38,7 +38,12 @@ describe("the end of a transaction", () => {
       Transaction.settle(open(), settled({ ...commit, outcome: "failed" }), "inside"),
     ).toEqual({
       transaction: [],
-      undone: { views: ["before"], cells: ["cell"], published: ["first"] },
+      undone: {
+        views: ["before"],
+        cells: ["cell"],
+        published: ["first"],
+        certain: true,
+      },
       written: [],
     });
   });
@@ -48,7 +53,12 @@ describe("the end of a transaction", () => {
       Transaction.settle(open(), settled({ ...commit, outcome: "unknown" }), "inside"),
     ).toEqual({
       transaction: [],
-      undone: { views: ["before", "inside"], cells: ["cell"], published: ["first"] },
+      undone: {
+        views: ["before", "inside"],
+        cells: ["cell"],
+        published: ["first"],
+        certain: false,
+      },
       written: ["second"],
     });
   });
@@ -63,10 +73,11 @@ describe("the end of a transaction", () => {
       views: ["before"],
       cells: ["cell"],
       published: ["first"],
+      certain: true,
     });
     // The rollback that follows has nothing left to take back but the views.
     expect(
       Transaction.settle(step.transaction, settled({ state: "none" }), "before").undone,
-    ).toEqual({ views: ["before"], cells: [], published: [] });
+    ).toEqual({ views: ["before"], cells: [], published: [], certain: true });
   });
 });

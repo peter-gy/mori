@@ -19,6 +19,7 @@ import * as Session from "@mori/clients/Session";
 import * as Bundle from "@mori/protocol/Bundle";
 import * as Canvas from "@mori/protocol/Canvas";
 import * as Guide from "@mori/protocol/Guide";
+import * as Relations from "@mori/protocol/Relations";
 import * as Svg from "@mori/render/Svg";
 import type * as Http from "@mori/protocol/Http";
 import * as Events from "@mori/clients/Events";
@@ -207,6 +208,9 @@ function results(state: State, execution: Events.Execution) {
               ),
               rows: relation.rows,
               ...(relation.truncated === true && { truncated: true }),
+              ...(relation.since_run !== undefined && {
+                since_run: Relations.sinceRunText(relation.since_run),
+              }),
             },
       console:
         console === ""
@@ -425,6 +429,20 @@ const exchanged = (exchange: Http.Exchange) =>
       : [`fresh until ${exchange.cache.expires_at}`]),
   ].join(", ");
 
+/** A table's size and columns in one line, with word of a change since its run. */
+export const tableLine = ({
+  columns,
+  rows,
+  since_run: since,
+  truncated,
+}: Relations.Descriptor) =>
+  [
+    `table: ${truncated === true ? `${rows}+ rows` : count(rows, "row")} × ${count(columns.length, "column")} (${columns.map((column) => column.name).join(", ")})`,
+    ...(since === undefined
+      ? []
+      : [`${since === "changed" ? "has" : "may have"} changed since this run`]),
+  ].join(", ");
+
 /** The one line an execution's summary shows of its output and console. */
 function shownLine(state: State, execution: Events.Execution): string | null {
   const produced = Session.results(state, execution.id);
@@ -432,10 +450,7 @@ function shownLine(state: State, execution: Events.Execution): string | null {
   const read = output === null ? undefined : Session.shown(output);
   const relation = read?.relation;
   if (relation !== undefined) {
-    const names = relation.columns.map((column) => column.name);
-    return line(
-      `table: ${relation.truncated === true ? `${relation.rows}+ rows` : count(relation.rows, "row")} × ${count(names.length, "column")} (${names.join(", ")})`,
-    );
+    return line(tableLine(relation));
   }
   const drawn = read === undefined || read.media === null ? null : picture(read.media);
   if (drawn !== null) {

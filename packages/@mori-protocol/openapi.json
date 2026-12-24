@@ -1839,6 +1839,10 @@
             ],
             "description": "Present when the host retained only the leading rows of a larger result."
           },
+          "since_run": {
+            "$ref": "#/components/schemas/MoriRelationSinceRun",
+            "description": "Present when the rows were read from a relation that changed, or may have, after the run. The rows stay those of the run."
+          },
           "export": {
             "type": "array",
             "items": {
@@ -2257,6 +2261,14 @@
           "parquet"
         ],
         "description": "A file format `mori.relation.export` writes."
+      },
+      "MoriRelationSinceRun": {
+        "type": "string",
+        "enum": [
+          "changed",
+          "may-have-changed"
+        ],
+        "description": "`changed` when the relation has other rows now, and `may-have-changed` when the host cannot tell."
       },
       "MoriRelationColumn": {
         "type": "object",
