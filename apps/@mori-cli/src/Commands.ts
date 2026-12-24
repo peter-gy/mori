@@ -294,7 +294,8 @@ function line(
   }
 }
 
-/** Streams a document's events, or the catalog's without one, until Ctrl-C. */
+/** Streams a document's events, or the catalog's without one, until Ctrl-C or until
+ * nobody reads them. */
 export async function watch(flags: Connect.Flags, workspace?: string): Promise<void> {
   if (workspace === undefined && flags.url === undefined) {
     const found = await Connect.discovered();
@@ -354,7 +355,7 @@ export async function watch(flags: Connect.Flags, workspace?: string): Promise<v
   try {
     const stopped = await Promise.race([
       Signals.shutdown(done.signal).then(() => false),
-
+      Signals.outputClosed(done.signal).then(() => false),
       session
         .waitFor((state) => state.status === "closed", 2 ** 31 - 1)
         .then(() => true),

@@ -580,6 +580,29 @@ describe("mori serve", () => {
           outcome: { kind: "failed" },
         });
         expect(privateNotebook.state.links?.links.link?.status).toBe("unresolved");
+
+        // The composite goes on asking for its source, and the next program at the
+        // source's address learns nothing from it.
+        source.child.kill("SIGTERM");
+        await source.exited;
+        const received: Array<string | undefined> = [];
+        const taker = NodeHttp.createServer((request, response) => {
+          received.push(request.headers.authorization);
+          response.writeHead(503).end();
+        });
+        await new Promise<void>((resolve) => {
+          taker.listen(Number(new URL(sourceRecord.url).port), "127.0.0.1", () =>
+            resolve(),
+          );
+        });
+        await new Promise((resolve) => {
+          setTimeout(resolve, 2000);
+        });
+        taker.closeAllConnections();
+        await new Promise<void>((resolve) => {
+          taker.close(() => resolve());
+        });
+        expect(received).toEqual([]);
       } finally {
         pricing.close();
         privateNotebook.close();
@@ -1134,7 +1157,84 @@ describe("mori query", () => {
   }, 60_000);
 });
 
+describe("mori examples", () => {
+  it("finishes the folder under way when a signal stops it", async () => {
+    const run = await spawn(["examples", "examples"]);
+    const folder = NodePath.join(run.cwd, "examples");
+    const hidden = async () =>
+      (await NodeFs.readdir(folder).catch(() => [])).filter((name) =>
+        name.startsWith("."),
+      );
+    // The SQL databases take longest, so the signal lands while they are staged.
+    await expect.poll(hidden, { timeout: 20_000, interval: 10 }).not.toEqual([]);
+    run.child.kill("SIGTERM");
+    await run.exited;
+    expect(await hidden()).toEqual([]);
+  });
+});
+
+describe("mori agent", () => {
+  it("shuts down on a signal and reports it in its status", async () => {
+    // A host that accepts the call's stream and never says anything.
+    const asked = Promise.withResolvers<void>();
+    const silent = NodeHttp.createServer((_request, response) => {
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      response.flushHeaders();
+      asked.resolve();
+    });
+    await new Promise<void>((resolve) => {
+      silent.listen(0, "127.0.0.1", () => resolve());
+    });
+    const address = silent.address();
+
+    try {
+      if (address === null || typeof address === "string") {
+        throw new Error("Expected a TCP address");
+      }
+      const url = `http://127.0.0.1:${address.port}`;
+      const run = await spawn(["agent", "--url", url, "catalog"]);
+      await asked.promise;
+      run.child.kill("SIGTERM");
+      // A process that the signal ended itself has no status.
+      expect(await run.exited).toBe(143);
+    } finally {
+      silent.closeAllConnections();
+      silent.close();
+    }
+  });
+});
+
 describe("mori watch", () => {
+  it("ends once nobody reads its output", async () => {
+    const { url, tokenFile, notebook } = await jsHost();
+    const watch = NodeChild.spawn(
+      "sh",
+      [
+        "-c",
+        '"$@" | head -n 1',
+        "sh",
+        "bun",
+        main,
+        "watch",
+        "--url",
+        url,
+        "--token-file",
+        tokenFile,
+      ],
+      { stdio: ["ignore", "pipe", "ignore"] },
+    );
+    running.add(watch);
+    const output = text(watch.stdout);
+    const ended = new Promise((resolve) => {
+      watch.on("exit", resolve);
+    });
+    // Each query is an event that the command tries to print.
+    const query = setInterval(() => {
+      void spawn(["query", notebook, "1 + 1", "--url", url, "--token-file", tokenFile]);
+    }, 1000);
+    await ended.finally(() => clearInterval(query));
+    expect(await output).toContain("Ctrl-C to stop");
+  }, 20_000);
   it("exits successfully on operator shutdown", async () => {
     const { url, tokenFile, notebook } = await jsHost();
     const run = await launch(

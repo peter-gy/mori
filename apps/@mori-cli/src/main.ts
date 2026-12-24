@@ -7,6 +7,7 @@
  */
 import * as NodeFs from "node:fs";
 import * as NodeHttp from "node:http";
+import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
 import {
   NodeChildProcessSpawner,
@@ -112,7 +113,10 @@ function resolveWebBuild(webDir: string | undefined) {
   return web;
 }
 
-/** Runs a scoped program until it ends or Ctrl-C or SIGTERM closes its scope. */
+/**
+ * Runs a scoped program until it ends or a signal closes its scope. Answers the signal
+ * that stopped it, or undefined when it ended on its own.
+ */
 const untilSignal = (
   command: string,
   program: Effect.Effect<unknown, unknown, Scope.Scope>,
@@ -121,8 +125,10 @@ const untilSignal = (
     runAsync(async () => {
       const fiber = Effect.runForkWith(context)(program.pipe(Effect.scoped));
       const done = new AbortController();
+      let stopped: NodeJS.Signals | undefined;
       let cancelFeedback: (() => void) | undefined;
-      void Signals.shutdown(done.signal).then(() => {
+      void Signals.shutdown(done.signal).then((name) => {
+        stopped = name;
         cancelFeedback = Signals.scheduleShutdownFeedback();
         return Effect.runPromise(Fiber.interrupt(fiber));
       });
@@ -130,9 +136,14 @@ const untilSignal = (
       done.abort();
       cancelFeedback?.();
 
-      if (Exit.isFailure(exit) && !Cause.hasInterruptsOnly(exit.cause)) {
+      if (Exit.isSuccess(exit)) {
+        return undefined;
+      }
+      if (!Cause.hasInterruptsOnly(exit.cause)) {
         throw new UsageError(`mori ${command} stopped: ${Cause.pretty(exit.cause)}`);
       }
+
+      return stopped;
     }),
   );
 
@@ -771,7 +782,7 @@ const agentCommand = Command.make(
       const flags = yield* resolveConnection(config);
       const options = resolveAgentOptions(config, flags);
       const name = agentName(config);
-      const outcome = yield* AgentShell.run(
+      const call = AgentShell.run(
         {
           ...options,
           identity: `${options.name}-shell`,
@@ -788,9 +799,19 @@ const agentCommand = Command.make(
         },
         config.args,
       );
-      (outcome.ok ? process.stdout : process.stderr).write(outcome.output);
-      if (!outcome.ok) {
-        process.exitCode = 1;
+      // A signal closes the renderer's browser, which removes its profile.
+      const stopped = yield* untilSignal(
+        "agent",
+        Effect.map(call, (outcome) => {
+          (outcome.ok ? process.stdout : process.stderr).write(outcome.output);
+          if (!outcome.ok) {
+            process.exitCode = 1;
+          }
+        }),
+      );
+      if (stopped !== undefined) {
+        // The call has no answer, so its status says which signal ended it, as a shell does.
+        process.exitCode = 128 + NodeOs.constants.signals[stopped];
       }
     }),
 ).pipe(

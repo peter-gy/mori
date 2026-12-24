@@ -1,6 +1,7 @@
 /**
- * The start and stop of `mori serve` and `mori demo`: signals that arrive while hosts
- * start, serve or stop, and a host that does not start while others do.
+ * The start and stop of `mori serve` and `mori demo`, and of a `mori agent` call that
+ * renders: signals that arrive while hosts start, serve or stop, or while a call draws,
+ * and a host that does not start while others do.
  *
  * `mori demo` starts marimo in a fiber beside the hosts of this process, and stops all of
  * them when one fails. A host's start has two parts: it acquires what has to be cleaned
@@ -8,13 +9,16 @@
  * signal interrupts the program, which closes its scope, and each finalizer takes a step
  * of its own. A finalizer can hang, as one that waits for a process that ignores its end.
  *
- * @covers apps/@mori-cli/src/main.ts#untilSignal 18446904490fc825
+ * @covers apps/@mori-cli/src/main.ts#untilSignal 7efe7cb6c83cb847
  * @covers apps/@mori-cli/src/main.ts#writeExamples 57b20593be8dfc44
  * @covers apps/@mori-cli/src/Signals.ts#shutdown 9fa262d9ff3550f5
+ * @covers apps/@mori-cli/src/main.ts#agentCommand 596d5886a06c3608
  * @bounds two hosts that start side by side, one that fails, one finalizer that hangs, any
- *   number of signals
+ *   number of signals, one call
  * @omits the order of the finalizers, since no rule depends on it, and a signal before
  *   the program listens, when it holds nothing
+ * @omits `mori web` and `mori mcp`, which hold a browser as a call does and end as a
+ *   server does, and the commands that only read or run, which leave nothing behind
  * @omits Python's supervisor, which ends its process group once this process is gone
  * @mutation cutsExamples nothingStaysBehind a signal waits for the examples under way
  * @mutation cutsAcquire nothingStaysBehind an interrupt waits for what a host acquires
@@ -23,6 +27,8 @@
  * @mutation failsAlone nothingStaysBehind a host that fails stops the others
  * @mutation firstOnly repeatedSignalIsAbsorbed a repeated signal changes nothing at first
  * @mutation neverForces deadlock a signal after the notice ends a shutdown that hangs
+ * @mutation callsBare nothingStaysBehind a call runs until a signal closes its scope too
+ * @mutation hidesSignal cutCallFails a call that a signal cut off reports a failure
  * @finding killed nothingStaysBehind a second Ctrl-C after the notice ends the process with
  *   what is left, because the person asked for that and a finalizer may never end. Hosts
  *   skip a record whose process is gone
@@ -36,6 +42,8 @@ const variant = "none" as
   | "failsAlone"
   | "firstOnly"
   | "neverForces"
+  | "callsBare"
+  | "hidesSignal"
   | "killed";
 
 type Host = "marimo" | "local";
@@ -43,6 +51,12 @@ type Host = "marimo" | "local";
 type Step = "waiting" | "acquiring" | "acquired" | "serving" | "released" | "orphaned";
 
 const hosts: ReadonlyArray<Host> = ["marimo", "local"];
+
+/** What runs: a server of several hosts, or one call that opens a browser. */
+let command: "undecided" | "server" | "call" = "undecided";
+let browser: "none" | "open" | "closed" = "none";
+let answered = false;
+let status: "none" | "success" | "failure" = "none";
 
 let examples: "writing" | "staged" | "written" = "writing";
 const step = { marimo: "waiting" as Step, local: "waiting" as Step };
@@ -53,13 +67,43 @@ let hanging = false;
 let stopping = false;
 let signalled = false;
 let noticed = false;
-let ended: "no" | "itself" | "early" | "forced" = "no";
+let ended: "no" | "itself" | "forced" = "no";
 
 const holds = (host: Host) => step[host] === "acquired" || step[host] === "serving";
 
+export const run = (which: "server" | "call") => {
+  if (command !== "undecided") {
+    return;
+  }
+  command = which;
+};
+
+// notebook_render opens Chromium, whose profile is a folder that closing it removes.
+export const open = () => {
+  if (command !== "call" || ended !== "no" || stopping || browser !== "none") {
+    return;
+  }
+  browser = "open";
+};
+
+export const answer = () => {
+  if (ended !== "no" || stopping || browser !== "open") {
+    return;
+  }
+  answered = true;
+  stopping = true;
+};
+
+export const closeBrowser = () => {
+  if (ended !== "no" || !stopping || hanging || browser !== "open") {
+    return;
+  }
+  browser = "closed";
+};
+
 // writeExamples(): the files are staged beside their place, and then take it.
 export const stage = () => {
-  if (ended !== "no" || examples !== "writing" || stopping) {
+  if (command !== "server" || ended !== "no" || examples !== "writing" || stopping) {
     return;
   }
   examples = "staged";
@@ -124,7 +168,12 @@ export const fails = (host: Host) => {
 // shutdown(): the first signal closes the scope. Repeats change nothing before the notice,
 // and after it the next one ends the process.
 export const signal = () => {
-  if (ended !== "no") {
+  if (ended !== "no" || command === "undecided") {
+    return;
+  }
+  if (command === "call" && variant === "callsBare") {
+    ended = "itself";
+    status = "failure";
     return;
   }
   if (!signalled) {
@@ -132,10 +181,8 @@ export const signal = () => {
     stopping = true;
     return;
   }
-  if (noticed && variant !== "neverForces") {
+  if ((noticed && variant !== "neverForces") || variant === "firstOnly") {
     ended = "forced";
-  } else if (!noticed && variant === "firstOnly") {
-    ended = "early";
   }
 };
 
@@ -154,7 +201,12 @@ export const release = (host: Host) => {
 };
 
 export const hang = () => {
-  if (ended !== "no" || !stopping || hanging || !hosts.some(holds)) {
+  if (
+    ended !== "no" ||
+    !stopping ||
+    hanging ||
+    !(hosts.some(holds) || browser === "open")
+  ) {
     return;
   }
   hanging = true;
@@ -162,7 +214,7 @@ export const hang = () => {
 
 // Every finalizer ran, so the process exits.
 export const exit = () => {
-  if (ended !== "no" || !stopping || hosts.some(holds)) {
+  if (ended !== "no" || !stopping || hosts.some(holds) || browser === "open") {
     return;
   }
   if (examples === "staged" && variant !== "cutsExamples") {
@@ -172,6 +224,10 @@ export const exit = () => {
     return;
   }
   ended = "itself";
+  status =
+    command === "call" && !answered && variant !== "hidesSignal"
+      ? "failure"
+      : "success";
 };
 
 // Rules
@@ -180,11 +236,16 @@ export const exit = () => {
 export const nothingStaysBehind = () =>
   ended === "no" ||
   (ended !== "itself" && variant !== "killed") ||
-  (examples !== "staged" &&
+  (browser !== "open" &&
+    examples !== "staged" &&
     hosts.every((host) => step[host] === "waiting" || step[host] === "released"));
 
 /** A signal that one keypress or a wrapper delivers twice does not cut the cleanup off. */
-export const repeatedSignalIsAbsorbed = () => ended !== "early";
+export const repeatedSignalIsAbsorbed = () => ended !== "forced" || noticed;
+
+/** A call without an answer never reports success, whatever ended it. */
+export const cutCallFails = () =>
+  command !== "call" || answered || status !== "success";
 
 export const stops = () => {
   if (

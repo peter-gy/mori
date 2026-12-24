@@ -128,6 +128,30 @@ export const ignoreClosedStdio: Effect.Effect<void> = Effect.sync(() => {
 });
 
 /**
+ * Resolves once the reader of standard output is gone, as `head` is after its last line.
+ * Until `signal` aborts, a command that only prints can end then.
+ */
+export const outputClosed = (signal: AbortSignal): Promise<void> =>
+  new Promise((resolve) => {
+    const closed = () => resolve();
+    const failed = (error: NodeJS.ErrnoException) => {
+      if (error.code !== undefined && gone.has(error.code)) {
+        resolve();
+      }
+    };
+    process.stdout.on("close", closed);
+    process.stdout.on("error", failed);
+    signal.addEventListener(
+      "abort",
+      () => {
+        process.stdout.off("close", closed);
+        process.stdout.off("error", failed);
+      },
+      { once: true },
+    );
+  });
+
+/**
  * Ends standard output and error, and resolves once they took everything written to them
  * or their reader left.
  *
