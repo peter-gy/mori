@@ -1,46 +1,104 @@
 /**
  * Waits for the signals that ask `mori` to shut down and protects teardown stdio.
  *
- * `Ctrl-C` sends `SIGINT`, and process managers, `kill`, and container runtimes send
- * `SIGTERM`. Both go through the same shutdown path, so a server's finalizers, such as
- * removing its discovery record, run either way.
+ * `Ctrl-C` sends `SIGINT`, process managers, `kill`, and container runtimes send
+ * `SIGTERM`, and a terminal that closes sends `SIGHUP`. All go through the same shutdown
+ * path, so a server's finalizers, such as removing its discovery record and the files of
+ * its results, run either way. A process that `nohup` started keeps ignoring `SIGHUP`.
  *
  * @module
  */
+import * as NodeModule from "node:module";
 import { Effect } from "effect";
 import { paint } from "./Terminal.ts";
 
-/** The signals {@link shutdown} waits for. */
-const signals = ["SIGINT", "SIGTERM"] as const;
-
+/** How long a shutdown runs before it says so, and before another signal cuts it off. */
 const SHUTDOWN_FEEDBACK_DELAY_MS = 500;
+
+/** The part of `bun:ffi` that {@link ignoresHangup} calls. */
+interface Ffi {
+  readonly dlopen: (
+    library: string,
+    symbols: Readonly<Record<"sigaction", { args: Array<string>; returns: string }>>,
+  ) => {
+    readonly symbols: {
+      readonly sigaction: (signal: number, next: null, current: number) => number;
+    };
+    readonly close: () => void;
+  };
+  readonly ptr: (view: BigUint64Array) => number;
+}
+
+/**
+ * Whether the process was started with `SIGHUP` ignored, as `nohup` starts it.
+ *
+ * A listener replaces that setting, and no runtime reports it, so this asks the C
+ * library. Answers true where it cannot, which leaves `SIGHUP` as it was.
+ */
+function ignoresHangup(): boolean {
+  try {
+    const loaded: unknown = NodeModule.createRequire(import.meta.url)("bun:ffi");
+    // SAFETY: Bun documents both functions, and the workspace has no types for them. Any
+    // other runtime fails to load the module above.
+    // @ts-expect-error The module's type is unknown.
+    const ffi: Ffi = loaded;
+    const library = ffi.dlopen(
+      process.platform === "darwin" ? "libSystem.B.dylib" : "libc.so.6",
+      { sigaction: { args: ["i32", "ptr", "ptr"], returns: "i32" } },
+    );
+    // `struct sigaction` starts with the handler on both systems, where 1 is SIG_IGN.
+    const current = new BigUint64Array(32);
+    const failed = library.symbols.sigaction(1, null, ffi.ptr(current)) !== 0;
+    library.close();
+
+    return failed || current[0] === 1n;
+  } catch {
+    return true;
+  }
+}
+
+let known: ReadonlyArray<NodeJS.Signals> | undefined;
+
+/** The signals {@link shutdown} waits for, read before it first listens to them. */
+const signals = () =>
+  (known ??= ignoresHangup() ? ["SIGINT", "SIGTERM"] : ["SIGINT", "SIGTERM", "SIGHUP"]);
 
 /**
  * Resolves with the first shutdown signal the process receives.
  *
- * While it waits, the signals no longer end the process on their own. It stops
- * listening once one arrives or `signal` aborts, and a `signal` that already aborted
- * leaves the process's handlers as they were. The promise then never settles.
+ * Until `signal` aborts, the signals do not end the process on their own. One keypress
+ * or one closed terminal can deliver a signal twice, as through a wrapper that passes it
+ * on, so repeats change nothing at first. Once the shutdown said that it takes a while,
+ * another signal ends the process at once, whatever is left to clean up. A `signal` that
+ * already aborted leaves the process's handlers as they were, and the promise then never
+ * settles.
  */
 export function shutdown(signal?: AbortSignal): Promise<NodeJS.Signals> {
   return new Promise((resolve) => {
+    let since: number | undefined;
+
     const stop = () => {
-      for (const name of signals) {
+      for (const name of signals()) {
         process.off(name, received);
       }
       signal?.removeEventListener("abort", stop);
     };
 
     const received = (name: NodeJS.Signals) => {
-      stop();
-      resolve(name);
+      if (since === undefined) {
+        since = performance.now();
+        resolve(name);
+      } else if (performance.now() - since >= SHUTDOWN_FEEDBACK_DELAY_MS) {
+        stop();
+        process.kill(process.pid, name);
+      }
     };
 
     if (signal?.aborted === true) {
       return;
     }
-    for (const name of signals) {
-      process.once(name, received);
+    for (const name of signals()) {
+      process.on(name, received);
     }
     signal?.addEventListener("abort", stop, { once: true });
   });
@@ -48,9 +106,12 @@ export function shutdown(signal?: AbortSignal): Promise<NodeJS.Signals> {
 
 let closedStdioIgnored = false;
 
+/** What a write fails with once the reader of a pipe or the terminal is gone. */
+const gone = new Set(["EPIPE", "EIO"]);
+
 /**
- * Prevents `EPIPE` on stdout or stderr from aborting a CLI process before its
- * Effect finalizers remove discovery records and stop child servers.
+ * Prevents a closed stdout or stderr from aborting a CLI process before its Effect
+ * finalizers remove discovery records and stop child servers.
  */
 export const ignoreClosedStdio: Effect.Effect<void> = Effect.sync(() => {
   if (closedStdioIgnored) {
@@ -59,7 +120,7 @@ export const ignoreClosedStdio: Effect.Effect<void> = Effect.sync(() => {
   closedStdioIgnored = true;
   for (const stream of [process.stdout, process.stderr]) {
     stream.on("error", (error: NodeJS.ErrnoException) => {
-      if (error.code !== "EPIPE") {
+      if (error.code === undefined || !gone.has(error.code)) {
         throw error;
       }
     });
@@ -94,7 +155,9 @@ export function scheduleShutdownFeedback(
   delayMs = SHUTDOWN_FEEDBACK_DELAY_MS,
 ): () => void {
   const timer = setTimeout(() => {
-    process.stderr.write(`\n${paint("dim", "Shutting down...")}\n`);
+    process.stderr.write(
+      `\n${paint("dim", "Shutting down... Ctrl-C again stops at once.")}\n`,
+    );
   }, delayMs);
   timer.unref();
   return () => clearTimeout(timer);

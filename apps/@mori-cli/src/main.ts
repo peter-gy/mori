@@ -136,6 +136,15 @@ const untilSignal = (
     }),
   );
 
+/**
+ * Writes the examples into `dir`, or `mori-examples` without one. A signal waits for the
+ * directory under way, so none is left half written beside its place.
+ */
+const writeExamples = (dir: Option.Option<string>) =>
+  Effect.uninterruptible(
+    runAsync(() => Examples.write(Option.getOrUndefined(dir) ?? "mori-examples")),
+  );
+
 /** A `--variable` value as Hurl infers its type: a boolean, null, a number, or text. */
 function inferred(text: string) {
   if (text === "true" || text === "false") {
@@ -861,11 +870,6 @@ const demoCommand = Command.make(
           new UsageError(error instanceof Error ? error.message : String(error)),
       });
 
-      const target = Option.getOrUndefined(config.dir);
-      const layout = yield* runAsync(() => Examples.write(target ?? "mori-examples"));
-      const available = layout.engines.filter(
-        ({ implementation }) => lacking(implementation) === undefined,
-      );
       const fromEnv = process.env.MARIMO_CHECKOUT;
       const checkout =
         Option.getOrUndefined(config.marimo) ?? (fromEnv === "" ? undefined : fromEnv);
@@ -874,6 +878,10 @@ const demoCommand = Command.make(
       yield* untilSignal(
         "demo",
         Effect.gen(function* () {
+          const layout = yield* writeExamples(config.dir);
+          const available = layout.engines.filter(
+            ({ implementation }) => lacking(implementation) === undefined,
+          );
           const python =
             checkout === undefined
               ? undefined
@@ -1176,22 +1184,22 @@ const examplesCommand = Command.make(
     ),
   },
   ({ dir }) =>
-    runAsync(async () => {
-      const layout = await Examples.write(
-        Option.getOrUndefined(dir) ?? "mori-examples",
-      );
-      process.stdout.write(
-        [
-          `${paint("bold", "mori")} examples`,
-          ...layout.engines.map(
-            ({ engine, directory }) => `  ${engine.kind.padEnd(8)}${directory}`,
-          ),
-          `  python  ${layout.python}`,
-          `  compose ${layout.compose}`,
-          "",
-        ].join("\n"),
-      );
-    }),
+    untilSignal(
+      "examples",
+      Effect.map(writeExamples(dir), (layout) => {
+        process.stdout.write(
+          [
+            `${paint("bold", "mori")} examples`,
+            ...layout.engines.map(
+              ({ engine, directory }) => `  ${engine.kind.padEnd(8)}${directory}`,
+            ),
+            `  python  ${layout.python}`,
+            `  compose ${layout.compose}`,
+            "",
+          ].join("\n"),
+        );
+      }),
+    ),
 ).pipe(Command.withDescription("Write the example databases and documents"));
 
 const hostsCommand = Command.make("hosts", connectionFlags, (config) =>

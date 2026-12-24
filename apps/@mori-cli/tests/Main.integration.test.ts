@@ -606,7 +606,42 @@ describe("mori serve", () => {
     expect(run.stderr()).toContain("--token-file requires a regular file you own");
   });
 
-  for (const signal of ["SIGINT", "SIGTERM"] as const) {
+  it("keeps serving under nohup when its terminal closes", async () => {
+    const examples = await temporary("mori-js-");
+    const cwd = await temporary("mori-cli-");
+    const child = NodeChild.spawn(
+      "nohup",
+      ["bun", main, "serve", "js", examples, "--port", "0"],
+      {
+        env: { ...process.env, XDG_STATE_HOME: cwd },
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    );
+    running.add(child);
+    const exited = new Promise<number | null>((resolve) => {
+      child.on("exit", resolve);
+    });
+    const [line] = await new Promise<RegExpExecArray>((resolve) => {
+      let output = "";
+      child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+        output += chunk;
+        const found = /http:\/\/127\.0\.0\.1:\d+\S*/.exec(output);
+        if (found !== null && output.includes("Ctrl-C to stop")) {
+          resolve(found);
+        }
+      });
+    });
+    child.kill("SIGHUP");
+    await new Promise((resolve) => {
+      setTimeout(resolve, 500);
+    });
+    // It still answers, here that the request has no token.
+    expect((await fetch(`${line}/events`)).status).toBe(401);
+    child.kill("SIGTERM");
+    expect(await exited).toBe(0);
+  }, 60_000);
+
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
     it(`removes its discovery record and exits cleanly on ${signal}`, async () => {
       const examples = await temporary("mori-js-");
       const run = await launch(

@@ -26,6 +26,35 @@ describe("shutdown", () => {
   });
 });
 
+describe("a repeated signal", () => {
+  it("changes nothing until the shutdown takes long, and then ends the process", async () => {
+    const before = listening();
+    const kill = vi.spyOn(process, "kill").mockReturnValue(true);
+    const now = vi.spyOn(performance, "now").mockReturnValue(1000);
+    const done = new AbortController();
+
+    try {
+      const first = Signals.shutdown(done.signal);
+      process.emit("SIGTERM", "SIGTERM");
+      expect(await first).toBe("SIGTERM");
+      now.mockReturnValue(1400);
+      process.emit("SIGINT", "SIGINT");
+      expect(kill).not.toHaveBeenCalled();
+      expect(listening()).toBe(before + 2);
+
+      now.mockReturnValue(1500);
+      process.emit("SIGINT", "SIGINT");
+      // With its handlers gone, the process ends by the signal it sends itself.
+      expect(kill).toHaveBeenCalledExactlyOnceWith(process.pid, "SIGINT");
+      expect(listening()).toBe(before);
+    } finally {
+      done.abort();
+      kill.mockRestore();
+      now.mockRestore();
+    }
+  });
+});
+
 describe("scheduleShutdownFeedback", () => {
   it("stays silent when canceled before the delay elapses", async () => {
     const write = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
