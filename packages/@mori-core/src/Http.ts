@@ -835,6 +835,10 @@ const drained = (outgoing: NodeHttp.ServerResponse) =>
 
     outgoing.on("drain", done);
     outgoing.on("close", done);
+
+    if (outgoing.closed) {
+      done();
+    }
   });
 
 /**
@@ -919,7 +923,13 @@ export function nodeListener(
           return outgoing.end();
         }
         const reader = response.body.getReader();
-        controller.signal.addEventListener("abort", () => void reader.cancel());
+        const cancel = () => void reader.cancel();
+
+        // The client may have left while the handler worked on the answer.
+        if (controller.signal.aborted) {
+          return cancel();
+        }
+        controller.signal.addEventListener("abort", cancel);
 
         for (;;) {
           const { done, value } = await reader.read();

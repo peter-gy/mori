@@ -855,6 +855,47 @@ describe("node listener", () => {
     }
   });
 
+  it("lets go of an answer whose client left before it came", async () => {
+    const asked = Promise.withResolvers<void>();
+    const answer = Promise.withResolvers<void>();
+    const cancelled = Promise.withResolvers<void>();
+    const server = NodeHttp.createServer(
+      Http.nodeListener({
+        handler: async () => {
+          asked.resolve();
+          await answer.promise;
+
+          return new Response(
+            new ReadableStream({ cancel: () => cancelled.resolve() }),
+          );
+        },
+        dispose: () => Promise.resolve(),
+      }),
+    );
+    onTestFinished(() => {
+      server.closeAllConnections();
+      server.close();
+    });
+    const closed = new Promise<void>((resolve) => {
+      server.on("connection", (socket) => socket.on("close", () => resolve()));
+    });
+    await new Promise<void>((resolve) => {
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    const address = server.address();
+    const request = NodeHttp.get({
+      host: "127.0.0.1",
+      port: typeof address === "object" ? address?.port : undefined,
+    });
+    request.on("error", () => undefined);
+
+    await asked.promise;
+    request.destroy();
+    await closed;
+    answer.resolve();
+    await cancelled.promise;
+  });
+
   it("closes a stream its client stopped reading, which then resumes from its cursor", async () => {
     const served = await listen({ backlog: 4 });
 
