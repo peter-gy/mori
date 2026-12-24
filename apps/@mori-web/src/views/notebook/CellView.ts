@@ -46,6 +46,7 @@ import {
   isSending,
   shownCode,
 } from "./NotebookViewDef.ts";
+import * as DraftEdits from "./DraftEdits.ts";
 import type { Draft } from "./Drafts.ts";
 import type { LivePreview, Submission } from "./NotebookViewDef.ts";
 import { SqlEditor } from "./SqlEditor.ts";
@@ -276,7 +277,7 @@ export const CellView = NotebookViewDef.fragment((h, props: CellProps) => {
   const cancel =
     connected && operations.includes("runtime.cancel") ? active?.id : undefined;
   const dirty = draft !== undefined;
-  const conflict = draft?.conflict === true;
+  const conflict = draft !== undefined && DraftEdits.conflicts(draft, cell);
   const sending = isSending(submission);
   const took =
     cell.startedAt !== null && cell.completedAt !== null

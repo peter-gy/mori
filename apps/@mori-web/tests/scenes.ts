@@ -14,15 +14,30 @@ import { NotebookView } from "../src/views/notebook/NotebookView.ts";
 
 const decode = Schema.decodeUnknownSync(Drafts.DraftsMessage);
 
+const drafting = () => Story.make(Drafts.Drafts, {});
+
+/** Sends `message` to a story of `Drafts`, whose browser stores every change. */
+export const deliver = (
+  provider: Effect.Success<ReturnType<typeof drafting>>,
+  message: typeof Drafts.DraftsMessage.Type,
+) => {
+  provider.send(message);
+  if (provider.pending.length > 0) {
+    provider.resolve(Drafts.StoreDrafts, true);
+  }
+
+  return provider;
+};
+
 /** Opens the notebook view with no drafts, or with those `kept` earlier. */
 export const openNotebook = Effect.fnUntraced(function* (
   props: View.Props,
   kept: Drafts.CellDrafts = new Map(),
 ) {
-  const provider = yield* Story.make(Drafts.Drafts, {});
+  const provider = yield* drafting();
   const target = { host: props.host, notebook: props.notebook };
   for (const [cell, draft] of kept) {
-    provider.send(Drafts.DraftsMessage.KeptDraft({ target, cell, draft }));
+    deliver(provider, Drafts.DraftsMessage.KeptDraft({ target, cell, draft }));
   }
   const scene = yield* HtmlScene.make(NotebookView, props);
   scene.shared(Drafts.Drafts, provider.model);
@@ -37,8 +52,11 @@ export const openNotebook = Effect.fnUntraced(function* (
           return scene.shared(Drafts.Drafts, provider.model);
         }
         const message = decode(send.message);
+        if (message._tag === "StoredDrafts") {
+          throw new Error("The provider sends itself what became of its storage");
+        }
         scene.sent(Drafts.Drafts, message);
-        provider.send(message);
+        deliver(provider, message);
       }
     },
     /** The drafts of the view's notebook. */

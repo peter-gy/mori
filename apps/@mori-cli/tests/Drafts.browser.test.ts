@@ -29,7 +29,7 @@ beforeAll(async () => {
   directory = await NodeFs.mkdtemp(NodePath.join(NodeOs.tmpdir(), "mori-drafts-"));
   const web = inject("web");
   await Promise.all(
-    ["reset", "deleted", "unanswered"].map((name) =>
+    ["reset", "deleted", "unanswered", "reloaded", "crashed", "returned"].map((name) =>
       NodeFs.writeFile(NodePath.join(directory, `${name}.js`), source),
     ),
   );
@@ -252,6 +252,83 @@ it("settles a draft the host took when the answer to its edit is lost", async ()
     await page.close();
   }
 }, 90_000);
+
+it("brings typed code back after a reload, in its own tab only", async () => {
+  const page = await browser.newPage();
+  try {
+    const pane = await open(page, "reloaded");
+    const beta = pane.getByRole("textbox", { name: "Code of beta" });
+    await beta.fill("const beta = 20;");
+
+    await page.reload();
+    await expect.poll(() => beta.inputValue()).toBe("const beta = 20;");
+
+    // Another tab on the document has none of this one's code.
+    const other = await browser.newPage();
+    const theirs = (await open(other, "reloaded")).getByRole("textbox", {
+      name: "Code of beta",
+    });
+    expect(await theirs.inputValue()).toBe("const beta = 2;");
+    await other.close();
+
+    await beta.press("Shift+Enter");
+    await expect.poll(() => page.locator(".save-state").textContent()).toBe("Saved");
+    await page.reload();
+    await expect.poll(() => beta.inputValue()).toBe("const beta = 20;");
+    expect(await pane.getByText("edited here").count()).toBe(0);
+  } finally {
+    await page.close();
+  }
+}, 60_000);
+
+it("brings typed code back after the tab crashed", async () => {
+  const page = await browser.newPage();
+  try {
+    const pane = await open(page, "crashed");
+    await pane.getByRole("textbox", { name: "Code of beta" }).fill("const beta = 21;");
+
+    const devtools = await page.context().newCDPSession(page);
+    const crashed = page.waitForEvent("crash");
+    devtools.send("Page.crash").catch(() => {});
+    await crashed;
+    // Playwright gives a crashed page up, so its session reloads and reads the tab.
+    await devtools.send("Page.reload");
+    await expect
+      .poll(
+        async () => {
+          const { result } = await devtools.send("Runtime.evaluate", {
+            expression: `document.querySelector('[aria-label="Code of beta"]')?.value`,
+          });
+          return result.value as unknown;
+        },
+        { timeout: 15_000 },
+      )
+      .toBe("const beta = 21;");
+  } finally {
+    await page.close();
+  }
+}, 60_000);
+
+it("never brings back a draft someone discarded", async () => {
+  const page = await browser.newPage();
+  try {
+    const pane = await open(page, "returned");
+    const beta = pane.getByRole("textbox", { name: "Code of beta" });
+    await beta.fill("const beta = 20;");
+    await page.getByRole("link", { name: "All hosts" }).click();
+    await page.getByRole("link", { name: /^returned\.js/ }).waitFor();
+    await page.goBack();
+    await expect.poll(() => beta.inputValue()).toBe("const beta = 20;");
+    await beta.press("Escape");
+    await expect.poll(() => beta.inputValue()).toBe("const beta = 2;");
+
+    await page.reload();
+    await beta.waitFor();
+    expect(await beta.inputValue()).toBe("const beta = 2;");
+  } finally {
+    await page.close();
+  }
+}, 60_000);
 
 /** Serves `root` from a process of its own, as `mori serve js` does, until `stop`. */
 const serveProcess = async (root: string, state: string, port: number) => {

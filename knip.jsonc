@@ -16,7 +16,7 @@
       "entry": ["specs/*.tla.ts", "tests/*.worker.ts"],
       "ignore": ["examples/**"],
     },
-    "apps/@mori-cli": { "entry": ["specs/*.tla.ts"] },
+    "apps/*": { "entry": ["specs/*.tla.ts"] },
     "scripts": { "entry": ["fixtures/*.ts", "verify/worker.ts"] },
   },
 }

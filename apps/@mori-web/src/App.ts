@@ -19,7 +19,12 @@ import type * as View from "@mori/view/View";
 import { Effect, Layer, Match, Schema, Stream } from "effect";
 import * as Agent from "./agent/Agent.ts";
 import { AppRoute, WorkspaceRoute } from "./routes.ts";
-import { Drafts, DraftsMessage } from "./views/notebook/Drafts.ts";
+import {
+  Drafts,
+  DraftsMessage,
+  StoreDrafts,
+  Stored as StoredDrafts,
+} from "./views/notebook/Drafts.ts";
 
 export const AppMessage = UiSchema.TaggedEnum({
   ChangedRoute: { route: AppRoute },
@@ -301,6 +306,8 @@ const root = <R, Services>(
       route: AppRoute,
       /** The key from the launch link's fragment, traded for a session once. */
       initialLaunchKey: Schema.NullOr(Schema.String),
+      /** The unsent code the tab stored before the page loaded. */
+      initialDrafts: Schema.optional(StoredDrafts),
     }),
     model: Schema.Struct({
       route: AppRoute,
@@ -443,7 +450,10 @@ const root = <R, Services>(
   });
 
   // Unsent code outlives the views it was typed in.
-  return App.pipe(Component.provide([Drafts]));
+  return Component.provide(App, [
+    { provider: Drafts, props: (props) => ({ initial: props.initialDrafts }) },
+    StoreDrafts.layer,
+  ]);
 };
 
 /** Builds the app with page services supplied by its caller. */

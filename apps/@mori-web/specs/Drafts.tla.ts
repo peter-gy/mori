@@ -1,0 +1,259 @@
+/**
+ * Code typed into a notebook cell of the web app, from the keystroke until the host has
+ * it or the person lets it go.
+ *
+ * `DraftEdits` decides what happens to a draft, and the spec calls it as the Notebook
+ * view does. The host checks an edit's etag against the cell and applies it at once. The
+ * tab shows a revision its stream brought, the answer to an edit reaches it later or
+ * never, and a reload forgets everything but what the tab stored. The peer is anyone
+ * else on the cell, such as a second tab, whose drafts this one never sees.
+ *
+ * @covers apps/@mori-web/src/views/notebook/DraftEdits.ts
+ * @covers apps/@mori-web/src/views/notebook/Drafts.ts
+ * @bounds one tab, one cell, two texts typed, the second while an edit is out, one edit and one change of settings by a peer, one reload
+ * @omits A crash between a keystroke and its storage, which run in one task. A host's restart, which gives cells new ids: `Drafts.test.ts` checks which cell each draft finds. Deleting the cell, which keeps the draft and offers it back.
+ * @mutation forgetsOnReload typedCodeIsKept the tab's storage, so a reload starts without drafts
+ * @mutation restoresHistory settledDraftsStayGone `restore: false`, so a reload brings back a draft the router saved with the page's history entry
+ * @mutation namesFirstEtag onlyNewCodeConflicts the look at the cell's code in `baseOf`, so a change of the cell's settings refuses the draft
+ * @mutation namesShownEtag nobodyIsOverwrittenUnseen the origin's etag in `baseOf`, so an edit replaces whatever the page shows
+ * @mutation keepsSentDraft settledDraftsStayGone the drop of a draft whose answer was lost once the stream shows its code
+ * @mutation dropsLaterTyping typedCodeIsKept the code typed while an edit was on its way, in `accepted`
+ * @finding refusedWhileBehind onlyNewCodeConflicts a draft sent before the page shows that someone changed the cell's name or settings is refused. The draft stays, its mark goes once the page shows the change, and running it again lands.
+ * @module
+ */
+import * as DraftEdits from "../src/views/notebook/DraftEdits.ts";
+
+const variant = "none" as
+  | "none"
+  | "forgetsOnReload"
+  | "restoresHistory"
+  | "namesFirstEtag"
+  | "namesShownEtag"
+  | "keepsSentDraft"
+  | "dropsLaterTyping"
+  | "refusedWhileBehind";
+
+type Code = "start" | "mine" | "more" | "theirs";
+
+/** The cell as the host holds it or the tab shows it. */
+interface Cell {
+  readonly code: Code;
+  readonly hidden: boolean;
+}
+
+interface Draft extends DraftEdits.Origin {
+  readonly code: Code;
+}
+
+/** An edit on its way, with what its person knew as they sent it. */
+interface Edit extends DraftEdits.Origin {
+  readonly code: Code;
+  readonly names: string;
+  readonly seen: string;
+}
+
+const etagOf = (cell: Cell) => cell.code + (cell.hidden ? "/hidden" : "");
+const shownAs = (cell: Cell): DraftEdits.Shown => ({
+  code: cell.code,
+  etag: etagOf(cell),
+});
+
+let host: Cell = { code: "start", hidden: false };
+
+// What the tab shows, the draft in its memory and storage, and the one it had when the
+// router last saved a history entry.
+let shown: Cell = { code: "start", hidden: false };
+let draft: Draft | null = null;
+let history: Draft | null = null;
+let reloads = 0;
+
+// The code the tab waits on an answer for, the edit still on its way to the host, and
+// the answer still on its way back with the cell's etag.
+let sending: Code | null = null;
+let request: Edit | null = null;
+let answer: "none" | "ok" | "stale" = "none";
+let answered = "";
+
+// For the rules: the code the person typed until the host has it or they discard it, the
+// texts the host had, and what went wrong.
+let wanted: Code | null = null;
+let reached: ReadonlySet<Code> = new Set<Code>(["start"]);
+let overwroteUnseen = false;
+let falseConflict = false;
+
+const keep = (origin: DraftEdits.Origin | undefined, code: Code) => {
+  draft = origin === undefined ? null : { ...origin, code };
+};
+
+// UpdatedDraft in NotebookView. While an edit is out, its own editor takes no keys, but
+// another pane of the tab does.
+export const type = (code: "mine" | "more") => {
+  const meanwhile = sending !== null;
+  if (
+    reached.has(code) ||
+    draft?.code === code ||
+    meanwhile !== (code === "more") ||
+    (meanwhile && draft === null)
+  ) {
+    return;
+  }
+  keep(DraftEdits.typed(draft ?? undefined, shownAs(shown), code), code);
+  wanted = code;
+};
+
+// PressedDiscardShortcut
+export const discard = () => {
+  if (draft === null || sending !== null) {
+    return;
+  }
+  draft = null;
+  wanted = null;
+};
+
+// run() in NotebookView
+export const send = () => {
+  if (draft === null || sending !== null || request !== null) {
+    return;
+  }
+  const names =
+    variant === "namesFirstEtag"
+      ? draft.base
+      : variant === "namesShownEtag"
+        ? etagOf(shown)
+        : DraftEdits.baseOf(draft, shownAs(shown));
+  sending = draft.code;
+  request = { ...draft, names, seen: etagOf(shown) };
+};
+
+// The host applies the edit if the cell still has the etag it names.
+export const arrive = () => {
+  const edit = request;
+  if (edit === null) {
+    return;
+  }
+  request = null;
+  if (edit.names !== etagOf(host)) {
+    falseConflict ||=
+      edit.from === host.code &&
+      (edit.seen === etagOf(host) || variant === "refusedWhileBehind");
+    answer = sending === null ? "none" : "stale";
+    answered = sending === null ? "" : etagOf(host);
+    return;
+  }
+  // Another's code is replaced only by a person who was told of that very revision.
+  overwroteUnseen ||=
+    edit.from !== host.code && !(edit.conflict && edit.base === etagOf(host));
+  host = { ...host, code: edit.code };
+  reached = new Set([...reached, edit.code]);
+  if (wanted === edit.code) {
+    wanted = null;
+  }
+  answer = sending === null ? "none" : "ok";
+  answered = sending === null ? "" : etagOf(host);
+};
+
+// SucceededEdit and FailedEdit
+export const respond = () => {
+  const sent = sending;
+  if (sent === null || answer === "none") {
+    return;
+  }
+  const etag = answered;
+  const accepted = answer === "ok";
+  sending = null;
+  answer = "none";
+  answered = "";
+  if (draft === null) {
+    return;
+  }
+  if (accepted) {
+    const { code } = draft;
+    keep(
+      variant === "dropsLaterTyping"
+        ? undefined
+        : DraftEdits.accepted(draft, sent, etag),
+      code,
+    );
+  } else {
+    draft = { ...DraftEdits.refused(draft, etag), code: draft.code };
+  }
+};
+
+// The answer never comes. The page says so and keeps the draft.
+export const lose = () => {
+  if (answer !== "none") {
+    sending = null;
+    answer = "none";
+    answered = "";
+  }
+};
+
+const settle = () => {
+  if (
+    draft !== null &&
+    variant !== "keepsSentDraft" &&
+    DraftEdits.landed(draft, shownAs(shown))
+  ) {
+    draft = null;
+  }
+};
+
+// ChangedNotebook: the stream shows the cell as it is, and a draft the host has goes.
+export const observe = () => {
+  shown = host;
+  settle();
+};
+
+export const peerEdits = () => {
+  if (!reached.has("theirs")) {
+    host = { ...host, code: "theirs" };
+    reached = new Set([...reached, "theirs"]);
+  }
+};
+
+// Someone hides the cell's code, which gives it a new etag.
+export const hide = () => {
+  host = { ...host, hidden: true };
+};
+
+// The router would save the page's state with the history entry it leaves.
+export const leave = () => {
+  if (variant === "restoresHistory" && history === null) {
+    history = draft;
+  }
+};
+
+// The browser loads the page again. An edit on its way still arrives.
+export const reload = () => {
+  if (reloads >= 1) {
+    return;
+  }
+  reloads += 1;
+  if (variant === "forgetsOnReload") {
+    draft = null;
+  }
+  if (variant === "restoresHistory" && draft === null) {
+    draft = history;
+  }
+  sending = null;
+  answer = "none";
+  answered = "";
+  shown = host;
+  settle();
+};
+
+// Rules
+
+/** Typed code is in its tab until the host had it or the person discarded it. */
+export const typedCodeIsKept = () => wanted === null || draft?.code === wanted;
+
+/** Nobody's code is replaced by a person who was not told that the cell had changed. */
+export const nobodyIsOverwrittenUnseen = () => !overwroteUnseen;
+
+/** On a page that shows the cell as it is, only someone else's code refuses a draft. */
+export const onlyNewCodeConflicts = () => !falseConflict;
+
+/** A discarded draft stays gone, and so does one whose code the page shows. */
+export const settledDraftsStayGone = () =>
+  draft === null ||
+  ((draft.code === wanted || reached.has(draft.code)) && draft.code !== shown.code);

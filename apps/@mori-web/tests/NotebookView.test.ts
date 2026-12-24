@@ -59,6 +59,14 @@ const stale = (current: string, operation = "notebook.edit") =>
     decisions: [],
   });
 
+/** The notebook after someone named the cell `growth`, which gives it a new etag. */
+const named = (snapshot: Snapshot.Snapshot): Snapshot.Snapshot => ({
+  ...snapshot,
+  cells: snapshot.cells.map((cell) =>
+    cell.id === "growth" ? { ...cell, name: "rate", etag: "etag-named" } : cell,
+  ),
+});
+
 const sample = (update: number, source: string) => ({
   local_revision: { execution_id: "e-sql", update },
   source_revision: { execution_id: source, update: 0 },
@@ -263,6 +271,46 @@ describe("NotebookView", () => {
           .resolve(Notebook.Save, "doc-2");
       }),
   );
+
+  describe("a cell whose settings changed under a draft", () => {
+    const live = forecast(["current", "current", "current"]);
+
+    it.effect("takes the draft over the settings it has now", () =>
+      Effect.gen(function* () {
+        const { scene: s, keep } = yield* openNotebook(props);
+        s.loaded("notebook", live)
+          .expectMount(sorting)
+          .type(code("growth"), "growth = 0.125");
+        keep()
+          .loaded("notebook", named(live))
+          .keydown(code("growth"), "Enter", { shift: true })
+          .expectExact(Notebook.Edit);
+        assert.deepStrictEqual(sent(s.pending[0]?.command.args), edit("etag-named"));
+        s.resolve(Notebook.Edit, accepted("etag-3"));
+        keep().resolve(Notebook.Run, "r2").resolve(Notebook.Save, "doc-2");
+      }),
+    );
+
+    it.effect("is no conflict once the page shows them", () =>
+      Effect.gen(function* () {
+        const { scene: s, keep } = yield* openNotebook(props);
+        const error = stale("etag-named");
+        s.loaded("notebook", live)
+          .expectMount(sorting)
+          .type(code("growth"), "growth = 0.125");
+        keep()
+          .keydown(code("growth"), "Enter", { shift: true })
+          .fail(Notebook.Edit, error)
+          .sent(ToastProvider, notice(failure(error)));
+        keep()
+          .loaded("notebook", named(live))
+          .expect(Locator.text("edited here"))
+          .toExist()
+          .expect(Locator.text("changed elsewhere"))
+          .toBeAbsent();
+      }),
+    );
+  });
 
   it.effect("reports a changed cell before admission and keeps the peer's source", () =>
     Effect.gen(function* () {

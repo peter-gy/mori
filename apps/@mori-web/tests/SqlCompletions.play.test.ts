@@ -13,7 +13,7 @@ import { Deferred, Effect, Layer, Queue, Schema, Stream } from "effect";
 import * as Calls from "@mori/agent/Calls";
 import * as Bridge from "../src/agent/Bridge.ts";
 import { SaveDecisionProvider } from "../src/components/SaveDecision.ts";
-import { Drafts } from "../src/views/notebook/Drafts.ts";
+import { Drafts, StoreDrafts } from "../src/views/notebook/Drafts.ts";
 import { NotebookView } from "../src/views/notebook/NotebookView.ts";
 import { forecast } from "./notebooks.ts";
 
@@ -92,7 +92,7 @@ const Workspace = Html.component({
           }),
       }),
   })
-  .pipe(Component.provide([Drafts]));
+  .pipe(Component.provide([Drafts, StoreDrafts.layer]));
 
 const unused = () => Effect.die("This test sends no commands");
 

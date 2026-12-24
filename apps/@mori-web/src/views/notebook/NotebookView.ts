@@ -91,6 +91,7 @@ import {
   snapshotOf,
 } from "./NotebookViewDef.ts";
 import type { LivePreview, Notice, Submission } from "./NotebookViewDef.ts";
+import * as DraftEdits from "./DraftEdits.ts";
 import * as Drafts from "./Drafts.ts";
 import { SortCells } from "./SortCells.ts";
 import "./notebook.css";
@@ -280,7 +281,8 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
     if (draft === undefined) {
       return step.run(runCell(id, aheadOf(cell, submission) ?? cell.etag));
     }
-    const { code, base } = draft;
+    const { code } = draft;
+    const base = DraftEdits.baseOf(draft, cell);
 
     return step
       .evolve({
@@ -574,16 +576,22 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
       if (found === undefined || was === null || isSending(submission)) {
         return $.model;
       }
+      // Typing over sent code starts from the revision it wrote.
+      const origin = DraftEdits.typed(
+        draft,
+        {
+          code: shownCode(found, { draft: undefined, submission }),
+          etag: aheadOf(found, submission) ?? found.etag,
+        },
+        code,
+      );
       const step = $.send(
         Drafts.Drafts,
-        code === shownCode(found, { draft: undefined, submission })
+        origin === undefined
           ? drop([cell])
           : keep(cell, {
+              ...origin,
               code,
-              // The first keystroke records the etag the draft starts from, and later
-              // ones keep it. Typing over sent code starts from the revision it wrote.
-              base: draft?.base ?? aheadOf(found, submission) ?? found.etag,
-              conflict: draft?.conflict === true,
               was,
               label: labelOf(found),
               after: snapshot.document?.order[found.index - 1] ?? null,
@@ -975,12 +983,11 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
       }).run(runCell(cell, etag, accepted));
 
       // Another pane may have typed on while this one sent the code.
-      return draft === undefined || draft.code === code
+      const left =
+        draft === undefined ? undefined : DraftEdits.accepted(draft, code, etag);
+      return draft === undefined || left === undefined
         ? step.send(Drafts.Drafts, drop([cell]))
-        : step.send(
-            Drafts.Drafts,
-            keep(cell, { ...draft, base: etag, conflict: false }),
-          );
+        : step.send(Drafts.Drafts, keep(cell, { ...draft, ...left }));
     },
     FinishedEditRun: ({ cell, accepted, error }) => {
       const next = $.evolve({
@@ -1019,11 +1026,12 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
       // Code that reached the host, whoever sent it, is no longer a draft.
       const landed =
         snapshot.phase === "live"
-          ? snapshot.cells.flatMap((cell) =>
-              cell.code !== null && drafts.get(cell.id)?.code === cell.code
+          ? snapshot.cells.flatMap((cell) => {
+              const draft = drafts.get(cell.id);
+              return draft !== undefined && DraftEdits.landed(draft, cell)
                 ? [cell.id]
-                : [],
-            )
+                : [];
+            })
           : [];
 
       const changed = step
@@ -1072,8 +1080,7 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
             Drafts.Drafts,
             keep(cell, {
               ...draft,
-              base: error.current ?? Snapshot.cell(snapshot, cell)?.etag ?? draft.base,
-              conflict: true,
+              ...DraftEdits.refused(draft, error.current),
             }),
           );
     },

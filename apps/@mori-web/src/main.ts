@@ -13,6 +13,7 @@ import type * as View from "@mori/view/View";
 import { Effect, Layer } from "effect";
 import * as App from "./App.ts";
 import { AppRoute } from "./routes.ts";
+import { stored } from "./views/notebook/Drafts.ts";
 import {
   notebook,
   inputs,
@@ -46,10 +47,11 @@ if (root === null) {
 
 const Main = BrowserHost.mount(
   Web,
-  Effect.map(Router.currentRoute(AppRoute), (route) => ({
-    route,
-    initialLaunchKey: launchKey,
-  })),
+  Effect.all({
+    route: Router.currentRoute(AppRoute),
+    initialLaunchKey: Effect.succeed(launchKey),
+    initialDrafts: stored,
+  }),
   root,
 ).pipe(
   Layer.provide([BrowserRouter.layer({ routes: AppRoute }), Gateway.layerBrowser]),
