@@ -47,7 +47,7 @@ import * as Freshness from "./Freshness.ts";
 import * as Lost from "./internal/lost.ts";
 import * as Records from "./internal/records.ts";
 import * as MarimoSyntax from "./MarimoSyntax.ts";
-import { Effect, Schema } from "effect";
+import { Effect, Result as EffectResult, Schema } from "effect";
 import type { Clock } from "effect";
 import type { Execution, Run } from "./Events.ts";
 import { Schemas } from "@mori/protocol/Schemas";
@@ -1219,8 +1219,8 @@ export interface RuntimeOptions {
   /**
    * Wait for a ready runtime for this many milliseconds.
    *
-   * Defaults to 10 seconds without news of it. A runtime that the host shows `starting`
-   * is then waited for until it is ready or ends, however long its engine takes.
+   * Without it, a runtime the host shows `starting` or `stopping` is waited for however
+   * long that takes, and the wait ends after 10 seconds without news of one.
    */
   readonly timeout?: number;
   /** Answers a decision with option ids, or leaves it to the caller by returning undefined. */
@@ -1249,11 +1249,21 @@ const runtimeFailure = (message: string) =>
 const observed = (state: NotebookState) =>
   state.status === "connected" && state.phase === "live";
 
+/** Whether a live session shows a runtime on its way to another state. */
+const changing = (state: NotebookState) =>
+  observed(state) &&
+  (state.runtime?.state.status === "starting" ||
+    state.runtime?.state.status === "stopping");
+
+/** How long after a reply its event may still arrive on the stream, in milliseconds. */
+const overtaken = 2000;
+
 /**
  * Waits for a ready runtime, starting one when permitted by the caller and host.
  *
  * A missing runtime returns null when starting is disabled or unsupported. A
  * pending decision is returned as a failure unless `decide` supplies option ids. A
+ * runtime that is stopping is waited out, and one that another client starts is joined. A
  * session that closed fails, whatever runtime it last showed.
  */
 export const readyRuntime = Effect.fnUntraced(function* (
@@ -1261,22 +1271,24 @@ export const readyRuntime = Effect.fnUntraced(function* (
   options: RuntimeOptions = {},
 ) {
   const timeout = options.timeout ?? 10_000;
-  /** Waits for `check`, and past the default timeout while `goesOn` holds. */
-  const wait = (
-    check: (state: NotebookState) => boolean,
-    goesOn: (state: NotebookState) => boolean = () => false,
-  ) =>
+  /** Waits for `check`, and without a limit of the caller's while there is news. */
+  const wait = (check: (state: NotebookState) => boolean, limit = options.timeout) =>
     Effect.tryPromise({
       try: async (signal) => {
         for (;;) {
+          let news = false;
           try {
-            return await session.waitFor(check, timeout, signal);
+            return await session.waitFor(
+              (state) => {
+                news ||= changing(state);
+                return check(state);
+              },
+              limit ?? timeout,
+              signal,
+            );
           } catch (error) {
-            if (
-              options.timeout !== undefined ||
-              !Schema.is(SessionTimeout)(error) ||
-              !goesOn(session.state)
-            ) {
+            const over = signal.aborted || session.state.status === "closed";
+            if (over || limit !== undefined || !news) {
               throw error;
             }
           }
@@ -1288,7 +1300,10 @@ export const readyRuntime = Effect.fnUntraced(function* (
         ),
     });
 
-  const state = yield* wait(observed);
+  // A runtime that is stopping is on its way out, so what follows it counts.
+  const state = yield* wait(
+    (shown) => observed(shown) && shown.runtime?.state.status !== "stopping",
+  );
   const current = state.runtime;
 
   if (current?.state.status === "ready") {
@@ -1311,42 +1326,58 @@ export const readyRuntime = Effect.fnUntraced(function* (
         catch: () => runtimeFailure("The host did not confirm the runtime's start."),
       });
 
-    let result = yield* start();
+    const requested = yield* Effect.result(
+      Effect.gen(function* () {
+        let result = yield* start();
 
-    if (!result.ok && result.problem._tag === "DecisionRequiredProblem") {
-      const decisions = options.decide?.(result.problem);
-      if (decisions !== undefined) {
-        result = yield* start(decisions);
-      }
-    }
-
-    if (result.ok) {
-      runtimeId = result.data.id;
-    } else {
-      const concurrent = session.state.runtime;
-
-      if (
-        result.problem.type !== "urn:marimo:problem:conflict" ||
-        concurrent === null ||
-        (concurrent.state.status !== "starting" && concurrent.state.status !== "ready")
-      ) {
+        if (!result.ok && result.problem._tag === "DecisionRequiredProblem") {
+          const decisions = options.decide?.(result.problem);
+          if (decisions !== undefined) {
+            result = yield* start(decisions);
+          }
+        }
+        if (result.ok) {
+          return result.data.id;
+        }
         return yield* new RuntimeStartFailed({
           message: result.problem.detail ?? result.problem.title,
           problem: result.problem,
         });
-      }
+      }),
+    );
 
-      runtimeId = concurrent.id;
+    if (EffectResult.isSuccess(requested)) {
+      runtimeId = requested.success;
+    } else {
+      const { problem } = requested.failure;
+      if (problem !== null && problem.type !== "urn:marimo:problem:conflict") {
+        return yield* requested.failure;
+      }
+      // Another client's start conflicts with this one, and a start whose answer was
+      // lost may have worked. The stream says so, though perhaps after the answer.
+      const joined = yield* wait(
+        ({ runtime }) =>
+          runtime?.state.status === "starting" || runtime?.state.status === "ready",
+        Math.min(timeout, overtaken),
+      ).pipe(Effect.mapError(() => requested.failure));
+      runtimeId = joined.runtime?.id;
     }
   }
 
-  const { runtime } = yield* wait(
-    (state) =>
-      observed(state) &&
-      (state.runtime?.state.status === "ready" ||
-        (state.runtime?.id === runtimeId && state.runtime?.state.status === "ended")),
-    (state) => observed(state) && state.runtime?.state.status === "starting",
-  );
+  let appeared = false;
+  const { runtime } = yield* wait((shown) => {
+    if (!observed(shown)) {
+      return false;
+    }
+    const status = shown.runtime?.state.status;
+    const mine = shown.runtime?.id === runtimeId;
+    appeared ||= mine;
+    // Once the host showed the runtime, its absence says as much as its end.
+    return (
+      status === "ready" ||
+      ((mine || appeared) && (status === undefined || status === "ended"))
+    );
+  });
 
   if (runtime?.state.status !== "ready") {
     const reason = runtime?.state.status === "ended" ? runtime.state.outcome : null;
