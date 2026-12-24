@@ -259,9 +259,15 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
       { live }: Runtime<C>,
       form: Extract<Graph.Form, { kind: "live" }>,
     ) => {
+      const held = live.get(form.name);
+
+      // A client can commit null, which is a value like any other.
       return JSON.stringify(
-        live.get(form.name)?.binding.value ??
-          (form.problem === null ? form.value : null),
+        held === undefined
+          ? form.problem === null
+            ? form.value
+            : null
+          : held.binding.value,
       );
     };
 

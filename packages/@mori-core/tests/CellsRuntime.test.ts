@@ -355,3 +355,15 @@ group("a runtime that ends on its own", () => {
     }).pipe(Effect.scoped),
   );
 });
+
+group("a live value", () => {
+  it.live("binds null once a client committed it", () =>
+    Effect.gen(function* () {
+      const s = yield* setup({ a: "live pick 3", b: "y <- pick" });
+
+      yield* s.commit("pick", null);
+      yield* s.finish("a");
+      expect(s.ran).toEqual(["1 pick=null", "1 b pick=null"]);
+    }).pipe(Effect.scoped),
+  );
+});
