@@ -230,6 +230,21 @@ The browser project builds the production web app once per run in
 [bundle.ts](apps/@mori-cli/tests/bundle.ts), and each file serves it from
 `inject("web")`.
 
+[Simulation.test.ts](packages/@mori-clients/tests/Simulation.test.ts) plays random
+sequences against the real host, its files, and real clients on one virtual clock:
+people edit, run, save, move and delete while replies get lost, streams break, the disk
+fills, another program writes the files, and the host's process dies. Each seed always
+plays out the same way. The pure tests play a few, so after a change to the core or the
+clients play many more. A failure names its seed and the shortest steps that still fail,
+with everything that happened.
+
+```sh
+MORI_SIM_SEEDS=1-500 pixi run bunx vp test run --project pure packages/@mori-clients/tests/Simulation.test.ts
+```
+
+When you add an operation or a way to fail, give the simulation a step for it in
+[World.ts](packages/@mori-clients/tests/simulation/World.ts), and a promise it checks.
+
 ## Commits and PRs
 
 Commits and pull requests help people understand what the code alone cannot
