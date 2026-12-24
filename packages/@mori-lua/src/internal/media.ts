@@ -6,6 +6,7 @@
  * @module
  */
 import * as NodeZlib from "node:zlib";
+import type * as Rows from "@mori/relations";
 import { renderTable } from "@mori/relations/Html";
 import { Predicate } from "effect";
 import type { Schema } from "effect";
@@ -72,12 +73,12 @@ export function png(cols: number, rows: number, hex: string): string {
   ]).toString("base64");
 }
 
-/** A JSON record, as a decoded list of rows holds them. */
+/** A record of an imported value. */
 type Row = { readonly [column: string]: Schema.Json };
 
 /** Renders records as an HTML table of the first 50 rows, for clients without relations. */
 export const table = (
-  records: ReadonlyArray<Row>,
+  records: ReadonlyArray<Rows.RecordRow>,
   columns: ReadonlyArray<string>,
 ): string => renderTable(records, { columns });
 

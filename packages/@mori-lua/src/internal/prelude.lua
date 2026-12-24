@@ -290,7 +290,7 @@ local function encode(value, strict, limits)
       parts[#parts + 1] = value and "true" or "false"
     elseif kind == "number" then
       local text = number(value)
-      if strict and math.type(value) == "integer" and (value > 9007199254740991 or value < -9007199254740991) then
+      if strict and nan == nil and math.type(value) == "integer" and (value > 9007199254740991 or value < -9007199254740991) then
         refuse(path, "is an integer beyond ±(2⁵³ − 1), so convert it to a string")
       end
       if text == nil then
@@ -1129,7 +1129,7 @@ local function bind(name, literal)
 end
 
 --- Encodes the value bound to `name` as JSON, or explains why it cannot cross. For
---- `rows`, it also writes numbers that are not finite.
+--- `rows`, it also writes numbers that are not finite and integers beyond doubles.
 local function export(name, rows)
   local ok, text = raw.pcall(encode, NS[name], true, { nan = rows and NAN })
   if ok then

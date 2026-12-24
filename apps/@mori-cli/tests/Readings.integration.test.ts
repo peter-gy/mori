@@ -74,8 +74,8 @@ const engines = {
     has: [...names, "id", "instant", "bytes", "none", "long"],
   },
   lua: {
-    code: '%%lua\nlua_row = { { price = 1234.5678, sum = 0.1 + 0.2, cost = 1999.99, tiny = 0.00001, year = 2024, long = string.rep("x", 300) } }\nreturn lua_row',
-    has: [...names, "long"],
+    code: '%%lua\nlua_row = { { price = 1234.5678, sum = 0.1 + 0.2, cost = 1999.99, tiny = 0.00001, year = 2024, id = 9007199254740993, long = string.rep("x", 300) } }\nreturn lua_row',
+    has: [...names, "id", "long"],
   },
   r: {
     code: '%%r\nr_row <- data.frame(price = 1234.5678, sum = 0.1 + 0.2, cost = 1999.99, tiny = 0.00001, year = 2024L, day = as.Date("2026-01-02"), instant = as.POSIXct("2026-01-02 03:04:05.678", tz = "UTC"), bytes = as.raw(97), none = NA_character_, long = strrep("x", 300))\nr_row',

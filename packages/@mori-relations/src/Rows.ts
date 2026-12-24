@@ -20,7 +20,7 @@ const maxCellBytes = 1024 * 1024;
 const encoder = new TextEncoder();
 
 const RecordShape = Schema.Record(Schema.String, Schema.Unknown);
-type RecordRow = typeof RecordShape.Type;
+export type RecordRow = typeof RecordShape.Type;
 
 class Budget {
   #bytes = 0;

@@ -133,11 +133,28 @@ const decodeExport = Schema.decodeUnknownSync(
   ),
 );
 
-/** A field of a row, which can also be a number JSON cannot spell. */
-const Field = Schema.Union([Schema.Json, Schema.Number]);
-const decodeRecords = Schema.decodeUnknownSync(
-  Schema.Array(Schema.Record(Schema.String, Field)),
-);
+/**
+ * The rows in text the prelude wrote, whose integers beyond doubles keep their digits, or
+ * undefined for other JSON.
+ */
+function parseRows(text: string) {
+  const value: unknown = JSON.parse(
+    text,
+    (_, field: unknown, context: { readonly source?: string }) => {
+      if (field === nan) {
+        return Number.NaN;
+      }
+
+      return Number.isInteger(field) &&
+        !Number.isSafeInteger(field) &&
+        /^-?\d+$/.test(context.source ?? "")
+        ? new Rows.NumberText(context.source ?? "")
+        : field;
+    },
+  );
+
+  return Rows.isRecordArray(value) ? value : undefined;
+}
 const parseJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Json));
 
 /** A transfer the contract refused, as an import or export reports it. */
@@ -165,9 +182,7 @@ const failed = (error: unknown): Messages.Result => {
 function records(
   text: string,
 ): Pick<Extract<Messages.Result, { status: "succeeded" }>, "output" | "rows"> {
-  const rows = decodeRecords(
-    JSON.parse(text, (_, field: unknown) => (field === nan ? Number.NaN : field)),
-  );
+  const rows = parseRows(text) ?? [];
   const columns = [...new Set(rows.flatMap((row) => Object.keys(row)))];
   const output = { mimetype: "text/html", data: Media.table(rows, columns) };
 
@@ -258,17 +273,47 @@ function load(request: typeof Messages.Load.Type): Messages.Result {
   }
 }
 
-/** Rows with the numbers JSON cannot spell, or undefined for a value that is no rows. */
+/**
+ * Rows with the numbers JSON cannot spell, or undefined for a value that is no rows.
+ *
+ * A column that holds an integer beyond doubles becomes one of 64-bit integers. It is
+ * undefined too when the column also holds something else.
+ */
 function rowsOf(name: string) {
   const reply = decodeExport(exportJson(name, "rows"));
-  const value: unknown =
-    "json" in reply
-      ? JSON.parse(reply.json, (_, field: unknown) =>
-          field === nan ? Number.NaN : field,
-        )
-      : undefined;
+  const value = "json" in reply ? parseRows(reply.json) : undefined;
 
-  return Table.isRecords(value) ? value : undefined;
+  if (value === undefined) {
+    return undefined;
+  }
+  const wide = new Set(
+    value.flatMap((row) =>
+      Object.keys(row).filter((column) => Rows.isNumberText(row[column])),
+    ),
+  );
+  const rows = value.map((row) =>
+    Object.fromEntries(
+      Object.entries(row).map(([column, field]) => [
+        column,
+        !wide.has(column)
+          ? field
+          : Rows.isNumberText(field)
+            ? BigInt(field.text)
+            : Number.isInteger(field)
+              ? BigInt(Number(field))
+              : field,
+      ]),
+    ),
+  );
+
+  return rows.every((row) =>
+    [...wide].every(
+      (column) =>
+        !(column in row) || row[column] === null || typeof row[column] === "bigint",
+    ),
+  )
+    ? rows
+    : undefined;
 }
 
 /**
