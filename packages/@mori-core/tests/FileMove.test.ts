@@ -212,6 +212,17 @@ describe("a move of a file another program removed", () => {
     },
   );
 
+  it("answers that it is gone when it went just after the move renamed it", async () => {
+    const file = await Files.create(root, "a.js", "a");
+    barrier.steps.set("after", () => NodeFs.rm(at("b.js")));
+
+    expect(await Files.move(root, "a.js", "b.js", file)).toEqual({
+      ...conflict,
+      gone: true,
+    });
+    expect(await files()).toEqual({});
+  });
+
   it("answers that it is gone when its directory went", async () => {
     await NodeFs.mkdir(at("notes"));
     const file = await Files.create(root, "notes/a.js", "a");

@@ -818,7 +818,11 @@ export async function move(
         }
         throw error;
       }
-      const found = await NodeFs.lstat(destination, { bigint: true });
+      const found = await NodeFs.lstat(destination, { bigint: true }).catch(absent);
+
+      if (found === null) {
+        return { kind: "conflict", gone: true, copies: [] };
+      }
 
       if (same(found, checked)) {
         return { kind: "moved" };

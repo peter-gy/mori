@@ -19,7 +19,7 @@
  * name, and writes into the notebook file through a descriptor it opened before, wherever
  * the file is by then.
  *
- * @covers packages/@mori-core/src/Files.ts#move f31dd9e3da32d391
+ * @covers packages/@mori-core/src/Files.ts#move a5dfb9805ddf280d
  * @covers packages/@mori-core/src/Files.ts#remove c5047564d2439f54
  * @covers packages/@mori-core/src/Files.ts#giveBack 2b5710dcc2e4b9df
  * @covers packages/@mori-core/src/internal/names.ts#locked 3e960269bd6e19d6
@@ -27,6 +27,7 @@
  * @covers packages/@mori-core/src/Files.ts#restore fc45db550c27ce3c
  * @covers packages/@mori-core/src/Files.ts#lateText 32843acf62af2b39
  * @bounds one move or removal, one program that renames over the old name once creates an entry at either name once and writes into the file once
+ * @omits another program that deletes the file just after a move renamed it, which leaves nothing to lose and which the move answers as gone
  * @omits the steps that put a late write into its new file, which specs/FileSave.tla.ts describes
  * @mutation replacesTheNewName noEntryLost the rename fails when the new name holds an entry
  * @mutation replacesTheOldName noEntryLost an entry that cannot go back to a taken name becomes a conflict copy
