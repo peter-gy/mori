@@ -40,6 +40,9 @@ export const ScratchRequest = Schema.Union([
 ]);
 export type ScratchRequest = typeof ScratchRequest.Type;
 
+/** Whether leaving the page ended the request, since nothing waits for its answer. */
+export const isLeft = ({ kind }: ScratchRequest) => kind === "submitting";
+
 const Observation = Schema.Struct({
   run: Snapshot.Run,
   execution: Schema.optional(Snapshot.Execution),

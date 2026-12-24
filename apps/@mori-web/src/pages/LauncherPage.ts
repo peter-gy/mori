@@ -57,6 +57,8 @@ const LauncherPageDef = Html.component({
     offered: Schema.NullOr(Schema.String),
   }),
   message: LauncherPageMessage,
+  // The page that showed meanwhile offered the agent its own tools.
+  restore: (model) => ({ ...model, offered: null }),
   queries: {
     hosts: {
       query: Gateway.Hosts,

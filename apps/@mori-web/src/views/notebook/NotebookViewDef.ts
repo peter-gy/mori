@@ -19,7 +19,7 @@ import {
   TouchedCells,
   resultsOf,
 } from "../../components/Afterglow.ts";
-import { ScratchRequest } from "../database/ScratchResult.ts";
+import { ScratchRequest, isLeft } from "../database/ScratchResult.ts";
 import * as CellOrder from "./CellOrder.ts";
 import { Drafts } from "./Drafts.ts";
 import type { Draft } from "./Drafts.ts";
@@ -168,6 +168,9 @@ export const NotebookViewDef = Html.component({
   restore: (model) => ({
     ...model,
     submissions: new Map(),
+    selections: new Map(
+      [...model.selections].filter(([, request]) => !isLeft(request)),
+    ),
     livePreview: null,
     menu: null,
     context: null,

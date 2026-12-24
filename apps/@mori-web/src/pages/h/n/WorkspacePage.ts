@@ -253,6 +253,18 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
     }),
     message: WorkspacePageMessage,
     events: WorkspaceEvents,
+    // A nudge and an agent's questions end with the visit, and the page reports its
+    // stream and its operations anew.
+    restore: (model) => ({
+      ...model,
+      popup: null,
+      nudge: null,
+      consent: null,
+      runConsent: null,
+      offered: null,
+      lost: false,
+      reopened: false,
+    }),
     queries: {
       notebook: {
         query: Notebook.Live,

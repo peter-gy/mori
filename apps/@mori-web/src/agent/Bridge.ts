@@ -94,11 +94,11 @@ export interface Framing {
   readonly cells: ReadonlyArray<string>;
 }
 
-/** The operations the target of `route` advertises. */
-export interface Offer {
-  readonly route: string;
-  readonly operations: ReadonlyArray<string>;
-}
+/**
+ * The operations each route's target advertises, by route. A page the browser brings back
+ * reads nothing new, so its route keeps what it offered.
+ */
+export type Offers = ReadonlyMap<string, ReadonlyArray<string>>;
 
 /**
  * How long a workspace tool waits for a route or the Canvas camera to settle.
@@ -120,8 +120,8 @@ export class Bridge extends Context.Service<
     readonly frame: (framing: Framing) => Effect.Effect<void>;
     /** Reports that the Canvas pane's camera rests on the framing `key` names. */
     readonly framed: (key: string) => Effect.Effect<void>;
-    /** The operations the route that shows advertises, as its own queries read them. */
-    readonly offered: SubscriptionRef.SubscriptionRef<Offer | null>;
+    /** The operations the routes advertise, as their own queries read them. */
+    readonly offered: SubscriptionRef.SubscriptionRef<Offers>;
   }
 >()("web/Agent/Bridge") {
   static readonly layer = Layer.effect(
@@ -129,7 +129,7 @@ export class Bridge extends Context.Service<
     Effect.gen(function* () {
       const asked = yield* PubSub.unbounded<Asked>();
       const framing = yield* SubscriptionRef.make<Framing | null>(null);
-      const offered = yield* SubscriptionRef.make<Offer | null>(null);
+      const offered = yield* SubscriptionRef.make<Offers>(new Map());
       const pending = new Map<number, Deferred.Deferred<Answer>>();
       const resting = new Map<string, Deferred.Deferred<void>>();
       let next = 0;
@@ -341,7 +341,10 @@ export class OfferTools extends Command.Service<OfferTools>()("web/Agent/OfferTo
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
       const bridge = yield* Bridge;
-      return (offer) => SubscriptionRef.set(bridge.offered, offer);
+      return ({ route, operations }) =>
+        SubscriptionRef.update(bridge.offered, (offered) =>
+          new Map(offered).set(route, operations),
+        );
     }),
   );
 }
@@ -349,8 +352,10 @@ export class OfferTools extends Command.Service<OfferTools>()("web/Agent/OfferTo
 /** The operations the target of `route` advertises, each time the set changes. */
 export const offers = (bridge: Bridge["Service"], route: string) =>
   SubscriptionRef.changes(bridge.offered).pipe(
-    Stream.filter((offer) => offer?.route === route),
-    Stream.map((offer): ReadonlySet<string> => new Set(offer?.operations)),
+    Stream.map((offered) => offered.get(route)),
+    Stream.changes,
+    Stream.filter((operations) => operations !== undefined),
+    Stream.map((operations): ReadonlySet<string> => new Set(operations)),
   );
 
 /** The cell a reference names: its id, its name, or a variable it defines. */

@@ -21,7 +21,12 @@ import {
   SaveDecisionProvider,
 } from "../../components/SaveDecision.ts";
 import { AppRoute } from "../../routes.ts";
-import { ScratchRequest, ScratchResult, scratchObservation } from "./ScratchResult.ts";
+import {
+  ScratchRequest,
+  ScratchResult,
+  isLeft,
+  scratchObservation,
+} from "./ScratchResult.ts";
 import "./database.css";
 
 /** The name and logo of each dialect mori draws. Another dialect shows its own name. */
@@ -69,6 +74,11 @@ const Def = Html.component({
     inserted: Schema.NullOr(Schema.String),
   }),
   message: Message,
+  restore: (model) => ({
+    ...model,
+    preview:
+      model.preview !== null && isLeft(model.preview.request) ? null : model.preview,
+  }),
   queries: {
     notebook: {
       query: Notebook.Live,
