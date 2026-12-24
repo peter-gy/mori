@@ -43,6 +43,18 @@ const addressOf = (url: string) => {
   }
 };
 
+/** Why there is no list of hosts, and what brings it back. */
+const hostsProblem = (
+  result: AsyncResult.Failure<unknown, Gateway.SessionRequired | Gateway.Unreachable>,
+) =>
+  Option.match(AsyncResult.error(result), {
+    onNone: () => "The gateway could not list the hosts.",
+    onSome: (error) =>
+      Schema.is(Gateway.SessionRequired)(error)
+        ? `The gateway started again and ended this session. ${error.message}`
+        : `${error.message} The list comes back once it does.`,
+  });
+
 const LauncherPageDef = Html.component({
   name: "LauncherPage",
   props: Schema.Struct({
@@ -521,7 +533,7 @@ export const LauncherPage = LauncherPageDef.make({
           ? h.p
               .class("launcher-error")
               .attr("role", "alert")
-              .children("The gateway could not list the hosts.")
+              .children(hostsProblem(h.queries.hosts))
           : AsyncResult.isInitial(h.queries.hosts)
             ? h.p
                 .class("launcher-empty")
