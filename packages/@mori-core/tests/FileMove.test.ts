@@ -93,7 +93,10 @@ describe("a move while another editor replaces the file", () => {
     const file = await Files.create(root, "a.js", "a");
     barrier.steps.set("after", editorReplaces());
 
-    expect(await Files.move(root, "a.js", "b.js", file)).toEqual({ kind: "moved" });
+    expect(await Files.move(root, "a.js", "b.js", { file, text: "a" })).toEqual({
+      kind: "moved",
+      file,
+    });
     expect(await files()).toEqual({ "a.js": "replacement", "b.js": "a" });
   });
 
@@ -101,7 +104,7 @@ describe("a move while another editor replaces the file", () => {
     const file = await Files.create(root, "a.js", "a");
     barrier.steps.set("before", editorReplaces());
 
-    expect(await Files.move(root, "a.js", "b.js", file)).toEqual({
+    expect(await Files.move(root, "a.js", "b.js", { file, text: "a" })).toEqual({
       kind: "conflict",
       gone: false,
       copies: [],
@@ -114,7 +117,7 @@ describe("a move while another editor replaces the file", () => {
     barrier.steps.set("before", editorReplaces());
     barrier.steps.set("after", editorReplaces("newer"));
 
-    const moved = await Files.move(root, "a.js", "b.js", file);
+    const moved = await Files.move(root, "a.js", "b.js", { file, text: "a" });
 
     expect(moved).toEqual({
       kind: "conflict",
@@ -136,7 +139,10 @@ describe("a move while another editor replaces the file", () => {
   it("keeps the moved file's identity", async () => {
     const file = await Files.create(root, "a.js", "a");
 
-    expect(await Files.move(root, "a.js", "b.js", file)).toEqual({ kind: "moved" });
+    expect(await Files.move(root, "a.js", "b.js", { file, text: "a" })).toEqual({
+      kind: "moved",
+      file,
+    });
     const { dev, ino, birthtimeNs } = await NodeFs.lstat(at("b.js"), { bigint: true });
     expect({ dev, ino, birthtimeNs }).toEqual(file);
   });
@@ -145,7 +151,9 @@ describe("a move while another editor replaces the file", () => {
     const file = await Files.create(root, "a.js", "a");
     await NodeFs.writeFile(at("b.js"), "b");
 
-    await expect(Files.move(root, "a.js", "b.js", file)).rejects.toMatchObject({
+    await expect(
+      Files.move(root, "a.js", "b.js", { file, text: "a" }),
+    ).rejects.toMatchObject({
       code: "EEXIST",
     });
     expect(await files()).toEqual({ "a.js": "a", "b.js": "b" });
@@ -181,7 +189,7 @@ describe("a move of an entry that is not a regular file", () => {
       await NodeFs.mkdir(at("a.js"));
     });
 
-    expect(await Files.move(root, "a.js", "b.js", file)).toEqual({
+    expect(await Files.move(root, "a.js", "b.js", { file, text: "a" })).toEqual({
       kind: "conflict",
       gone: false,
       copies: [],
@@ -204,7 +212,7 @@ describe("a move of a file another program removed", () => {
       } else {
         await removeFile();
       }
-      expect(await Files.move(root, "a.js", "b.js", file)).toEqual({
+      expect(await Files.move(root, "a.js", "b.js", { file, text: "a" })).toEqual({
         ...conflict,
         gone: true,
       });
@@ -216,7 +224,7 @@ describe("a move of a file another program removed", () => {
     const file = await Files.create(root, "a.js", "a");
     barrier.steps.set("after", () => NodeFs.rm(at("b.js")));
 
-    expect(await Files.move(root, "a.js", "b.js", file)).toEqual({
+    expect(await Files.move(root, "a.js", "b.js", { file, text: "a" })).toEqual({
       ...conflict,
       gone: true,
     });
@@ -228,7 +236,7 @@ describe("a move of a file another program removed", () => {
     const file = await Files.create(root, "notes/a.js", "a");
     await NodeFs.rm(at("notes"), { recursive: true });
 
-    expect(await Files.move(root, "notes/a.js", "b.js", file)).toEqual({
+    expect(await Files.move(root, "notes/a.js", "b.js", { file, text: "a" })).toEqual({
       ...conflict,
       gone: true,
     });

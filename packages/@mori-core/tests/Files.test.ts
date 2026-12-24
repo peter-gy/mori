@@ -39,7 +39,10 @@ describe("moving a notebook file", () => {
   it("moves the file the store recorded", async () => {
     const file = await Files.create(root, "a.js", "a");
 
-    expect(await Files.move(root, "a.js", "b.js", file)).toEqual({ kind: "moved" });
+    expect(await Files.move(root, "a.js", "b.js", { file, text: "a" })).toEqual({
+      kind: "moved",
+      file,
+    });
     expect(await NodeFs.readFile(NodePath.join(root, "b.js"), "utf8")).toBe("a");
     expect(await exists("a.js")).toBe(false);
   });
@@ -50,7 +53,7 @@ describe("moving a notebook file", () => {
     await NodeFs.writeFile(replacement, "theirs");
     await NodeFs.rename(replacement, NodePath.join(root, "a.js"));
 
-    expect(await Files.move(root, "a.js", "b.js", file)).toEqual({
+    expect(await Files.move(root, "a.js", "b.js", { file, text: "a" })).toEqual({
       kind: "conflict",
       gone: false,
       copies: [],

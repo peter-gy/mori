@@ -243,6 +243,21 @@ describe("a save while another program writes the file in place", () => {
     }
   });
 
+  it("names the copy it kept when a directory took the path since", async () => {
+    const base = await readBase();
+    when(beforeExchange, peerWrites("peer"));
+    when(beforeLookingAtPath, async () => {
+      await NodeFs.rm(at("a.py"));
+      await NodeFs.mkdir(at("a.py"));
+    });
+
+    const result = await Files.save(root, "a.py", "host", base, undefined);
+
+    expect(result).toMatchObject({ kind: "conflict", found: null });
+    const [copy = ""] = result.kind === "conflict" ? result.copies : [];
+    expect(await NodeFs.readFile(at(copy), "utf8")).toBe("peer");
+  });
+
   it("keeps a write into its own file that lands as the save removes it", async () => {
     const base = await readBase();
     let editor: NodeFs.FileHandle | undefined;

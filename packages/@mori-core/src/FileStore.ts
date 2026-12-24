@@ -7,7 +7,8 @@
  * remembers for each notebook which file it holds, where, and the text the file had when
  * the store last read or wrote it. Every change starts from what its own notebook holds,
  * so two notebooks that name one path, as after another program removed the first one's
- * file, never write, move or delete each other's file unasked.
+ * file, never write, move or delete each other's file unasked. A file another program put
+ * there with the same text is the notebook's file too, because nothing in it is new.
  *
  * A save of a file that changed since then asks the client to reload or overwrite, and
  * the store goes on from the reloaded text only once the notebook adopted it. The decision
@@ -213,6 +214,17 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     });
   });
 
+  /**
+   * What the store takes the file of `notebookId` to be. While another notebook names its
+   * path too, only the file itself tells whose it is.
+   */
+  const expected = (notebookId: string, held: Held): Files.Expected => ({
+    ...held,
+    exact: files
+      .entries()
+      .some(([other, { path }]) => other !== notebookId && path === held.path),
+  });
+
   const store: Store = {
     own: (notebookId, held) => {
       files.set(notebookId, held);
@@ -237,7 +249,14 @@ export const make = Effect.fnUntraced(function* (options: Options) {
           });
           const result = yield* Effect.tryPromise({
             try: () =>
-              Files.save(root, path, text, held, decisions["file"], bookmarkState),
+              Files.save(
+                root,
+                path,
+                text,
+                expected(notebookId, held),
+                decisions["file"],
+                bookmarkState,
+              ),
             catch: backendError,
           });
 
@@ -333,7 +352,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
           }
 
           const moved = yield* Effect.tryPromise({
-            try: () => Files.move(root, from, to, held.file),
+            try: () => Files.move(root, from, to, expected(notebook.id, held)),
             catch: taken(requested),
           });
 
@@ -341,7 +360,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
             return yield* outdated(notebook.id, from, moved, "move");
           }
 
-          files.set(notebook.id, { ...held, path: to });
+          files.set(notebook.id, { path: to, text: held.text, file: moved.file });
 
           return {
             path: to,
@@ -363,7 +382,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
           }
 
           const removed = yield* Effect.tryPromise({
-            try: () => Files.remove(root, held.path, held),
+            try: () => Files.remove(root, held.path, expected(id, held)),
             catch: internal,
           });
           // A path another document took holds nothing of this one any more, and one

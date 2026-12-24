@@ -14,30 +14,36 @@
  * nobody to ask, so the store lets its file be.
  *
  * Two documents name one path once another program removed the file of the first and a
- * client created the second there.
+ * client created the second there. Both start with the same text, so while two name one
+ * path, only the file itself tells whose it is.
  *
- * @covers packages/@mori-core/src/FileStore.ts#make eb02869c88768c92
- * @covers packages/@mori-core/src/Files.ts#remove c5047564d2439f54
+ * `FileVersions.tla.ts` describes one document whose file goes on changing: which text
+ * counts as known, and what a decision to overwrite covers.
+ *
+ * @covers packages/@mori-core/src/FileStore.ts#make 3e21a231c751bc42
+ * @covers packages/@mori-core/src/Files.ts#remove 67d291bec2af46b7
+ * @covers packages/@mori-core/src/Files.ts#meets 67bb3b0ce59ec4aa
+ * @covers packages/@mori-core/src/Files.ts#save d5a75409cf406230
  * @covers packages/@mori-core/src/Host.ts#make.discard b886d661b9210fc8
  * @covers packages/@mori-core/src/Host.ts#make.removeEntry 2c1d01a09fea5cd0
  * @covers packages/@mori-core/src/Host.ts#make.retryDeletion 6f2d2d015ce29918
  * @covers packages/@mori-core/src/Host.ts#keeps 0da52c20e1087688
  * @covers packages/@mori-core/src/Host.ts#make.host.create 5afaca06d6d2f351
- * @bounds two documents, two paths, one other program that acts twice, of removing, replacing and writing into a file, one refused deletion
- * @omits reloading, which writes no file and is covered by tests/Reload.test.ts
+ * @bounds two documents, two paths, one other program that acts twice, of removing a file, replacing it and writing into it, one refused deletion
+ * @omits reloading, and another file with the text a document knows, which are in FileVersions.tla.ts
  * @mutation holdsByPath neverTouchesAnothersFile a document changes only the file it holds, whatever its path names now
  * @mutation deletesUnread neverTouchesAnothersFile a deletion compares the file with the text the document knows
+ * @mutation goesByTextAlone neverTouchesAnothersFile the file itself has to be the one the document holds while another names the path
  * @mutation savesDeleted leavesNothingBehind a save that waited for the deletion fails and writes nothing
  * @mutation keepsFailedCreate leavesNothingBehind the store takes back the file of a document whose engine failed to load
  * @mutation forgetsRefused leavesNothingBehind a deletion the disk refused is asked for again
- * @mutation overwritesAnything overwritesOnlyWhatItAskedAbout the decision names the version the client was asked about
  * @module
  */
 const variant = "none" as
   | "none"
-  | "overwritesAnything"
   | "holdsByPath"
   | "deletesUnread"
+  | "goesByTextAlone"
   | "savesDeleted"
   | "keepsFailedCreate"
   | "forgetsRefused";
@@ -57,11 +63,6 @@ const disk = new Map<Path, File | "none">([
 ]);
 // FileStore's `files`: the file each document holds.
 const held = new Map<Doc, { readonly path: Path; readonly file: File }>();
-// Each writer writes one text here, so a decision names the version it is about by its
-// writer.
-type Writer = Doc | "they" | "nobody";
-// Whether an overwrite replaced a version nobody was asked about.
-let overwroteUnasked = false;
 // Where the catalog has each document, and the path its record names.
 const stage = new Map<Doc, Stage>([
   ["older", "absent"],
@@ -76,26 +77,28 @@ let replaced = false;
 let wrote = false;
 // Whether the other program did two of the three.
 const spent = () => [removed, replaced, wrote].filter(Boolean).length === 2;
+// The files that still hold the text a document is created with.
+const untouched = new Set<File>();
 // Files the other program wrote into, which keep their identity.
 const edited = new Set<File>();
 // Whether a change nobody chose touched a file its document did not write.
 let touchedAnothers = false;
+const writer = (file: File) =>
+  file === "older1" || file === "older2"
+    ? "older"
+    : file === "newer1" || file === "newer2"
+      ? "newer"
+      : "they";
 
-const writer = (file: File | "none"): Writer =>
-  file === "none"
-    ? "nobody"
-    : file === "older1" || file === "older2"
-      ? "older"
-      : file === "newer1" || file === "newer2"
-        ? "newer"
-        : "they";
+// Whether the file at a path holds the text of `known`, as the document knows it.
+const sameText = (there: File | "none", known: File) =>
+  there !== "none" &&
+  !edited.has(there) &&
+  (there === known || (untouched.has(there) && untouched.has(known)));
 
-/** Whose text the file at `path` holds. */
-const writtenAt = (path: Path): Writer => {
-  const file = disk.get(path) ?? "none";
-
-  return file !== "none" && edited.has(file) ? "they" : writer(file);
-};
+// Whether any other document the store has a file for names the path.
+const shared = (doc: Doc, path: Path) =>
+  held.get(doc === "older" ? "newer" : "older")?.path === path;
 
 /** A change of `doc` replaces, moves or removes the file at `path`. */
 const touch = (doc: Doc, path: Path) => {
@@ -125,6 +128,55 @@ const fresh = (doc: Doc): File => {
   return held.get(doc)?.file === first ? second : first;
 };
 
+const has = (file: File) =>
+  paths.some((path) => disk.get(path) === file) ||
+  docs.some((doc) => held.get(doc)?.file === file);
+
+// Names a document's only file its first one, as which of the two it is tells nothing.
+const settle = (doc: Doc) => {
+  const [first, second]: readonly [File, File] =
+    doc === "older" ? ["older1", "older2"] : ["newer1", "newer2"];
+
+  if (has(first) || !has(second)) {
+    return;
+  }
+  for (const path of paths) {
+    if (disk.get(path) === second) {
+      disk.set(path, first);
+    }
+  }
+  for (const each of docs) {
+    const own = held.get(each);
+
+    if (own?.file === second) {
+      held.set(each, { path: own.path, file: first });
+    }
+  }
+  for (const notes of [edited, untouched]) {
+    if (notes.delete(second)) {
+      notes.add(first);
+    }
+  }
+};
+
+// Forgets what is noted about files that no path and no document has any more. No later
+// step can meet them, and the states that differ only in them are one.
+const tidy = () => {
+  for (const notes of [edited, untouched]) {
+    for (const file of notes) {
+      if (!has(file)) {
+        notes.delete(file);
+      }
+    }
+  }
+  for (const doc of docs) {
+    if (stage.get(doc) === "gone") {
+      listed.delete(doc);
+    }
+    settle(doc);
+  }
+};
+
 // Host.create, up to the store's Files.create, which fails when the path holds a file.
 export const create = (doc: Doc) => {
   if (stage.get(doc) !== "absent" || disk.get("a") !== "none") {
@@ -137,6 +189,7 @@ export const create = (doc: Doc) => {
   const file = fresh(doc);
 
   disk.set("a", file);
+  untouched.add(file);
   held.set(doc, { path: "a", file });
   stage.set(doc, "stored");
 };
@@ -158,9 +211,15 @@ const taken = (doc: Doc, path: Path) => {
   return (at === "listed" || at === "deleting") && held.get(other)?.path === path;
 };
 
-// Whether the path holds the file and the text `doc` knows.
-const knows = (own: { readonly path: Path; readonly file: File }) =>
-  disk.get(own.path) === own.file && !edited.has(own.file);
+// FileStore's `expected` and Files' `meets`: whether the path holds what `doc` knows.
+const knows = (doc: Doc, own: { readonly path: Path; readonly file: File }) => {
+  const there = disk.get(own.path) ?? "none";
+  const exact = shared(doc, own.path) && variant !== "goesByTextAlone";
+
+  return exact
+    ? there === own.file && !edited.has(own.file)
+    : sameText(there, own.file);
+};
 
 // FileStore.delete and Files.remove(): a file goes only as the document knows it. Answers
 // false for a deletion that has to ask first.
@@ -170,10 +229,11 @@ const removeHeld = (doc: Doc) => {
   if (own !== undefined) {
     const there = disk.get(own.path) ?? "none";
 
-    if (knows(own) || (variant === "deletesUnread" && there === own.file)) {
+    if (knows(doc, own) || (variant === "deletesUnread" && there === own.file)) {
       touch(doc, own.path);
       disk.set(own.path, "none");
       edited.delete(own.file);
+      untouched.delete(own.file);
     } else if (
       there !== "none" &&
       stage.get(doc) === "listed" &&
@@ -202,6 +262,7 @@ export const registerFails = (doc: Doc, answer: "works" | "refuses") => {
   } else {
     removeHeld(doc);
   }
+  tidy();
 };
 
 // Host.removeEntry: the store's turn, which the disk may refuse. The document is listed
@@ -214,6 +275,7 @@ export const remove = (doc: Doc, answer: "works" | "refuses") => {
     if (removeHeld(doc)) {
       stage.set(doc, "deleting");
     }
+    tidy();
     return;
   }
   stage.set(doc, "deleting");
@@ -222,6 +284,7 @@ export const remove = (doc: Doc, answer: "works" | "refuses") => {
   if (variant !== "forgetsRefused") {
     owed.add(doc);
   }
+  tidy();
 };
 
 // Host.removeEntry: the catalog drops the document.
@@ -229,6 +292,7 @@ export const leave = (doc: Doc) => {
   if (stage.get(doc) === "deleting") {
     stage.set(doc, "gone");
   }
+  tidy();
 };
 
 // Host.retryDeletion.
@@ -237,11 +301,11 @@ export const retry = (doc: Doc) => {
     removeHeld(doc);
     owed.delete(doc);
   }
+  tidy();
 };
 
-// FileStore.save: it asks unless the path holds the file the document holds, or the client
-// decided to overwrite the version there.
-export const save = (doc: Doc, decision: "none" | Writer) => {
+// FileStore.save: it asks unless the path holds the file the document holds.
+export const save = (doc: Doc, decision: "none" | "overwrite") => {
   if (stage.get(doc) !== "listed" && stage.get(doc) !== "deleting") {
     return;
   }
@@ -255,26 +319,19 @@ export const save = (doc: Doc, decision: "none" | Writer) => {
   if (own === undefined) {
     return;
   }
-  const found = writtenAt(own.path);
-  const changed =
-    disk.get(own.path) !== own.file || (own.file !== "none" && edited.has(own.file));
-
-  if (
-    changed &&
-    (decision === "none" || (decision !== found && variant !== "overwritesAnything"))
-  ) {
+  if (decision === "none" && own.file !== "none" && !knows(doc, own)) {
     return;
   }
   if (decision === "none") {
     touch(doc, own.path);
-  } else if (changed && decision !== found) {
-    overwroteUnasked = true;
   }
   const file = fresh(doc);
 
   edited.delete(file);
+  untouched.delete(file);
   disk.set(own.path, file);
   held.set(doc, { path: own.path, file });
+  tidy();
 };
 
 // FileStore.update: Files.move refuses a file that is not the document's, or a name
@@ -286,18 +343,24 @@ export const move = (doc: Doc, to: Path) => {
     stage.get(doc) !== "listed" ||
     own === undefined ||
     own.path === to ||
-    disk.get(to) !== "none" ||
-    disk.get(own.path) !== own.file
+    disk.get(to) !== "none"
   ) {
     return;
   }
-  if (writer(own.file) !== doc) {
+  const there = disk.get(own.path) ?? "none";
+
+  // A text someone wrote into the document's own file moves with it.
+  if (there === "none" || (there !== own.file && !knows(doc, own))) {
+    return;
+  }
+  if (writer(there) !== doc) {
     touchedAnothers = true;
   }
-  disk.set(to, own.file);
+  disk.set(to, there);
   disk.set(own.path, "none");
-  held.set(doc, { path: to, file: own.file });
+  held.set(doc, { path: to, file: there });
   listed.set(doc, to);
+  tidy();
 };
 
 // Another program removes a file.
@@ -307,6 +370,7 @@ export const theyRemove = (path: Path) => {
   }
   disk.set(path, "none");
   removed = true;
+  tidy();
 };
 
 // Another program renames a file of its own over a document's.
@@ -316,6 +380,7 @@ export const theyReplace = (path: Path) => {
   }
   disk.set(path, "theirs");
   replaced = true;
+  tidy();
 };
 
 // Another program writes into a file, which stays the same file.
@@ -327,15 +392,13 @@ export const theyWrite = (path: Path) => {
   }
   edited.add(file);
   wrote = true;
+  tidy();
 };
 
 // Rules
 
 /** No save, move or deletion touches a file of another document or program unasked. */
 export const neverTouchesAnothersFile = () => !touchedAnothers;
-
-/** An overwrite replaces only the version the client was asked about. */
-export const overwritesOnlyWhatItAskedAbout = () => !overwroteUnasked;
 
 /**
  * A document that left, or never opened, leaves no file once its deletion is through,
@@ -359,14 +422,14 @@ const writtenBy = (path: Path) => {
   return file === "none" ? null : edited.has(file) ? "they" : writer(file);
 };
 
-/** Whose text is where the document's file should be, which a refused save asks about. */
-export const writerAt = (doc: Doc): Writer => writtenAt(held.get(doc)?.path ?? "a");
-
 /**
  * Who wrote the file at each path, which a property test compares with a real directory.
  * It returns a record, not a boolean, so tla-ts evaluates it without treating it as a rule.
  */
-export const observe = () => ({ a: writtenBy("a"), b: writtenBy("b") });
+export const observe = () => ({
+  a: writtenBy("a"),
+  b: writtenBy("b"),
+});
 
 export const stops = () => {
   if (

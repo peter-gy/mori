@@ -19,8 +19,8 @@
  * name, and writes into the notebook file through a descriptor it opened before, wherever
  * the file is by then.
  *
- * @covers packages/@mori-core/src/Files.ts#move a5dfb9805ddf280d
- * @covers packages/@mori-core/src/Files.ts#remove c5047564d2439f54
+ * @covers packages/@mori-core/src/Files.ts#move 9e402cc19b45598c
+ * @covers packages/@mori-core/src/Files.ts#remove 67d291bec2af46b7
  * @covers packages/@mori-core/src/Files.ts#giveBack 2b5710dcc2e4b9df
  * @covers packages/@mori-core/src/internal/names.ts#locked 3e960269bd6e19d6
  * @covers packages/@mori-core/src/internal/names.ts#renameExclusive 1ed36c974fe82f6c
@@ -105,7 +105,8 @@ const named = (entry: Entry) =>
   names.get("private") === entry ||
   copies.has(entry);
 
-// move() or remove(): lstat the old name, which must hold the recorded regular file.
+// move() or remove(): lstat the old name, which must hold the document's regular file. A
+// copy with the same text counts as that file, which FileStore.tla.ts describes.
 export const check = (asked: "move" | "remove") => {
   if (phase !== "idle") {
     return;

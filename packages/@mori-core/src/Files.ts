@@ -376,6 +376,20 @@ export interface Revision {
   readonly file: Identity;
 }
 
+/** What a save, move or removal takes the file at its path to be. */
+export interface Expected extends Revision {
+  /**
+   * Whether only the file itself counts. Otherwise another file with the same text does
+   * too, as an editor that saves by renaming or a version control checkout leaves one.
+   * Defaults to false.
+   */
+  readonly exact?: boolean;
+}
+
+/** Whether `found`, a file that holds `text`, is what `expected` describes. */
+const meets = (expected: Expected, found: Identity, text: string) =>
+  text === expected.text && (expected.exact !== true || same(found, expected.file));
+
 class FileChanged extends Error {
   readonly gone: boolean;
   /** The absolute paths of the conflict copies the commit kept. */
@@ -663,7 +677,7 @@ export const overwriting = (found: string | null): string =>
 
 /**
  * Saves against the store's last observed revision, or asks the caller to resolve a
- * conflict.
+ * conflict. Another file with the same text is no conflict unless `expected` is `exact`.
  *
  * The save replaces only the file it read here: a write or a replacement by another
  * program that lands while the save commits makes it answer a {@link Conflict} with
@@ -679,7 +693,7 @@ export async function save(
   root: string,
   path: string,
   text: string,
-  expected: Revision | undefined,
+  expected: Expected | undefined,
   decision: string | undefined,
   bookmarkState?: string,
 ) {
@@ -688,7 +702,10 @@ export async function save(
   const continues =
     onDisk !== null && expected !== undefined && same(onDisk.file, expected.file);
 
-  if (expected !== undefined && (!continues || onDisk?.text !== expected.text)) {
+  if (
+    expected !== undefined &&
+    (onDisk === null || !meets(expected, onDisk.file, onDisk.text))
+  ) {
     if (decision === "reload" && onDisk !== null) {
       return { kind: "reloaded", ...onDisk } as const;
     }
@@ -736,7 +753,8 @@ export async function save(
         kind: "conflict",
         gone: error.gone,
         copies: error.copies.map((copy) => NodePath.relative(root, copy)),
-        found: (await read(root, path))?.text ?? null,
+        // The copies are named even when the path holds nothing the host can read now.
+        found: (await read(root, path).catch(() => null))?.text ?? null,
       } as const;
     }
     throw error;
@@ -745,7 +763,9 @@ export async function save(
 
 /**
  * Moves the file at `from` to `to` without replacing another entry, while it is still
- * the file `expected` names. It keeps its identity.
+ * the file `expected` names or, unless that is `exact`, another one with its text. It
+ * keeps its identity, which the move answers. A text another program wrote into the
+ * expected file moves with it.
  *
  * The move holds the locks of both directories, so mori's own saves and moves there
  * take turns. It refuses an entry at `from` that is not a regular file before changing
@@ -769,8 +789,8 @@ export async function move(
   root: string,
   from: string,
   to: string,
-  expected: Identity | undefined,
-): Promise<{ readonly kind: "moved" } | Conflict> {
+  expected: Expected | undefined,
+): Promise<{ readonly kind: "moved"; readonly file: Identity } | Conflict> {
   const source = await target(root, from).catch(absent);
 
   if (source === null) {
@@ -793,8 +813,16 @@ export async function move(
         throw new Error(from + " is not a regular file");
       }
 
-      if (expected !== undefined && !same(checked, expected)) {
-        return { kind: "conflict", gone: false, copies: [] };
+      if (expected !== undefined && !same(checked, expected.file)) {
+        const there = expected.exact === true ? null : await read(root, from);
+
+        if (
+          there === null ||
+          !same(there.file, checked) ||
+          !meets(expected, there.file, there.text)
+        ) {
+          return { kind: "conflict", gone: false, copies: [] };
+        }
       }
 
       if ((await target(root, to)) !== destination) {
@@ -825,7 +853,9 @@ export async function move(
       }
 
       if (same(found, checked)) {
-        return { kind: "moved" };
+        const { dev, ino, birthtimeNs } = checked;
+
+        return { kind: "moved", file: { dev, ino, birthtimeNs } };
       }
 
       const copies = await giveBack(destination, source);
@@ -840,11 +870,12 @@ export async function move(
 }
 
 /**
- * Removes the file at `path` while it is still the file `base` names and, when `base` has
- * a text, still holds it. A path that names nothing counts as removed.
+ * Removes the file at `path` while it holds the text of `base`. The file itself has to be
+ * the one `base` names only when `base` is `exact` or has no text. A path that names
+ * nothing counts as removed.
  *
- * Answers a {@link Conflict}, removing nothing, when another program replaced the file or
- * wrote into it, so nobody's work goes with a document its reader never saw it in.
+ * Answers a {@link Conflict}, removing nothing, when another program changed the text, so
+ * nobody's work goes with a document its reader never saw it in.
  *
  * The removal holds the lock of the file's directory, so it takes turns with mori's own
  * saves and moves there. It checks the file, renames the entry to a private name, checks
@@ -860,7 +891,7 @@ export async function move(
 export async function remove(
   root: string,
   path: string,
-  base: { readonly file: Identity; readonly text?: string },
+  base: Expected | { readonly file: Identity; readonly text?: undefined },
 ): Promise<{ readonly kind: "removed" } | Conflict> {
   const full = await target(root, path).catch(absent);
 
@@ -879,7 +910,10 @@ export async function remove(
     if (found === null) {
       return null;
     }
-    if (!found.isFile() || !same(base.file, found)) {
+    if (
+      !found.isFile() ||
+      ((base.text === undefined || base.exact === true) && !same(base.file, found))
+    ) {
       return conflict();
     }
     const held =
@@ -888,8 +922,11 @@ export async function remove(
         : await NodeFs.open(full, O_RDONLY | O_NOFOLLOW);
 
     try {
+      // The file the handle holds is the one the text was read from.
+      const file = held === undefined ? base.file : await identity(held);
       const unchanged = async () =>
-        held === undefined || (await contents(held)) === base.text;
+        same(file, found) &&
+        (held === undefined || (await contents(held)) === base.text);
 
       if (!(await unchanged())) {
         return conflict();
@@ -899,7 +936,7 @@ export async function remove(
       await Names.renameExclusive(full, name);
 
       if (
-        !same(await NodeFs.lstat(name, { bigint: true }), base.file) ||
+        !same(await NodeFs.lstat(name, { bigint: true }), file) ||
         !(await unchanged())
       ) {
         return conflict(await giveBack(name, full));

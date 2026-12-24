@@ -157,7 +157,13 @@ const replace = Effect.fnUntraced(function* (
         }
       });
       if (revision !== null) {
-        return Files.save(root, relative, text, revision, undefined);
+        return Files.save(
+          root,
+          relative,
+          text,
+          { ...revision, exact: true },
+          undefined,
+        );
       }
       return Files.replaceAt(await Files.target(root, relative), text, null);
     },

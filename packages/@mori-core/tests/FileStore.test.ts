@@ -84,6 +84,8 @@ const serve = Effect.fnUntraced(function* (
   };
 });
 
+type Served = Effect.Success<ReturnType<typeof serve>>;
+
 /** A document whose file another program removed, and a newer one at its path. */
 const sharedPath = Effect.gen(function* () {
   const root = yield* directory;
@@ -146,6 +148,24 @@ group("a file another program goes on changing", () => {
 });
 
 group("a decision to overwrite", () => {
+  it.live("covers the version it names in another file with the same text", () =>
+    Effect.gen(function* () {
+      const root = yield* directory;
+      const { create, text, write } = yield* serve(root);
+      const { id } = yield* create("a.calc");
+
+      yield* theirs(root, "first");
+      const decision = overwriting(yield* Effect.flip(write(id, "mine")));
+      yield* Effect.promise(async () => {
+        await NodeFs.writeFile(NodePath.join(root, "copy"), textOf("first"));
+        await NodeFs.rename(NodePath.join(root, "copy"), NodePath.join(root, "a.calc"));
+      });
+
+      yield* write(id, "mine", decision);
+      expect(yield* text("a.calc")).toBe(textOf("mine"));
+    }).pipe(Effect.scoped),
+  );
+
   it.live("asks again when it is repeated after another program wrote", () =>
     Effect.gen(function* () {
       const root = yield* directory;
@@ -182,6 +202,46 @@ group("a decision to overwrite", () => {
 });
 
 group("two documents that name one path", () => {
+  it.live("leave each other's file alone while both hold the same text", () =>
+    Effect.gen(function* () {
+      const root = yield* directory;
+      const served = yield* serve(root);
+      const older = yield* served.create("a.calc");
+      yield* Effect.promise(() => NodeFs.rm(NodePath.join(root, "a.calc")));
+      yield* served.create("a.calc");
+      const { ino } = yield* Effect.promise(() =>
+        NodeFs.stat(NodePath.join(root, "a.calc")),
+      );
+
+      yield* Effect.flip(served.write(older.id, "older"));
+      yield* Effect.flip(served.update(older.id, { path: "b.calc" }));
+      yield* served.delete(older.id);
+      expect(
+        (yield* Effect.promise(() => NodeFs.stat(NodePath.join(root, "a.calc")))).ino,
+      ).toBe(ino);
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("know the file each one holds after it moved to the other's path", () =>
+    Effect.gen(function* () {
+      const root = yield* directory;
+      const served = yield* serve(root);
+      const at = (path: string) => NodePath.join(root, path);
+
+      yield* served.create("b.calc");
+      yield* Effect.promise(() => NodeFs.rm(at("b.calc")));
+      const { id } = yield* served.create("a.calc");
+      yield* Effect.promise(async () => {
+        await NodeFs.copyFile(at("a.calc"), at("a.calc.new"));
+        await NodeFs.rename(at("a.calc.new"), at("a.calc"));
+      });
+
+      yield* served.update(id, { path: "b.calc" });
+      yield* served.write(id, "mine");
+      expect(yield* served.text("b.calc")).toBe(textOf("mine"));
+    }).pipe(Effect.scoped),
+  );
+
   it.live("a save of the older one asks before it replaces the newer one's file", () =>
     Effect.gen(function* () {
       const { older, newer, text, write } = yield* sharedPath;
@@ -288,6 +348,33 @@ group("a document whose file another program changed", () => {
         expect((yield* Effect.flip(served.delete(next.id)))._tag).toBe(
           "ConflictProblem",
         );
+      }).pipe(Effect.scoped),
+  );
+
+  it.live.each([
+    ["saved", (served: Served, id: string) => served.write(id, "mine")],
+    ["moved", (served: Served, id: string) => served.update(id, { path: "b.calc" })],
+    ["deleted", (served: Served, id: string) => served.delete(id)],
+  ] as const)(
+    "is %s without a question when the other file holds the same text",
+    ([, act]) =>
+      Effect.gen(function* () {
+        const root = yield* directory;
+        const served = yield* serve(root);
+        const { id } = yield* served.create("a.calc");
+        const file = NodePath.join(root, "a.calc");
+
+        yield* Effect.promise(async () => {
+          await NodeFs.copyFile(file, `${file}.new`);
+          await NodeFs.rename(`${file}.new`, file);
+        });
+        yield* act(served, id);
+        // The document knows the file it goes on with.
+        if (served.host.record(id) !== undefined) {
+          yield* served.write(id, "again");
+          yield* served.delete(id);
+        }
+        expect(yield* Effect.promise(() => NodeFs.readdir(root))).toEqual([]);
       }).pipe(Effect.scoped),
   );
 
@@ -525,7 +612,13 @@ group("random changes to two documents and their files", () => {
           ),
         );
 
-        for (const { act, document, path } of steps) {
+        const begin = { act: "create", document: "older", path: "a" } as const;
+
+        for (const { act, document, path: chosen } of [begin, ...steps]) {
+          // Another program acts where a file is.
+          const other = chosen === "a" ? "b" : "a";
+          const path =
+            act.startsWith("they") && model.observe()[chosen] === null ? other : chosen;
           const id = ids.get(document);
 
           if (act === "they remove" || act === "they replace" || act === "they edit") {
@@ -592,7 +685,7 @@ group("random changes to two documents and their files", () => {
 
               // A person decides about the version they are asked about.
               if (act === "overwrite") {
-                model.save(document, model.writerAt(document));
+                model.save(document, "overwrite");
               }
             }
           }
@@ -604,5 +697,147 @@ group("random changes to two documents and their files", () => {
         return true;
       }).pipe(Effect.scoped),
     { timeout: 60_000, arbitrary: { runs: 60, seed: 7 } },
+  );
+});
+
+const versions = ["created", "mine", "theirs", "later", "deleted"] as const;
+const Change = Schema.Struct({
+  // A person saves and decides more often than anything else happens.
+  act: Schema.Literals([
+    "save",
+    "decide",
+    "reload",
+    "decide",
+    "move",
+    "delete",
+    "they write",
+    "they replace",
+    "they copy",
+    "they remove",
+  ]),
+  /** What another program writes. */
+  text: Schema.Literals(["theirs", "later"]),
+  /** Which of the decisions the person was offered they take, counted around. */
+  pick: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 3 })),
+});
+
+group("random changes to the file of one document", () => {
+  it.live.prop(
+    "are asked about, overwritten and left alone as the model says",
+    {
+      steps: Arbitrary.array(Arbitrary.schema(Change), { minLength: 6, maxLength: 16 }),
+    },
+    ({ steps }) =>
+      Effect.gen(function* () {
+        vi.resetModules();
+        const model = yield* Effect.promise(
+          () => import("../specs/FileVersions.tla.ts"),
+        );
+        const root = yield* directory;
+        const served = yield* serve(root);
+        const { id } = yield* served.create("a.calc");
+        const contents = {
+          created: "new",
+          mine: "mine",
+          theirs: "theirs",
+          later: "later",
+        };
+        const offered = new Map<(typeof versions)[number], { readonly file: string }>();
+        const path = () => served.host.record(id)?.path ?? "a.calc";
+        const file = () => NodePath.join(root, path());
+        const version = Effect.gen(function* () {
+          const text = (yield* served.text("a.calc")) ?? (yield* served.text("b.calc"));
+
+          return text === null
+            ? "deleted"
+            : versions.find(
+                (name) => name !== "deleted" && text === textOf(contents[name]),
+              );
+        });
+        /** Notes the decision a refused save offered about the version it found. */
+        const save = (decision?: { readonly file: string }) =>
+          Effect.gen(function* () {
+            const found = (yield* version) ?? "created";
+
+            return yield* served.write(id, "mine", decision).pipe(
+              Effect.as(true),
+              Effect.catchTag("DecisionRequiredProblem", (refusal) =>
+                Effect.sync(() => {
+                  offered.set(found, overwriting(refusal));
+
+                  return false;
+                }),
+              ),
+            );
+          });
+        const replace = async (text: string) => {
+          await NodeFs.writeFile(NodePath.join(root, "other"), text);
+          await NodeFs.rename(NodePath.join(root, "other"), file());
+        };
+
+        for (const { act, text, pick } of steps) {
+          const before = model.observe();
+
+          if (act === "save" || act === "reload") {
+            const saved = yield* save();
+            model.save("none");
+
+            if (act === "reload" && !saved && before.there !== "deleted") {
+              yield* served.host.save({
+                key: null,
+                notebookId: id,
+                body: { decisions: { file: "reload" } },
+              });
+              model.reload();
+            }
+          } else if (act === "decide") {
+            const offer = [...offered][pick % Math.max(1, offered.size)];
+
+            if (offer !== undefined) {
+              yield* save(offer[1]);
+              model.save(offer[0]);
+            }
+          } else if (act === "move") {
+            yield* Effect.exit(
+              served.update(id, { path: path() === "a.calc" ? "b.calc" : "a.calc" }),
+            );
+            model.move();
+          } else if (act === "delete") {
+            yield* Effect.exit(served.delete(id));
+            model.remove();
+          } else {
+            if (act === "they copy") {
+              model.theyCopy();
+            } else if (act === "they remove") {
+              model.theyRemove();
+            } else {
+              model.theyWrite(text, act === "they write" ? "the file" : "a new file");
+            }
+            // The model bounds how often another program acts.
+            if (model.observe().changes !== before.changes) {
+              const held = yield* served.text(path());
+
+              yield* Effect.promise(() =>
+                act === "they remove"
+                  ? NodeFs.rm(file())
+                  : act === "they write"
+                    ? NodeFs.writeFile(file(), textOf(text))
+                    : replace(act === "they copy" ? (held ?? "") : textOf(text)),
+              );
+            }
+          }
+          const { there: expected, stage } = model.observe();
+
+          expect(yield* version).toBe(expected);
+          expect(served.host.record(id) === undefined).toBe(stage === "gone");
+
+          if (stage === "gone") {
+            break;
+          }
+        }
+
+        return true;
+      }).pipe(Effect.scoped),
+    { timeout: 60_000, arbitrary: { runs: 150, seed: 7 } },
   );
 });
