@@ -455,82 +455,159 @@ export const renders: Layer.Layer<Renders.Service> = Layer.unwrap(
   ),
 );
 
-/** How long a call waits for another one to finish with the reads file, in milliseconds. */
-const readsPatience = 2000;
+/** What one revision of the reads file holds, with the changes that led to it. */
+const Revision = Schema.Struct({
+  reads: Reads.Stored,
+  /** The latest changes in it, newest last, by the id of each. */
+  changes: Schema.Array(Schema.String),
+});
+const decodeRevision = Schema.decodeUnknownSync(Schema.fromJsonString(Revision));
+const noRevision: typeof Revision.Type = { reads: Reads.nothing, changes: [] };
+
+/** The newest revision's number and text, or 0 and nothing before the first change. */
+interface Written {
+  readonly at: number;
+  readonly text: string | undefined;
+}
+
+/** How many changes a revision names. A call looks for its own among them. */
+const remembered = 64;
+
+/** How old a draft is before it belongs to a process that died, in milliseconds. */
+const abandoned = 60_000;
 
 /**
- * Runs `work` while no other process does so for `path`. A lock that outlives
- * {@link readsPatience} belongs to a process that died, so the next one takes it over.
+ * The revisions of one agent's reads beside `path`, as `<path>.1`, `<path>.2` and so on.
+ *
+ * A change links the next number, which fails when another call took it, and then starts
+ * again from what that call wrote. There is no lock, so a call that is killed leaves
+ * nothing for others to wait for. The newest revision counts and is never removed.
  */
-const exclusively = (path: string, work: () => void) => {
-  const lock = `${path}.lock`;
-  const pause = new Int32Array(new SharedArrayBuffer(4));
-  for (;;) {
+const revisions = (path: string) => {
+  const folder = NodePath.dirname(path);
+  const prefix = `${NodePath.basename(path)}.`;
+  const names = () => {
     try {
-      NodeFs.closeSync(NodeFs.openSync(lock, "wx", 0o600));
-      break;
+      return NodeFs.readdirSync(folder).filter((name) => name.startsWith(prefix));
     } catch (error) {
-      if (!hasCode(error, "EEXIST")) {
-        throw error;
+      if (hasCode(error, "ENOENT")) {
+        return [];
+      }
+      throw error;
+    }
+  };
+  const numbers = () =>
+    names().flatMap((name) => {
+      const digits = name.slice(prefix.length);
+      return /^\d+$/.test(digits) ? [Number(digits)] : [];
+    });
+  const newest = () => Math.max(0, ...numbers());
+  const latest = (): Written => {
+    for (;;) {
+      const at = newest();
+      if (at === 0) {
+        return { at, text: undefined };
+      }
+      try {
+        return { at, text: NodeFs.readFileSync(`${path}.${at}`, "utf8") };
+      } catch (error) {
+        // Two calls went past it since, and the second one removed it.
+        if (!hasCode(error, "ENOENT")) {
+          throw error;
+        }
       }
     }
-    const held = NodeFs.statSync(lock, { throwIfNoEntry: false });
-    if (held !== undefined && Date.now() - held.mtimeMs > readsPatience) {
-      NodeFs.rmSync(lock, { force: true });
-    } else {
-      Atomics.wait(pause, 0, 0, 2);
+  };
+  const load = () => {
+    const { text } = latest();
+    return text === undefined ? noRevision : decodeRevision(text);
+  };
+  /** What to change: the newest revision, or nothing for one that does not read. */
+  const replaceable = () => {
+    const { at, text } = latest();
+    try {
+      return { at, held: text === undefined ? noRevision : decodeRevision(text) };
+    } catch {
+      return { at, held: noRevision };
     }
-  }
-  try {
-    work();
-  } finally {
-    NodeFs.rmSync(lock, { force: true });
-  }
-};
-
-const decodeReads = Schema.decodeUnknownSync(Reads.StoredJson);
-
-/** What the reads file at `path` holds, which is nothing before the first read. */
-const recorded = (path: string) =>
-  NodeFs.existsSync(path)
-    ? decodeReads(NodeFs.readFileSync(path, "utf8"))
-    : Reads.nothing;
-
-/** {@link recorded}, or nothing for a file that does not read, which a write replaces. */
-const replaceable = (path: string) => {
-  try {
-    return recorded(path);
-  } catch {
-    return Reads.nothing;
-  }
+  };
+  /** Puts `text` at revision `at`, and answers whether that number was free. */
+  const put = (at: number, text: string) => {
+    const draft = `${path}.${NodeCrypto.randomUUID()}.tmp`;
+    const target = `${path}.${at}`;
+    try {
+      NodeFs.writeFileSync(draft, text, { mode: 0o600 });
+      NodeFs.linkSync(draft, target);
+      return true;
+    } catch (error) {
+      if (hasCode(error, "EEXIST")) {
+        return false;
+      }
+      throw error;
+    } finally {
+      NodeFs.rmSync(draft, { force: true });
+    }
+  };
+  /** Removes the revisions before `at`, and the drafts of processes that died. */
+  const clean = (at: number) => {
+    for (const number of numbers()) {
+      if (number < at) {
+        NodeFs.rmSync(`${path}.${number}`, { force: true });
+      }
+    }
+    for (const name of names().filter((each) => each.endsWith(".tmp"))) {
+      const draft = NodePath.join(folder, name);
+      const age = NodeFs.statSync(draft, { throwIfNoEntry: false })?.mtimeMs;
+      if (age !== undefined && Date.now() - age > abandoned) {
+        NodeFs.rmSync(draft, { force: true });
+      }
+    }
+  };
+  const change = (step: (reads: Reads.Stored) => Reads.Stored) => {
+    NodeFs.mkdirSync(folder, { recursive: true, mode: 0o700 });
+    const own = NodeCrypto.randomUUID();
+    const pause = new Int32Array(new SharedArrayBuffer(4));
+    for (;;) {
+      const { at, held } = replaceable();
+      if (held.changes.includes(own)) {
+        return;
+      }
+      const text = JSON.stringify({
+        reads: step(held.reads),
+        changes: [...held.changes, own].slice(-remembered),
+      });
+      if (put(at + 1, text)) {
+        // A slow call can take a number that others used and removed. Newer revisions
+        // then say whether they came after this one.
+        if (newest() === at + 1) {
+          clean(at + 1);
+          return;
+        }
+      } else {
+        Atomics.wait(pause, 0, 0, 1 + Math.random() * 3);
+      }
+    }
+  };
+  return { load, change };
 };
 
 /**
- * Reads kept in a private file, so one agent's separate `mori agent` calls share them,
- * also when they run side by side.
+ * Reads kept in private files, so one agent's separate `mori agent` calls share them,
+ * also when they run side by side or are killed half way.
  *
- * The file holds etags, digests and guide section keys, never notebook content, and is
+ * They hold etags, digests and guide section keys, never notebook content, and are
  * written with mode `0600`.
  */
 export const reads = (path: string) =>
-  Layer.sync(Reads.Service, () =>
-    Reads.make({
-      load: () => recorded(path),
-      change: (step) => {
-        NodeFs.mkdirSync(NodePath.dirname(path), { recursive: true, mode: 0o700 });
-        exclusively(path, () => {
-          // Another call never reads a file that is half written.
-          const draft = `${path}.${process.pid}`;
-          NodeFs.writeFileSync(draft, JSON.stringify(step(replaceable(path))), {
-            mode: 0o600,
-          });
-          NodeFs.renameSync(draft, path);
-        });
-      },
+  Layer.sync(Reads.Service, () => {
+    const file = revisions(path);
+    return Reads.make({
+      load: () => file.load().reads,
+      change: file.change,
       explain: (error) =>
-        `mori cannot record what you read in ${path}: ${String(error)}. Make that file writable, or set XDG_STATE_HOME to a folder that is. Then read again and retry.`,
-    }),
-  );
+        `mori cannot record what you read in ${path}: ${String(error)}. Make that folder writable, or set XDG_STATE_HOME to one that is. Then read again and retry.`,
+    });
+  });
 
 /** Hosts, files, layouts and renders on this machine. */
 export const layer = (options: Options) =>

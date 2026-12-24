@@ -166,7 +166,7 @@ it.effect("logs a reads file that does not read, and starts again", () => {
   const observed = Observed.make();
   return Effect.gen(function* () {
     const path = NodePath.join(yield* directory, "agent.json");
-    yield* Effect.promise(() => NodeFs.writeFile(path, "{ half"));
+    yield* Effect.promise(() => NodeFs.writeFile(`${path}.1`, "{ half"));
     const reads = yield* Reads.Service.pipe(Effect.provide(Local.reads(path)));
 
     expect((yield* reads.get("sql")).cells).toEqual({});

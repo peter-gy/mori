@@ -80,14 +80,12 @@ export class Service extends Context.Service<Service, Interface>()(
   "@mori/agent/Reads",
 ) {}
 
-const Stored = Schema.Struct({
+/** What is kept of every notebook, and the guide sections given. */
+export const Stored = Schema.Struct({
   notebooks: Schema.Record(Schema.String, Read),
   guides: Schema.Array(Schema.String),
 });
 export type Stored = typeof Stored.Type;
-
-/** What a reads file holds, as JSON. */
-export const StoredJson = Schema.fromJsonString(Stored);
 
 /** What a guide section is remembered by: its source, title, and body. */
 export const sectionKey = (section: {
