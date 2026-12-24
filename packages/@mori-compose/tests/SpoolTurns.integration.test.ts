@@ -225,6 +225,35 @@ describe("the spool's turns", () => {
     }
   });
 
+  it("keeps a sound blob whose file the process could not open for a moment", async () => {
+    const directory = await NodeFs.mkdtemp(
+      NodePath.join(NodeOs.tmpdir(), "mori-spool-"),
+    );
+
+    try {
+      const spool = await Effect.runPromise(Spool.make({ directory }));
+      const media = await Effect.runPromise(
+        spool.engine.capture({ notebookId: "n1", name: "x", json: "500" }),
+      );
+      const blob = await Effect.runPromise(spool.adopt("n1", "x", media, "revision:x"));
+
+      disk.set("open", () =>
+        Promise.reject(Object.assign(new Error("EMFILE"), { code: "EMFILE" })),
+      );
+      await expect(Effect.runPromise(spool.read(blob.digest))).rejects.toThrow(
+        /EMFILE/,
+      );
+
+      expect(spool.blob(blob.digest)).toEqual(blob);
+      expect(await Effect.runPromise(spool.read(blob.digest))).toMatchObject({
+        encoding: "json",
+        mode: "snapshot",
+      });
+    } finally {
+      await NodeFs.rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it("keeps a blob an adoption installed when a release queued behind it begins", async () => {
     const directory = await NodeFs.mkdtemp(
       NodePath.join(NodeOs.tmpdir(), "mori-spool-"),

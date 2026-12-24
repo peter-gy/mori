@@ -19,7 +19,7 @@
  * `load`, which admits only handles staged for that notebook's attempt and checks the
  * bytes against the handle's digest. A blob that is missing or no longer matches its
  * digest leaves the spool, so the next capture of the same bytes installs a sound
- * copy.
+ * copy. One the process could not open for want of a resource stays.
  *
  * A blob lives while something pins it: the revision its capture was filed under, or
  * an attempt that staged it. Releasing its last pin removes it, so the spool holds only
@@ -154,6 +154,16 @@ const describe = (cause: unknown) =>
   Predicate.isError(cause) ? cause.message : String(cause);
 
 const { O_RDONLY, O_WRONLY, O_CREAT, O_EXCL, O_NOFOLLOW } = NodeFs.constants;
+
+/**
+ * Whether a read failed for want of a resource, such as a free file descriptor, which
+ * says nothing about the file. A later read may well succeed.
+ */
+const passing = (cause: unknown) =>
+  Predicate.hasProperty(cause, "code") &&
+  ["EMFILE", "ENFILE", "ENOMEM", "EAGAIN", "EINTR", "EBUSY"].includes(
+    String(cause.code),
+  );
 
 /** Reads a file without following a link, requiring a regular file this user owns. */
 async function readOwned(path: string, bytes: number): Promise<Array<Buffer>> {
@@ -423,10 +433,15 @@ export const make = Effect.fnUntraced(function* (options: Options) {
         return yield* refused(`The spool no longer holds ${digest}`);
       }
 
+      let lost = false;
       const data = yield* Effect.tryPromise({
         try: () => readOwned(pathOf(digest), held.bytes),
-        catch: (cause) => refused(`Could not read ${digest}: ${describe(cause)}`),
-      }).pipe(Effect.tapError(() => drop(digest)));
+        catch: (cause) => {
+          lost = !passing(cause);
+
+          return refused(`Could not read ${digest}: ${describe(cause)}`);
+        },
+      }).pipe(Effect.tapError(() => (lost ? drop(digest) : Effect.void)));
 
       if (sha256(data) !== digest) {
         yield* drop(digest);

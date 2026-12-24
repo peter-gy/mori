@@ -217,6 +217,20 @@ export const make =
       const runs = new Map<string, RunState>();
       /** Shutdowns under way, which end child runtimes a later runtime must not reuse. */
       const shutdowns = new Set<Deferred.Deferred<void>>();
+      /**
+       * The capture of `name` at a revision while the spool holds its blob. A blob whose
+       * file was lost leaves the spool, and the next run captures the value again.
+       */
+      const capturedAt = (name: string, revision: Protocol.Revision) => {
+        const capture = results.capture(name, revision);
+
+        if (capture === undefined || options.spool.blob(capture.digest) !== undefined) {
+          return capture;
+        }
+        results.invalidate(capture.digest);
+
+        return undefined;
+      };
       let runtime: Runtime | null = null;
       const live = () => (runtime?.phase === "live" ? runtime : null);
 
@@ -1068,7 +1082,7 @@ export const make =
               const missing = foreignReads(run, cell).find((name) => {
                 const revision = results.binding(name)?.revision;
                 const held =
-                  revision === undefined ? undefined : results.capture(name, revision);
+                  revision === undefined ? undefined : capturedAt(name, revision);
 
                 if (revision !== undefined && held !== undefined) {
                   staged.set(name, { revision, digest: held.digest });
@@ -1418,8 +1432,7 @@ export const make =
                 latest: results.latest,
                 revision: (name) => results.binding(name)?.revision,
                 runtimeId: current?.id,
-                captured: (name, revision) =>
-                  results.capture(name, revision) !== undefined,
+                captured: (name, revision) => capturedAt(name, revision) !== undefined,
                 loaded: (engine, name, revision) => {
                   const held = current?.loaded.get(engine)?.get(name)?.revision;
 
@@ -1653,17 +1666,22 @@ export const make =
         ),
         readValue: (name, revision, accept) =>
           Effect.gen(function* () {
-            const captured = results.capture(name, revision);
-            if (captured) {
-              return yield* options.spool
-                .read(captured.digest, accept)
-                .pipe(
-                  Effect.mapError(
-                    (error) => new Backend.BackendError({ message: error.message }),
-                  ),
-                );
-            }
+            const captured = capturedAt(name, revision);
             const current = live();
+            if (captured) {
+              const held = yield* Effect.result(
+                options.spool.read(captured.digest, accept),
+              );
+              if (Result.isSuccess(held)) {
+                return held.success;
+              }
+              // The engine may still hold a value whose blob the disk lost.
+              if (current === null || capturedAt(name, revision) !== undefined) {
+                return yield* new Backend.BackendError({
+                  message: held.failure.message,
+                });
+              }
+            }
             if (current === null) {
               return null;
             }
