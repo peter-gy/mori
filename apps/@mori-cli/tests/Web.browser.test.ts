@@ -1642,6 +1642,52 @@ it("stores every canvas change of someone who leaves the document at once", asyn
   }
 }, 60_000);
 
+it("stores every canvas change of someone who reloads the page at once", async () => {
+  const site = await serve({ js: ["canvas-left.js"] });
+  const page = await browser.newPage();
+  try {
+    await page.goto(site.open);
+    await page.getByRole("link", { name: /^canvas-left\.js/ }).click();
+    await page.getByRole("region", { name: "Notebook view" }).waitFor();
+    const address = new URL(page.url());
+    address.searchParams.set("panes", "canvas");
+    await page.goto(address.href);
+    const option = (name: string) => page.getByRole("radio", { name });
+    const stored = async (name: string) => {
+      // Another browser has only what the host stored.
+      const other = await browser.newPage();
+      await other.goto(site.open);
+      await other.getByRole("link", { name: /^canvas-left\.js/ }).waitFor();
+      await other.goto(address.href);
+      await expect
+        .poll(() => other.getByRole("radio", { name }).getAttribute("aria-checked"))
+        .toBe("true");
+      await other.close();
+    };
+    await option("Across").waitFor();
+
+    // The second change waits for the first one's answer.
+    await option("Across").click();
+    await option("Document").click();
+    await page.reload();
+    await expect
+      .poll(() => option("Document").getAttribute("aria-checked"))
+      .toBe("true");
+    await stored("Document");
+
+    // The host gets the change only from the page that loaded again.
+    const sent = page.waitForRequest(/\/app-config$/);
+    await page.route(/\/app-config$/, () => {}, { times: 1 });
+    await option("Down").click();
+    await sent;
+    await page.reload();
+    await expect.poll(() => option("Down").getAttribute("aria-checked")).toBe("true");
+    await stored("Down");
+  } finally {
+    await page.close();
+  }
+}, 60_000);
+
 it("shares the selection between Canvas and Notebook and opens a cell from the canvas", async () => {
   const site = await serve({ js: ["canvas.js"] });
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
@@ -2307,6 +2353,17 @@ it("shows and keeps the last of several quick changes while the host is slow", a
     // The first change went out at once and the last one followed it.
     expect(edits).toBe(2);
     expect(await page.locator(".md-toast").count()).toBe(0);
+
+    // The last value waits here for the one that is out, so a reload would lose it.
+    await slider.press("ArrowUp");
+    await slider.press("ArrowUp");
+    const asked = page.waitForEvent("dialog");
+    const leaving = page.reload({ timeout: 1000 }).catch(() => null);
+    const dialog = await asked;
+    expect(dialog.type()).toBe("beforeunload");
+    await dialog.dismiss();
+    expect(await leaving).toBeNull();
+    await expect.poll(() => doubled.textContent(), { timeout: 10_000 }).toBe("18");
   } finally {
     await page.close();
   }

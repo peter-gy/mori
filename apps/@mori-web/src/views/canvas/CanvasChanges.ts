@@ -6,6 +6,10 @@
  * reaches the notebook. The provider follows the notebooks with unsettled changes and
  * sends each its writes, one at a time, as `@mori/view`'s `CanvasWrites` decides.
  *
+ * The tab keeps the changes too, so they survive a reload. A write that was out goes again
+ * as it was, under the same `Idempotency-Key`, and the host answers it once. A layout file
+ * takes no keys, so its write goes again on top of whatever the file holds by then.
+ *
  * A canvas nobody keeps, such as one of a document without a file, holds its changes here
  * until the page goes, or until the document gets a place for them.
  *
@@ -15,10 +19,13 @@ import { Command, Component, UiSchema } from "effect/ui";
 import * as Canvas from "@mori/protocol/Canvas";
 import { mayHaveRun } from "@mori/clients/Mutations";
 import * as CanvasWrites from "@mori/view/CanvasWrites";
+import * as Gateway from "@mori/view/Gateway";
 import * as Layout from "@mori/view/Layout";
 import * as Notebook from "@mori/view/Notebook";
-import { Effect, Option, Schema } from "effect";
+import * as TabStorage from "@mori/view/TabStorage";
+import { Clock, Effect, Option, Schema } from "effect";
 import { AsyncResult } from "effect/reactivity";
+import { askBeforeUnload } from "../../components/BeforeUnload.ts";
 import { storeOf } from "./store.ts";
 
 /** One notebook's canvas changes. */
@@ -29,10 +36,75 @@ const Board = Schema.Struct({
   shared: Schema.Boolean,
   /** Why the last write did not go through. */
   problem: Schema.NullOr(Schema.String),
+  /** The write in flight as it was sent, when its notebook answers a repeat once. */
+  request: Schema.NullOr(
+    Schema.Struct({ key: Schema.String, base: Schema.String, canvas: Canvas.Canvas }),
+  ),
 });
 type Board = typeof Board.Type;
 
-const Boards = Schema.ReadonlyMap(Schema.String, Board);
+/** The unsettled changes of every notebook's canvas, by notebook. */
+export const Boards = Schema.ReadonlyMap(Schema.String, Board);
+type Boards = typeof Boards.Type;
+
+const Kept = Schema.Struct({
+  /** When a change last moved on, in epoch milliseconds. */
+  at: Schema.Number,
+  boards: Boards,
+});
+const kept = TabStorage.slot("mori-web-canvas", Kept);
+
+/** How long hosts remember a request, less the minute after which the page gives up on it. */
+const remembered = 240_000;
+
+/** How long changes wait for a notebook whose host is away, across reloads. */
+const patience = 3_600_000;
+
+/**
+ * The changes the tab kept before the page loaded. A write that hosts may have forgotten
+ * goes again as one that got no answer.
+ */
+export const stored = Effect.gen(function* () {
+  const found = yield* kept.read;
+  const age = (yield* Clock.currentTimeMillis) - (found?.at ?? 0);
+  const boards = [...(found?.boards ?? [])].flatMap(
+    ([key, board]): ReadonlyArray<[string, Board]> =>
+      board.shared && age > patience
+        ? []
+        : [
+            [
+              key,
+              board.request !== null && age < remembered ? board : unanswered(board),
+            ],
+          ],
+  );
+
+  return new Map(boards);
+});
+
+/** A board whose write got no answer and goes again. */
+const unanswered = (board: Board): Board => ({
+  ...board,
+  request: null,
+  writes: CanvasWrites.retried(CanvasWrites.failed(board.writes, "unknown")),
+});
+
+/** Keeps the changes for the tab, and answers whether the browser took them. */
+export class KeepBoards extends Command.Service<KeepBoards>()("web/canvas/KeepBoards", {
+  args: { boards: Boards },
+  success: Schema.Boolean,
+}) {
+  static readonly layer = this.toLayer(
+    Effect.map(
+      TabStorage.TabStorage,
+      (storage) =>
+        ({ boards }: { boards: Boards }) =>
+          Effect.flatMap(Clock.currentTimeMillis, (at) =>
+            kept.write(boards.size === 0 ? undefined : { at, boards }),
+          ).pipe(Effect.provideService(TabStorage.TabStorage, storage)),
+    ),
+  );
+}
 
 export const CanvasChangesMessage = UiSchema.TaggedEnum({
   /** Someone changed a canvas, which is `shared` when something keeps it. */
@@ -47,6 +119,8 @@ export const CanvasChangesMessage = UiSchema.TaggedEnum({
   SucceededWrite: { target: Notebook.Target, written: CanvasWrites.Revision },
   FailedWrite: { target: Notebook.Target, error: Notebook.OperationFailed },
   Waited: { target: Notebook.Target },
+  /** The browser took the changes to keep, or refused them. */
+  KeptBoards: { kept: Schema.Boolean },
 });
 
 const keyOf = ({ host, notebook }: Notebook.Target) => JSON.stringify([host, notebook]);
@@ -76,10 +150,27 @@ const problemOf = (
   }
 };
 
+/** Reports what became of a write of `target`'s canvas. */
+const answered = (target: Notebook.Target) =>
+  Command.match({
+    onSuccess: (written: CanvasWrites.Revision) =>
+      CanvasChangesMessage.SucceededWrite({ target, written }),
+    onFailure: (error: Notebook.OperationFailed) =>
+      CanvasChangesMessage.FailedWrite({ target, error }),
+  });
+
 /** Holds the unsettled canvas changes for the views below the app, and sends them. */
 export const CanvasChanges = Component.define({
   name: "CanvasChanges",
-  model: Schema.Struct({ boards: Boards }),
+  props: Schema.Struct({
+    /** The changes the tab kept before the page loaded. */
+    initial: Schema.optional(Boards),
+  }),
+  model: Schema.Struct({
+    boards: Boards,
+    /** Whether the browser took the latest changes to keep. */
+    kept: Schema.Boolean,
+  }),
   message: CanvasChangesMessage,
   restore: false,
   shares: {
@@ -101,7 +192,16 @@ export const CanvasChanges = Component.define({
     },
   },
 }).make({
-  init: () => ({ boards: new Map<string, Board>() }),
+  init: ($) => {
+    const boards = $.props.initial ?? new Map<string, Board>();
+    return $.set({ boards, kept: true }).run(
+      ...[...boards.values()].flatMap(({ target, request }) =>
+        request === null
+          ? []
+          : [Notebook.Configure.make({ target, ...request }).pipe(answered(target))],
+      ),
+    );
+  },
   update: ($, message) => {
     const { boards } = $.model;
     const store = (target: Notebook.Target) => {
@@ -122,42 +222,43 @@ export const CanvasChanges = Component.define({
     /** Moves the boards on by what their streams show, and sends what may go now. */
     const advance = (changed: ReadonlyMap<string, Board>) => {
       const next = new Map(changed);
-      const commands = [...changed].flatMap(([key, board]) => {
+      const commands = [...changed].flatMap(([id, board]) => {
         const { target, shared } = board;
         if (!shared || CanvasWrites.settled(board.writes)) {
           return [];
         }
         if (gone(target)) {
           // The notebook left its host, and its canvas with it.
-          next.delete(key);
+          next.delete(id);
           return [];
         }
-        const kept = store(target);
+        const place = store(target);
         // A canvas that did not read says nothing about which writes it holds.
-        if (kept?._tag !== "Shared") {
+        if (place?._tag !== "Shared") {
           return [];
         }
-        const writes = CanvasWrites.observed(board.writes, kept.revision);
-        const sent = CanvasWrites.send(writes, kept.revision);
-        next.set(key, { ...board, writes: sent?.state ?? writes });
+        const writes = CanvasWrites.observed(board.writes, place.revision);
+        const sent = CanvasWrites.send(writes, place.revision);
         if (sent === null) {
+          next.set(id, { ...board, writes });
           return [];
         }
         const request = {
-          target,
           base: sent.write.base.etag,
-          canvas: Canvas.apply(kept.snapshot.canvas, sent.write.patch),
+          canvas: Canvas.apply(place.snapshot.canvas, sent.write.patch),
         };
-        const answered = Command.match({
-          onSuccess: (written: CanvasWrites.Revision) =>
-            CanvasChangesMessage.SucceededWrite({ target, written }),
-          onFailure: (error: Notebook.OperationFailed) =>
-            CanvasChangesMessage.FailedWrite({ target, error }),
+        const key = Gateway.randomId();
+        next.set(id, {
+          ...board,
+          writes: sent.state,
+          request: place.keeper === "file" ? null : { ...request, key },
         });
         return [
-          kept.keeper === "file"
-            ? Layout.Write.make(request).pipe(answered)
-            : Notebook.Configure.make(request).pipe(answered),
+          place.keeper === "file"
+            ? Layout.Write.make({ target, ...request }).pipe(answered(target))
+            : Notebook.Configure.make({ target, ...request, key }).pipe(
+                answered(target),
+              ),
         ];
       });
       for (const [key, { writes, problem }] of next) {
@@ -166,7 +267,14 @@ export const CanvasChanges = Component.define({
         }
       }
 
-      return $.evolve({ boards: next }).run(...commands);
+      const step = $.evolve({ boards: next }).run(...commands);
+      return boards.size === 0 && next.size === 0
+        ? step
+        : step.run(
+            KeepBoards.make({ boards: next }).pipe(
+              Command.map((taken) => CanvasChangesMessage.KeptBoards({ kept: taken })),
+            ),
+          );
     };
     const update = (target: Notebook.Target, to: (board: Board) => Partial<Board>) => {
       const board = boards.get(keyOf(target));
@@ -184,6 +292,7 @@ export const CanvasChanges = Component.define({
             shared,
             writes: CanvasWrites.change(board?.writes ?? CanvasWrites.initial, patch),
             problem: board?.problem ?? null,
+            request: board?.request ?? null,
           }),
         );
       },
@@ -192,12 +301,13 @@ export const CanvasChanges = Component.define({
       SucceededWrite: ({ target, written }) =>
         advance(
           update(target, ({ writes }) => {
-            const kept = store(target);
+            const place = store(target);
             return {
               problem: null,
+              request: null,
               writes: CanvasWrites.succeeded(writes, {
                 written,
-                shown: kept?._tag === "Shared" ? kept.revision : null,
+                shown: place?._tag === "Shared" ? place.revision : null,
               }),
             };
           }),
@@ -207,6 +317,7 @@ export const CanvasChanges = Component.define({
         const step = advance(
           update(target, ({ writes }) => ({
             problem: problemOf(failure, error),
+            request: null,
             writes: CanvasWrites.failed(writes, failure),
           })),
         );
@@ -222,8 +333,12 @@ export const CanvasChanges = Component.define({
         advance(
           update(target, ({ writes }) => ({ writes: CanvasWrites.retried(writes) })),
         ),
+      KeptBoards: ({ kept: taken }) => $.evolve({ kept: taken }),
     });
   },
+  subscriptions: ({ model }) => [
+    !model.kept && unsettled(model.boards).length > 0 && askBeforeUnload,
+  ],
 });
 
 /** The notebooks whose changes still have to reach them. */

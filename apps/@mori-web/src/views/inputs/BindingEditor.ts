@@ -13,6 +13,7 @@ import { Button } from "@mori/design";
 import * as Notebook from "@mori/view/Notebook";
 import * as Snapshot from "@mori/view/Snapshot";
 import { Option, Schema } from "effect";
+import { askBeforeUnload } from "../../components/BeforeUnload.ts";
 import { NumberControl } from "../../components/NumberControl.ts";
 import * as ValueWrites from "./ValueWrites.ts";
 import { Revision, Writes } from "./Writes.ts";
@@ -173,6 +174,8 @@ export const BindingEditor = Editor.make({
       },
     });
   },
+  // The last value may still wait for the one that is out.
+  subscriptions: ({ model }) => [model.writes.sending !== null && askBeforeUnload],
   view: (h, model) => {
     const binding = latest(h.props.binding, model.receipt);
     const disabled = !h.props.writable || model.retired;

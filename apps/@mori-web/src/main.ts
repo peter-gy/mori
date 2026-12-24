@@ -13,6 +13,7 @@ import type * as View from "@mori/view/View";
 import { Effect, Layer } from "effect";
 import * as App from "./App.ts";
 import { AppRoute } from "./routes.ts";
+import * as Canvases from "./views/canvas/CanvasChanges.ts";
 import { stored } from "./views/notebook/DraftTabs.ts";
 import {
   notebook,
@@ -51,6 +52,7 @@ const Main = BrowserHost.mount(
     route: Router.currentRoute(AppRoute),
     initialLaunchKey: Effect.succeed(launchKey),
     initialDrafts: stored,
+    initialCanvases: Canvases.stored,
   }),
   root,
 ).pipe(

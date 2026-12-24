@@ -20,7 +20,7 @@ import type * as View from "@mori/view/View";
 import { Effect, Layer, Match, Schema, Stream } from "effect";
 import * as Agent from "./agent/Agent.ts";
 import { AppRoute, WorkspaceRoute } from "./routes.ts";
-import { CanvasChanges } from "./views/canvas/CanvasChanges.ts";
+import { Boards, CanvasChanges, KeepBoards } from "./views/canvas/CanvasChanges.ts";
 import { DraftTabs } from "./views/notebook/DraftTabs.ts";
 import {
   Drafts,
@@ -315,6 +315,8 @@ const root = <R, Services>(
       initialLaunchKey: Schema.NullOr(Schema.String),
       /** The unsent code the tab stored before the page loaded. */
       initialDrafts: Schema.optional(StoredDrafts),
+      /** The canvas changes the tab kept before the page loaded. */
+      initialCanvases: Schema.optional(Boards),
     }),
     model: Schema.Struct({
       route: AppRoute,
@@ -462,7 +464,8 @@ const root = <R, Services>(
     Layer.mergeAll(StoreDrafts.layer, TakeOffers.layer, SettleOffers.layer).pipe(
       Layer.provide(DraftTabs.layer),
     ),
-    CanvasChanges,
+    { provider: CanvasChanges, props: (props) => ({ initial: props.initialCanvases }) },
+    KeepBoards.layer,
   ]);
 };
 

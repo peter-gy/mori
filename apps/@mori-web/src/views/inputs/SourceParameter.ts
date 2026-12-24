@@ -16,6 +16,7 @@ import { Button } from "@mori/design";
 import * as Notebook from "@mori/view/Notebook";
 import * as Snapshot from "@mori/view/Snapshot";
 import { Schema } from "effect";
+import { askBeforeUnload } from "../../components/BeforeUnload.ts";
 import { failure, notice } from "../../components/Notice.ts";
 import { NumberControl } from "../../components/NumberControl.ts";
 import {
@@ -254,6 +255,8 @@ export const SourceParameter = Html.component({
           : $.send(SaveDecisionProvider, decide(target, etag, error)),
     });
   },
+  // The last value may still wait for the one that is out.
+  subscriptions: ({ model }) => [model.writes.sending !== null && askBeforeUnload],
   view: (h, model) => {
     const { parameter, cell, writable, ready } = h.props;
     const { name, literal } = parameter;

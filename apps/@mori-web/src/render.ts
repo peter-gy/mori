@@ -91,11 +91,11 @@ if (container !== null && canvas !== undefined) {
     const { CanvasView } = yield* Effect.promise(
       () => import("./views/canvas/CanvasView.ts"),
     );
-    const { CanvasChanges } = yield* Effect.promise(
+    const { CanvasChanges, KeepBoards } = yield* Effect.promise(
       () => import("./views/canvas/CanvasChanges.ts"),
     );
     yield* BrowserHost.mountEffect(
-      Component.provide(CanvasView, [CanvasChanges]),
+      Component.provide(CanvasView, [CanvasChanges, KeepBoards.layer]),
       { host: target.host, notebook: target.notebook, selected: null },
       container,
     );

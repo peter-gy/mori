@@ -106,7 +106,7 @@ describe("CanvasView on a notebook with a layout file", () => {
       new Map([
         [
           JSON.stringify(["python", "n1"]),
-          { target, writes, shared: false, problem: null },
+          { target, writes, request: null, shared: false, problem: null },
         ],
       ]),
     )

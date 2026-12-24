@@ -21,15 +21,26 @@
  * An answer reaches the browser later or never. A view draws the latest revision and may
  * skip those before it.
  *
+ * A page that loads again goes on with the writes its tab kept. It sends a write to a
+ * document again under the same key, and gets the answer of the first. A layout file
+ * takes no keys, so the page counts that write as one without an answer, and what the
+ * earlier page sent can still land.
+ *
  * @covers packages/@mori-view/src/internal/patches.ts 7b8b49216cae40a8
  * @covers packages/@mori-core/src/LayoutFile.ts b3612eeb50026001
- * @bounds one browser with two moves of one node, or one change that changes nothing, a peer with one move of another node and one step back to the start, one lost answer
+ * @covers apps/@mori-web/src/views/canvas/CanvasChanges.ts#KeepBoards 5e244b6550e56d29
+ * @covers apps/@mori-web/src/views/canvas/CanvasChanges.ts#stored 8af58f062dfecb03
+ * @covers apps/@mori-web/src/views/canvas/CanvasChanges.ts#unanswered b827cf1b102c0387
+ * @covers apps/@mori-web/src/views/canvas/CanvasChanges.ts#CanvasChanges 793cb7c581f0c9f3
+ * @bounds one browser with two moves of one node, or one change that changes nothing, a peer with one move of another node and one step back to the start, one lost answer, one reload
  * @omits a write the host refuses for good, which drops its patch and says so. A notebook that leaves its host, whose canvas goes with it. The pane, since the app holds the writes: `CanvasChanges.test.ts` covers that.
  * @mutation comparesEtags deadlock the versions in `shows`, so a browser waits forever for a canvas that someone took back
  * @mutation dropsStale ownMoveStaysOnScreen the patch of a write that met a newer canvas
  * @mutation dropsUnanswered ownMoveStaysOnScreen the patch of a write whose answer was lost
  * @mutation keepsEarlier ownMoveStaysOnScreen the order in which `failed` merges, so a refused write lands on top of what the person did since
  * @mutation forgetsAccepted ownMoveStaysOnScreen the accepted write kept on top until the stream shows it
+ * @mutation forgetsOnReload ownMoveStaysOnScreen the tab's storage, so a page that loads again still has the changes on their way
+ * @mutation awaitsNobody deadlock the look at the write that was out in `stored`, so a page does not wait for an answer that went to the page before it
  * @mutation overwritesUnread peersMovesStay the second look at the revision as a writer replaces the canvas
  * @module
  */
@@ -42,6 +53,8 @@ const variant = "none" as
   | "dropsUnanswered"
   | "keepsEarlier"
   | "forgetsAccepted"
+  | "forgetsOnReload"
+  | "awaitsNobody"
   | "overwritesUnread";
 
 /** A canvas: which of the browser's moves placed its node, and whether the peer moved its. */
@@ -77,10 +90,13 @@ let writes: Patches.State<Patch> = {
 };
 let shown: Held = held;
 let staged: Held | null = null;
+/** A write of the page before this one, which the gateway is about to put in place. */
+let left: Held | null = null;
 let answer: { readonly ok: boolean; readonly written: Patches.Revision } | null = null;
 
 let moves: 0 | 1 | 2 | "reapplied" = 0;
 let losses = 0;
+let reloads = 0;
 let peerMoved = false;
 let peerRestored = false;
 
@@ -169,6 +185,14 @@ export const commit = () => {
   }
 };
 
+// The same for a write whose page went, so its answer reaches nobody.
+export const commitLeft = () => {
+  if (left !== null) {
+    install(left.canvas, left.version);
+    left = null;
+  }
+};
+
 const fail = (failure: Patches.Failure) => {
   writes = Patches.failed(
     writes,
@@ -216,6 +240,28 @@ export const observe = () => {
   }
 };
 
+// stored() and the first snapshot in CanvasChanges.
+export const loadsAgain = () => {
+  if (keeper === "unknown" || reloads >= 1) {
+    return;
+  }
+  reloads += 1;
+  if (variant === "forgetsOnReload") {
+    writes = { pending: null, sending: null, accepted: null, failedOn: null };
+  }
+  if (keeper === "file") {
+    left = staged;
+    staged = null;
+    answer = null;
+    if (writes.sending !== null && variant !== "awaitsNobody") {
+      fail("unknown");
+      writes = Patches.retried(writes);
+    }
+  }
+  shown = held;
+  writes = Patches.observed(writes, revisionOf(held));
+};
+
 export const peerMoves = () => {
   if (keeper !== "unknown" && !peerMoved) {
     peerMoved = true;
@@ -235,7 +281,7 @@ export const peerRestores = () => {
 const settled = () => Patches.settled(writes) && shown.version === held.version;
 
 export const stops = () => {
-  if (moves !== 0 && settled()) {
+  if (moves !== 0 && left === null && settled()) {
     process.exit();
   }
 };
