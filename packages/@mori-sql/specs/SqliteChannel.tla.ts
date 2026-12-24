@@ -2,10 +2,10 @@
  * The channel to a SQLite worker process: calls take turns, and ending the process is
  * the only way to stop a statement that runs in it.
  *
- * Two callers ask for a write each. A caller can go away, an interrupt can kill the
- * process at any moment, and the notebook can close with a call in the queue. The next
- * call starts a process from what the channel last heard of the database, as the session
- * of an in-memory database does.
+ * Two callers ask for a view each, as cells that bind their names do. A caller can go
+ * away, an interrupt can kill the process at any moment, and the notebook can close with
+ * a call in the queue. A view lives in the process alone, so the next one starts with the
+ * views the channel last heard of.
  *
  * Each exported action is one step of `sqliteChannel.ts` or of the process. An answer
  * waits in the pipe until the channel reads it, also after the process was killed.
@@ -16,7 +16,7 @@
  *   process with an abandoned call, whose processes hold nothing.
  * @mutation leavesTurn everyAnswerIsForItsCall an abandoned call keeps its turn until its answer came
  * @mutation sendsToDying onlyStoppedCallsFail a call waits until a killed process has closed
- * @mutation ignoresAbandoned answeredWritesStay the answer of an abandoned call updates the session's state
+ * @mutation ignoresAbandoned answeredViewsStay the answer of an abandoned call updates the session's state
  * @mutation startsAfterEnd noProcessOutlivesItsNotebook a closed channel starts no process
  * @mutation missesClose deadlock a call fails once its process has closed
  * @module
@@ -38,18 +38,18 @@ const gone: Record<Call, boolean> = { a: false, b: false };
 
 let turn: Call | null = null;
 let worker: "none" | "alive" | "dying" = "none";
-// The writes the process holds, the call it works on, and the answer in the pipe.
-let writes: ReadonlyArray<Call> = [];
+// The views the process holds, the call it works on, and the answer in the pipe.
+let views: ReadonlyArray<Call> = [];
 let working: Call | null = null;
 let pipe: Call | null = null;
-// `committed` in SqliteBackend.ts: what a fresh process starts from.
-let image: ReadonlyArray<Call> = [];
+// `views` in SqliteBackend.ts: what a fresh process starts from.
+let known: ReadonlyArray<Call> = [];
 let ended = false;
 let interrupts = 0;
 
 let wrongAnswer = false;
 let failedAlone = false;
-// The writes whose answer reached the channel.
+// The calls whose answer reached the channel.
 let heard: ReadonlyArray<Call> = [];
 // Whether the call that has the turn was stopped with its process.
 let stopped = false;
@@ -81,7 +81,7 @@ export const take = (call: Call) => {
       return;
     }
     worker = "alive";
-    writes = [...image];
+    views = [...known];
   }
   turn = call;
   stages[call] = "sent";
@@ -93,7 +93,7 @@ export const take = (call: Call) => {
 
 export const work = () => {
   if (worker === "alive" && working !== null && pipe === null) {
-    writes = [...writes, working];
+    views = [...views, working];
     pipe = working;
     working = null;
   }
@@ -106,7 +106,7 @@ export const receive = () => {
   const answer = pipe;
   pipe = null;
   if (!gone[answer] || variant !== "ignoresAbandoned") {
-    image = [...writes];
+    known = [...views];
   }
   heard = [...heard, answer];
   if (turn !== null) {
@@ -151,7 +151,7 @@ export const close = () => {
     return;
   }
   worker = "none";
-  writes = [];
+  views = [];
   if (turn !== null && variant !== "missesClose") {
     failedAlone = failedAlone || !stopped;
     release(turn, "failed");
@@ -170,8 +170,8 @@ export const everyAnswerIsForItsCall = () => !wrongAnswer;
 export const onlyStoppedCallsFail = () => !failedAlone;
 
 // What a caller could have learned about is there for the next one.
-export const answeredWritesStay = () =>
-  worker !== "alive" || heard.every((call) => writes.includes(call));
+export const answeredViewsStay = () =>
+  worker !== "alive" || heard.every((call) => views.includes(call));
 
 export const noProcessOutlivesItsNotebook = () => !ended || worker !== "alive";
 
