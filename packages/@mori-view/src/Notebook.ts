@@ -508,7 +508,20 @@ export type Accepted = typeof Accepted.Type;
 export const revisionOf = (accepted: Accepted, cell: string): Revision | undefined =>
   accepted.cells.find((entry) => entry.id === cell);
 
-/** The request that makes `changes`, planned against the notebook's session. */
+/** The document version of the last edit the host took from this page, by session. */
+const written = new WeakMap<Session.NotebookSession, number>();
+
+/** Notes that the host took an edit of `session`'s notebook. */
+const wrote = (session: Session.NotebookSession, { version }: Accepted) =>
+  written.set(session, Math.max(version, written.get(session) ?? 0));
+
+/**
+ * The request that makes `changes`, planned against the notebook's session.
+ *
+ * It waits until the session shows the edits the host took from this page. A change that
+ * follows one of them names the revision it wrote, and the planner fills in the rest of
+ * the cell only from that revision.
+ */
 const plan = Effect.fnUntraced(function* (
   session: Session.NotebookSession,
   {
@@ -521,7 +534,10 @@ const plan = Effect.fnUntraced(function* (
 ) {
   const state = yield* Effect.tryPromise({
     try: () =>
-      session.waitFor(({ phase }) => phase === "live"),
+      session.waitFor(
+        ({ phase, document }) =>
+          phase === "live" && (document?.version ?? 0) >= (written.get(session) ?? 0),
+      ),
     catch: () => unreachable("notebook.edit"),
   });
   const planned = EditPlan.plan(state, read, changes);
@@ -596,7 +612,9 @@ export class Edit extends Command.Service<Edit>()("@mori/view/Notebook/Edit", {
           Effect.gen(function* () {
             const session = yield* RcMap.get(sessions, args.target);
             const changes = yield* plan(session, args);
-            return yield* sendEdit(gateway, args.target, changes);
+            const accepted = yield* sendEdit(gateway, args.target, changes);
+            wrote(session, accepted);
+            return accepted;
           }).pipe(Effect.scoped),
         );
     }),
@@ -839,6 +857,7 @@ export class Submit extends Command.Service<Submit>()("@mori/view/Notebook/Submi
               // An edit that failed has failed the job.
               return yield* Effect.die(new Error("The job wrote no code"));
             }
+            wrote(session, accepted);
             return { accepted, ...settled };
           }).pipe(Effect.scoped),
         );

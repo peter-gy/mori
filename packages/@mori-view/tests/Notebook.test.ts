@@ -1,3 +1,4 @@
+import type * as EditPlan from "@mori/clients/Edit";
 import type * as Protocol from "@mori/protocol/Schemas";
 import { assert, describe, it, vi } from "@effect/vitest";
 import { Deferred, Effect, Exit, Fiber, Layer, Redacted, Scope, Stream } from "effect";
@@ -126,6 +127,7 @@ const scripted = (answers: ReadonlyArray<() => Response | Promise<Response>>) =>
   return {
     requests,
     layer: Layer.mergeAll(
+      Notebook.Live.layer,
       Notebook.Run.layer,
       Notebook.Edit.layer,
       Notebook.Submit.layer,
@@ -459,6 +461,17 @@ const opened = (cells: ReadonlyArray<Protocol.CellOutput>) => () => {
   );
 };
 
+const documentAt = (version: number, etag: string) => ({
+  document: { ...document(etag, etag), version },
+});
+/** Changes `growth`, read as `read`. */
+const edit = (change: EditPlan.Change, read: string) =>
+  Notebook.Edit.make({
+    target,
+    read: { cells: { growth: read }, order: null, appConfig: null },
+    changes: [change],
+  }).effect;
+
 describe("Notebook.Edit", () => {
   it.effect(
     "keeps a cell's settings and returns the etags the host gave the edit",
@@ -513,6 +526,59 @@ describe("Notebook.Edit", () => {
       }).pipe(Effect.provide(host.layer));
     },
   );
+
+  it.live("changes part of a cell it just wrote once the stream shows it", () => {
+    const before = cell("growth", "growth = 0.08");
+    const after = { ...cell("growth", "growth = 0.09"), etag: "etag-2" };
+    const shows = Promise.withResolvers<void>();
+    const host = scripted([
+      () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              const send = (...frames: ReadonlyArray<string>) =>
+                controller.enqueue(new TextEncoder().encode(frames.join("")));
+              send(
+                frame("cell", { cell: before }, 1),
+                frame("document", documentAt(1, "doc-1"), 2),
+                frame("ready", {}, 3),
+              );
+              void shows.promise.then(() =>
+                send(
+                  frame("cell", { cell: after }, 4),
+                  frame("document", documentAt(2, "doc-2"), 5),
+                ),
+              );
+            },
+          }),
+          { headers: { "content-type": "text/event-stream" } },
+        ),
+      taken,
+      taken,
+    ]);
+
+    return Effect.gen(function* () {
+      // The page keeps the notebook open, as a view does.
+      const live = yield* Notebook.Live;
+      const open = yield* Effect.forkChild(Stream.runDrain(live(target)));
+      yield* edit(
+        { kind: "replace_cell", cell: { id: "growth", code: "growth = 0.09" } },
+        before.etag,
+      );
+      const renaming = yield* Effect.forkChild(
+        edit({ kind: "replace_cell", cell: { id: "growth", name: "rate" } }, "etag-2"),
+      );
+      yield* Effect.sleep("50 millis");
+      assert.strictEqual(host.requests.length, 2);
+      shows.resolve();
+      yield* Fiber.join(renaming);
+      const { changes } = JSON.parse(host.requests[2]?.body ?? "{}");
+      assert.strictEqual(changes.length, 1);
+      assert.strictEqual(changes[0].base_etag, "etag-2");
+      assert.strictEqual(changes[0].cell.code, "growth = 0.09");
+      yield* Fiber.interrupt(open);
+    }).pipe(Effect.provide(host.layer));
+  });
 
   it.effect("replaces a cell's code against the etag the view read", () => {
     const growth = cell("growth", "growth = 0.08");
