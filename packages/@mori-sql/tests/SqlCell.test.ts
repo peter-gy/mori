@@ -40,6 +40,22 @@ describe("marimo source", () => {
     );
     expect(Cell.fingerprint("SELECT 1")).toMatch(/^sql-v1:[a-f0-9]{64}$/);
   });
+  it.each([
+    ["joins two strings across a line break", "SELECT 'a'\n'b'", "SELECT 'a' 'b'"],
+    ["reads a prefix with the string it touches", "SELECT x'41'", "SELECT x '41'"],
+    ["compares or takes a factorial", "SELECT 5 != 4", "SELECT 5 ! = 4"],
+    ["reads one operator or two", "SELECT a @> b", "SELECT a @ > b"],
+    ["reads a decimal number", "SELECT 1.5", "SELECT 1 .5"],
+  ])("tells queries apart where a space %s", (_, a, b) => {
+    expect(Cell.fingerprint(a, "duckdb")).not.toBe(Cell.fingerprint(b, "duckdb"));
+  });
+  it("keeps a query's fingerprint through a formatter", () => {
+    expect(Cell.fingerprint("SELECT a+1,b FROM t WHERE x='1' AND y>=2")).toBe(
+      Cell.fingerprint(
+        "SELECT\n  a + 1,\n  b -- the rest\nFROM t\nWHERE x = '1'\n  AND y >= 2",
+      ),
+    );
+  });
   it("allocates distinct Python names for quoted catalog identifiers", () => {
     const used = new Set<string>();
     expect(

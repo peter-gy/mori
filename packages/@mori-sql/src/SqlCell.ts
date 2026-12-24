@@ -5,7 +5,7 @@
 import * as Crypto from "node:crypto";
 import * as Syntax from "@mori/protocol/Syntax";
 import { readName, tokenize } from "@mori/sql-language/Lexer";
-import type { Dialect } from "@mori/sql-language/Lexer";
+import type { Dialect, Token } from "@mori/sql-language/Lexer";
 
 /** Presentation of synthesized SQL cells. Both forms are accepted on edits. */
 export type CellFormat = "mo-sql" | "raw";
@@ -340,6 +340,33 @@ export function interpolate(
   return text + cell.text.slice(last);
 }
 
+/** Symbols that stand alone, whatever comes next to them. */
+const lone = new Set(["(", ")", "[", "]", "{", "}", ",", ";", "."]);
+
+const operator = (token: Token) => token.kind === "symbol" && !lone.has(token.value);
+
+/**
+ * Marks the space between two tokens where it changes what the engine reads.
+ *
+ * DuckDB joins two string literals across a line break alone. A prefix belongs to the
+ * string it touches, as in `X'41'`. Symbols that touch spell one operator, as in
+ * `a @> b`, and a point belongs to the digits it touches.
+ */
+function gap(sql: string, a: Token, b: Token): ReadonlyArray<string> {
+  const between = sql.slice(a.end, b.start);
+
+  if (a.kind === "string" && b.kind === "string") {
+    return /[\r\n]/.test(between) ? [] : [" "];
+  }
+  if ((a.kind === "word" && b.kind === "string") || (operator(a) && operator(b))) {
+    return between === "" ? [""] : [];
+  }
+  const decimal =
+    (a.kind === "number" && b.value === ".") ||
+    (a.value === "." && b.kind === "number");
+  return decimal && between !== "" ? [" "] : [];
+}
+
 /** Fingerprints a binding and its SQL tokens while preserving literal content. */
 export function fingerprint(code: string, dialect?: Dialect) {
   const cell = parseSqlCell(code);
@@ -349,7 +376,13 @@ export function fingerprint(code: string, dialect?: Dialect) {
   const body =
     cell.kind === "markdown" || issues.length || template
       ? cell.text
-      : tokens.map((t) => cell.text.slice(t.start, t.end));
+      : tokens.flatMap((token, i) => {
+          const last = tokens[i - 1];
+          return [
+            ...(last === undefined ? [] : gap(cell.text, last, token)),
+            cell.text.slice(token.start, token.end),
+          ];
+        });
 
   return (
     "sql-v1:" +
