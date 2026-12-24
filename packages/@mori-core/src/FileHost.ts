@@ -291,7 +291,8 @@ export const serve = Effect.fnUntraced(function* (options: Options) {
  * directory.
  *
  * A directory that already holds files is left as it is, so edits made in the browser
- * survive the next call.
+ * survive the next call. The files appear all at once, so a call that is stopped halfway
+ * leaves the directory empty for the next one, and of two calls at once, one writes.
  */
 export async function examples(
   directory: string,
@@ -300,10 +301,33 @@ export async function examples(
   await NodeFs.mkdir(directory, { recursive: true });
 
   if (write !== undefined && (await NodeFs.readdir(directory)).length === 0) {
-    await write(directory);
+    const target = await NodeFs.realpath(directory);
+    const { mode } = await NodeFs.stat(target);
+    const staged = await NodeFs.mkdtemp(
+      NodePath.join(NodePath.dirname(target), `.${NodePath.basename(target)}-`),
+    );
+
+    try {
+      await write(staged);
+      await NodeFs.chmod(staged, mode);
+      await install(staged, target);
+    } finally {
+      await NodeFs.rm(staged, { recursive: true, force: true });
+    }
   }
 
   return directory;
+}
+
+/** Puts `staged` in place of the empty `target`, unless another process filled it first. */
+async function install(staged: string, target: string) {
+  try {
+    await NodeFs.rename(staged, target);
+  } catch (error) {
+    if ((await NodeFs.readdir(target)).length === 0) {
+      throw error;
+    }
+  }
 }
 
 /** A writer of examples that copies the files in the directory `source`. */
