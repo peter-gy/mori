@@ -14,20 +14,47 @@ function scaled(value: ReturnType<typeof decimal>, exponent: number) {
   return value.coefficient * 10n ** BigInt(value.exponent - exponent);
 }
 
-/** Whether a finite value is an integer number of positive steps from the origin. */
-export function contains(value: number, origin: number, step: number) {
+/** The number nearest to a whole count of steps from the origin. */
+function pointAt(origin: number, step: number, count: bigint) {
+  const start = decimal(origin);
+  const increment = decimal(step);
+  const exponent = Math.min(start.exponent, increment.exponent);
+  const exact = scaled(start, exponent) + scaled(increment, exponent) * count;
+  return Number(String(exact) + "e" + String(exponent));
+}
+
+/** The whole steps from the origin that end closest below or at a value. */
+function stepsTo(value: number, origin: number, step: number) {
   const point = decimal(value);
   const start = decimal(origin);
   const increment = decimal(step);
   const exponent = Math.min(point.exponent, start.exponent, increment.exponent);
-  return (
-    (scaled(point, exponent) - scaled(start, exponent)) %
-      scaled(increment, exponent) ===
-    0n
-  );
+  const distance = scaled(point, exponent) - scaled(start, exponent);
+  const unit = scaled(increment, exponent);
+  const steps = distance / unit;
+  return distance < 0n && distance % unit !== 0n ? steps - 1n : steps;
 }
 
-/** Move a finite, on-grid value by a whole number of steps, stopping at the last reachable value in bounds. */
+/** The steps from the origin to a value on the grid, or undefined for one off it. */
+function stepsOf(value: number, origin: number, step: number) {
+  const below = stepsTo(value, origin, step);
+  return [below, below + 1n].find((count) => pointAt(origin, step, count) === value);
+}
+
+/**
+ * Whether a finite value is an integer number of positive steps from the origin.
+ *
+ * A grid such as `1 / 3` apart has points that no JSON number holds, so a point counts
+ * as the number nearest to it.
+ */
+export function contains(value: number, origin: number, step: number) {
+  return stepsOf(value, origin, step) !== undefined;
+}
+
+/**
+ * Move a finite value by a whole number of positive steps, stopping at the last reachable
+ * value in bounds. With `min`, the grid starts there, and a value off it stays put.
+ */
 export function advance(
   value: number,
   step: number,
@@ -35,22 +62,21 @@ export function advance(
   min?: number,
   max?: number,
 ) {
-  const base = decimal(value);
-  const increment = decimal(step);
-  const lower = decimal(min ?? -Number.MAX_VALUE);
-  const upper = decimal(max ?? Number.MAX_VALUE);
-  const exponent = Math.min(
-    base.exponent,
-    increment.exponent,
-    lower.exponent,
-    upper.exponent,
+  const origin = min ?? value;
+  const at = stepsOf(value, origin, step);
+  if (at === undefined) {
+    return value;
+  }
+  // Without `min`, the count is of steps from the value, and the least number ends it.
+  const first = min === undefined ? stepsTo(-Number.MAX_VALUE, origin, step) + 1n : 0n;
+  const below = stepsTo(max ?? Number.MAX_VALUE, origin, step);
+  // The point just past a bound can round to the bound itself.
+  const last =
+    pointAt(origin, step, below + 1n) <= (max ?? Number.MAX_VALUE) ? below + 1n : below;
+  const requested = at + BigInt(count);
+  return pointAt(
+    origin,
+    step,
+    requested < first ? first : requested > last ? last : requested,
   );
-  const start = scaled(base, exponent);
-  const unit = scaled(increment, exponent);
-  const first = (scaled(lower, exponent) - start) / unit;
-  const last = (scaled(upper, exponent) - start) / unit;
-  const requested = BigInt(count);
-  const offset = requested < first ? first : requested > last ? last : requested;
-  const next = Number(String(start + unit * offset) + "e" + String(exponent));
-  return min === undefined || contains(next, min, step) ? next : value;
 }

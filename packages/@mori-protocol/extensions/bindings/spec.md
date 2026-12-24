@@ -18,12 +18,12 @@ A ready runtime publishes each binding on the notebook stream as a `mori.binding
 
 An id starts with an ASCII letter or underscore, followed by ASCII letters, digits, underscores, periods, or hyphens. It names one input from the moment its runtime is ready until the binding is removed or the runtime ends. A runtime declares its bindings when it becomes ready, which fixes each `control` and sets `revision` to zero.
 
-| Control kind | Accepted value                                                                                                                                                                          |
-| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `number`     | A finite number between `min` and `max`, inclusive, on the grid `min + k × step` for a nonnegative integer `k`. The positive step and the value use their decimal JSON representations. |
-| `boolean`    | A JSON boolean.                                                                                                                                                                         |
-| `text`       | A JSON string.                                                                                                                                                                          |
-| `json`       | Any JSON value, including an object, array, or null.                                                                                                                                    |
+| Control kind | Accepted value                                                                                                                                                                                                                                                      |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `number`     | A finite number between `min` and `max`, inclusive, on the grid `min + k × step` for a nonnegative integer `k`. The positive step and the value use their decimal JSON representations, and a grid point no JSON number holds exactly counts as the nearest double. |
+| `boolean`    | A JSON boolean.                                                                                                                                                                                                                                                     |
+| `text`       | A JSON string.                                                                                                                                                                                                                                                      |
+| `json`       | Any JSON value, including an object, array, or null.                                                                                                                                                                                                                |
 
 A structured control such as a matrix editor declares `json`, so a generic client can read and edit its value and a specialized one can draw it. A published `value` MUST be one its `control` accepts.
 
