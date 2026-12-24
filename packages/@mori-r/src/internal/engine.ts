@@ -11,18 +11,27 @@
  * `Console.Budget` but drops the text, and settles an execution only after both streams
  * carried the mark that `prelude.R` writes behind the execution's output.
  *
- * An interrupt or cancellation sends `SIGINT` to the R process once the worker
- * reports that the execution started, so the signal lands inside the execution and
- * R's `tryCatch(..., interrupt = ...)` unwinds it while the process and its namespace
- * stay alive. If the execution has not ended {@link grace} milliseconds after the
- * interrupt, as when it waits in native code or under `suspendInterrupts()`, the
- * engine kills the process with `SIGKILL` and calls {@link Handlers.reset}.
+ * The worker leads a process group, which the commands its cells start join. An
+ * interrupt or cancellation sends the group `SIGINT`, which ends those commands and
+ * unwinds the cell while the process and its namespace stay alive. The worker holds
+ * signals off outside cell code, and `turn.ts` keeps one from reaching the next request.
+ * R ignores `SIGINT` while `system()` waits for a command, so the engine repeats it until
+ * the worker reports that it unwinds. If the execution has not ended {@link grace}
+ * milliseconds after the interrupt, as when it waits in native code or under
+ * `suspendInterrupts()`, the engine kills the group with `SIGKILL` and calls
+ * {@link Handlers.reset}.
+ *
+ * The engine owns the directory R puts its temporary files in and removes it once the
+ * process ended, since R only does so itself when it quits on its own.
  *
  * @module
  */
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
+import * as NodeFs from "node:fs";
 import type * as NodeNet from "node:net";
+import * as NodeOs from "node:os";
+import * as NodePath from "node:path";
 import type * as NodeStream from "node:stream";
 import * as NodeUrl from "node:url";
 import * as Chart from "@mori/design/Chart";
@@ -34,12 +43,16 @@ import { Predicate, Result, Schema } from "effect";
 import * as R from "../R.ts";
 import * as Media from "./media.ts";
 import * as Messages from "./messages.ts";
+import * as Turn from "./turn.ts";
 
 /** How long the output of a worker that exited has to arrive, in milliseconds. */
 const drainage = 200;
 
 /** How long an interrupted R execution has to finish before SIGKILL and runtime reset. */
 const grace = 1500;
+
+/** How often `SIGINT` is repeated while R does not react to it, in milliseconds. */
+const repeat = 25;
 
 /** What an execution resolves to: its result and any tracked variables it modified. */
 export interface Done {
@@ -187,10 +200,12 @@ type QueuedTask =
  *
  * The worker attaches `packages` before it announces itself, so a cell that runs alone
  * after a restart finds the functions the document's `library()` calls provide.
+ * Aborting `signal` ends the process, and rejects when it was not ready.
  */
 export function spawn(
   handlers: Handlers,
   packages: ReadonlyArray<string>,
+  signal?: AbortSignal,
 ): Promise<Engine> {
   const executable = R.find();
 
@@ -200,13 +215,17 @@ export function spawn(
 
   return new Promise<Engine>((resolveReady, rejectReady) => {
     const mark = `mori-end-${NodeCrypto.randomUUID()}:`;
+    const temporary = NodeFs.mkdtempSync(NodePath.join(NodeOs.tmpdir(), "mori-r-"));
     const child = NodeChildProcess.spawn(
       executable,
       ["--vanilla", "--no-echo", preludePath],
       {
+        // Its own process group, which the commands of its cells belong to.
+        detached: true,
         stdio: ["ignore", "pipe", "pipe", "pipe"],
         env: {
           ...process.env,
+          TMPDIR: temporary,
           MORI_CHART_THEME: JSON.stringify(Chart.light),
           MORI_R_ATTACH: packages.join("\n"),
           MORI_R_MARK: mark,
@@ -218,11 +237,38 @@ export function spawn(
       },
     );
 
+    /** Signals the worker and the commands its cells started. */
+    const kill = (name: NodeJS.Signals) => {
+      if (child.pid === undefined) {
+        return;
+      }
+      try {
+        process.kill(-child.pid, name);
+      } catch {
+        // Every process of the group ended.
+      }
+    };
+    /** Resolves once the process ended and nothing it left behind remains. */
+    const gone = new Promise<void>((resolve) => {
+      const clean = () => {
+        kill("SIGKILL");
+        NodeFs.rm(temporary, { recursive: true, force: true, maxRetries: 3 }, () =>
+          resolve(),
+        );
+      };
+
+      child.once("exit", clean);
+      child.once("error", () => {
+        if (child.pid === undefined) {
+          clean();
+        }
+      });
+    });
     const ctrl = child.stdio[3];
     const { stdout, stderr } = child;
 
     if (!isSocket(ctrl) || stdout === null || stderr === null) {
-      child.kill("SIGKILL");
+      kill("SIGKILL");
       rejectReady(
         new Error("The R worker started without its output and protocol streams"),
       );
@@ -238,11 +284,9 @@ export function spawn(
     const revisions = new Map<string, { executionId: string; update: number }>();
     const queue: Array<QueuedTask> = [];
     let inflight: QueuedTask | null = null;
-    // Whether the worker reported that the in-flight execution started.
-    let started = false;
-    // Whether an interrupt waits for the in-flight execution to start.
-    let interrupting = false;
+    let turn = Turn.idle;
     let timer: ReturnType<typeof setTimeout> | null = null;
+    let repeating: ReturnType<typeof setInterval> | undefined;
     let stderrTail = "";
     /** The latest request whose output each stream carried whole. */
     const marks = { stdout: 0, stderr: 0 };
@@ -252,7 +296,7 @@ export function spawn(
     let lineBuf = "";
 
     const clearTimer = () => {
-      interrupting = false;
+      clearInterval(repeating);
       if (timer !== null) {
         clearTimeout(timer);
         timer = null;
@@ -304,7 +348,7 @@ export function spawn(
     };
 
     const pump = () => {
-      if (!alive || inflight !== null) {
+      if (!alive || !Turn.free(turn)) {
         return;
       }
       while (queue.length > 0) {
@@ -318,7 +362,7 @@ export function spawn(
           continue;
         }
         inflight = next;
-        started = false;
+        turn = Turn.begin(next.id);
         if (next.kind === "read") {
           sendLine({ kind: "read", id: next.id, name: next.name });
         } else if (next.request.kind === "run") {
@@ -352,16 +396,21 @@ export function spawn(
       if (timer !== null || inflight === null || !alive) {
         return;
       }
-      if (started) {
-        child.kill("SIGINT");
-      } else {
-        interrupting = true;
-      }
+      const { id } = inflight;
+      const signal = () => {
+        if (Turn.holds(turn, id)) {
+          turn = Turn.signal(turn);
+          kill("SIGINT");
+        }
+      };
+
+      signal();
+      repeating = setInterval(signal, repeat);
       timer = setTimeout(() => {
         clearTimer();
         if (alive && inflight !== null) {
           alive = false;
-          child.kill("SIGKILL");
+          kill("SIGKILL");
           failAll(true, "R worker did not respond to SIGINT within grace period");
         }
       }, grace);
@@ -376,6 +425,13 @@ export function spawn(
       clearTimer();
       entries.flush();
       inflight = null;
+      const interrupted = Turn.signalled(turn);
+
+      turn = Turn.answer(turn);
+
+      if (!Turn.free(turn)) {
+        sendLine({ kind: "sync" });
+      }
 
       // Only data frames are tables. A list of named lists can encode to the same rows.
       const format =
@@ -410,7 +466,14 @@ export function spawn(
         }
       }
 
-      if (event.status === "cancelled") {
+      // An interrupt that R ignored still ended the command the cell waited for, so what
+      // the cell made of that is no result.
+      if (event.status === "cancelled" || interrupted) {
+        if (task.request.kind === "run") {
+          sendLine({ kind: "forget", names: task.request.outputs });
+        } else if (task.request.kind === "load") {
+          sendLine({ kind: "forget", names: [task.request.name] });
+        }
         task.resolve({ result: { status: "cancelled" }, updated });
         pump();
         return;
@@ -520,7 +583,7 @@ export function spawn(
       try {
         event = decodeEvent(line);
       } catch (error) {
-        child.kill("SIGKILL");
+        kill("SIGKILL");
         failAll(false, `Invalid R worker message: ${String(error)}`);
         return;
       }
@@ -625,38 +688,24 @@ export function spawn(
             stop: () => {
               stopping = true;
               if (!alive) {
-                return Promise.resolve();
+                return gone;
               }
               failAll(false, "The runtime stopped");
+              ctrl.end();
+              kill("SIGTERM");
+              const killTimer = setTimeout(() => kill("SIGKILL"), 500);
 
-              if (child.exitCode !== null || child.signalCode !== null) {
-                return Promise.resolve();
-              }
-
-              return new Promise<void>((resolve) => {
-                const done = () => {
-                  clearTimeout(killTimer);
-                  resolve();
-                };
-                const killTimer = setTimeout(() => {
-                  child.kill("SIGKILL");
-                }, 500);
-
-                child.once("exit", done);
-                ctrl.end();
-                child.kill("SIGTERM");
-              });
+              return gone.finally(() => clearTimeout(killTimer));
             },
           });
           break;
-        case "started":
-          if (inflight?.id === event.id) {
-            started = true;
-            if (interrupting) {
-              interrupting = false;
-              child.kill("SIGINT");
-            }
-          }
+        case "interrupted":
+          // The cell unwinds, and another signal would cut short what it does on exit.
+          clearInterval(repeating);
+          break;
+        case "synced":
+          turn = Turn.synced(turn);
+          pump();
           break;
         case "done":
           answer = event;
@@ -665,6 +714,16 @@ export function spawn(
       }
     };
 
+    signal?.addEventListener("abort", () => {
+      // The caller also drops a worker that became ready as it gave up.
+      if (alive) {
+        stopping = true;
+        kill("SIGKILL");
+        failAll(false, "The runtime stopped");
+      }
+    });
+    // A write to a worker that just died fails, and its exit reports the reason.
+    ctrl.on("error", () => undefined);
     ctrl.setEncoding("utf8");
     ctrl.on("data", (chunk: string) => {
       lineBuf += chunk;

@@ -69,6 +69,8 @@ export const Command = Schema.Union([
     kind: Schema.Literal("forget"),
     names: Schema.Array(Schema.String),
   }),
+  /** Uses up an interrupt that came after an answer, which `synced` reports. */
+  Schema.Struct({ kind: Schema.Literal("sync") }),
 ]);
 
 export type Command = typeof Command.Type;
@@ -85,10 +87,9 @@ export const WireEvent = Schema.Union([
     kind: Schema.Literal("ready"),
     version: Schema.String,
   }),
-  Schema.Struct({
-    kind: Schema.Literal("started"),
-    id: Schema.Number,
-  }),
+  /** The running execution was interrupted and unwinds. */
+  Schema.Struct({ kind: Schema.Literal("interrupted") }),
+  Schema.Struct({ kind: Schema.Literal("synced") }),
   Schema.Struct({
     ...answer,
     status: Schema.Literal("succeeded"),

@@ -38,7 +38,7 @@ const done =
 export const launch = (context: Cells.Launch<Analysis.Cell>) =>
   Effect.acquireRelease(
     Effect.tryPromise({
-      try: () =>
+      try: (signal) =>
         Engine.spawn(
           {
             console: context.console,
@@ -49,9 +49,11 @@ export const launch = (context: Cells.Launch<Analysis.Cell>) =>
             exit: context.exit,
           },
           [...new Set([...context.cells.values()].flatMap((cell) => cell.attaches))],
+          signal,
         ),
       catch: (cause) => new Backend.BackendError({ message: message(cause) }),
-    }),
+      // A package that takes long to attach holds up the start, which a stop cuts short.
+    }).pipe(Effect.interruptible),
     (engine) => Effect.promise(() => engine.stop()),
   ).pipe(
     Effect.map((engine): Cells.Session<Analysis.Cell> => ({

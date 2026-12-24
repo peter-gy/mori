@@ -5,7 +5,12 @@
 # Descriptor 3 is a socket, which Linux does not open by its /dev/fd path, so two `cat`
 # processes that inherit it relay each direction. Each cell executes in a fresh environment populated from the runtime
 # namespace `NS`, so private variables stay local while bound outputs persist across
-# cells. SIGINT interrupts the running cell without terminating the R process.
+# cells.
+#
+# SIGINT interrupts the running cell without terminating the R process. The request loop
+# runs under `suspendInterrupts()`, and only `.mori_interruptible` lets an interrupt in,
+# so none can cut short the read of a request, a binding, or a reply. One that arrives
+# too late stays pending until the host's `sync` request uses it up.
 #
 # What a cell prints and the messages it writes go straight to stdout and stderr, which
 # the host reads while the cell runs, so R holds none of it. Both streams carry a mark
@@ -23,8 +28,9 @@ options(
   cli.num_colors = 1L
 )
 
-.mori_ctrl <- pipe("exec cat >&3", open = "wb")
-.mori_commands <- pipe("exec cat <&3", open = "r")
+# The host signals the whole process group, which the relays outlive.
+.mori_ctrl <- pipe("trap '' INT; exec cat >&3", open = "wb")
+.mori_commands <- pipe("trap '' INT; exec cat <&3", open = "r")
 .mori_ns <- new.env(parent = emptyenv())
 .mori_default_width <- 7.5
 .mori_default_height <- 4.5
@@ -54,6 +60,20 @@ Sys.unsetenv("MORI_R_MARK")
     sink(type = "output")
   }
 }
+
+# Evaluates `expr` so that an interrupt can end it, and answers `.mori_stopped` when one did.
+.mori_stopped <- structure(list(), class = "mori_stopped")
+.mori_interruptible <- function(expr) {
+  tryCatch(
+    withCallingHandlers(
+      allowInterrupts(expr),
+      interrupt = function(e) suspendInterrupts(.mori_send(list(kind = "interrupted")))
+    ),
+    interrupt = function(e) .mori_stopped
+  )
+}
+.mori_is_stopped <- function(value) inherits(value, "mori_stopped")
+.mori_cancelled <- list(status = "cancelled", updated = list())
 
 # Answers a request once both output streams carry the mark that ends its output.
 .mori_reply <- function(id, reply) {
@@ -131,6 +151,16 @@ mori <- list(
     )
   }
 )
+
+# Closes what cells opened, as R's own does, and keeps the connections to the host.
+closeAllConnections <- function() {
+  .mori_unsink()
+  kept <- c(0L, 1L, 2L, as.integer(.mori_ctrl), as.integer(.mori_commands))
+  for (id in setdiff(getAllConnections(), kept)) {
+    close(getConnection(id))
+  }
+  invisible()
+}
 
 theme_mori <- function(base_size = 13, base_family = "sans") {
   if (!requireNamespace("ggplot2", quietly = TRUE)) {
@@ -421,6 +451,10 @@ scale_fill_mori <- function(...) {
     return(list(status = "failed", name = "TransferError", message = paste0(name, " is not bound in r"), traceback = paste0("TransferError: ", name, " is not bound in r"), line = NULL))
   }
   val <- get(name, envir = .mori_ns, inherits = FALSE)
+  .mori_interruptible(.mori_encode_value(name, val))
+}
+
+.mori_encode_value <- function(name, val) {
   if (!.mori_is_json_safe(val)) {
     msg <- sprintf("Cannot serialize %s (%s) across engines", name, class(val)[1])
     return(list(status = "failed", name = "TransferError", message = msg, traceback = paste0("TransferError: ", msg), line = NULL))
@@ -435,10 +469,13 @@ scale_fill_mori <- function(...) {
 }
 
 .mori_load_value <- function(name, text) {
-  val <- tryCatch(
+  val <- .mori_interruptible(tryCatch(
     jsonlite::fromJSON(text, simplifyDataFrame = TRUE, simplifyVector = TRUE),
     error = function(e) structure(list(message = conditionMessage(e)), class = "mori_load_err")
-  )
+  ))
+  if (.mori_is_stopped(val)) {
+    return(val)
+  }
   if (inherits(val, "mori_load_err")) {
     msg <- paste0("Failed to decode JSON for ", name, ": ", val$message)
     return(list(status = "failed", name = "TransferError", message = msg, traceback = msg, line = NULL))
@@ -497,7 +534,6 @@ scale_fill_mori <- function(...) {
   last_val <- NULL
   last_vis <- FALSE
   err_info <- NULL
-  interrupted <- FALSE
   # The line of the cell's top-level statement that is running. A function defined in
   # another cell carries source lines of that cell, so errors report this line instead.
   current <- NULL
@@ -517,7 +553,7 @@ scale_fill_mori <- function(...) {
     )
   }
 
-  tryCatch(
+  evaluated <- .mori_interruptible(tryCatch(
     withCallingHandlers(
       {
         exprs <- parse(text = code, keep.source = TRUE)
@@ -533,15 +569,12 @@ scale_fill_mori <- function(...) {
         err_info <<- failure(e)
       }
     ),
-    interrupt = function(e) {
-      interrupted <<- TRUE
-    },
     error = function(e) {
       if (is.null(err_info)) {
         err_info <<- failure(e)
       }
     }
-  )
+  ))
 
   # Close sinks and the base graphics device before reading what it drew.
   cleanup()
@@ -566,7 +599,7 @@ scale_fill_mori <- function(...) {
     }
   }
 
-  if (interrupted) {
+  if (.mori_is_stopped(evaluated)) {
     return(list(status = "cancelled", updated = updated))
   }
 
@@ -581,22 +614,58 @@ scale_fill_mori <- function(...) {
     ))
   }
 
-  # Bind declared outputs into persistent namespace.
-  variables <- list()
+  # The values are described and shown before any of them is bound, so an interrupt
+  # leaves the namespace as it was.
+  values <- list()
   for (nm in outputs) {
     if (exists(nm, envir = env, inherits = FALSE)) {
-      val <- get(nm, envir = env, inherits = FALSE)
+      values[nm] <- list(get(nm, envir = env, inherits = FALSE))
     } else if (exists(nm, envir = globalenv(), inherits = FALSE)) {
       # A top-level `<<-` assigns past the cell's environment into the global one.
-      val <- get(nm, envir = globalenv(), inherits = FALSE)
+      values[nm] <- list(get(nm, envir = globalenv(), inherits = FALSE))
       rm(list = nm, envir = globalenv())
-    } else {
-      next
     }
-    assign(nm, val, envir = .mori_ns)
-    variables[[length(variables) + 1L]] <- .mori_describe(nm, val)
+  }
+  presented <- .mori_interruptible(tryCatch(
+    list(
+      variables = unname(Map(.mori_describe, names(values), values)),
+      shown = .mori_present(last_val, last_vis, base_svg)
+    ),
+    error = function(e) {
+      list(shown = .mori_failed(class(e)[1], paste(conditionMessage(e), collapse = "\n")))
+    }
+  ))
+  .mori_unsink()
+
+  if (.mori_is_stopped(presented)) {
+    return(list(status = "cancelled", updated = updated))
+  }
+  if (!is.null(presented$shown$status)) {
+    return(c(presented$shown, list(updated = updated)))
+  }
+  for (nm in names(values)) {
+    assign(nm, values[[nm]], envir = .mori_ns)
   }
 
+  c(
+    list(status = "succeeded"),
+    presented$shown,
+    list(variables = presented$variables, updated = updated)
+  )
+}
+
+.mori_failed <- function(name, message) {
+  list(
+    status = "failed",
+    name = name,
+    message = message,
+    traceback = paste0(name, ": ", message),
+    line = NULL
+  )
+}
+
+# What a cell shows of its last value: media, an SVG, a table, or a failed status.
+.mori_present <- function(last_val, last_vis, base_svg) {
   # Format visible output, plot, data.frame, or media.
   output_media <- NULL
   output_svg <- NULL
@@ -617,14 +686,7 @@ scale_fill_mori <- function(...) {
         error = function(e) structure(list(message = conditionMessage(e)), class = "mori_plot_err")
       )
       if (inherits(rendered, "mori_plot_err")) {
-        return(list(
-          status = "failed",
-          name = "PlotError",
-          message = rendered$message,
-          traceback = paste0("PlotError: ", rendered$message),
-          line = NULL,
-          updated = updated
-        ))
+        return(.mori_failed("PlotError", rendered$message))
       }
       if (!is.null(rendered)) {
         output_svg <- rendered$svg
@@ -636,14 +698,7 @@ scale_fill_mori <- function(...) {
         error = function(e) structure(list(message = conditionMessage(e)), class = "mori_plot_err")
       )
       if (inherits(rendered, "mori_plot_err")) {
-        return(list(
-          status = "failed",
-          name = "PlotError",
-          message = rendered$message,
-          traceback = paste0("PlotError: ", rendered$message),
-          line = NULL,
-          updated = updated
-        ))
+        return(.mori_failed("PlotError", rendered$message))
       }
       if (!is.null(rendered)) {
         output_svg <- rendered$svg
@@ -664,15 +719,7 @@ scale_fill_mori <- function(...) {
     output_svg <- base_svg
   }
 
-  list(
-    status = "succeeded",
-    output = output_media,
-    svg = output_svg,
-    alt = output_alt,
-    table = output_table,
-    variables = variables,
-    updated = updated
-  )
+  list(output = output_media, svg = output_svg, alt = output_alt, table = output_table)
 }
 
 # Preload svglite check once at startup so the first cell does not pay namespace load time.
@@ -698,53 +745,34 @@ local({
   NULL
 }
 
-# Main request loop. Announce ready only after entering the outer tryCatch so
-# SIGINT can never escape to R's non-interactive top-level halt handler.
-.mori_done <- FALSE
-.mori_line <- NULL
-.mori_req_id <- NULL
-
-.mori_handle_interrupt <- function(e) {
-  active_id <- .mori_req_id
-  if (is.null(active_id) && !is.null(.mori_line)) {
-    active_id <- .mori_extract_id(.mori_line)
-  }
-  if (!is.null(active_id)) {
-    .mori_req_id <<- NULL
-    try(
-      .mori_reply(active_id, list(status = "cancelled", updated = list())),
-      silent = TRUE
-    )
-  }
-}
-
+# Answers one request, and whether the host may send another.
 .mori_step <- function() {
   line <- readLines(.mori_commands, n = 1L, warn = FALSE)
   if (length(line) == 0L) {
-    .mori_done <<- TRUE
-    return(invisible(NULL))
+    return(FALSE)
   }
-  if (!nzchar(line)) {
-    return(invisible(NULL))
-  }
-  .mori_line <<- line
-  .mori_req_id <<- .mori_extract_id(line)
   req <- tryCatch(
     jsonlite::fromJSON(line, simplifyVector = TRUE),
-    error = function(e) NULL
+    error = function(e) {
+      list(kind = "unreadable", id = .mori_extract_id(line), message = conditionMessage(e))
+    }
   )
-  if (is.null(req) || is.null(req$kind)) {
-    return(invisible(NULL))
+  kind <- req$kind
+
+  if (identical(kind, "sync")) {
+    # `Sys.sleep` checks for an interrupt, which nothing here has to unwind.
+    tryCatch(allowInterrupts(Sys.sleep(0)), interrupt = function(e) NULL)
+    .mori_send(list(kind = "synced"))
+    return(TRUE)
   }
 
-  kind <- req$kind
   if (identical(kind, "forget")) {
     nms <- as.character(req$names %||% character())
     existing <- nms[vapply(nms, exists, logical(1), envir = .mori_ns, inherits = FALSE)]
     if (length(existing) > 0L) {
       rm(list = existing, envir = .mori_ns)
     }
-    return(invisible(NULL))
+    return(TRUE)
   }
 
   if (identical(kind, "assign")) {
@@ -755,59 +783,42 @@ local({
     if (!is.null(val) || identical(trimws(req$text), "null")) {
       assign(req$name, val, envir = .mori_ns)
     }
-    return(invisible(NULL))
+    return(TRUE)
   }
 
-  req_id <- req$id %||% .mori_req_id %||% 0L
-  .mori_req_id <<- req_id
-  # The engine interrupts an execution only after this event, so SIGINT always lands
-  # inside a request rather than in the read of the next one.
-  .mori_send(list(kind = "started", id = req_id))
-  reply <- if (identical(kind, "run")) {
-    .mori_run_cell(req)
-  } else if (identical(kind, "load")) {
-    .mori_load_value(req$name, req$text)
-  } else if (identical(kind, "export") || identical(kind, "read")) {
-    .mori_export_value(req$name)
-  } else {
-    list(status = "failed", name = "Error", message = paste0("Unknown request kind: ", kind), traceback = "", line = NULL)
+  if (is.null(req$id)) {
+    return(TRUE)
   }
 
-  .mori_reply(req_id, reply)
-  .mori_req_id <<- NULL
-}
+  # Every request with an id is answered, also when R fails over what a cell left behind.
+  reply <- tryCatch(
+    if (identical(kind, "run")) {
+      .mori_run_cell(req)
+    } else if (identical(kind, "load")) {
+      .mori_load_value(req$name, req$text)
+    } else if (identical(kind, "export") || identical(kind, "read")) {
+      .mori_export_value(req$name)
+    } else {
+      .mori_failed("Error", req$message %||% paste0("Unknown request kind: ", kind))
+    },
+    error = function(e) {
+      .mori_failed(class(e)[1], paste(conditionMessage(e), collapse = "\n"))
+    }
+  )
 
-.mori_run_loop <- function() {
-  while (!.mori_done) {
-    .mori_line <<- NULL
-    .mori_req_id <<- NULL
-    tryCatch(
-      .mori_step(),
-      interrupt = .mori_handle_interrupt
-    )
-  }
+  .mori_reply(req$id, if (.mori_is_stopped(reply)) .mori_cancelled else reply)
+  TRUE
 }
 
 .mori_main <- function() {
-  sent_ready <- FALSE
-  while (!.mori_done) {
-    tryCatch(
-      {
-        if (!sent_ready) {
-          sent_ready <- TRUE
-          .mori_send(list(
-            kind = "ready",
-            version = paste0("R ", R.version$major, ".", R.version$minor)
-          ))
-        }
-        .mori_run_loop()
-      },
-      interrupt = .mori_handle_interrupt
-    )
-  }
+  .mori_send(list(
+    kind = "ready",
+    version = paste0("R ", R.version$major, ".", R.version$minor)
+  ))
+  while (.mori_step()) {}
 }
 
-.mori_main()
+suspendInterrupts(.mori_main())
 
 try(close(.mori_ctrl), silent = TRUE)
 try(close(.mori_commands), silent = TRUE)
