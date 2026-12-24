@@ -17,10 +17,11 @@ export const overlay = Schema.Struct({
 });
 
 /**
- * Another program wrote the sidecar since this host last read or wrote it, and the save
- * kept `copies` of versions it could not leave at the sidecar's path.
+ * Another program wrote the sidecar since this host last read or wrote it. It now holds
+ * `found`, or is gone with null, and the save kept `copies` of versions it could not leave
+ * at the sidecar's path.
  */
-const changed = (copies: ReadonlyArray<string> = []) =>
+const changed = (found: string | null, copies: ReadonlyArray<string> = []) =>
   new Protocol.Problems.DecisionRequiredProblem({
     detail: "The document's sidecar changed on disk." + FileStore.keptCopies(copies),
     decisions: [
@@ -29,7 +30,7 @@ const changed = (copies: ReadonlyArray<string> = []) =>
         prompt: "Resolve the sidecar change",
         options: [
           { id: "reload", label: "Reload saved cells" },
-          { id: "overwrite", label: "Save this revision" },
+          { id: Files.overwriting(found), label: "Save this revision" },
         ],
       },
     ],
@@ -95,8 +96,8 @@ export const open = Effect.fnUntraced(function* (
           };
         }
 
-        if (decisions.sidecar !== "overwrite") {
-          return yield* changed();
+        if (decisions.sidecar !== Files.overwriting(current)) {
+          return yield* changed(current);
         }
       }
 
@@ -120,7 +121,7 @@ export const open = Effect.fnUntraced(function* (
       const saved = yield* attempt(() => Files.replaceAt(file, raw, current));
 
       if (saved.kind === "conflict") {
-        return yield* changed(saved.copies);
+        return yield* changed(yield* attempt(read), saved.copies);
       }
       previous = raw;
     },

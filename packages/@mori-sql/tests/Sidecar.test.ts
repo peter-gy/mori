@@ -102,18 +102,27 @@ describe("a sidecar save", () => {
     }),
   );
 
-  it.effect("saves over the version it read once the user chose to overwrite", () =>
+  it.effect("saves over the version the user was asked about, and no later one", () =>
     Effect.gen(function* () {
       const file = NodePath.join(dir, "db.sqlite.mori.json");
+      const content = Effect.promise(() => NodeFs.readFile(file, "utf8"));
       const sidecar = yield* Sidecar.open(file, [cell("SELECT 1")]);
       yield* sidecar.save(document("SELECT 2"), {});
+      const overwrite = Effect.gen(function* () {
+        const problem = yield* Effect.flip(sidecar.save(document("SELECT 3"), {}));
+        assert(problem._tag === "DecisionRequiredProblem");
+        return { sidecar: problem.decisions[0]?.options.at(-1)?.id ?? "" };
+      });
+
       yield* Effect.promise(() => NodeFs.writeFile(file, "theirs"));
+      const first = yield* overwrite;
+      yield* Effect.promise(() => NodeFs.writeFile(file, "theirs again"));
 
-      yield* sidecar.save(document("SELECT 3"), { sidecar: "overwrite" });
+      yield* Effect.flip(sidecar.save(document("SELECT 3"), first));
+      expect(yield* content).toBe("theirs again");
 
-      expect(yield* Effect.promise(() => NodeFs.readFile(file, "utf8"))).toContain(
-        "SELECT 3",
-      );
+      yield* sidecar.save(document("SELECT 3"), yield* overwrite);
+      expect(yield* content).toContain("SELECT 3");
     }),
   );
 
