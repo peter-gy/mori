@@ -198,3 +198,37 @@ it("asks for a read of a cell named like an inherited property", () => {
     }
   }
 });
+
+it("puts back a cell's name and settings and leaves its code alone", () => {
+  const before = state([["a", "1"]]);
+  const change = {
+    kind: "replace_cell",
+    cell: { id: "a", name: "rate", config: { hide_code: true, column: 2 } },
+  } as const;
+  const sent = plan(before, [change]);
+  const made = Document.make({
+    notebookId: Schemas.NotebookId.make("n1"),
+    cells: sent.flatMap((each) =>
+      each.kind === "replace_cell"
+        ? [{ ...each.cell, id: Schemas.CellId.make(each.cell.id) }]
+        : [],
+    ),
+  });
+  const cell = made.cells.get("a");
+  if (cell === undefined) {
+    throw new Error("The edit left no cell");
+  }
+  const after = {
+    ...before,
+    cells: new Map([
+      ["a", { ...Document.cellRecord(made, cell), code: "typed since" }],
+    ]),
+  };
+
+  const [back] = plan(after, Undo.cells(before, [change], sent, answered(after)));
+  const was = before.cells.get("a");
+  expect(back).toMatchObject({
+    kind: "replace_cell",
+    cell: { name: was?.name, config: was?.config, code: "typed since" },
+  });
+});

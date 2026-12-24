@@ -1098,7 +1098,6 @@ export const layer = Tools.toolkit.toLayer(
           );
         };
         for (let attempt = 0; ; attempt++) {
-          yield* caughtUp(notebook);
           const { state } = opened.session;
           if (!fits(state)) {
             const now = heldIn(state, keys);
@@ -1151,7 +1150,6 @@ export const layer = Tools.toolkit.toLayer(
     ) =>
       Effect.gen(function* () {
         const { opened, key } = notebook;
-        yield* caughtUp(notebook);
         const shownNow = opened.session.state;
         const changes = Revisions.pinned(yield* reads.get(key), asked).map((change) =>
           Revisions.moved(shownNow, [change]) !== undefined && isDone(shownNow, change)
@@ -1371,7 +1369,6 @@ export const layer = Tools.toolkit.toLayer(
             next: undone === null ? alreadyThere : null,
           };
         }
-        yield* caughtUp(notebook);
         for (let attempt = 0; ; attempt++) {
           const { document } = opened.session.state;
           const base = document?.app_config_etag ?? "*";

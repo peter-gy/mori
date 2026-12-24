@@ -15,6 +15,7 @@
  *
  * @covers packages/@mori-agent/src/internal/revisions.ts#replacedBy d80ab2c494d636da
  * @covers packages/@mori-agent/src/Handlers.ts#watching ee6a0ae94432502d
+ * @covers packages/@mori-agent/src/Handlers.ts#editBreakpoints fbc10603385cafb4
  * @bounds one edit by the agent, two by the person
  * @omits a person who sets the very list the agent sends, which leaves nothing to give back
  * @mutation skipsCheck sentOnlyOverWhatItRead the agent refuses to replace a list that differs from the one it read
