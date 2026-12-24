@@ -290,29 +290,27 @@ function literalOf(
     return undefined;
   }
 
-  if (tokens.length === 2 && isPunct(first, "-") && second?.type === "number") {
-    const value = -Number(second.text);
+  const isNegative = tokens.length === 2 && isPunct(first, "-");
+  const number = isNegative ? second : first;
 
-    return {
-      range: range(body, first.start, second.end),
-      value: { kind: "number", value, integer: !/[.eE]/.test(second.text) },
-    };
-  }
-
-  if (tokens.length !== 1) {
+  if (tokens.length !== 1 && !isNegative) {
     return undefined;
   }
 
-  if (first.type === "number") {
-    const value = Number(first.text);
-    const integer = !/[.eE]/.test(first.text);
+  if (number?.type === "number") {
+    const value = isNegative ? -Number(number.text) : Number(number.text);
+    const integer = !/[.eE]/.test(number.text);
 
     return integer && !Number.isSafeInteger(value)
       ? undefined
       : {
-          range: range(body, first.start, first.end),
+          range: range(body, first.start, number.end),
           value: { kind: "number", value, integer },
         };
+  }
+
+  if (isNegative) {
+    return undefined;
   }
 
   if (first.type === "id" && (first.text === "true" || first.text === "false")) {

@@ -88,7 +88,8 @@ interface Model {
 /** What a name holds, to answer value reads and exports. */
 type Held =
   | { readonly kind: "source" | "query"; readonly model: Model }
-  | { readonly kind: "given"; readonly value: Protocol.Json }
+  /** The value is undefined for a default that is not one literal, such as a date. */
+  | { readonly kind: "given"; readonly value: Protocol.Json | undefined }
   | { readonly kind: "type" };
 
 /** A failure a cell reports, with the range in its own code when Malloy gave one. */
@@ -313,7 +314,11 @@ interface GivenValue {
 function givenFragment(name: string, value: unknown): GivenValue {
   const literal =
     typeof value === "number"
-      ? { type: "number", text: String(value), value }
+      ? {
+          type: "number",
+          text: Number.isSafeInteger(value) ? String(value) : value.toExponential(),
+          value,
+        }
       : typeof value === "boolean"
         ? { type: "boolean", text: String(value), value }
         : typeof value === "string"
@@ -604,6 +609,13 @@ export const make = (options: Options): Backend.Make =>
       const entry = held.get(name);
 
       if (entry?.kind === "given") {
+        if (entry.value === undefined) {
+          throw fail(
+            name +
+              " has a default that no other engine can read. Give it a number up to ±(2⁵³ − 1), a string, or a boolean",
+            "transfer",
+          );
+        }
         return Value.json(entry.value);
       }
       if (entry === undefined || entry.kind === "type") {
@@ -777,9 +789,8 @@ export const make = (options: Options): Backend.Make =>
             type === "given"
               ? {
                   kind: "given",
-                  value:
-                    parsed.givens.find((given) => given.name === name)?.literal?.value
-                      .value ?? null,
+                  value: parsed.givens.find((given) => given.name === name)?.literal
+                    ?.value.value,
                 }
               : type === "type"
                 ? { kind: "type" }

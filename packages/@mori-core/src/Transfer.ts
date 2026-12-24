@@ -10,7 +10,9 @@
  *
  * The contract is a subset of JSON. Objects are plain, with string keys. Arrays have
  * no holes. Numbers are finite, and integers stay within ±(2⁵³ − 1), so every number
- * reads back as the same value in Python and JavaScript. Values nest at most 64 levels.
+ * reads back as the same value in Python and JavaScript. A larger whole number of a
+ * floating-point type crosses with an exponent, such as `1e+17`, which no engine reads
+ * as an integer. Values nest at most 64 levels.
  *
  * @example
  * ```ts
@@ -99,17 +101,32 @@ function describePath(path: Path): string {
 const slice = 4096;
 
 /** Why a number cannot cross, or undefined when it can. */
-function numberProblem(value: number): string | undefined {
-  if (!Number.isFinite(value)) {
-    return `is ${String(value)}, which JSON cannot hold`;
+function numberProblem(value: number | bigint): string | undefined {
+  if (typeof value === "bigint") {
+    return Number.isSafeInteger(Number(value))
+      ? undefined
+      : "is an integer beyond ±(2⁵³ − 1), so convert it to a string";
   }
 
-  if (Number.isInteger(value) && !Number.isSafeInteger(value)) {
-    return "is an integer beyond ±(2⁵³ − 1), so convert it to a string";
-  }
-
-  return undefined;
+  return Number.isFinite(value)
+    ? undefined
+    : `is ${String(value)}, which JSON cannot hold`;
 }
+
+/** The JSON text of a finite double, whose exponent tells a large one from an integer. */
+const numberText = (value: number): string =>
+  Number.isInteger(value) && !Number.isSafeInteger(value)
+    ? value.toExponential()
+    : JSON.stringify(value);
+
+/** Revives each JSON integer that a double may not hold exactly as a bigint. */
+const integers = (_: string, item: unknown, { source }: { source?: string }) =>
+  typeof item === "number" &&
+  !Number.isSafeInteger(item) &&
+  source !== undefined &&
+  /^-?\d+$/.test(source)
+    ? BigInt(source)
+    : item;
 
 /** What a non-plain object is, so a refusal can say how to convert it. */
 function kindOf(value: unknown): string {
@@ -139,8 +156,9 @@ const describe = (error: unknown) =>
  * when it reaches that key, so a refusal reads nothing past the point that passed the
  * limit, and a long string is escaped a slice at a time. Beyond the limit's worth of
  * output, the work is that one enumeration per object reached, which a proxy's own
- * trap performs, as code of the cell that exports the value. A bigint within the safe
- * range becomes a number. An object with an enumerable symbol key is refused, since
+ * trap performs, as code of the cell that exports the value. A JavaScript number is a
+ * double, so a whole one of any size crosses, while a bigint crosses only within the safe
+ * range. An object with an enumerable symbol key is refused, since
  * JSON would drop the field.
  */
 export function encode(value: unknown, limit: number): Result.Result<string, string> {
@@ -206,20 +224,14 @@ export function encode(value: unknown, limit: number): Result.Result<string, str
         return string(item);
       case "boolean":
         return write(item ? "true" : "false");
-      case "number": {
+      case "number":
+      case "bigint": {
         const problem = numberProblem(item);
 
         return problem === undefined
-          ? write(JSON.stringify(item))
+          ? write(typeof item === "number" ? numberText(item) : String(item))
           : refuse(`${describePath(path)} ${problem}`);
       }
-      case "bigint":
-        return item > BigInt(Number.MAX_SAFE_INTEGER) ||
-          item < -BigInt(Number.MAX_SAFE_INTEGER)
-          ? refuse(
-              `${describePath(path)} is a bigint beyond ±(2⁵³ − 1), so convert it to a string`,
-            )
-          : write(item.toString());
       case "undefined":
       case "function":
       case "symbol":
@@ -318,13 +330,14 @@ export function decode(text: string): Result.Result<unknown, string> {
   let value: unknown;
 
   try {
-    value = JSON.parse(text);
+    // Such an integer has 16 digits or more, and other text needs no second look.
+    value = /\d{16}/.test(text) ? JSON.parse(text, integers) : JSON.parse(text);
   } catch {
     return Result.fail("The bytes are not complete JSON");
   }
 
   const check = (item: unknown, path: Path, level: number): string | undefined => {
-    if (typeof item === "number") {
+    if (typeof item === "number" || typeof item === "bigint") {
       const problem = numberProblem(item);
 
       return problem === undefined ? undefined : `${describePath(path)} ${problem}`;

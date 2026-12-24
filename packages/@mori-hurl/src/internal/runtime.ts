@@ -192,6 +192,18 @@ const refused = (error: Transfer.TransferError) =>
 
 const isJson = Schema.is(Schema.Json);
 
+/** Why a value cannot be handed on, when reading its JSON may have rounded an integer. */
+function rounded(name: string, value: Hurl.Json): string | undefined {
+  const holds = (item: Hurl.Json): boolean =>
+    typeof item === "number"
+      ? Number.isInteger(item) && !Number.isSafeInteger(item)
+      : item !== null && typeof item === "object" && Object.values(item).some(holds);
+
+  return holds(value)
+    ? `${name} holds a whole number beyond ±(2⁵³ − 1), whose last digits Hurl may have lost, so have the server send it as a string`
+    : undefined;
+}
+
 /**
  * What Hurl's functions write, in a URL mori checks: a UUID and a date of the shapes
  * Hurl writes.
@@ -615,6 +627,11 @@ export const make = (options: Options): Backend.Make =>
           form.name + " is not bound in hurl",
         );
       }
+      const problem = rounded(form.name, value);
+
+      if (problem !== undefined) {
+        return yield* fail("TransferError", "transfer", problem);
+      }
       const target = { notebookId: ctx.notebookId, name: form.name };
       let receipt: Effect.Effect<Protocol.Media, Transfer.TransferError>;
 
@@ -955,6 +972,11 @@ export const make = (options: Options): Backend.Make =>
               !Graph.sameRevision(results.revision(name), revision)
             ) {
               return null;
+            }
+            const problem = rounded(name, value);
+
+            if (problem !== undefined) {
+              throw new Error(problem);
             }
             return Table.sample(value, accept);
           },

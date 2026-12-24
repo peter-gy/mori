@@ -181,3 +181,64 @@ it("leaves a %%hurl reader a manual cell holds out of a rerun, with its result",
     await target.close();
   }
 }, 60_000);
+
+/** The outcome of a cell whose value could not cross, for a reason with this text. */
+const refused = (message: string) => ({
+  kind: "failed",
+  error: { message: expect.stringContaining(message) },
+});
+
+it("refuses an integer that a double would round, whichever engine read it as text", async () => {
+  const api = NodeHttp.createServer((_request, response) => {
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end('{"id":9007199254740993,"rows":[{"id":9007199254740993}]}');
+  });
+  await new Promise<void>((resolve) => {
+    api.listen(0, "127.0.0.1", resolve);
+  });
+  const address = api.address();
+  const port = address === null || typeof address === "string" ? 0 : address.port;
+  const get = (name: string) =>
+    `%%hurl\nGET http://127.0.0.1:${port}/\nHTTP 200\n[Captures]\n${name}: jsonpath "$.${name}"`;
+  const names = ["id", "rows", "wide", "low", "since"];
+  const source = await open(
+    {
+      "wide.mori": document({
+        id: get("id"),
+        rows: get("rows"),
+        wide: "%%sql\nwide = 9007199254740993",
+        low: "%%malloy\n##! experimental.givens\ngiven: low :: number is -9007199254740993",
+        since: "%%malloy\n##! experimental.givens\ngiven: since :: date is @2024-01-01",
+        ...Object.fromEntries(
+          names.map((name) => [`read_${name}`, `%%js\nconst read_${name} = ${name};`]),
+        ),
+      }),
+    },
+    { engines: [Engines.sql, Engines.js, Engines.malloy, Engines.hurl] },
+  );
+  const notebook = await source.notebook("wide.mori");
+  const stream = follow(notebook.client);
+
+  try {
+    await until(() => stream.state.ready);
+    await notebook.start();
+    await notebook.run(...names);
+    await until(() =>
+      names.every((name) => latest(stream.state, `read_${name}`).outcome !== undefined),
+    );
+    // A date given has no literal that another engine reads, and is no null either.
+    expect(
+      names.map((name) => latest(stream.state, `read_${name}`).outcome),
+    ).toMatchObject([
+      refused("id holds a whole number beyond ±(2⁵³ − 1)"),
+      refused("rows holds a whole number beyond ±(2⁵³ − 1)"),
+      refused("$ is an integer beyond ±(2⁵³ − 1)"),
+      refused("low has a default that no other engine can read"),
+      refused("since has a default that no other engine can read"),
+    ]);
+  } finally {
+    stream.close();
+    await source.close();
+    api.close();
+  }
+}, 60_000);

@@ -10,8 +10,8 @@
  * ends by itself, so only an interrupt that reaches it ends its run.
  *
  * @covers packages/@mori-malloy/src/internal/runtime.ts#make.analyze f93f1340f027d81f
- * @covers packages/@mori-malloy/src/internal/runtime.ts#make.capture 880bd483d3bd0e7e
- * @covers packages/@mori-malloy/src/internal/runtime.ts#make.evaluate 316f51fa1ac534e7
+ * @covers packages/@mori-malloy/src/internal/runtime.ts#make.capture 8fa5978db30ae7ab
+ * @covers packages/@mori-malloy/src/internal/runtime.ts#make.evaluate 3f755373a54a9922
  * @covers packages/@mori-malloy/src/internal/runtime.ts#make.halt 36d6fbae4ebd56b3
  * @covers packages/@mori-malloy/src/internal/runtime.ts#stream 9ae5bc85880c40c5
  * @covers packages/@mori-sql/src/DuckDbResults.ts#open 952f80a63a830503

@@ -38,9 +38,9 @@ function literalOf(value: unknown): Cell.Literal | undefined {
         ? { type: "bool", preview: "True", sql: "TRUE" }
         : { type: "bool", preview: "False", sql: "FALSE" };
     case "number":
-      return Number.isInteger(value)
+      return Number.isSafeInteger(value)
         ? { type: "int", preview: String(value), sql: String(value) }
-        : { type: "float", preview: String(value), sql: String(value) };
+        : { type: "float", preview: String(value), sql: value.toExponential() };
     case "string":
       return {
         type: "str",
@@ -53,7 +53,7 @@ function literalOf(value: unknown): Cell.Literal | undefined {
 }
 
 /** The value a parameter's literal spells, as the JSON contract carries it. */
-function valueOf(literal: Cell.Literal): string | number | boolean | null {
+function valueOf(literal: Cell.Literal): string | number | bigint | boolean | null {
   switch (literal.type) {
     case "NoneType":
       return null;
@@ -62,6 +62,7 @@ function valueOf(literal: Cell.Literal): string | number | boolean | null {
     case "str":
       return literal.preview;
     case "int":
+      return BigInt(literal.sql);
     case "float":
       return Number(literal.sql);
   }

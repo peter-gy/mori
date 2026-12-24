@@ -33,10 +33,10 @@ describe("encode", () => {
     expect(refusal({ "a b": Number.NaN })).toBe(
       '$["a b"] is NaN, which JSON cannot hold',
     );
-    expect(refusal(2 ** 53)).toBe(
+    expect(refusal(2n ** 53n)).toBe(
       "$ is an integer beyond ±(2⁵³ − 1), so convert it to a string",
     );
-    expect(refusal(2n ** 60n)).toContain("bigint beyond");
+    expect(refusal([-(2n ** 53n)])).toContain("$[0] is an integer beyond");
     expect(refusal({ missing: undefined })).toBe(
       "$.missing is undefined, which JSON cannot hold",
     );
@@ -129,6 +129,23 @@ describe("encode", () => {
 describe("decode", () => {
   it("reads JSON a producer could have written", () => {
     expect(Transfer.decode('{"a":[1,2]}')).toEqual(Result.succeed({ a: [1, 2] }));
+  });
+
+  it("carries a double of any size as one, which a large integer is not", () => {
+    const doubles = [1e300, 1e17, -(2 ** 53), 2 ** 60, 2 ** 53 - 1];
+    const text = Result.getOrThrow(Transfer.encode(doubles, 1024));
+
+    expect(text).toBe(
+      "[1e+300,1e+17,-9.007199254740992e+15,1.152921504606847e+18,9007199254740991]",
+    );
+    expect(Transfer.decode(text)).toEqual(Result.succeed(doubles));
+    // Digits inside a string are no number.
+    expect(Transfer.decode('{"id":"9007199254740993","n":1e17}')).toEqual(
+      Result.succeed({ id: "9007199254740993", n: 1e17 }),
+    );
+    expect(Transfer.decode('[1e+17,{"id":100000000000000000}]')).toEqual(
+      Result.fail("$[1].id is an integer beyond ±(2⁵³ − 1), so convert it to a string"),
+    );
   });
 
   it("refuses incomplete JSON and numbers that lost their value", () => {
