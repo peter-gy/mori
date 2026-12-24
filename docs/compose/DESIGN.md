@@ -786,7 +786,20 @@ binding replaces the sample and a missing name becomes unbound.
 run the cells that bind a name, publish a value's provenance, and answer a read. Each wait
 ends with what it waited for, with the source's stream, or after `linkTimeout`, five minutes
 by default, with an error that names the source and what it had not done. The waits hold no
-lock of the notebook, so its other links keep committing updates.
+lock of the notebook, and each link refreshes on a fiber of its own, so the other links keep
+committing updates. An update whose read fails is read again up to five times, after waits
+that double from one second, and `mori.links` carries the failure as the link's message.
+
+**Recovery.** A link resolves its locator again when its source's stream ended for good, as
+it does when the source's host restarts, when the notebook left its path, and when the link
+never resolved. A source that does not answer is asked again after a wait that doubles from
+one second to 30. A link that found no notebook at its path resolves again when a catalog
+changes, and its cell runs again under `autorun` once the source binds its names.
+`SourceWatchers.tla.ts` checks that a link that lost its source follows it again.
+
+A link asks a source to run only when no other link of the host has. It waits for a run
+another link asked for, and for its own stream to show that run's end, before it looks for
+the name again. `SourceRuns.tla.ts` checks that two links have a source run once.
 
 The composites of one host share a list of which notebook waits for which
 (`internal/waits.ts`). A link joins it before it asks its source to run, and leaves it when
@@ -797,8 +810,13 @@ ends the other waits of the cycle, and those links fail with the same explanatio
 their names are still unbound. `LinkWaits.tla.ts` checks that no set of links waits forever.
 
 A link cell's execution samples every name and binds all of them, or fails and binds none,
-because its run already retired the previous execution's variables. Updates move one name at
-a time. Under `autorun`, an update asks `@mori/core` for a runtime-origin run through
+because its run already retired the previous execution's variables. A source that binds a
+name again between two reads has the link read every name again, up to twice. Updates move
+together too. A link whose source is still evaluating one of its names waits, then commits
+every name that moved at the revisions it saw them at, so its readers run once for one
+change of the source. A name the link refuses, such as one that feeds back, holds up no
+other. `LinkCommit.tla.ts` checks that a link's samples come from one state of its source.
+Under `autorun`, an update asks `@mori/core` for a runtime-origin run through
 `Context.schedule`, which enters the same FIFO as client runs.
 
 ### 3.6 Cancel, interrupt, stop, and restart
@@ -1021,6 +1039,7 @@ protocol, and ends the composite runtime with the engine named.
 | A source host exits                                              | its links go `disconnected`, samples stay, dependents keep their freshness                                                                                                                                                                                                     |
 | A source host restarts                                           | links resolve again by path and report `replaced` when the document differs. A new sample commits as usual                                                                                                                                                                     |
 | A staged blob is missing or damaged when a bridge runs           | the spool drops it, the reading execution fails with `kind: "transfer"`, and the next reader's plan runs the producer again                                                                                                                                                    |
+| A client reads a value whose blob is missing or damaged          | the spool drops it, the engine that still holds the value answers, and the next run that needs it captures it again                                                                                                                                                            |
 | A value exceeds a limit                                          | the producer refuses it, and the reading execution fails with `kind: "transfer"` naming the size and limit                                                                                                                                                                     |
 
 Public attachments survive composite runtime replacement. A follower of an embedded child is
@@ -1374,7 +1393,8 @@ version, so a policy change never serves an old conversion.
   leaves one the disk does not let go of to the next host.
 - Pins hold blobs that a bridge stages, a link holds, a reader streams, or a conversion uses.
   The blob captured for a composite revision stays pinned while the execution that bound the
-  revision is retained, and is released when core forgets that execution's run, so a
+  revision is retained, and is released when core forgets that execution's run or the
+  notebook goes away, so a
   revision never needs a second capture that could differ. A handle staged for an attempt is
   pinned until the attempt settles. A blob leaves the spool when its last pin is released,
   so the spool holds only blobs that something can still read.
@@ -1406,9 +1426,10 @@ version, so a policy change never serves an old conversion.
   value over the limit stops the writer instead of being built first. Concurrent transfers
   are bounded per notebook.
 - A blob whose file is missing, or whose bytes no longer match its digest, leaves the spool
-  when a bridge loads it, pins and all, and the captures that name it leave with it, so the
+  when a bridge or a client reads it, pins and all, and the captures that name it leave with it, so the
   next reader's plan runs the producer again. Adoption that finds an installed copy of the
-  same digest verifies it and replaces a damaged one.
+  same digest verifies it and replaces a damaged one. A read that fails because the process
+  is out of file descriptors or memory leaves the blob in place.
 - The directory of a child out of the composite's process, and of a sampler's scratch run,
   is held by the scope of that child or run and goes with it.
 - A capture of a value carried forward names the execution that first bound it. It stays
