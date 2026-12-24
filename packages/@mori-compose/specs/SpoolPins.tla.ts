@@ -11,8 +11,8 @@
  * @covers packages/@mori-compose/src/Spool.ts#unpin 8bf8d9d33dcea4d5
  * @covers packages/@mori-compose/src/Spool.ts#adopt 82a8eabd11c79baa
  * @covers packages/@mori-compose/src/Spool.ts#capture f3e3b04e27f595c4
- * @covers packages/@mori-compose/src/Results.ts#clear 63986b2ad5d1f760
- * @covers packages/@mori-compose/src/Results.ts#forget 6df8670cae4abdb9
+ * @covers packages/@mori-compose/src/Results.ts#clear 2a315f6c79cc098e
+ * @covers packages/@mori-compose/src/Results.ts#forget 993c45da8b8bc6a3
  * @bounds two notebooks that capture equal bytes, two attempts each
  * @omits deletions the disk refuses, which every later turn tries again, a host that dies,
  * whose whole directory the next host removes, and the budget

@@ -29,9 +29,12 @@
  *
  * Captures, loads, adoptions, stagings, releases, and settlements take turns, so no
  * blob is removed while an adoption verifies it, and an adoption pins the blob for its
- * owner before the next release can run. A turn runs to its end once it starts, so a
- * capture's file is written and charged, an adoption's file installed and indexed, and
- * a deletion finished, before any other turn begins. A file whose removal fails stays
+ * owner before the next release can run. Turns run in the order they were asked for, and
+ * each runs to its end once it starts, so a capture's file is written and charged, an
+ * adoption's file installed and indexed, and a deletion finished, before any other turn
+ * begins. A caller that is interrupted leaves at once, whatever its turn waits for on the
+ * disk. {@link Spool.cancel} makes the captures and loads of one child leave, and a
+ * settlement or a release leaves after a second. Its turn still runs. A file whose removal fails stays
  * charged against the budget, and every later turn tries to remove it again first.
  *
  * @module
@@ -44,7 +47,16 @@ import * as Value from "@mori/core/Value";
 import * as Table from "@mori/core/Table";
 import * as Transfer from "@mori/core/Transfer";
 import type { Scope } from "effect";
-import { Effect, Predicate, Result, Schema, Semaphore } from "effect";
+import {
+  Deferred,
+  Duration,
+  Effect,
+  Exit,
+  Fiber,
+  Predicate,
+  Result,
+  Schema,
+} from "effect";
 
 /** How large the spool may grow. */
 export interface Options {
@@ -127,6 +139,11 @@ export interface Spool {
    * exports wrote that were not adopted, and frees the room left of its reservation.
    */
   readonly settle: (notebookId: string) => Effect.Effect<void>;
+  /**
+   * Fails the captures and loads `notebookId` waits for, and those it asks for until it
+   * is staged again, so a cancelled attempt ends while the disk does not answer.
+   */
+  readonly cancel: (notebookId: string) => Effect.Effect<void>;
   /** Releases every pin `owner` holds, removing each blob it leaves unpinned. */
   readonly release: (owner: string, keep?: ReadonlySet<string>) => Effect.Effect<void>;
   /** Every resident byte, for tests and diagnostics. */
@@ -148,12 +165,16 @@ const decodeReceipt = Schema.decodeUnknownResult(Schema.fromJsonString(Receipt))
 
 const handlePattern = /^sha256-([0-9a-f]{64})\.(?:json|arrow)$/;
 
+/** How long a caller waits for its cleanup, which a disk that hangs would hold up. */
+const patience = Duration.seconds(1);
+
 const refused = (message: string) => new Transfer.TransferError({ message });
 
 const describe = (cause: unknown) =>
   Predicate.isError(cause) ? cause.message : String(cause);
 
-const { O_RDONLY, O_WRONLY, O_CREAT, O_EXCL, O_NOFOLLOW } = NodeFs.constants;
+const { O_RDONLY, O_WRONLY, O_CREAT, O_EXCL, O_NOFOLLOW, O_NONBLOCK } =
+  NodeFs.constants;
 
 /**
  * Whether a read failed for want of a resource, such as a free file descriptor, which
@@ -167,7 +188,8 @@ const passing = (cause: unknown) =>
 
 /** Reads a file without following a link, requiring a regular file this user owns. */
 async function readOwned(path: string, bytes: number): Promise<Array<Buffer>> {
-  const handle = await NodeFs.open(path, O_RDONLY | O_NOFOLLOW);
+  // Opening a named pipe would wait for a writer, so it opens at once and is refused.
+  const handle = await NodeFs.open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
 
   try {
     const stat = await handle.stat();
@@ -267,27 +289,78 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       ),
     );
 
-  const turns = yield* Semaphore.make(1);
+  /** Done once the turn asked for last has ended. */
+  let last = Deferred.makeUnsafe<void>();
+  Deferred.doneUnsafe(last, Exit.void);
   /**
-   * Runs `effect` when no other spool operation is under way, after trying again to
-   * delete the leftovers of earlier turns, as they stand once the turn begins.
+   * Runs `effect` when the turns asked for before have ended, after trying again to
+   * delete their leftovers, as they stand once the turn begins.
    *
-   * A turn runs to its end once it holds the permit, so every file it creates, writes,
-   * renames, or deletes is done, and accounted for, before the next turn begins.
+   * A turn that began runs to its end on a fiber of its own, so every file it creates,
+   * writes, renames, or deletes is done, and accounted for, before the next turn begins.
+   * An interrupted caller leaves at once. A turn it left before it began is skipped,
+   * unless it cleans up, which has to happen all the same.
    */
-  const serial = <A, E>(effect: Effect.Effect<A, E>) =>
-    turns.withPermits(1)(
-      Effect.uninterruptible(
+  const serial = <A, E>(effect: Effect.Effect<A, E>, cleans = false) =>
+    Effect.suspend(() => {
+      const before = last;
+      const ended = Deferred.makeUnsafe<void>();
+      let left = false;
+
+      last = ended;
+
+      const turn = Deferred.await(before).pipe(
         Effect.andThen(
           Effect.suspend(() =>
-            Effect.forEach([...leftovers], ([path, bytes]) => remove(path, bytes), {
-              discard: true,
-            }),
+            left && !cleans
+              ? Effect.interrupt
+              : Effect.forEach([...leftovers], ([path, bytes]) => remove(path, bytes), {
+                  discard: true,
+                }),
           ),
-          effect,
         ),
-      ),
-    );
+        Effect.andThen(effect),
+        Effect.ensuring(Effect.sync(() => Deferred.doneUnsafe(ended, Exit.void))),
+      );
+
+      return Effect.forkDetach(turn, {
+        startImmediately: true,
+        uninterruptible: true,
+      }).pipe(
+        Effect.flatMap(Fiber.join),
+        Effect.onInterrupt(() =>
+          Effect.sync(() => {
+            left = true;
+          }),
+        ),
+      );
+    });
+
+  /** A turn that cleans up, which its caller awaits for a second at most. */
+  const cleaning = (effect: Effect.Effect<void>) =>
+    serial(effect, true).pipe(Effect.timeoutOption(patience), Effect.asVoid);
+
+  /** What cancels the transfers of each child, done once its attempt was cancelled. */
+  const cancellations = new Map<string, Deferred.Deferred<void>>();
+
+  /** Runs a transfer of `notebookId`, or fails once its attempt is cancelled. */
+  const cancellable = <A>(
+    notebookId: string,
+    transfer: Effect.Effect<A, Transfer.TransferError>,
+  ) =>
+    Effect.suspend(() => {
+      const cancelled = cancellations.get(notebookId) ?? Deferred.makeUnsafe<void>();
+
+      cancellations.set(notebookId, cancelled);
+
+      return Effect.raceFirst(
+        transfer,
+        Effect.andThen(
+          Deferred.await(cancelled),
+          Effect.fail(refused("The transfer was cancelled")),
+        ),
+      );
+    });
 
   const pathOf = (digest: string, encoding = blobs.get(digest)?.encoding ?? "json") =>
     NodePath.join(installed, digest.slice(0, 2), digest + "." + encoding);
@@ -655,15 +728,56 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       }),
     );
 
+  const staging = (notebookId: string, digests: Iterable<string>, exports: number) =>
+    serial(
+      Effect.gen(function* () {
+        const owner = `stage:${notebookId}`;
+        const set = new Set(digests);
+
+        staged.set(notebookId, set);
+
+        for (const digest of set) {
+          blobs.get(digest)?.pins.add(owner);
+        }
+
+        yield* unpin(owner, set);
+
+        const own = external.get(notebookId);
+
+        reservations.delete(notebookId);
+
+        if (own === undefined || exports === 0) {
+          return;
+        }
+
+        const room = Math.max(0, Math.min(exports * limit, budget - resident()));
+        // An export that finds no room file has no room, so a failed write reserves none.
+        const written = yield* Effect.promise(() =>
+          NodeFs.writeFile(
+            NodePath.join(own, "room.json"),
+            JSON.stringify({ bytes: room, budget }),
+            { mode: 0o600 },
+          ).then(
+            () => true,
+            () => false,
+          ),
+        );
+
+        if (written) {
+          reservations.set(notebookId, room);
+        }
+      }),
+    );
+
   const spool: Spool = {
     engine: {
       limit,
       capture: ({ notebookId, name, json }) =>
-        capture(notebookId, name, "json", [Buffer.from(json)]),
+        cancellable(notebookId, capture(notebookId, name, "json", [Buffer.from(json)])),
       captureTable: ({ notebookId, name, chunks }) =>
-        capture(notebookId, name, "arrow", chunks),
-      load,
-      loadTable,
+        cancellable(notebookId, capture(notebookId, name, "arrow", chunks)),
+      load: (request) => cancellable(request.notebookId, load(request)),
+      loadTable: (request) => cancellable(request.notebookId, loadTable(request)),
     },
     read: (digest, accept) =>
       serial(
@@ -693,7 +807,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
           (directory) =>
             Effect.andThen(
               spool.settle(notebookId),
-              serial(
+              cleaning(
                 Effect.promise(async () => {
                   external.delete(notebookId);
                   // A directory that stays goes with the instance directory.
@@ -714,50 +828,24 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     }),
     adopt,
     blob: blobOf,
+    cancel: (notebookId) =>
+      Effect.sync(() => {
+        const cancelled = cancellations.get(notebookId) ?? Deferred.makeUnsafe<void>();
+
+        cancellations.set(notebookId, cancelled);
+        Deferred.doneUnsafe(cancelled, Exit.void);
+      }),
     stage: (notebookId, digests, exports = 0) =>
-      serial(
-        Effect.gen(function* () {
-          const owner = `stage:${notebookId}`;
-          const set = new Set(digests);
+      Effect.suspend(() => {
+        cancellations.delete(notebookId);
 
-          staged.set(notebookId, set);
-
-          for (const digest of set) {
-            blobs.get(digest)?.pins.add(owner);
-          }
-
-          yield* unpin(owner, set);
-
-          const own = external.get(notebookId);
-
-          reservations.delete(notebookId);
-
-          if (own === undefined || exports === 0) {
-            return;
-          }
-
-          const room = Math.max(0, Math.min(exports * limit, budget - resident()));
-          // An export that finds no room file has no room, so a failed write reserves none.
-          const written = yield* Effect.promise(() =>
-            NodeFs.writeFile(
-              NodePath.join(own, "room.json"),
-              JSON.stringify({ bytes: room, budget }),
-              { mode: 0o600 },
-            ).then(
-              () => true,
-              () => false,
-            ),
-          );
-
-          if (written) {
-            reservations.set(notebookId, room);
-          }
-        }),
-      ),
+        return staging(notebookId, digests, exports);
+      }),
     settle: (notebookId) =>
-      serial(
+      cleaning(
         Effect.gen(function* () {
           staged.delete(notebookId);
+          cancellations.delete(notebookId);
           yield* unpin(`stage:${notebookId}`);
 
           for (const [file, owner] of temporary) {
@@ -793,7 +881,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
           reservations.delete(notebookId);
         }),
       ),
-    release: (owner, keep) => serial(unpin(owner, keep)),
+    release: (owner, keep) => cleaning(unpin(owner, keep)),
     resident,
   };
 

@@ -280,6 +280,7 @@ describe("a composite runtime", () => {
               model.halts();
               model.admits();
               model.completes();
+              model.cancelTakesLock();
               model.stopTakesLock();
               model.shutdownStops();
               model.shutdownEnds();

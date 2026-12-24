@@ -10,21 +10,23 @@
  * coordinator then deletes it.
  *
  * Each action under the coordinator's lock is one step. `locked(...)` marks those in the
- * code, and a fault, a stop, a cancellation, and an admission are the ones that race.
+ * code, and a fault, a stop, a cancellation, and an admission are the ones that race. A stop
+ * and a cancellation fence their runs before they wait for the lock.
  *
  * @covers packages/@mori-compose/src/Coordinator.ts#halt d60bfea1a2f5770a
- * @covers packages/@mori-compose/src/Coordinator.ts#make.revoke 77c808c8d276b3af
+ * @covers packages/@mori-compose/src/Coordinator.ts#make.revoke 70ea95be417c58cd
  * @covers packages/@mori-compose/src/Coordinator.ts#make.fault c65ab07d5ebd10bb
  * @covers packages/@mori-compose/src/Coordinator.ts#make.shutdown 111656be8bb3ebc4
  * @covers packages/@mori-compose/src/Coordinator.ts#make.correlate 7cc6bb8187d88949
  * @covers packages/@mori-compose/src/Coordinator.ts#make.ensureRuntime 2101ceaac8ecb4ca
- * @covers packages/@mori-compose/src/Coordinator.ts#make.segment adc14f906f898f59
- * @covers packages/@mori-compose/src/Coordinator.ts#make.backend 32b6c72d42030a0b
+ * @covers packages/@mori-compose/src/Coordinator.ts#make.segment 7a6dacd510702d85
+ * @covers packages/@mori-compose/src/Coordinator.ts#make.backend 4d34a8935438a183
  * @bounds one engine a run starts, two runtimes, two runs per runtime, faults of this engine and of another at any time
  * @omits what a second engine's child does, because each engine's start registers and settles on its own and a fault of one reaches the others as `otherEngineFaults`
  * @omits the preparation that starts an engine before the runtime is public, which Preparation.tla.ts in @mori/core covers and whose release halts a child as a run does
  * @mutation startRunsToItsEnd cancelledRunEnds a fence interrupts the start a run waits for
  * @mutation stopKeepsRun stopEnds a stop fences its runs
+ * @mutation stopFencesOnce stopEnds a stop fences again under the lock, for a run that began meanwhile
  * @mutation cancelLeavesChildRun cancelledRunEnds a cancellation cancels the child run
  * @mutation haltKeepsStart deadlock a start given up settles, so the shutdown goes on
  * @mutation skipsStarts stoppedLeavesNoChild a shutdown waits for a start under way
@@ -39,6 +41,7 @@ const variant = "none" as
   | "none"
   | "startRunsToItsEnd"
   | "stopKeepsRun"
+  | "stopFencesOnce"
   | "cancelLeavesChildRun"
   | "haltKeepsStart"
   | "skipsStarts"
@@ -71,8 +74,9 @@ let fenced = false;
 let runs = 0;
 // The child run of the admitted attempt.
 let attempt: "none" | "running" | "ended" = "none";
-// Core sent a stop, which waits for the lock.
+// Core sent a stop, or a cancellation of the run, which waits for the lock.
 let stopWaits = false;
+let cancelWaits = false;
 
 // Observation: the child admitted a run whose fence was set.
 let admittedFenced = false;
@@ -81,6 +85,7 @@ const finish = () => {
   run = "none";
   fenced = false;
   attempt = "none";
+  cancelWaits = false;
 };
 
 // start(): core hands over a preparation, which waited for `shutdowns`.
@@ -193,11 +198,15 @@ export const completes = () => {
   }
 };
 
-// Run.fence() and revoke(), in the lock step of the command that calls them.
+// Run.fence(), which a command calls before it waits for the lock.
 const fence = () => {
   if (run !== "none") {
     fenced = true;
   }
+};
+
+// revoke(), under the lock.
+const revoke = () => {
   if (attempt === "running" && variant !== "cancelLeavesChildRun") {
     attempt = "ended";
   }
@@ -213,6 +222,16 @@ export const cancels = () => {
     return;
   }
   fence();
+  cancelWaits = true;
+};
+
+/** cancel(): under the lock, it cancels the child run the run was admitted with. @fair */
+export const cancelTakesLock = () => {
+  if (!cancelWaits) {
+    return;
+  }
+  cancelWaits = false;
+  revoke();
 };
 
 // stop(): core stops the runtime it knows as live, and the command waits for the lock.
@@ -221,9 +240,12 @@ export const stop = () => {
     return;
   }
   stopWaits = true;
+  if (variant !== "stopKeepsRun") {
+    fence();
+  }
 };
 
-/** stop(): the phase is checked in the step that fences the runs. @fair */
+/** stop(): the phase is checked in the step that cancels the child runs. @fair */
 export const stopTakesLock = () => {
   if (!stopWaits) {
     return;
@@ -234,7 +256,10 @@ export const stopTakesLock = () => {
   }
   phase = "stopping";
   if (variant !== "stopKeepsRun") {
-    fence();
+    if (variant !== "stopFencesOnce") {
+      fence();
+    }
+    revoke();
   }
   shutsDown();
 };
@@ -243,6 +268,7 @@ const faults = () => {
   phase = "ended";
   if (variant !== "faultKeepsRun") {
     fence();
+    revoke();
   }
   shutsDown();
 };

@@ -479,11 +479,11 @@ export function make({ report, release }: Options): Results {
           }
         }
 
-        for (const id of released) {
-          if (!serves(id)) {
-            yield* release(owner(id));
-          }
-        }
+        yield* Effect.forEach(
+          [...released].filter((id) => !serves(id)),
+          (id) => release(owner(id)),
+          { concurrency: "unbounded", discard: true },
+        );
       }),
     clear: Effect.gen(function* () {
       const held = new Set<string>(executions.keys());
@@ -496,9 +496,10 @@ export function make({ report, release }: Options): Results {
       executions.clear();
       captures.clear();
 
-      for (const id of held) {
-        yield* release(owner(id));
-      }
+      yield* Effect.forEach(held, (id) => release(owner(id)), {
+        concurrency: "unbounded",
+        discard: true,
+      });
     }),
   };
 

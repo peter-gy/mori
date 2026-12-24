@@ -7,7 +7,7 @@
  * composite relies on one version: the samples a link holds were the source's values at
  * one moment, and one run of the source runs their readers once.
  *
- * @covers packages/@mori-compose/src/Links.ts#refresh 36f85b68fad7092d
+ * @covers packages/@mori-compose/src/Links.ts#refresh b304de70ff3b083b
  * @covers packages/@mori-compose/src/Links.ts#make.advance c0ef475305a882e9
  * @covers packages/@mori-compose/src/Links.ts#commit e00f7de3a231b58f
  * @covers packages/@mori-compose/src/Links.ts#install cb1137f5ee20b7af

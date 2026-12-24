@@ -14,8 +14,8 @@
  * Each child run is an attempt, admitted in one step under the coordinator's lock:
  * the step checks the run's fence, stages the attempt's blobs, and asks the child to
  * admit the run, which answers with the child run or refuses it. Cancelling,
- * interrupting, and stopping take the same lock, set the fences, and cancel each
- * admitted child run by its id, so a fenced run is never admitted and an interrupt never reaches a successor. Before they answer they apply
+ * interrupting, and stopping set the fences, take the same lock, and cancel each
+ * admitted child run and its transfers by its id, so a fenced run is never admitted and an interrupt never reaches a successor. Before they answer they apply
  * every record the children delivered, so a run whose child started before the
  * cancellation already shows it. An attempt ends when its child run completes, when
  * its child runtime has ended, or when its child notebook was deleted. Its run waits
@@ -457,6 +457,12 @@ export const make =
           );
         });
 
+      const fenceAll = () => {
+        for (const run of runs.values()) {
+          Run.fence(run);
+        }
+      };
+
       /**
        * Cancels the child run of each attempt `revoked` selects, by its id, and applies
        * what the children delivered meanwhile. Runs under the lock, after the fences.
@@ -469,7 +475,14 @@ export const make =
         Effect.gen(function* () {
           for (const attempt of attempts) {
             if (revoked(attempt)) {
-              yield* attempt.child.cancel(attempt.childRun);
+              // The child may not let go of its run while a transfer of it waits.
+              yield* Effect.all(
+                [
+                  attempt.child.cancel(attempt.childRun),
+                  options.spool.cancel(attempt.child.id),
+                ],
+                { concurrency: "unbounded", discard: true },
+              );
             }
           }
 
@@ -1278,11 +1291,23 @@ export const make =
               // A child out of the process writes its exports' files itself, so their
               // room in the spool's budget is reserved before it runs them.
               if (transfers) {
-                yield* options.spool.stage(
-                  child.id,
-                  [...staged.values()].map((held) => held.digest),
-                  exported.length,
+                yield* unlessFenced(
+                  run,
+                  options.spool.stage(
+                    child.id,
+                    [...staged.values()].map((held) => held.digest),
+                    exported.length,
+                  ),
                 );
+              }
+
+              // A cancellation fences the run before it takes the lock held here.
+              if (run.fenced) {
+                if (transfers) {
+                  yield* options.spool.settle(child.id);
+                }
+
+                return { _tag: "Fenced" } as const;
               }
 
               const answer = yield* child.run(request).pipe(Effect.result);
@@ -1485,8 +1510,8 @@ export const make =
 
           if (step.engine === "md") {
             for (const exec of yield* locked(gate(run, step.cells))) {
-              // The fence and a Markdown cell's start share the lock, so a cancelled run
-              // starts nothing.
+              // The start reads the fence in the same step, so a cancelled run starts
+              // nothing.
               yield* locked(
                 Effect.suspend(() => (run.fenced ? Effect.void : markdown(run, exec))),
               );
@@ -1494,7 +1519,7 @@ export const make =
           } else if (step.engine === "link") {
             for (const exec of yield* locked(gate(run, step.cells))) {
               const cell = run.document.cells.get(exec.cell);
-              // The fence and the link's start share the lock, as for a Markdown cell.
+              // The start reads the fence in the same step, as for a Markdown cell.
               const generation = yield* locked(
                 Effect.suspend(() => {
                   const id = run.fenced ? undefined : runtime?.id;
@@ -1888,9 +1913,13 @@ export const make =
           }),
         stop: (runtimeId) =>
           Effect.gen(function* () {
-            // Stopping fences the runs and cancels their child runs in the step that
-            // admission takes, so no work the stop found unstarted ever starts. A runtime
-            // that faulted before that step has its shutdown already.
+            // The fences come first, so a step that holds the lock lets go of the disk.
+            // Cancelling the child runs takes the lock that admission takes, so no work the
+            // stop found unstarted ever starts. A runtime that faulted before that step has
+            // its shutdown already.
+            if (live()?.id === runtimeId) {
+              fenceAll();
+            }
             const stopping = yield* locked(
               Effect.gen(function* () {
                 const current = runtime;
@@ -1900,11 +1929,8 @@ export const make =
                 }
 
                 current.phase = "stopping";
-
-                for (const run of runs.values()) {
-                  Run.fence(run);
-                }
-
+                // A run may have begun since the first fences, while the lock was held.
+                fenceAll();
                 yield* revoke(() => true);
 
                 return current;
@@ -1960,29 +1986,24 @@ export const make =
             );
           }),
         cancel: (runId) =>
-          locked(
-            Effect.gen(function* () {
-              const run = runs.get(runId);
+          Effect.suspend(() => {
+            const run = runs.get(runId);
 
-              if (run === undefined || run.fenced) {
-                return;
-              }
-
-              Run.fence(run);
-              yield* revoke((attempt) => attempt.run === run);
-            }),
-          ),
-        // Each admitted child run is cancelled by its id, so an interrupt never reaches
-        // a run admitted after it.
-        interrupt: locked(
-          Effect.gen(function* () {
-            for (const run of runs.values()) {
-              Run.fence(run);
+            if (run === undefined) {
+              return Effect.void;
             }
 
-            yield* revoke(() => true);
+            Run.fence(run);
+
+            return locked(revoke((attempt) => attempt.run === run));
           }),
-        ),
+        // Each admitted child run is cancelled by its id, so an interrupt never reaches
+        // a run admitted after it.
+        interrupt: Effect.suspend(() => {
+          fenceAll();
+
+          return locked(revoke(() => true));
+        }),
         // The answer goes to the child once, under the lock, so the child's records
         // after it wait until the answer is delivered. A delivery whose outcome is
         // unknown retired the child's engine, and core ends the input's run.

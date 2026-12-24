@@ -6,7 +6,7 @@ import { Effect, Fiber } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import * as Spool from "../src/Spool.ts";
 import type * as Protocol from "@mori/core/Protocol";
-import { document, open } from "./host.ts";
+import { data, document, open, until } from "./host.ts";
 
 /**
  * Holds on the spool's filesystem calls, each taken once: the next open of an
@@ -448,4 +448,50 @@ describe("the spool's turns across notebooks", () => {
       await s.close();
     }
   }, 60_000);
+
+  it.each([
+    ["captures a SQL value", 1, "%%sql\nbase = 500", "%%js\nconst total = base * 2;"],
+    [
+      "captures a JavaScript value",
+      1,
+      "%%js\nconst base = 500;",
+      '%%sql\nrow = mo.sql(f"""SELECT {base} AS v""")',
+    ],
+    ["adopts a capture", 2, "%%sql\nbase = 500", "%%js\nconst total = base * 2;"],
+  ])(
+    "ends a stop while the disk never answers a turn that %s",
+    async (_, nth, base, total) => {
+      const compose = await open({ "doc.mori": document({ base, total }) });
+      const stuck = Promise.withResolvers<void>();
+
+      try {
+        const notebook = await compose.notebook("doc.mori");
+        await notebook.start();
+        const reached = Promise.withResolvers<void>();
+        const hold = (left: number) => {
+          disk.set("create", () => {
+            if (left > 1) {
+              hold(left - 1);
+              return Promise.resolve();
+            }
+            reached.resolve();
+            return stuck.promise;
+          });
+        };
+        hold(nth);
+        data(await notebook.client.run({ cells: [{ id: "base" }] }));
+        await reached.promise;
+
+        data(await notebook.client.stop());
+        const handle = await Effect.runPromise(compose.host.notebook(notebook.id));
+        await until(async () => {
+          const runtime = await Effect.runPromise(handle.runtime);
+          return runtime === null || runtime.state.status === "ended";
+        }, 5000);
+      } finally {
+        stuck.resolve();
+        await compose.close();
+      }
+    },
+  );
 });

@@ -816,7 +816,8 @@ together too. A link whose source is still evaluating one of its names waits, th
 every name that moved at the revisions it saw them at, so its readers run once for one
 change of the source. A name the link refuses, such as one that feeds back, holds up no
 other. `LinkCommit.tla.ts` checks that a link's samples come from one state of its source.
-Under `autorun`, an update asks `@mori/core` for a runtime-origin run through
+A reader run that was queued before a newer sample arrived reads that sample, and the link
+asks for no second run. Under `autorun`, an update asks `@mori/core` for a runtime-origin run through
 `Context.schedule`, which enters the same FIFO as client runs.
 
 ### 3.6 Cancel, interrupt, stop, and restart
@@ -829,9 +830,10 @@ from the child's answers and records alone.
 **One admission step.** Each child run is an **attempt**, admitted in one step under the
 coordinator's lock. The step checks the run's fence and that the composite runtime is live,
 stages the segment's handles, and calls `runtime.run` on the child, which answers with the
-child run or refuses it. Cancelling, interrupting, and stopping take the same lock. So an
-attempt was admitted before its run's fence, and its child run is known, or the fence came
-first and nothing was admitted.
+child run or refuses it. Cancelling, interrupting, and stopping fence the run and then take
+the same lock. The fence makes an admission or an adoption that waits for the spool let go of
+the lock. Once a cancellation holds the lock, an attempt was admitted and its child run is
+known, or the fence came first and nothing was admitted.
 
 | From       | Event                                                                                                      | To         | Effect                                                                                                                                       |
 | ---------- | ---------------------------------------------------------------------------------------------------------- | ---------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -1412,11 +1414,15 @@ version, so a policy change never serves an old conversion.
 - Captures, loads, adoptions, stagings, releases, and settlements take turns. A segment that
   stages no handle and exports nothing takes no turn, so a run that transfers nothing never
   waits for another notebook's spool work. An adoption pins its blob for its owner before
-  its turn ends, so no release can remove a blob that an
-  adoption is verifying or has just answered. A turn runs to its end once it holds the
-  turn, whatever interrupts its caller: a capture's file is created, written, closed, and
-  charged, an adoption's file is installed and indexed, and a deletion finishes, before any
-  other turn begins.
+  its turn ends, so no release can remove a blob that an adoption is verifying or has just
+  answered. Turns run in the order they were asked for. Each runs to its end once it began,
+  whatever interrupts its caller: a capture's file is created, written, closed, and charged,
+  an adoption's file is installed and indexed, and a deletion finishes, before any other
+  turn begins.
+- An interrupted caller leaves its turn at once, so a stop ends while the disk does not
+  answer. Cancelling an attempt fails the captures and loads its child waits for, and a
+  settlement or a release waits a second for its turn, which runs all the same.
+  `TransferStop.tla.ts` checks that every stop ends.
 - A file whose deletion fails stays charged against the budget, and every later turn
   deletes it again before its own work, reading what is left to delete once it holds the
   turn, so the budget counts every byte on disk and no turn deletes a file a turn before

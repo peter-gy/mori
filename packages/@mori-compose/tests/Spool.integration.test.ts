@@ -1,3 +1,4 @@
+import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFs from "node:fs/promises";
 import * as NodeOs from "node:os";
@@ -96,6 +97,25 @@ describe("the spool", () => {
       expect(
         (yield* Effect.flip(spool.adopt("n1", "x", media, "revision:x"))).message,
       ).toContain("unreadable");
+    }),
+  );
+
+  it.effect("refuses a named pipe in place of a captured file", () =>
+    Effect.gen(function* () {
+      const { spool, fileOf } = yield* setup();
+      const media = yield* spool.engine.capture({
+        notebookId: "n1",
+        name: "x",
+        json: "500",
+      });
+
+      yield* Effect.promise(async () => {
+        await NodeFs.rm(fileOf(media));
+        NodeChildProcess.execFileSync("mkfifo", [fileOf(media)]);
+      });
+      expect(
+        (yield* Effect.flip(spool.adopt("n1", "x", media, "revision:x"))).message,
+      ).toContain("not a regular file");
     }),
   );
 

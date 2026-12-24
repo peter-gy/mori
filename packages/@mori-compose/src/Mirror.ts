@@ -22,7 +22,7 @@ import * as Protocol from "@mori/core/Protocol";
 import type { ReadResult } from "@mori/core/Value";
 import * as Output from "@mori/protocol/Output";
 import * as Relations from "@mori/protocol/Relations";
-import { Effect, Result } from "effect";
+import { Deferred, Effect, Result } from "effect";
 import * as Child from "./Child.ts";
 import * as Grammar from "./Grammar.ts";
 import type * as Projection from "./Projection.ts";
@@ -254,6 +254,11 @@ export function make(options: Options): Mirror {
         const cause = outcome.related[0]?.cell_id;
         const transfer = cause === undefined ? undefined : attempt.failures.get(cause);
 
+        // Cancelling a run ends its transfers, which fails the bridges that wait for them.
+        if (transfer !== undefined && run.fenced) {
+          return { kind: "cancelled" };
+        }
+
         if (cause !== undefined && transfer !== undefined) {
           const definer = publicCell(run, kind, cause);
           const owner = projections.get(kind)?.owner(cause);
@@ -414,14 +419,20 @@ export function make(options: Options): Mirror {
         return;
       }
 
-      const adopted = yield* options.spool
-        .adopt(
+      // The coordinator's lock is held, which a cancellation needs, so a disk that does
+      // not answer holds the adoption up only until the run is fenced.
+      const adopted = yield* Effect.raceFirst(
+        options.spool.adopt(
           entry.attempt.child.id,
           entry.name,
           entry.media,
           Results.owner(revision.execution_id),
-        )
-        .pipe(Effect.result);
+        ),
+        Effect.andThen(
+          Deferred.await(run.fence),
+          Effect.fail({ message: `The export of ${entry.name} was cancelled` }),
+        ),
+      ).pipe(Effect.result);
 
       if (Result.isFailure(adopted)) {
         run.transfers.set(entry.name, adopted.failure.message);
