@@ -4,8 +4,8 @@
  * marimo's pair agents track the cell versions they read and refuse to overwrite a
  * cell they have not seen. {@link Service} does the same with the protocol's etags: a
  * read records the etags of what it showed, and an edit names the ones recorded here, so
- * the host's `412` decides whether the read is current. {@link after} says what an
- * accepted edit adds to them.
+ * the host's `412` decides whether the read is current. `internal/revisions` says what
+ * an accepted edit adds to them.
  *
  * A canvas and the breakpoints have no etag for each part, so a read keeps a digest of
  * every part it showed instead. {@link canvasConflict} finds the parts of a patch that
@@ -19,9 +19,7 @@
  * @module
  */
 import * as Edit from "@mori/clients/Edit";
-import type { NotebookState } from "@mori/clients/Session";
 import * as Canvas from "@mori/protocol/Canvas";
-import type { Change, DocumentOutput } from "@mori/protocol/Schemas";
 import { Cause, Context, Effect, Hash, Layer, Schema } from "effect";
 
 /** What the agent read of one notebook. */
@@ -32,6 +30,11 @@ export const Read = Schema.Struct({
    * lets it set one of them and not replace the cell.
    */
   parameters: Schema.Record(Schema.String, Schema.String),
+  /**
+   * The latest document version the agent knows of, from a read or its own edit. A stream
+   * that shows an earlier one trails what the agent knows.
+   */
+  version: Schema.Number,
   /** A digest of each part of the canvas, or null before the canvas was read. */
   canvas: Schema.NullOr(Schema.Record(Schema.String, Schema.String)),
   /** A digest of the breakpoints, or null before they were read. */
@@ -44,6 +47,7 @@ const empty: Read = {
   parameters: {},
   order: null,
   appConfig: null,
+  version: 0,
   canvas: null,
   breakpoints: null,
 };
@@ -176,91 +180,29 @@ export function canvasConflict(
   return Object.keys(conflict).length === 0 ? null : conflict;
 }
 
-const same = (a: ReadonlyArray<string>, b: ReadonlyArray<string>) =>
-  a.length === b.length && a.every((id, index) => id === b[index]);
-
-/** The document order `changes` leave when nobody else changes it. */
-const reordered = (before: ReadonlyArray<string>, changes: ReadonlyArray<Change>) => {
-  let order = [...before];
-  for (const change of changes) {
-    if (change.kind === "create_cell") {
-      order.push(change.cell.id);
-    } else if (change.kind === "delete_cell") {
-      order = order.filter((id) => id !== change.id);
-    } else if (change.kind === "set_order") {
-      order = [...change.order];
-    }
-  }
-  return order;
-};
-
-/** An edit the host accepted, with the notebook as the agent's stream showed it before. */
-export interface Accepted {
-  readonly state: Pick<NotebookState, "cells" | "document">;
-  readonly changes: ReadonlyArray<Edit.Change>;
-  readonly sent: ReadonlyArray<Change>;
-  readonly response: {
-    readonly cells: Readonly<Record<string, { readonly etag: string } | null>>;
-    readonly document: Pick<DocumentOutput, "order" | "order_etag">;
-  };
-}
-
-/**
- * What the agent knows after its own edit.
- *
- * The response names the etags of the whole document, which other people change too, so
- * one is recorded only when the agent knows what it stands for: a cell whose code it
- * wrote, or had read right before the edit, and an order that is the one it had read
- * with nothing but its own changes. The app config is not part of an edit, so its etag
- * stays as read.
- */
-export function after(read: Read, { state, changes, sent, response }: Accepted): Read {
-  const cells = new Map(Object.entries(read.cells));
-  const parameters = new Map(Object.entries(read.parameters));
-  const { document } = state;
-
-  for (const [index, change] of sent.entries()) {
-    const id =
-      change.kind === "set_order"
-        ? undefined
-        : change.kind === "delete_cell"
-          ? change.id
-          : change.cell.id;
-    if (id === undefined) {
-      continue;
-    }
-    const asked = changes[index];
-    // The reply to a parameter's change holds the cell's code as it was, as its undo.
-    const wrote =
-      asked?.kind === "create_cell" ||
-      asked?.kind === "set_parameter" ||
-      (asked?.kind === "replace_cell" && asked.cell.code !== undefined);
-    const before = state.cells.get(id)?.etag;
-    const etag = response.cells[id]?.etag;
-    const known = wrote || (before !== undefined && cells.get(id) === before);
-    const listed = before !== undefined && parameters.get(id) === before;
-    cells.delete(id);
-    parameters.delete(id);
-    if (etag !== undefined && known) {
-      cells.set(id, etag);
-    } else if (etag !== undefined && listed) {
-      parameters.set(id, etag);
-    }
-  }
-
-  const ordered =
-    changes.some((change) => change.kind === "set_order") ||
-    (document !== null &&
-      read.order === document.order_etag &&
-      same(response.document.order, reordered(document.order, sent)));
-
+/** The parts of `canvas` that `patch` changes, with what each holds or null. */
+export const canvasParts = (
+  canvas: Canvas.Canvas,
+  {
+    arrangement,
+    positions = {},
+    frames = [],
+    remove_frames: removed = [],
+  }: Canvas.Patch,
+): Schema.JsonObject => {
+  const parts = partsOf(canvas);
+  const held = (kind: "place" | "frame", names: ReadonlyArray<string>) =>
+    Object.fromEntries(
+      names.map((name) => [name, parts.get(`${kind} ${name}`) ?? null]),
+    );
+  const places = [...Object.keys(positions), ...removed.map((id) => Canvas.nodeOf(id))];
+  const views = [...frames.map(({ id }) => id), ...removed];
   return {
-    ...read,
-    cells: Object.fromEntries(cells),
-    parameters: Object.fromEntries(parameters),
-    order: ordered ? response.document.order_etag : read.order,
+    ...(arrangement !== undefined && { arrangement: canvas.arrangement }),
+    ...(places.length > 0 && { positions: held("place", places) }),
+    ...(views.length > 0 && { frames: held("frame", views) }),
   };
-}
+};
 
 /** Nothing read yet. */
 export const nothing: Stored = { notebooks: {}, guides: [] };

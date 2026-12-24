@@ -3,8 +3,181 @@
  * two of their steps.
  */
 import { describe, expect, it } from "@effect/vitest";
-import { Deferred, Effect, Fiber } from "effect";
-import { Any, Edited, cells, everything, open, replace } from "./lab.ts";
+import * as Canvas from "@mori/protocol/Canvas";
+import * as Guide from "@mori/protocol/Guide";
+import { Deferred, Effect, Fiber, Schema } from "effect";
+import {
+  Any,
+  Edited,
+  canvas,
+  cells,
+  draw,
+  everything,
+  guide,
+  open,
+  replace,
+} from "./lab.ts";
+
+const Undone = Schema.Struct({ undo: Schema.Json });
+
+describe("an undo", () => {
+  it.live(
+    "of a cell leaves what a person wrote since, also once the agent read it",
+    () =>
+      Effect.gen(function* () {
+        const { call, refused, person, reaches } = yield* open();
+        yield* call(Any, "notebook_read", everything);
+        const mine = yield* call(
+          Edited,
+          "notebook_edit",
+          cells(replace("tax", "let tax = 3")),
+        );
+        yield* Effect.promise(() =>
+          person.waitFor((state) => state.cells.get("tax")?.code === "let tax = 3"),
+        );
+        yield* Effect.promise(() =>
+          person.client.edit([
+            {
+              kind: "replace_cell",
+              base_etag: person.state.cells.get("tax")?.etag ?? "",
+              cell: { id: "tax", code: "let tax = 4", name: "tax", config: {} },
+            },
+          ]),
+        );
+        yield* reaches((state) => state.cells.get("tax")?.code === "let tax = 4");
+        yield* call(Any, "notebook_read", everything);
+
+        const failure = yield* refused("notebook_edit", { edit: mine.undo });
+
+        expect(failure).toMatchObject({ outcome: "refused", problem: { status: 412 } });
+        expect(person.state.cells.get("tax")?.code).toBe("let tax = 4");
+      }).pipe(Effect.scoped),
+  );
+
+  it.live("of the canvas, a guide or a setting leaves what a person set since", () =>
+    Effect.gen(function* () {
+      const { call, refused, person, reaches } = yield* open();
+      yield* call(Any, "notebook_read", {});
+      const arranged = yield* call(
+        Undone,
+        "notebook_edit",
+        canvas({ arrangement: "across" }),
+      );
+      const told = yield* call(Undone, "notebook_edit", {
+        edit: { kind: "guide", text: "Mine." },
+      });
+      const configured = yield* call(Undone, "notebook_edit", {
+        edit: { kind: "app_config", set: { width: "full" } },
+      });
+      yield* Effect.promise(() =>
+        person.waitFor((state) => state.document?.app_config.width === "full"),
+      );
+      yield* draw(person, { ...Canvas.empty, arrangement: "free" });
+      yield* guide(person, "Theirs.");
+      yield* Effect.promise(() =>
+        person.client.configure({
+          base_etag: person.state.document?.app_config_etag ?? "*",
+          set: { width: "medium" },
+        }),
+      );
+      yield* reaches((state) => state.document?.app_config.width === "medium");
+      yield* call(Any, "notebook_read", {});
+
+      for (const { undo } of [arranged, told, configured]) {
+        const failure = yield* refused("notebook_edit", { edit: undo });
+        expect(failure.outcome).toBe("refused");
+      }
+      expect(person.state.document?.app_config).toMatchObject({
+        width: "medium",
+        [Guide.key]: "Theirs.",
+      });
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("of a name leaves the one a person gave since", () =>
+    Effect.gen(function* () {
+      const { call, refused, person, reaches } = yield* open();
+      const renamed = yield* call(Undone, "notebook_manage", {
+        action: { kind: "rename", name: "Costs" },
+      });
+      yield* Effect.promise(() => person.client.update({ name: "Budget" }));
+      yield* reaches((state) => state.notebook?.name === "Budget");
+
+      yield* refused("notebook_manage", { action: renamed.undo });
+
+      expect(person.state.notebook?.name).toBe("Budget");
+    }).pipe(Effect.scoped),
+  );
+});
+
+describe("an edit while the agent's stream is behind", () => {
+  it.live("keeps the code an earlier edit of the agent wrote", () =>
+    Effect.gen(function* () {
+      const { call, person, stream } = yield* open({ patience: 300 });
+      yield* call(Any, "notebook_read", everything);
+      stream.hold();
+      yield* call(Edited, "notebook_edit", cells(replace("tax", "let tax = 3")));
+      const renaming = yield* Effect.forkChild(
+        Effect.exit(
+          call(
+            Edited,
+            "notebook_edit",
+            cells({ kind: "replace_cell", cell: { id: "tax", name: "vat" } }),
+          ),
+        ),
+      );
+      yield* Effect.sleep(100);
+      stream.release();
+      yield* Fiber.join(renaming);
+      yield* Effect.sleep(200);
+
+      expect(person.state.cells.get("tax")?.code).toBe("let tax = 3");
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("is what the agent's next read shows", () =>
+    Effect.gen(function* () {
+      const { call, stream } = yield* open({ patience: 300 });
+      const Listed = Schema.Struct({
+        cells: Schema.Array(Schema.Struct({ id: Schema.String, code: Schema.String })),
+      });
+      yield* call(Any, "notebook_read", everything);
+      stream.hold();
+      yield* call(Edited, "notebook_edit", cells(replace("tax", "let tax = 3")));
+      const reading = yield* Effect.forkChild(
+        call(Listed, "notebook_read", everything),
+      );
+      yield* Effect.sleep(100);
+      stream.release();
+
+      const read = yield* Fiber.join(reading);
+      expect(read.cells.find(({ id }) => id === "tax")?.code).toBe("let tax = 3");
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("places both of two cells added at once", () =>
+    Effect.gen(function* () {
+      const { call, person } = yield* open();
+      yield* call(Any, "notebook_read", {});
+      const add = (id: string) =>
+        call(
+          Edited,
+          "notebook_edit",
+          cells({
+            kind: "create_cell",
+            cell: { id, code: `show ${id}` },
+            after: "price",
+          }),
+        );
+      yield* Effect.all([add("one"), add("two")], { concurrency: "unbounded" });
+      yield* Effect.promise(() => person.waitFor((state) => state.cells.size === 5));
+      expect(person.state.document?.order.slice(1, 3).toSorted()).toEqual([
+        "one",
+        "two",
+      ]);
+    }).pipe(Effect.scoped),
+  );
+});
 
 describe("a call's budget", () => {
   it.live("covers a change the host never answers", () =>

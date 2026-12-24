@@ -181,7 +181,7 @@ export const Listing = Schema.Union([
 /** Lists hosts, projects, notebooks, and data sources, or returns guides. */
 export const Catalog = defineTool(
   "catalog",
-  "Lists the running hosts and their notebooks, or the guide to work with them. Start here.",
+  "Lists the running hosts and notebooks, or the guide to them. Start here.",
   {
     host: optional(text("Only this host.")),
     show: optional(Listing.annotate({ description: "Defaults to hosts." })),
@@ -204,10 +204,10 @@ export const View = Schema.Union([
   }),
   variant("changes", "What happened after a cursor.", {
     cursor: text("From an earlier result."),
-    run: optional(text("Wait until this run completes and return its results.")),
+    run: optional(text("Wait for this run and return its results.")),
     timeout_ms: optional(
       Schema.Int.check(Schema.isBetween({ minimum: 100, maximum: 600_000 })).annotate({
-        description: "How long to wait. Defaults to 10000.",
+        description: "Defaults to 10000.",
       }),
     ),
   }),
@@ -268,7 +268,7 @@ export const Source = Schema.Union([
     "schema",
     "The database's relations.",
     {
-      relations: optional(texts("Describes these in full. Defaults to every name.")),
+      relations: optional(texts("In full. Defaults to every name.")),
     },
     access(["mori.sql.catalog"]),
   ),
@@ -312,6 +312,12 @@ export const NotebookRender = defineTool(
   { title: "Render", readonly: true },
 );
 
+/**
+ * What an `undo` expects to replace. It is refused once that changed, and it needs no
+ * read, since the call it undoes put it there. The tool's description says so once.
+ */
+const base = optional(Schema.String);
+
 /** What notebook_edit changes. */
 export const Edit = Schema.Union([
   variant(
@@ -330,7 +336,7 @@ export const Edit = Schema.Union([
   variant(
     "canvas",
     "Arranges cells and frames for everyone.",
-    { patch: Inputs.Patch },
+    { patch: Inputs.Patch, base },
     // A host that keeps no app config for mori has its canvas in a file beside the
     // notebook, which changes only where the notebook may.
     access(["mori.notebook.configure", "notebook.edit"]),
@@ -340,15 +346,17 @@ export const Edit = Schema.Union([
     "Replaces the notebook's own guidance for agents.",
     {
       text: Schema.NullOr(Schema.String).annotate({ description: "Null removes it." }),
+      base,
     },
     access(["mori.notebook.configure"]),
   ),
   variant(
     "app_config",
-    "Sets and removes the notebook's other `app_config` keys.",
+    "Sets and removes other `app_config` keys.",
     {
       set: optional(Schema.Record(Schema.String, Schema.Json)),
       remove: optional(Schema.Array(Schema.String)),
+      base,
     },
     access(["mori.notebook.configure"]),
   ),
@@ -360,6 +368,7 @@ export const Edit = Schema.Union([
         Schema.String,
         Schema.Array(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
       ).annotate({ description: "One-based lines by cell id or name." }),
+      base,
     },
     access(["notebook.extensions.breakpoints.replace"]),
   ),
@@ -378,6 +387,7 @@ export const Edit = Schema.Union([
           description: "Paths to return to their defaults.",
         }),
       ),
+      base,
     },
     access(["notebook.extensions.configuration.set"]),
   ),
@@ -386,7 +396,7 @@ export const Edit = Schema.Union([
 /** Edits cells, the canvas, or configuration. */
 export const NotebookEdit = defineTool(
   "notebook_edit",
-  "Makes one edit. The reply's `undo` is the edit that puts back what it replaced.",
+  "Makes one edit. The reply's `undo` puts back what it replaced, unless someone changed it since. Only an `undo` has a `base`.",
   { ...target, edit: Edit.annotateKey(missing(Edit.members)) },
   Edit.members,
   { title: "Edit notebook", openWorld: true },
@@ -396,22 +406,23 @@ export const NotebookEdit = defineTool(
 export const Interaction = Schema.Union([
   variant(
     "binding",
-    "Sets a live value, starting the runtime if needed, and answers with its `undo`.",
+    "Sets a live value, starting the runtime if needed.",
     {
       id: text("From `bindings`."),
       value: Schema.Json,
+      base,
     },
     access(["mori.binding.commit"], ["runtime.start", "runtime.run"]),
   ),
   variant(
     "input",
-    "Answers a cell that waits for input, and returns its run.",
+    "Answers a cell's input and returns its run.",
     { id: text("From `pending_inputs`."), value: Schema.String },
     access(["input.reply"]),
   ),
   variant(
     "message",
-    "Tells the people and agents in the notebook something.",
+    "Sends everyone in the notebook a message.",
     {
       text: Schema.String,
       to: optional(text("Defaults to everyone.")),
@@ -464,7 +475,7 @@ export const NotebookRun = defineTool(
 /** Evaluates code that is not in the notebook. */
 export const NotebookExecute = defineTool(
   "notebook_execute",
-  "Runs scratch code in the notebook's language against its live values, without adding a cell.",
+  "Runs scratch code against the notebook's live values, without adding a cell.",
   { ...target, code: Schema.String },
   [executing],
   { title: "Run scratch code", openWorld: true },
@@ -474,7 +485,7 @@ export const NotebookExecute = defineTool(
 export const Control = Schema.Union([
   variant(
     "start",
-    "Starts a runtime and waits until it is ready.",
+    "Starts a runtime and waits for it.",
     { decisions },
     access(["runtime.start"]),
   ),
@@ -529,7 +540,7 @@ export const Origin = Schema.Union([
   variant(
     "file",
     "A data file, imported into the project.",
-    { path: text("A file on this machine, in a format catalog lists.") },
+    { path: text("On this machine, in a format catalog lists.") },
     access(["mori.files.import"]),
   ),
 ]);
@@ -552,13 +563,13 @@ export const Manage = Schema.Union([
   variant(
     "move",
     "Moves the notebook's file.",
-    { path: text("Its new path in the project.") },
+    { path: text("In the project."), base },
     access(["notebook.update"]),
   ),
   variant(
     "rename",
     "Changes the name people see, not the file.",
-    { name: Schema.String },
+    { name: Schema.String, base },
     access(["notebook.update"]),
   ),
   variant("open", "Shows it in the host's interface.", {}, access(["notebook.open"])),
@@ -580,7 +591,7 @@ export const DataExport = defineTool(
   {
     ...target,
     ...table,
-    path: text("Where to write it on this machine."),
+    path: text("On this machine."),
     columns: optional(
       Schema.Array(Schema.Finite).check(Schema.isMinLength(1)).annotate({
         description: "Zero-based ordinals. Defaults to every column.",
@@ -588,7 +599,7 @@ export const DataExport = defineTool(
     ),
     overwrite: optional(
       Schema.Boolean.annotate({
-        description: "Replaces a file that is already there.",
+        description: "Replaces an existing file.",
       }),
     ),
   },

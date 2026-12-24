@@ -1654,7 +1654,7 @@ describe("mori mcp drives every host type", () => {
         await person.call(Schema.Json, "notebook_read", target);
         await person.call(Undone, "notebook_edit", lines(first, second));
         const kept = await agent.fail("notebook_edit", edit(mine.undo));
-        expect(kept.problem.title).toBe("It changed since you read it");
+        expect(kept.problem.status).toBe(412);
         await agent.call(Schema.Json, "notebook_read", target);
         await agent.call(Undone, "notebook_edit", lines());
 

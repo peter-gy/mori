@@ -166,8 +166,16 @@ export const Patch = Schema.Struct({
 const config = Schema.Record(Schema.String, Schema.Json);
 
 /**
- * One change to the cells. The etags it depends on come from what the agent read, so
- * there is no way to skip the check.
+ * The revision a change replaces, as an `undo` names it. Without one it is the revision
+ * the agent read. `*`, which would skip the check, is no revision.
+ */
+const base = optional(
+  Schema.String.check(Schema.makeFilter((etag) => etag !== "*" || "`*` is no etag")),
+);
+
+/**
+ * One change to the cells. The etags it depends on come from what the agent read or from
+ * an `undo`, so there is no way to skip the check.
  */
 export const Change = Schema.Union([
   Schema.Struct({
@@ -191,6 +199,7 @@ export const Change = Schema.Union([
       name: optional(Schema.String),
       config: optional(config),
     }),
+    base_etag: base,
   }).annotate({
     description: "Keeps what it leaves out.",
   }),
@@ -199,15 +208,18 @@ export const Change = Schema.Union([
     cell: text("The id of the cell that declares it."),
     name: text("From the cell's `parameters`."),
     value: Schema.Union([Schema.Finite, Schema.Boolean, Schema.String]),
+    base_etag: base,
   }),
   Schema.Struct({
     kind: Schema.Literal("delete_cell"),
     id: Schema.String,
+    base_etag: base,
   }),
   Schema.Struct({
     kind: Schema.Literal("set_order"),
     order: Schema.Array(Schema.String).annotate({
       description: "Every cell's id once.",
     }),
+    base_etag: base,
   }),
 ]).pipe(Schema.decodeTo(Edit.Change, SchemaTransformation.passthroughSupertype()));

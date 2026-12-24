@@ -204,7 +204,7 @@ describe("an edit", () => {
         expect(failure.next).toContain("notebook_read");
       }
       const undone = yield* refused("notebook_edit", { edit: made.undo ?? null });
-      expect(undone.current).toEqual({ frames: { sum: drawn.frames[0] } });
+      expect(undone.current).toMatchObject({ frames: { sum: drawn.frames[0] } });
       expect(Canvas.read(person.state.document?.app_config ?? {})).toEqual(drawn);
 
       // What nobody else has touched still changes, and so does the rest after a read.

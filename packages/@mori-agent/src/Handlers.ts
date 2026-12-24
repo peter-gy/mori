@@ -32,6 +32,7 @@ import * as Renders from "./Renders.ts";
 import * as Runs from "./Runs.ts";
 import * as Tools from "./Tools.ts";
 import * as Undo from "./Undo.ts";
+import * as Revisions from "./internal/revisions.ts";
 
 /** A tool result, checked to be JSON. */
 const json = Schema.decodeUnknownSync(Schema.Json);
@@ -341,6 +342,55 @@ const unread = (
     `You have not read ${what} of this notebook, so the edit could replace a change you have not seen.`,
     next,
   );
+
+/**
+ * How long an edit waits for the agent's stream to show the version the agent knows of, in
+ * milliseconds. The stream trails the host by a moment, as after the agent's own edit.
+ */
+const catchUp = 2000;
+
+/** The same wait for a record without a version, such as the breakpoints or a binding. */
+const moment = 500;
+
+/** Refuses a change to `what`, which is at another revision than the change names. */
+const outdated = (what: string, current: Schema.Json) =>
+  Failure.fromProblem(
+    {
+      type: "urn:marimo:problem:precondition-failed",
+      title: "Precondition failed",
+      status: 412,
+      detail: `${what} changed since the revision this edit builds on.`,
+    },
+    current,
+  );
+
+/** {@link outdated} for a change to cells, with what the notebook holds now. */
+const overtaken = (state: Session.NotebookState, change: CellEdit.Change) => {
+  const cell = state.cells.get(Revisions.cellOf(change) ?? "");
+  return outdated(
+    cell === undefined ? "The cell order" : `Cell ${cell.id}`,
+    json({
+      cell:
+        cell === undefined
+          ? null
+          : { id: cell.id, name: cell.name, etag: cell.etag, code: cell.code },
+      ...(cell === undefined && { order: state.document?.order ?? [] }),
+      order_etag: state.document?.order_etag ?? null,
+    }),
+  );
+};
+
+/** Refuses an undo whose `what` no longer holds what the call it undoes left there. */
+const undoOutdated = (what: string, current: Schema.Json): Failure.Failure => ({
+  ...outdated(what, current),
+  next: "Someone changed it after the call this undoes, so nothing was put back. `current` has what is there now. Tell the person, or make the edit you want after a notebook_read.",
+});
+
+/** What the app config a stream shows holds under `keys`. */
+const heldIn = ({ document }: Session.NotebookState, keys: ReadonlyArray<string>) =>
+  Undo.held(document?.app_config ?? {}, keys);
+
+const isPlacement = Schema.is(Schema.Struct({ index: Schema.Number }));
 
 /** Refuses a change to `what`, which holds `current` and not what the agent last saw. */
 const changedSince = (
@@ -702,6 +752,15 @@ const landed = (failure: Failure.Failure, applied: Schema.Json) =>
       : `Your change was applied, so do not send it again. Only its run failed. ${failure.next} Then call notebook_run with the cells.`,
   );
 
+/** A notebook opened for one call. */
+interface Open {
+  readonly opened: Hosts.Watched;
+  /** What the agent read of it is kept under this. */
+  readonly key: string;
+  readonly permit: Permit;
+  readonly follow: Follow;
+}
+
 /**
  * Implements every tool against {@link Hosts.Service} and {@link Reads.Service},
  * rendering through {@link Renders.Service} and keeping files and layout files
@@ -719,7 +778,19 @@ export const layer = Tools.toolkit.toLayer(
     // so the agent forgets those etags and its next edit asks for a fresh read.
     const watched = new WeakSet<Hosts.Opened["session"]>();
 
-    /** Opens a notebook for one call, which reaches its host through `permit`. */
+    /**
+     * Waits until the notebook's stream shows what the agent knows of. A change it does not
+     * show after that is someone else's.
+     */
+    const caughtUp = ({ opened, key }: Pick<Open, "opened" | "key">) =>
+      Effect.flatMap(reads.get(key), (known) =>
+        Runs.until(opened, (state) => Revisions.reached(state, known), catchUp),
+      );
+
+    /**
+     * Opens a notebook for one call, which reaches its host through `permit`. What the
+     * call sees includes every edit of the agent that a reply told it of.
+     */
     const open = (target: { readonly host: string; readonly notebook: string }) =>
       Effect.gen(function* () {
         const notebook = yield* hosts.open(target);
@@ -741,9 +812,9 @@ export const layer = Tools.toolkit.toLayer(
             ? Effect.succeed(operations)
             : Effect.fail(Operations.refused(nameOf(opened), job.needs));
         const follow: Follow = (cursor) => session.client.events({ cursor });
+        yield* caughtUp({ opened, key });
         return { opened, key, permit, follow };
       });
-    type Open = Effect.Success<ReturnType<typeof open>>;
 
     /** Returns guide sections and records them as given to the agent. */
     const give = (sections: ReadonlyArray<Instructions.Section>) =>
@@ -777,37 +848,159 @@ export const layer = Tools.toolkit.toLayer(
           base_etag: base,
           ...change,
         });
-        yield* reads.update(key, (read) =>
-          read.appConfig === base
-            ? { ...read, appConfig: document.app_config_etag }
-            : read,
-        );
+        yield* reads.update(key, (read) => ({
+          ...read,
+          appConfig:
+            read.appConfig === base ? document.app_config_etag : read.appConfig,
+          version: Math.max(read.version, document.version),
+        }));
         yield* shown(opened, document);
         return { document, saved: isSaved(opened, document) };
       });
 
-    /** The app config the agent read, for a change that replaces some of its keys. */
-    const readConfig = ({ opened, key }: Open) =>
-      Effect.flatMap(reads.get(key), ({ appConfig: base }) =>
-        base === null
-          ? Effect.flatMap(reads.unkept, (unkept) =>
-              Effect.fail(
-                unread(
-                  "the app config",
-                  unkept ?? "Call notebook_read, then retry the edit.",
-                ),
-              ),
-            )
-          : Effect.succeed({
-              base,
-              config: opened.session.state.document?.app_config ?? {},
-            }),
-      );
+    /**
+     * Sets and removes `keys` of the app config as `change` says, and answers with what
+     * they held and what an undo has to find.
+     *
+     * An edit replaces the app config the agent read. An undo replaces what the call it
+     * undoes left under these keys, whatever happened to the others.
+     */
+    const editConfig = (
+      notebook: Open,
+      operations: Pick<Operations.NotebookOperations, "mori.notebook.configure">,
+      {
+        what,
+        keys,
+        base: expected,
+        change,
+      }: {
+        readonly what: string;
+        readonly keys: ReadonlyArray<string>;
+        readonly base: string | undefined;
+        readonly change: Config.Change;
+      },
+    ) =>
+      Effect.gen(function* () {
+        const { opened, key } = notebook;
+        const { appConfig: read } = yield* reads.get(key);
+        if (expected === undefined && read === null) {
+          return yield* Effect.fail(
+            unread(
+              "the app config",
+              (yield* reads.unkept) ?? "Call notebook_read, then retry the edit.",
+            ),
+          );
+        }
+        const fits = (state: Session.NotebookState) =>
+          expected === undefined
+            ? state.document?.app_config_etag === read
+            : Reads.digest(heldIn(state, keys)) === expected;
+        for (let attempt = 0; ; attempt++) {
+          yield* caughtUp(notebook);
+          const { state } = opened.session;
+          if (!fits(state)) {
+            const now = heldIn(state, keys);
+            return yield* Effect.fail(
+              expected === undefined ? outdated(what, now) : undoOutdated(what, now),
+            );
+          }
+          const base = state.document?.app_config_etag ?? "*";
+          const outcome = yield* Effect.result(
+            configure(notebook, operations, base, change),
+          );
+          if (Result.isSuccess(outcome)) {
+            const { document, saved } = outcome.success;
+            return {
+              config: state.document?.app_config ?? {},
+              base: Reads.digest(Undo.held(document.app_config, keys)),
+              saved,
+            };
+          }
+          if (
+            expected === undefined ||
+            attempt >= 4 ||
+            outcome.failure.problem.status !== 412
+          ) {
+            return yield* Effect.fail(outcome.failure);
+          }
+          // Another key changed. The undo still holds when these did not.
+          yield* Runs.until(
+            opened,
+            ({ document }) => document?.app_config_etag !== base,
+            catchUp,
+          );
+        }
+      });
+
+    /**
+     * Sends cell changes as one edit against the revisions the agent read, and answers
+     * with the notebook as it was right before.
+     *
+     * The stream has to show those revisions: a change keeps what it leaves out, and the
+     * undo puts back what was there, so an older cell would come back under the newer one's
+     * etag. A new cell keeps the order it lands in, whoever made it, so its
+     * placement is worked out again when only the order moved on.
+     */
+    const applyCells = (
+      notebook: Open,
+      operations: Pick<Operations.NotebookOperations, "notebook.edit">,
+      asked: ReadonlyArray<CellEdit.Change>,
+    ) =>
+      Effect.gen(function* () {
+        const { opened, key } = notebook;
+        yield* caughtUp(notebook);
+        const changes = Revisions.pinned(yield* reads.get(key), asked);
+        const ordering = changes.some((change) => change.kind === "set_order");
+        for (let attempt = 0; ; attempt++) {
+          const { state } = opened.session;
+          const moved = Revisions.moved(state, changes);
+          if (moved !== undefined) {
+            return yield* Effect.fail(overtaken(state, moved));
+          }
+          const read = yield* reads.get(key);
+          const planned = CellEdit.plan(
+            state,
+            {
+              ...read,
+              // A cell placed beside another keeps the order it lands in.
+              order: ordering ? read.order : (state.document?.order_etag ?? null),
+            },
+            changes,
+          );
+          if (Result.isFailure(planned)) {
+            return yield* Effect.fail(invalid(planned.failure, yield* reads.unkept));
+          }
+          const sent = planned.success.changes;
+          const outcome = yield* Effect.result(operations["notebook.edit"](sent));
+          if (Result.isSuccess(outcome)) {
+            const { data: response, requestId } = outcome.success;
+            yield* reads.update(key, (known) =>
+              Revisions.after(known, { state, changes, sent, response }),
+            );
+            return { state, changes, sent, response, requestId };
+          }
+          const { failure } = outcome;
+          const displaced =
+            !ordering &&
+            sent.at(-1)?.kind === "set_order" &&
+            failure.problem.status === 412 &&
+            isPlacement(failure.current) &&
+            failure.current.index === sent.length - 1;
+          if (!displaced || attempt >= 4) {
+            return yield* Effect.fail(failure);
+          }
+          yield* Runs.until(
+            opened,
+            ({ document }) => document?.order_etag !== state.document?.order_etag,
+            catchUp,
+          );
+        }
+      });
 
     /** Applies cell changes as one edit, then runs what they touched when asked to. */
     const editCells = (notebook: Open, edit: Input<typeof Tools.Edit, "cells">) =>
       Effect.gen(function* () {
-        const { opened, key } = notebook;
+        const { opened } = notebook;
         const operations = yield* notebook.permit(Tools.jobOf(Tools.Edit, edit));
         if (edit.run === true) {
           yield* allow(opened, "runtime.run");
@@ -815,41 +1008,17 @@ export const layer = Tools.toolkit.toLayer(
             yield* allow(opened, "runtime.start");
           }
         }
-        const { state } = opened.session;
-        const read = yield* reads.get(key);
-        const changes = edit.changes.map((change) => {
-          const listed =
-            change.kind === "set_parameter" ? read.parameters[change.cell] : undefined;
-          return change.kind === "set_parameter" && listed !== undefined
-            ? { ...change, base_etag: listed }
-            : change;
-        });
-        const planned = CellEdit.plan(
-          state,
-          {
-            ...read,
-            // A cell placed beside another keeps the order it lands in, whoever made it.
-            order: changes.some((change) => change.kind === "set_order")
-              ? read.order
-              : (state.document?.order_etag ?? null),
-          },
-          changes,
+        const { state, changes, sent, response, requestId } = yield* applyCells(
+          notebook,
+          operations,
+          edit.changes,
         );
-        if (Result.isFailure(planned)) {
-          return yield* Effect.fail(invalid(planned.failure, yield* reads.unkept));
-        }
-        const sent = planned.success.changes;
         const touched = sent.flatMap((change) =>
           change.kind === "set_order"
             ? []
             : [change.kind === "delete_cell" ? change.id : change.cell.id],
         );
         const before = new Set(state.runs.keys());
-
-        const { data: response, requestId } = yield* operations["notebook.edit"](sent);
-        yield* reads.update(key, (known) =>
-          Reads.after(known, { state, changes, sent, response }),
-        );
         yield* shown(opened, response.document);
 
         const described = Session.describe(opened.session.state);
@@ -860,9 +1029,12 @@ export const layer = Tools.toolkit.toLayer(
             : [{ id, name: opened.session.state.cells.get(id)?.name ?? "_", etag }];
         });
         const saved = isSaved(opened, response.document);
+        const undone = Undo.cells(state, changes, sent, response);
+        const lost = Undo.withheld(state, sent);
         const applied = {
           cells,
-          undo: { kind: "cells", changes: Undo.cells(state, changes, sent) },
+          undo: undone.length === 0 ? null : { kind: "cells", changes: undone },
+          ...(lost.length > 0 && { lost }),
           saved,
         };
         const isManual = ({ id }: { readonly id: string }) =>
@@ -899,7 +1071,15 @@ export const layer = Tools.toolkit.toLayer(
         return {
           ...applied,
           ...result,
-          next: advice(result.next, held, unrun, toSave(saved)),
+          next: advice(
+            result.next,
+            held,
+            unrun,
+            lost.length > 0
+              ? "The host withholds the code of the cells in `lost`, so `undo` cannot put it back. Tell the person."
+              : null,
+            toSave(saved),
+          ),
         };
       });
 
@@ -913,24 +1093,40 @@ export const layer = Tools.toolkit.toLayer(
         const operations = yield* notebook.permit(Tools.jobOf(Tools.Edit, edit));
         const { canvas: seen } = yield* reads.get(key);
         const unkept = yield* reads.unkept;
+        /** The parts the patch changes that are not as it expects them, or null. */
+        const conflictIn = (current: Canvas.Canvas) => {
+          if (edit.base === undefined) {
+            return Reads.canvasConflict(seen, current, edit.patch);
+          }
+          const parts = Reads.canvasParts(current, edit.patch);
+          return Reads.digest(parts) === edit.base ? null : parts;
+        };
         const patched = (current: Canvas.Canvas) => {
           const next = Canvas.apply(current, edit.patch);
           const wrong = unplaced(opened, next, edit.patch);
           if (wrong !== undefined) {
             return Result.fail(wrong);
           }
-          const conflict = Reads.canvasConflict(seen, current, edit.patch);
+          const conflict = conflictIn(current);
           return conflict === null
             ? Result.succeed(next)
-            : Result.fail(changedSince("The canvas", seen !== null, conflict, unkept));
+            : Result.fail(
+                edit.base === undefined
+                  ? changedSince("The canvas", seen !== null, conflict, unkept)
+                  : undoOutdated("The canvas", conflict),
+              );
         };
         /** The reply shows the whole canvas, so the agent knows it from then on. */
         const known = (canvas: Canvas.Canvas) =>
           reads.update(key, (read) => ({ ...read, canvas: Reads.canvasSeen(canvas) }));
-        const undo = (canvas: Canvas.Canvas) => ({
-          kind: "canvas",
-          patch: Undo.canvas(canvas, edit.patch),
-        });
+        const undo = (replaced: Canvas.Canvas, made: Canvas.Canvas) => {
+          const patch = Undo.canvas(replaced, edit.patch);
+          return {
+            kind: "canvas",
+            patch,
+            base: Reads.digest(Reads.canvasParts(made, patch)),
+          };
+        };
         if (!permitted(opened).has("mori.notebook.configure")) {
           let replaced = Canvas.empty;
           const { canvas, stored } = yield* layouts.edit(opened, (current) => {
@@ -938,8 +1134,9 @@ export const layer = Tools.toolkit.toLayer(
             return patched(current);
           });
           yield* known(canvas);
-          return { canvas, undo: undo(replaced), stored, next: null };
+          return { canvas, undo: undo(replaced, canvas), stored, next: null };
         }
+        yield* caughtUp(notebook);
         for (let attempt = 0; ; attempt++) {
           const { document } = opened.session.state;
           const base = document?.app_config_etag ?? "*";
@@ -956,7 +1153,7 @@ export const layer = Tools.toolkit.toLayer(
             yield* known(canvas);
             return {
               canvas,
-              undo: undo(current),
+              undo: undo(current, canvas),
               saved,
               next: toSave(saved),
             };
@@ -1093,6 +1290,7 @@ export const layer = Tools.toolkit.toLayer(
                 const full = new Set(etags.map(([id]) => id));
                 return {
                   ...read,
+                  version: state.document?.version ?? 0,
                   cells: { ...read.cells, ...Object.fromEntries(etags) },
                   parameters: Object.fromEntries(
                     Object.entries(read.parameters).filter(([id]) => !full.has(id)),
@@ -1132,6 +1330,7 @@ export const layer = Tools.toolkit.toLayer(
                   }),
                 ),
                 order: state.document?.order_etag ?? null,
+                version: state.document?.version ?? 0,
                 appConfig: state.document?.app_config_etag ?? null,
                 canvas: shownCanvas === null ? null : Reads.canvasSeen(shownCanvas),
                 breakpoints: Reads.digest(json(state.breakpoints?.cells ?? {})),
@@ -1226,42 +1425,65 @@ export const layer = Tools.toolkit.toLayer(
                 return json(yield* editCanvas(notebook, edit));
               case "guide": {
                 const operations = yield* permit(Tools.jobOf(Tools.Edit, edit));
-                const { base, config } = yield* readConfig(notebook);
-                const { saved } = yield* configure(
+                const { config, base, saved } = yield* editConfig(
                   notebook,
                   operations,
-                  base,
-                  edit.text === null
-                    ? { remove: [Guide.key] }
-                    : { set: { [Guide.key]: edit.text } },
+                  {
+                    what: "The app config",
+                    keys: [Guide.key],
+                    base: edit.base,
+                    change:
+                      edit.text === null
+                        ? { remove: [Guide.key] }
+                        : { set: { [Guide.key]: edit.text } },
+                  },
                 );
                 return json({
-                  undo: { kind: "guide", text: config[Guide.key] ?? null },
+                  undo: { kind: "guide", text: config[Guide.key] ?? null, base },
                   saved,
                   next: toSave(saved),
                 });
               }
               case "app_config": {
                 const operations = yield* permit(Tools.jobOf(Tools.Edit, edit));
-                const { base, config } = yield* readConfig(notebook);
-                const { kind, ...change } = edit;
-                const { saved } = yield* configure(notebook, operations, base, change);
+                const { kind, base: expected, ...change } = edit;
                 const keys = [...Object.keys(edit.set ?? {}), ...(edit.remove ?? [])];
+                const { config, base, saved } = yield* editConfig(
+                  notebook,
+                  operations,
+                  {
+                    what: "The app config",
+                    keys,
+                    base: expected,
+                    change,
+                  },
+                );
                 return json({
-                  undo: { kind, ...Undo.appConfig(config, keys) },
+                  undo: { kind, ...Undo.appConfig(config, keys), base },
                   saved,
                   next: toSave(saved),
                 });
               }
               case "breakpoints": {
                 const operations = yield* permit(Tools.jobOf(Tools.Edit, edit));
-                const before = opened.session.state.breakpoints?.cells ?? {};
-                const { breakpoints: seen } = yield* reads.get(key);
+                const seen = edit.base ?? (yield* reads.get(key)).breakpoints;
+                const fits = ({ breakpoints }: Session.NotebookState) =>
+                  Reads.digest(json(breakpoints?.cells ?? {})) === seen;
+                if (seen !== null) {
+                  yield* Runs.until(opened, fits, moment);
+                }
+                const { state } = opened.session;
+                const before = state.breakpoints?.cells ?? {};
                 // A list nobody has set holds nothing to lose.
-                if (
-                  Reads.digest(json(before)) !== seen &&
-                  (seen !== null || Object.keys(before).length > 0)
-                ) {
+                if (!fits(state) && (seen !== null || Object.keys(before).length > 0)) {
+                  if (edit.base !== undefined) {
+                    return yield* Effect.fail(
+                      undoOutdated(
+                        "The list of breakpoints",
+                        json({ breakpoints: before }),
+                      ),
+                    );
+                  }
                   return yield* Effect.fail(
                     changedSince(
                       "The list of breakpoints",
@@ -1288,27 +1510,47 @@ export const layer = Tools.toolkit.toLayer(
                 );
                 return json({
                   breakpoints: cells,
-                  undo: { kind: "breakpoints", lines: before },
+                  undo: { kind: "breakpoints", lines: before, base: set },
                 });
               }
               case "host_config": {
                 const operations = yield* permit(Tools.jobOf(Tools.Edit, edit));
-                const { kind, source_id, set = [], unset = [] } = edit;
+                const { kind, source_id, base: expected, set = [], unset = [] } = edit;
+                const paths = [...set.map(({ path }) => path), ...unset];
+                const holding = (
+                  values: Readonly<Record<string, Schema.JsonObject>> | undefined,
+                ) => Reads.digest(Undo.configured(values?.[source_id] ?? {}, paths));
+                const holds = (digest: string) => (state: Session.NotebookState) =>
+                  holding(state.configuration?.source_values) === digest;
+                if (
+                  expected !== undefined &&
+                  !(yield* Runs.until(opened, holds(expected), moment))
+                ) {
+                  const now = opened.session.state.configuration?.source_values;
+                  return yield* Effect.fail(
+                    undoOutdated(
+                      "The configuration",
+                      json(Undo.configured(now?.[source_id] ?? {}, paths)),
+                    ),
+                  );
+                }
                 const before =
                   opened.session.state.configuration?.source_values[source_id];
-                yield* operations["notebook.extensions.configuration.set"]({
+                const { source_values: after } = yield* operations[
+                  "notebook.extensions.configuration.set"
+                ]({
                   source_id,
                   changes: [...set, ...unset.map((path) => ({ path, unset: true }))],
                 });
-                const { undo, lost } = Undo.configuration(before ?? {}, [
-                  ...set.map(({ path }) => path),
-                  ...unset,
-                ]);
+                const base = holding(after);
+                // An undo that follows at once compares with what the stream shows.
+                yield* Runs.until(opened, holds(base), catchUp);
+                const { undo, lost } = Undo.configuration(before ?? {}, paths);
                 return json({
                   undo:
                     Object.keys(undo).length === 0
                       ? null
-                      : { kind, source_id, ...undo },
+                      : { kind, source_id, ...undo, base },
                   ...(lost.length > 0 && {
                     lost,
                     next: `\`undo\` cannot put back the ${lost.length === 1 ? "secret" : "secrets"} at ${lost.join(", ")}, because the host never shows ${lost.length === 1 ? "it" : "them"}. Tell the person that the old value is gone.`,
@@ -1333,6 +1575,23 @@ export const layer = Tools.toolkit.toLayer(
                 if (!session.state.bindings.has(id)) {
                   yield* ready(opened, operations);
                   yield* Runs.until(opened, (state) => state.bindings.has(id), 5000);
+                }
+                const { base } = action;
+                if (
+                  base !== undefined &&
+                  !(yield* Runs.until(
+                    opened,
+                    ({ bindings }) =>
+                      Reads.digest(bindings.get(id)?.value ?? null) === base,
+                    moment,
+                  ))
+                ) {
+                  return yield* Effect.fail(
+                    undoOutdated(
+                      `Binding ${id}`,
+                      json({ value: session.state.bindings.get(id)?.value ?? null }),
+                    ),
+                  );
                 }
                 const { state } = session;
                 const at = state.bindings.get(id);
@@ -1365,7 +1624,12 @@ export const layer = Tools.toolkit.toLayer(
                 );
                 const committed = {
                   binding: { id, value: data.value, revision: data.revision },
-                  undo: { kind: "binding", id, value: at.value },
+                  undo: {
+                    kind: "binding",
+                    id,
+                    value: at.value,
+                    base: Reads.digest(data.value),
+                  },
                 };
                 const result = runs
                   ? yield* operations["runtime.run"](
@@ -1639,33 +1903,57 @@ export const layer = Tools.toolkit.toLayer(
         }).pipe(Trace.span("notebook_create")),
 
       notebook_manage: ({ host, notebook: name, action }) =>
-        Effect.gen(function* () {
-          const { opened, permit } = yield* open({ host, notebook: name });
-          switch (action.kind) {
-            case "move": {
-              const operations = yield* permit(Tools.jobOf(Tools.Manage, action));
-              const { path } = action;
-              const before = opened.record.path;
-              return json({
-                notebook: brief(yield* operations["notebook.update"]({ path })),
-                undo: before === null ? null : { kind: "move", path: before },
+        Runs.within(
+          Effect.gen(function* () {
+            const { opened, permit } = yield* open({ host, notebook: name });
+            const { session } = opened;
+            const now = () => session.state.notebook ?? opened.record;
+            /** Changes the notebook's `field`, which an undo expects to hold `base`. */
+            const update = (
+              field: "name" | "path",
+              value: string,
+              base: string | undefined,
+              operations: Pick<Operations.NotebookOperations, "notebook.update">,
+            ) =>
+              Effect.gen(function* () {
+                if (
+                  base !== undefined &&
+                  !(yield* Runs.until(opened, () => now()[field] === base, moment))
+                ) {
+                  return yield* Effect.fail(
+                    undoOutdated(`The notebook's ${field}`, brief(now())),
+                  );
+                }
+                const before = now()[field];
+                const made = yield* operations["notebook.update"](
+                  field === "name" ? { name: value } : { path: value },
+                );
+                // The next change's undo puts back what the stream shows by then.
+                yield* Runs.until(opened, () => now()[field] === made[field], catchUp);
+                return json({
+                  notebook: brief(made),
+                  undo:
+                    before === null || made[field] === null
+                      ? null
+                      : { kind: action.kind, [field]: before, base: made[field] },
+                });
               });
+            switch (action.kind) {
+              case "move": {
+                const operations = yield* permit(Tools.jobOf(Tools.Manage, action));
+                return yield* update("path", action.path, action.base, operations);
+              }
+              case "rename": {
+                const operations = yield* permit(Tools.jobOf(Tools.Manage, action));
+                return yield* update("name", action.name, action.base, operations);
+              }
+              case "open": {
+                const operations = yield* permit(Tools.jobOf(Tools.Manage, action));
+                return json(yield* operations["notebook.open"]());
+              }
             }
-            case "rename": {
-              const operations = yield* permit(Tools.jobOf(Tools.Manage, action));
-              const { name: label } = action;
-              const before = opened.record.name;
-              return json({
-                notebook: brief(yield* operations["notebook.update"]({ name: label })),
-                undo: before === null ? null : { kind: "rename", name: before },
-              });
-            }
-            case "open": {
-              const operations = yield* permit(Tools.jobOf(Tools.Manage, action));
-              return json(yield* operations["notebook.open"]());
-            }
-          }
-        }).pipe(Trace.span("notebook_manage")),
+          }),
+        ).pipe(Trace.span("notebook_manage")),
 
       data_export: ({ host, notebook: name, path, overwrite = false, ...table }) =>
         Effect.gen(function* () {

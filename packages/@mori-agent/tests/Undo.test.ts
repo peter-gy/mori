@@ -81,12 +81,21 @@ function applied(before: State, planned: ReturnType<typeof plan>) {
 const plan = (before: State, changes: ReadonlyArray<Edit.Change>) =>
   Result.getOrThrow(Edit.plan(before, Edit.read(before), changes)).changes;
 
+/** What a host answers to an edit that left the notebook as `after`. */
+const answered = ({ cells, document }: State) => ({
+  cells: Object.fromEntries([...cells].map(([id, { etag }]) => [id, { etag }])),
+  document,
+});
+
 /** The notebook after `changes` and then their undo. */
 const undone = (before: State, changes: ReadonlyArray<Edit.Change>) => {
   const sent = plan(before, changes);
   const after = state(applied(before, sent));
 
-  return applied(after, plan(after, Undo.cells(before, changes, sent)));
+  return applied(
+    after,
+    plan(after, Undo.cells(before, changes, sent, answered(after))),
+  );
 };
 
 it("puts back a parameter as it was written", () => {
