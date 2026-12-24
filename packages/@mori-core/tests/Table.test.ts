@@ -98,3 +98,22 @@ it.each([
     expect(() => Table.sqlRelation(table(value), 1024, "sqlite")).toThrow(refusal);
   }
 });
+
+it("keeps nanosecond timestamps in a list within their millisecond", () => {
+  const time = new Arrow.TimestampNanosecond("UTC");
+  const list = Arrow.vectorFromArray(
+    [[Date.UTC(2024, 0, 1) + 123]],
+    new Arrow.List(new Arrow.Field("item", time, true)),
+  );
+  const nanoseconds: unknown = list.data[0]?.children[0]?.values;
+
+  expect(nanoseconds).toBeInstanceOf(BigInt64Array);
+  Object.assign(nanoseconds ?? [], {
+    0: BigInt(Date.UTC(2024, 0, 1) + 123) * 1_000_000n + 999_750n,
+  });
+  const bytes = Arrow.tableToIPC(new Arrow.Table({ seen: list }), "stream");
+
+  expect(Table.toRecords([bytes], 1024)).toBe(
+    '[{"seen":["2024-01-01T00:00:00.123999Z"]}]',
+  );
+});

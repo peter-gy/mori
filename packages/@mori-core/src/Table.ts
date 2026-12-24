@@ -603,7 +603,7 @@ function recordValue(name: string, type: unknown, value: unknown): Schema.Json {
     const millis = Math.floor(value);
     return (
       instant(name, millis).slice(0, -1) +
-      String(Math.round((value - millis) * 1000)).padStart(3, "0") +
+      String(Math.min(999, Math.round((value - millis) * 1000))).padStart(3, "0") +
       "Z"
     );
   }

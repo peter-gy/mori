@@ -348,7 +348,7 @@ export const blocking = (
 /**
  * Orders cells so each comes after its parents, breaking ties by document order.
  *
- * Cells in a cycle keep document order among themselves.
+ * The cells of a cycle, which all fail with its diagnostic, follow no such order.
  */
 export function topological(
   graph: Pick<Graph, "cells">,
