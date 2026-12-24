@@ -185,7 +185,7 @@ export const open = Effect.fnUntraced(function* (
   );
 
   if (attachments.length) {
-    yield* attempt(async () => {
+    yield* settled(async () => {
       // The private instance admits trusted paths before disabling and locking file access.
       for (const source of attachments) {
         await analysis.run(
@@ -201,9 +201,12 @@ export const open = Effect.fnUntraced(function* (
     });
   }
 
-  let execution = yield* attempt(() => instance.connect());
-  yield* Effect.addFinalizer(() => Effect.sync(() => execution.closeSync()));
-  const meta = yield* attempt(() => inspect(analysis));
+  let execution: DuckDBConnection = yield* Effect.acquireRelease(
+    attempt(() => instance.connect()),
+    () => Effect.sync(() => execution.closeSync()),
+  );
+  // A host that stops while it starts closes the instance only after its last query.
+  const meta = yield* settled(() => inspect(analysis));
   const results = yield* Results.open(retain);
 
   /** Runs session work, whose statement an interrupted caller stops. */
