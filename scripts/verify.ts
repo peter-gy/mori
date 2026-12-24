@@ -20,8 +20,9 @@
  *
  * The run checks the spec as it is, and once more for each `@mutation` and `@finding`
  * with `variant` set to its name, which must break exactly the rule it names. The rule
- * `deadlock` is a state where nothing can happen that is not an end. Every rule needs a
- * mutation, and every action has to happen at least once. A spec tagged `@tier full`,
+ * `deadlock` is a state that no action changes and that is not an end, which a spec marks
+ * with an action that calls `process.exit()`. Every rule needs a
+ * mutation, and every action has to change something at least once. A spec tagged `@tier full`,
  * and the bounds behind `const tier = "quick" as "quick" | "full"`, wait for `--full`.
  *
  * `@covers` names a declaration by its name, or by the names around it where that is not
@@ -40,6 +41,7 @@
  * node scripts/verify.ts packages/@mori-core/specs/RunDispatch.tla.ts
  * node scripts/verify.ts --variant dropsFence packages/@mori-core/specs/RunDispatch.tla.ts
  * node scripts/verify.ts --full --jobs 4 --limit 600
+ * node scripts/verify.ts --shard 1/2
  * node scripts/verify.ts --drift
  * node scripts/verify.ts --sync packages/@mori-core/specs/RunDispatch.tla.ts
  * ```
@@ -72,6 +74,31 @@ export const specs = (named: ReadonlyArray<string>): ReadonlyArray<string> =>
       })
         .split("\n")
         .filter((file) => file !== "" && !file.startsWith("scripts/fixtures/"));
+
+/**
+ * The specs of shard `index` out of `count`, which take about as long as any other
+ * shard's. Checking a spec as written takes about as long as ten of its variants.
+ */
+export const shard = (
+  files: ReadonlyArray<string>,
+  index: number,
+  count: number,
+): ReadonlyArray<string> => {
+  const weighed = files
+    .map((file) => {
+      const { variants } = Spec.read(
+        NodeFs.readFileSync(NodePath.join(root, file), "utf8"),
+      );
+      return { file, weight: 10 + variants.length };
+    })
+    .sort((a, b) => b.weight - a.weight || (a.file < b.file ? -1 : 1));
+  const loads = Array.from({ length: count }, () => 0);
+  return weighed.flatMap(({ file, weight }) => {
+    const lightest = loads.indexOf(Math.min(...loads));
+    loads[lightest] = (loads[lightest] ?? 0) + weight;
+    return lightest === index - 1 ? [file] : [];
+  });
+};
 
 /** Something that keeps a run from passing. */
 export interface Problem {
@@ -107,7 +134,9 @@ export const judge = (header: Spec.Header, run: Model.Run): ReadonlyArray<Proble
   return [
     ...run.skipped.map((note) => failed(`the check left something out: ${note}`)),
     ...run.idle.map((action) =>
-      failed(`${action} never happens, so the spec says nothing about what follows it`),
+      failed(
+        `${action} never changes anything, so the spec says nothing about what follows it`,
+      ),
     ),
     ...(run.rules.length === 0 ? [failed("the spec exports no rule")] : []),
     ...run.rules
@@ -325,6 +354,15 @@ const positive = (value: string, flag: string) => {
   return number;
 };
 
+const part = (value: string) => {
+  const [, index, count] = /^(\d+)\/(\d+)$/.exec(value) ?? [];
+  const [at, of] = [Number(index), Number(count)];
+  if (!(at >= 1 && at <= of)) {
+    throw new Error("--shard takes <index>/<count>, such as 1/2");
+  }
+  return [at, of] as const;
+};
+
 const main = async (args: Array<string>) => {
   const { values, positionals } = NodeUtil.parseArgs({
     args,
@@ -334,16 +372,21 @@ const main = async (args: Array<string>) => {
       sync: { type: "boolean", default: false },
       full: { type: "boolean", default: false },
       variant: { type: "string" },
+      shard: { type: "string" },
       jobs: { type: "string" },
       limit: { type: "string", default: "300" },
     },
   });
-  const files = specs(positionals);
-  const missing = files.filter((file) => !NodeFs.existsSync(NodePath.join(root, file)));
+  const listed = specs(positionals);
+  const missing = listed.filter(
+    (file) => !NodeFs.existsSync(NodePath.join(root, file)),
+  );
 
   if (missing.length > 0) {
     throw new Error(`no spec at ${missing.join(", ")}`);
   }
+  const files =
+    values.shard === undefined ? listed : shard(listed, ...part(values.shard));
   if (values.sync) {
     if (positionals.length === 0) {
       throw new Error("name each spec you checked against its covered code");
@@ -364,8 +407,18 @@ const main = async (args: Array<string>) => {
     return drift(files);
   }
 
+  const { variant } = values;
+  const has = (file: string) =>
+    Spec.read(NodeFs.readFileSync(NodePath.join(root, file), "utf8")).variants.some(
+      ({ name }) => name === variant,
+    );
+  if (variant !== undefined && !files.some(has)) {
+    throw new Error(`no spec named here has a variant ${variant}`);
+  }
+
   // A developer's machine has other work, and a CI runner has only this.
   const cores = NodeOs.availableParallelism();
+  const started = performance.now();
   const usual =
     process.env["CI"] === undefined ? Math.max(1, Math.floor(cores / 4)) : cores;
   await using pool = Pool.make(
@@ -375,7 +428,7 @@ const main = async (args: Array<string>) => {
   const results = await verify({
     files,
     full: values.full,
-    variant: values.variant,
+    variant,
     pool,
     base: root,
     write: (text) => process.stdout.write(`${text}\n`),
@@ -383,12 +436,21 @@ const main = async (args: Array<string>) => {
   const problems = results.flatMap((result) => result.problems);
   const summary = process.env["GITHUB_STEP_SUMMARY"];
 
+  if (process.env["GITHUB_ACTIONS"] !== undefined) {
+    for (const { file, problems: found } of results) {
+      for (const { message } of found) {
+        const text = message.replaceAll("%", "%25").replaceAll("\n", "%0A");
+        process.stdout.write(`::error file=${file}::${text}\n`);
+      }
+    }
+  }
+
   if (summary !== undefined) {
     NodeFs.appendFileSync(summary, table(results));
   }
   process.stdout.write(
     problems.length === 0
-      ? `${results.length} specs passed\n`
+      ? `${results.length} specs passed in ${Math.round((performance.now() - started) / 1000)} s\n`
       : `${problems.length} problems in ${results.filter((result) => result.problems.length > 0).length} of ${results.length} specs\n`,
   );
   return status(problems);

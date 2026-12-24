@@ -93,7 +93,8 @@ const command = (...args: ReadonlyArray<string>) =>
 describe("a spec's module comment", () => {
   it("names the covered code, the bounds and what the model leaves out", () => {
     const read = header(
-      "Run dispatch.",
+      "Run dispatch in",
+      "@mori/core's Notebook.",
       "",
       "@covers src/Notebook.ts#make.dispatch 0123456789abcdef",
       "@covers src/executions.ts",
@@ -318,9 +319,55 @@ describe("verify", { timeout: 60_000 }, () => {
     expect(status).toBe(1);
     expect(messages).toEqual([
       expect.stringContaining("the check left something out: tla-ts calls no describe"),
-      "melt never happens, so the spec says nothing about what follows it",
+      "melt never changes anything, so the spec says nothing about what follows it",
       "no @mutation breaks alwaysTrue, so nothing shows it can fail",
     ]);
+  });
+
+  it("finds a deadlock that an action hides by writing the same values again", async () => {
+    copy(code);
+    copy(lamp, ['  if (plugged && variant !== "replugs") {\n    return;\n  }\n', ""]);
+    expect(await run({ variant: "jams" })).toMatchObject({ status: 0, messages: [] });
+
+    copy(
+      lamp,
+      ['  if (plugged && variant !== "replugs") {\n    return;\n  }\n', ""],
+      ['variant === "jams" && on', "on"],
+    );
+    const { output, messages, status } = await run();
+    expect(status).toBe(1);
+    expect(messages).toEqual(["the spec breaks deadlock"]);
+    expect(output).toContain(
+      [
+        "     1. plug",
+        "          plugged = true",
+        "     2. press",
+        "          on = true",
+        "     then only plug can run, and changes nothing",
+      ].join("\n"),
+    );
+  });
+
+  it("takes a state where the spec may exit for an end", async () => {
+    copy(code);
+    copy(
+      lamp,
+      ['variant === "jams" && on', "on"],
+      [
+        "export const onlyLitWhilePlugged",
+        [
+          "const end = () => process.exit();",
+          "export const stops = () => {",
+          '  if (on && variant !== "jams") {',
+          "    end();",
+          "  }",
+          "};",
+          "export const onlyLitWhilePlugged",
+        ].join("\n"),
+      ],
+    );
+
+    expect(await run({ variant: "jams" })).toMatchObject({ status: 0, messages: [] });
   });
 
   it("could not run a spec that doesn't compile or takes too long", async () => {
@@ -392,12 +439,86 @@ const endless = [
   "",
 ].join("\n");
 
+describe("a pool", { timeout: 60_000 }, () => {
+  it("goes on with a new thread after a check it gave up on", async () => {
+    copy(lamp);
+    const path = NodePath.join(base, lamp);
+    const source = NodeFs.readFileSync(path, "utf8");
+    await using single = Pool.make(1, 20);
+    const ended: Array<string> = [];
+    const check = (name: string, text: string, weight: number) =>
+      single.check({ source: text, path, weight }).then((outcome) => {
+        ended.push(name);
+        return outcome.status;
+      });
+    // The first one starts at once. The others wait, and the heaviest goes first.
+    const statuses = await Promise.all([
+      check("broken", "export const = ;", 0),
+      check("light", source, 1),
+      check("heavy", source, 2),
+    ]);
+
+    expect(statuses).toEqual(["unfinished", "passed", "passed"]);
+    expect(ended).toEqual(["broken", "heavy", "light"]);
+
+    await using impatient = Pool.make(1, 2);
+    const [stopped, next] = await Promise.all([
+      impatient.check({ source: endless, path, weight: 1 }),
+      impatient.check({ source: "export const = ;", path, weight: 0 }),
+    ]);
+    expect(stopped.message).toBe("it took longer than 2 s, which --limit sets");
+    expect(next.message).not.toBe(stopped.message);
+  });
+});
+
+describe("the summary table", () => {
+  it("has a row for each spec, also for one that waits or could not run", () => {
+    const passed = {
+      status: "passed",
+      broke: [],
+      message: undefined,
+      steps: [],
+      ending: undefined,
+      states: 12,
+      depth: 3,
+      milliseconds: 1500,
+      rules: ["a", "b"],
+      idle: [],
+      skipped: [],
+    } as const;
+    const row = { file: "specs/A.tla.ts", run: passed, mutations: 2, findings: 1 };
+
+    expect(
+      Verify.table([
+        { ...row, problems: [] },
+        { ...row, problems: [{ kind: "failed", message: "" }] },
+        { ...row, problems: [{ kind: "unrunnable", message: "" }] },
+        { ...row, run: undefined, problems: [] },
+      ])
+        .split("\n")
+        .slice(4, 8),
+    ).toEqual([
+      "| A | 12 | 2 | 2 | 1 | 1.5 s | passed |",
+      "| A | 12 | 2 | 2 | 1 | 1.5 s | failed |",
+      "| A | 12 | 2 | 2 | 1 | 1.5 s | could not run |",
+      "| A | | | | | | waits for a full run |",
+    ]);
+  });
+});
+
 describe("the command", { timeout: 60_000 }, () => {
   it("exits with 2 when it could not run", () => {
     const { status, stderr } = command("scripts/fixtures/Missing.tla.ts");
 
     expect(status).toBe(2);
     expect(stderr).toBe("could not run: no spec at scripts/fixtures/Missing.tla.ts\n");
+  });
+
+  it("exits with 2 for a variant no spec has", () => {
+    expect(command("--variant", "melts", lamp)).toMatchObject({
+      status: 2,
+      stderr: "could not run: no spec named here has a variant melts\n",
+    });
   });
 
   it("exits with 0 when covered code is as recorded", () => {
@@ -413,6 +534,16 @@ describe("status", () => {
     expect(Verify.status([])).toBe(0);
     expect(Verify.status([unrunnable])).toBe(2);
     expect(Verify.status([unrunnable, failed])).toBe(1);
+  });
+});
+
+describe("shard", () => {
+  it("gives each spec to one shard", () => {
+    const all = Verify.specs([]);
+    const shards = [1, 2, 3].map((index) => Verify.shard(all, index, 3));
+
+    expect(shards.flat().toSorted()).toEqual(all.toSorted());
+    expect(shards.every((files) => files.length > 0)).toBe(true);
   });
 });
 

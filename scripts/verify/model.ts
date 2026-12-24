@@ -5,6 +5,7 @@
  * @module
  */
 import * as Tla from "tla";
+import * as Spec from "./spec.ts";
 
 /** One step of a counterexample. */
 interface Step {
@@ -33,7 +34,7 @@ export interface Run {
   readonly milliseconds: number;
   /** Every rule the check evaluated. */
   readonly rules: ReadonlyArray<string>;
-  /** The actions no reached state could take. */
+  /** The actions that never changed anything in any reached state. */
   readonly idle: ReadonlyArray<string>;
   /** What tla-ts says it left out or checked only in part. */
   readonly skipped: ReadonlyArray<string>;
@@ -119,14 +120,100 @@ const reason = (message: string) =>
 
 // Actions and the exports that only have to not throw are both steps of the generated
 // module, defined as `bump == heap' \in ApplyTo(Step8, ...)` and `... ApplyTo(Check9, ...)`.
-const checksOnly = (module: string) =>
-  new Set(
-    [
-      ...module.matchAll(
-        /^(\w+)(?:\([^)]*\))? == \w+' \\in ApplyTo\((?:Native)?Check\d/gm,
-      ),
-    ].map((match) => match[1]),
-  );
+const actions = (module: string) =>
+  [
+    ...module.matchAll(
+      /^(\w+)(?:\([^)]*\))? == \w+' \\in ApplyTo\((?:Native)?(Step|Check)\d/gm,
+    ),
+  ].flatMap(([, name, kind]) => (kind === "Step" && name !== undefined ? [name] : []));
+
+interface State {
+  readonly fingerprint: bigint;
+  readonly getRecord: () => Record<string, Tla.Value>;
+  readonly getAlias: () => Record<string, Tla.Value> | undefined;
+}
+
+/**
+ * Watches the states a check reaches for one that no action changes, though it is no end.
+ *
+ * tla-ts counts an action that writes the values a variable already has as a step, so
+ * it doesn't take such a state for a deadlock.
+ */
+const watch = (ends: ReadonlySet<string>) => {
+  // The first way each state was reached. Breadth-first search makes it a shortest one.
+  const reached = new Map<
+    bigint,
+    {
+      readonly state: State;
+      readonly from: bigint | undefined;
+      readonly label: string | undefined;
+    }
+  >();
+  const left = new Set<bigint>();
+  const effective = new Set<string>();
+  // The actions that leave a state as it is.
+  const repeated = new Map<bigint, Set<string>>();
+
+  return {
+    effective,
+    graph: {
+      addInitialState: (state: State) => {
+        reached.set(state.fingerprint, { state, from: undefined, label: undefined });
+      },
+      addStep: (
+        from: State,
+        to: State,
+        action: { readonly name: string; readonly label: string } | undefined,
+      ) => {
+        const name = action?.name ?? "";
+        if (from.fingerprint !== to.fingerprint || ends.has(name)) {
+          left.add(from.fingerprint);
+          effective.add(name);
+        } else {
+          const names = repeated.get(from.fingerprint) ?? new Set();
+          repeated.set(from.fingerprint, names.add(name));
+        }
+        if (!reached.has(to.fingerprint)) {
+          reached.set(to.fingerprint, {
+            state: to,
+            from: from.fingerprint,
+            label: action?.label,
+          });
+        }
+      },
+    },
+    /** The shortest way to a state every action leaves as it is, if there is one. */
+    stuck: () => {
+      const last = [...reached.keys()].find((fingerprint) => !left.has(fingerprint));
+      if (last === undefined) {
+        return undefined;
+      }
+      const steps: Array<Tla.TraceStep> = [];
+      let at: bigint | undefined = last;
+      while (at !== undefined) {
+        const step = reached.get(at);
+        if (step === undefined) {
+          break;
+        }
+        steps.unshift({
+          action: undefined,
+          label: step.label,
+          state: step.state.getAlias() ?? step.state.getRecord(),
+        });
+        at = step.from;
+      }
+      return { steps, actions: [...(repeated.get(last) ?? [])] };
+    },
+  };
+};
+
+/** Loads what tla-ts keeps for every check that follows, which can take seconds. */
+export const prepare = async () => {
+  await Tla.compile({
+    source: "export const holds = () => true;\n",
+    fileName: "prepare.ts",
+  });
+};
 
 /**
  * Compiles a spec's source from TypeScript and checks every state it can reach. Imports
@@ -144,29 +231,26 @@ export const check = async (source: string, path: string): Promise<Run> => {
     // fault.
     config.checkDeadlock = true;
     const printed: Array<string> = [];
+    const seen = watch(Spec.ends(source));
     // With several workers, tla-ts 0.0.24 fails on some specs that one worker checks.
     const result = await Tla.check({
       ...spec,
       config,
       workers: 1,
-      coverage: 10_000,
+      stateGraph: seen.graph,
       onPrint: (line) => printed.push(line),
     });
     const original = renamed(source);
     const notes: ReadonlyArray<string> =
       "notes" in spec && Array.isArray(spec.notes) ? spec.notes.map(String) : [];
     const module = spec.loadModule("ProgramCode") ?? "";
-    const passive = checksOnly(module);
-    const taken = new Map<string, number>();
-    for (const { kind, label, generated } of result.coverage?.relations ?? []) {
-      const name = /^\w+/.exec(label)?.[0] ?? label;
-      if (kind === "next" && !passive.has(name)) {
-        taken.set(name, (taken.get(name) ?? 0) + generated);
-      }
-    }
     const message =
       result.failure === undefined ? undefined : reason(result.failure.message);
     const { violation } = result;
+    // A state whose only other steps a constraint cuts off is no deadlock.
+    const isWhole =
+      config.constraints.length === 0 && config.actionConstraints.length === 0;
+    const stuck = result.status === "success" && isWhole ? seen.stuck() : undefined;
     const isUnfinished =
       (result.status === "success" && result.queuedStates > 0) ||
       (result.status === "error" && (message ?? "tla-ts").includes("tla-ts"));
@@ -175,24 +259,33 @@ export const check = async (source: string, path: string): Promise<Run> => {
       status: isUnfinished
         ? "unfinished"
         : result.status === "success"
-          ? "passed"
+          ? stuck === undefined
+            ? "passed"
+            : "broke"
           : result.status === "error"
             ? "threw"
             : "broke",
       broke:
-        violation === undefined
-          ? []
-          : (violation.properties ?? [violation.name]).map(original),
+        stuck === undefined
+          ? (
+              violation?.properties ?? (violation === undefined ? [] : [violation.name])
+            ).map(original)
+          : ["deadlock"],
       message: isUnfinished
         ? (message ?? `the search stopped with ${result.queuedStates} states left`)
         : message,
-      steps: trace(violation?.trace ?? result.failure?.trace ?? []),
-      ending: ending(violation),
+      steps: trace(stuck?.steps ?? violation?.trace ?? result.failure?.trace ?? []),
+      ending:
+        stuck === undefined
+          ? ending(violation)
+          : `then only ${stuck.actions.map(original).join(" and ")} can run, and changes nothing`,
       states: result.distinctStates,
       depth: result.depth,
       milliseconds: elapsed(),
       rules: [...config.invariants, ...config.properties].map(original),
-      idle: [...taken].flatMap(([name, steps]) => (steps > 0 ? [] : [original(name)])),
+      idle: actions(module).flatMap((name) =>
+        seen.effective.has(name) ? [] : [original(name)],
+      ),
       skipped: [
         ...notes,
         ...printed.flatMap((line) => {

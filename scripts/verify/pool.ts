@@ -42,8 +42,10 @@ export const make = (size: number, limit: number): Pool => {
     if (job === undefined) {
       return;
     }
-    const thread = idle.pop() ?? start();
-    const started = performance.now();
+    const warm = idle.pop();
+    const thread = warm ?? start();
+    let started = performance.now();
+    let timer: NodeJS.Timeout | undefined;
     const settle = (run: Model.Run, reusable: boolean) => {
       clearTimeout(timer);
       thread.off("message", answer).off("error", crash).off("exit", exit);
@@ -58,15 +60,22 @@ export const make = (size: number, limit: number): Pool => {
     };
     const stop = (message: string) =>
       settle(Model.unfinished(message, Math.round(performance.now() - started)), false);
-    const timer = setTimeout(
-      () => stop(`it took longer than ${limit} s, which --limit sets`),
-      limit * 1000,
-    );
-    const answer = (run: Model.Run) => settle(run, true);
+    const begin = () => {
+      started = performance.now();
+      timer = setTimeout(
+        () => stop(`it took longer than ${limit} s, which --limit sets`),
+        limit * 1000,
+      );
+    };
+    const answer = (message: Model.Run | "ready") =>
+      message === "ready" ? begin() : settle(message, true);
     const crash = (error: unknown) => stop(String(error));
     const exit = (code: number) =>
       stop(`the checking thread stopped with code ${code}`);
     thread.on("message", answer).on("error", crash).on("exit", exit);
+    if (warm !== undefined) {
+      begin();
+    }
     thread.postMessage({ source: job.source, path: job.path });
     next();
   };
