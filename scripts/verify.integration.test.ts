@@ -15,6 +15,7 @@ import {
 import * as Verify from "./verify.ts";
 import * as Covers from "./verify/covers.ts";
 import * as Pool from "./verify/pool.ts";
+import * as Probe from "./verify/probe.ts";
 import * as Shape from "./verify/shape.ts";
 import * as Spec from "./verify/spec.ts";
 
@@ -161,6 +162,7 @@ const problems = (rule: string, ...lines: ReadonlyArray<string>) =>
     [
       'const variant = "none" as "none" | "bad";',
       "let n = 0;",
+      "export const tick = () => { n += 1; };",
       "let wrong = false;",
       'let phase: "on" | "off" | "lost" = "on";',
       ...lines,
@@ -170,8 +172,7 @@ const problems = (rule: string, ...lines: ReadonlyArray<string>) =>
   ).map((problem) => problem.split(", so ")[0]);
 /** An action of that spec. */
 const step = (...body: ReadonlyArray<string>) =>
-  `export /** An action of that spec. */
-const step = () => { ${body.join(" ")} };`;
+  `export const step = () => { ${body.join(" ")} };`;
 
 describe("a rule that only its mutation can break", () => {
   it("is one that reads the variant", () => {
@@ -181,7 +182,9 @@ describe("a rule that only its mutation can break", () => {
   });
 
   it("is one that reads what only a variant writes, however it is written", () => {
-    const only = ["rule reads `wrong`, which only a variant changes"];
+    const only = [
+      "rule reads `wrong`, which only a variant changes (`wrong` from `variant`)",
+    ];
 
     for (const body of [
       ['if (variant === "bad") { wrong = true; }'],
@@ -208,7 +211,116 @@ describe("a rule that only its mutation can break", () => {
         'phase !== "lost"',
         step('phase = "off";', 'if (variant === "bad") { phase = "lost"; }'),
       ),
-    ).toEqual(['rule looks for `phase` to be "lost", which only a variant sets']);
+    ).toEqual([
+      'rule looks for `phase` to be "lost", which only a variant sets (`phase` from `variant`)',
+    ]);
+  });
+
+  it("is one that a variant reaches through other names, which the message tells", () => {
+    const flag = "let flag = false;";
+    const through = "(`wrong` from `flag` from `variant`)";
+
+    for (const [way, ...lines] of [
+      [
+        through,
+        flag,
+        step("wrong = flag;"),
+        'export const mark = () => { flag = variant === "bad"; };',
+      ],
+      [
+        through,
+        flag,
+        step("if (flag) { wrong = true; }"),
+        'export const mark = () => { flag = variant === "bad"; };',
+      ],
+      [
+        "(`wrong` from `variant`)",
+        "const set = (value: boolean) => { wrong = value; };",
+        step('set(variant === "bad");'),
+      ],
+      [
+        "(`wrong` from `variant`)",
+        'const isBad = () => { return variant === "bad"; };',
+        step("wrong = isBad();"),
+      ],
+      ["(`wrong` from `variant`)", step('wrong = Boolean(Number(variant === "bad"));')],
+      [
+        "(`wrong` from `held` from `variant`)",
+        "const held = { a: false, b: false };",
+        step("wrong = held.a;"),
+        'export const hold = (at: "a" | "b") => { held[at] = n > 1 && variant === "bad"; };',
+      ],
+      [
+        "(`wrong` from `marks` from `variant`)",
+        "const marks = new Set<number>();",
+        step("wrong = marks.has(n);"),
+        'export const mark = () => { if (variant === "bad") { marks.add(n); } };',
+      ],
+      // Neither of two flags that copy each other changes first.
+      [
+        through,
+        flag,
+        step("wrong = flag;"),
+        'export const mark = () => { flag = wrong || variant === "bad"; };',
+      ],
+    ] as const) {
+      expect(problems("!wrong", ...lines)).toEqual([
+        `rule reads \`wrong\`, which only a variant changes ${way}`,
+      ]);
+    }
+    expect(
+      problems(
+        "isFine() && n < 9",
+        "const isFine = () => !wrong;",
+        step("n += 1;", 'wrong = variant === "bad";'),
+      ),
+    ).toEqual([
+      "rule asks for `isFine()`, which is always the same without a variant (`wrong` from `variant`)",
+    ]);
+  });
+
+  it("is not one that something else can still break", () => {
+    for (const [rule, ...lines] of [
+      // One call, one branch or one write that no variant decides is enough.
+      [
+        "!wrong",
+        "const set = (value: boolean) => { wrong = value; };",
+        step('set(variant === "bad");', "set(n > 2);"),
+      ],
+      [
+        "!wrong",
+        "let flag = false;",
+        step('flag = variant === "bad";', "wrong = flag || n > 2;"),
+      ],
+      [
+        "!wrong",
+        "let flag = false;",
+        step(
+          'if (variant === "bad") { flag = true; }',
+          "flag = n > 1;",
+          "wrong = flag;",
+        ),
+      ],
+      [
+        "!wrong",
+        step("switch (variant) {", 'case "none":', 'case "bad": wrong = true; }'),
+      ],
+      [
+        "!wrong",
+        "const held = new Map<string, boolean>();",
+        step("fill(held);", 'wrong = held.has("a");'),
+      ],
+      // An exemption that only a variant grants leaves the rest of the rule.
+      ["n < 3 || wrong", step("n += 1;", 'wrong = variant === "bad";')],
+      [
+        'n < 3 || phase === "lost"',
+        step("n += 1;", 'if (variant === "bad") { phase = "lost"; }'),
+      ],
+      // Nothing changes it, which is no work of a variant.
+      ["!wrong", step("n += 1;", "wrong = false;")],
+    ] as const) {
+      expect(problems(rule, ...lines)).toEqual([]);
+    }
   });
 
   it("is not one that reads what the state shows, whatever led there", () => {
@@ -248,6 +360,74 @@ describe("a rule that only its mutation can break", () => {
         "export const view = () => phase;",
       ),
     ).toEqual(["rule reads `n`, which the @view view leaves out"]);
+  });
+});
+
+describe("the probe", () => {
+  const source = [
+    'const variant = "none" as "none" | "bad";',
+    "let n = 0;",
+    "let wrong = false;",
+    "const limit = 3;",
+    "const isLow = () => { if (n > 9) { return false; } return true; };",
+    "export const add = () => {",
+    '  if (n >= limit || wrong || variant === "bad") { return; }',
+    "  n += 1;",
+    "  if (n > 1 && n < 3) { wrong = false; }",
+    "};",
+    "export const stops = () => { if (n === limit) { process.exit(); } };",
+    "export const few = () => n <= limit;",
+    "export const low = () => isLow();",
+  ].join("\n");
+
+  it("drops one condition of an action at a time, and none that a variant names", () => {
+    const changes = Probe.changes(source, ["few", "low"]);
+
+    expect(changes.map(({ name }) => name)).toEqual([
+      "line 7: n >= limit",
+      "line 9: n > 1",
+      "line 9: n < 3",
+    ]);
+    expect(changes[0]?.source).toContain('if (false || wrong || variant === "bad")');
+    expect(changes[1]?.source).toContain("if (true && n < 3)");
+  });
+
+  it("names the rules that no change breaks, and counts the ones without an answer", async () => {
+    const results: Array<Probe.Result> = [];
+    const asked: Array<ReadonlyArray<string>> = [];
+    const answers = [
+      { status: "broke", broke: ["few"] },
+      { status: "passed", broke: [] },
+      { status: "unfinished", broke: [] },
+      { status: "passed", broke: [] },
+    ] as const;
+
+    await Probe.run(
+      [{ file: "A.tla.ts", source, rules: ["few", "low"] }],
+      1,
+      (_file, _source, rules) => {
+        asked.push(rules);
+        const answer = answers[asked.length - 1] ?? { status: "threw", broke: [] };
+        return Promise.resolve({
+          ...answer,
+          message: undefined,
+          steps: [],
+          ending: undefined,
+          states: 1,
+          depth: 1,
+          milliseconds: 1,
+          rules: [],
+          idle: [],
+          skipped: [],
+        });
+      },
+      (result) => results.push(result),
+    );
+
+    expect(asked).toEqual([["few", "low"], ["low"], ["low"], ["low"]]);
+    expect(results).toMatchObject([
+      { file: "A.tla.ts", changes: 3, open: 1, unbroken: ["low"] },
+    ]);
   });
 });
 

@@ -7,11 +7,14 @@ import * as NodeOs from "node:os";
 import * as NodeWorker from "node:worker_threads";
 import * as Model from "./model.ts";
 
-interface Job {
+/** One check. */
+export interface Job {
   readonly source: string;
   readonly path: string;
   /** Jobs that weigh more start first. */
   readonly weight: number;
+  /** Checks these rules only, and no deadlocks. */
+  readonly only?: ReadonlyArray<string>;
 }
 
 /** Checks specs until it is disposed, which stops its threads. */
@@ -116,7 +119,7 @@ export const make = (size: number, limit: number, megabytes = heap): Pool => {
     if (warm !== undefined) {
       begin();
     }
-    thread.postMessage({ source: job.source, path: job.path });
+    thread.postMessage({ source: job.source, path: job.path, only: job.only });
     next();
   };
 

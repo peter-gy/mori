@@ -335,7 +335,10 @@ something could not run, such as a spec that does not compile. CI requires 0.
 6. A rule that only its own mutation can break proves nothing. Compute each observation
    from the state, outside the branch that `variant` guards, so that any other path that
    breaks the rule is noticed too. `verify` refuses a rule whose text reads `variant`, or
-   a variable that only a variant changes.
+   with a part that holds whatever happens until a variant changes what it reads, and
+   names the way from `variant` to it. `node scripts/verify.ts --probe <spec>` goes
+   further and takes minutes. It drops each condition of each action in turn and lists
+   the rules that no such change breaks, for you to read.
 7. Cover every guard that a mutation names with a `@covers`. Drift reports no change to
    code that no tag names.
 8. Read the spec against the code once more and record the fingerprints with

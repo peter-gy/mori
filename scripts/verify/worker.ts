@@ -8,11 +8,12 @@
  */
 import * as NodeWorker from "node:worker_threads";
 import * as Model from "./model.ts";
+import type { Job } from "./pool.ts";
 
 await Model.prepare();
 NodeWorker.parentPort?.postMessage("ready");
-NodeWorker.parentPort?.on("message", (job: { source: string; path: string }) => {
-  void Model.check(job.source, job.path).then((run) =>
+NodeWorker.parentPort?.on("message", (job: Pick<Job, "source" | "path" | "only">) => {
+  void Model.check(job.source, job.path, job.only).then((run) =>
     NodeWorker.parentPort?.postMessage(run),
   );
 });

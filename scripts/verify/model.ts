@@ -217,9 +217,14 @@ export const prepare = async () => {
 
 /**
  * Compiles a spec's source from TypeScript and checks every state it can reach. Imports
- * resolve from `path`, which doesn't have to hold the same source.
+ * resolve from `path`, which doesn't have to hold the same source. With `only`, it
+ * checks these rules and no others, deadlocks included.
  */
-export const check = async (source: string, path: string): Promise<Run> => {
+export const check = async (
+  source: string,
+  path: string,
+  only?: ReadonlyArray<string>,
+): Promise<Run> => {
   const started = performance.now();
   const elapsed = () => Math.round(performance.now() - started);
 
@@ -229,7 +234,16 @@ export const check = async (source: string, path: string): Promise<Run> => {
     // tla-ts leaves deadlocks out of a TypeScript check unless asked. A spec ends where one
     // of its actions calls `process.exit()`, and any other state without a next one is a
     // fault.
-    config.checkDeadlock = true;
+    config.checkDeadlock = only === undefined;
+    const original = renamed(source);
+    if (only !== undefined) {
+      config.invariants = config.invariants.filter((name) =>
+        only.includes(original(name)),
+      );
+      config.properties = config.properties.filter((name) =>
+        only.includes(original(name)),
+      );
+    }
     const printed: Array<string> = [];
     const seen = watch(Shape.ends(source));
     // With several workers, tla-ts 0.0.24 fails on some specs that one worker checks.
@@ -240,7 +254,6 @@ export const check = async (source: string, path: string): Promise<Run> => {
       stateGraph: seen.graph,
       onPrint: (line) => printed.push(line),
     });
-    const original = renamed(source);
     const notes: ReadonlyArray<string> =
       "notes" in spec && Array.isArray(spec.notes) ? spec.notes.map(String) : [];
     const module = spec.loadModule("ProgramCode") ?? "";
@@ -250,7 +263,9 @@ export const check = async (source: string, path: string): Promise<Run> => {
     const cuts = [...config.constraints, ...config.actionConstraints].map(original);
     // A state whose only other steps a constraint cuts off looks like a deadlock.
     const stuck =
-      result.status === "success" && cuts.length === 0 ? seen.stuck() : undefined;
+      result.status === "success" && cuts.length === 0 && only === undefined
+        ? seen.stuck()
+        : undefined;
     const isUnfinished =
       (result.status === "success" && result.queuedStates > 0) ||
       (result.status === "error" && (message ?? "tla-ts").includes("tla-ts"));

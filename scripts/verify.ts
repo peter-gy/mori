@@ -30,6 +30,10 @@
  * whole file. Once you have read a changed declaration against the spec, `--sync`
  * records its fingerprint. It changes only the specs named on the command line.
  *
+ * `--probe` looks further, by hand and slowly. It drops each condition of each action in
+ * turn and lists the rules that no such change breaks. Those are leads to read, so they
+ * don't fail the run.
+ *
  * The exit status is 0 if everything passed, 1 if a check, a variant or a fingerprint
  * failed, and 2 if something could not run and nothing failed.
  *
@@ -42,6 +46,7 @@
  * node scripts/verify.ts --variant dropsFence packages/@mori-core/specs/RunDispatch.tla.ts
  * node scripts/verify.ts --full --jobs 4 --limit 600
  * node scripts/verify.ts --shard 1/2
+ * node scripts/verify.ts --probe --jobs 8 --limit 20
  * node scripts/verify.ts --drift
  * node scripts/verify.ts --sync packages/@mori-core/specs/RunDispatch.tla.ts
  * ```
@@ -57,6 +62,7 @@ import * as NodeUtil from "node:util";
 import * as Covers from "./verify/covers.ts";
 import type * as Model from "./verify/model.ts";
 import * as Pool from "./verify/pool.ts";
+import * as Probe from "./verify/probe.ts";
 import * as Shape from "./verify/shape.ts";
 import * as Spec from "./verify/spec.ts";
 
@@ -351,6 +357,38 @@ const drift = (files: ReadonlyArray<string>) => {
   return status(problems);
 };
 
+/** Lists the rules that notice none of the conditions an action could lose. */
+const probe = async (files: ReadonlyArray<string>, pool: Pool.Pool, jobs: number) => {
+  const check = (file: string, source: string, only: ReadonlyArray<string>) =>
+    pool.check({ source, path: NodePath.join(root, file), weight: 1, only });
+  const written = await Promise.all(
+    files.map(async (file) => {
+      const source = NodeFs.readFileSync(NodePath.join(root, file), "utf8");
+      const run = await pool.check({
+        source,
+        path: NodePath.join(root, file),
+        weight: 2,
+      });
+      return { file, source, rules: run.rules, status: run.status };
+    }),
+  );
+  const broken = written.filter(({ status: ended }) => ended !== "passed");
+  if (broken.length > 0) {
+    throw new Error(
+      `a spec has to pass as written first: ${broken.map(({ file }) => file).join(", ")}`,
+    );
+  }
+  await Probe.run(written, jobs, check, ({ file, changes, open, unbroken }) => {
+    const unknown = open === 0 ? "" : `, ${open} without an answer`;
+    process.stdout.write(
+      `${unbroken.length === 0 ? "ok  " : "look"} ${file}  ${changes} changes${unknown}\n${unbroken
+        .map((rule) => `     no change breaks ${rule}\n`)
+        .join("")}`,
+    );
+  });
+  return 0;
+};
+
 const positive = (value: string, flag: string) => {
   const number = Number(value);
   if (!Number.isInteger(number) || number < 1) {
@@ -374,6 +412,7 @@ const main = async (args: Array<string>) => {
     allowPositionals: true,
     options: {
       drift: { type: "boolean", default: false },
+      probe: { type: "boolean", default: false },
       sync: { type: "boolean", default: false },
       full: { type: "boolean", default: false },
       variant: { type: "string" },
@@ -436,6 +475,9 @@ const main = async (args: Array<string>) => {
     process.stdout.write(`${jobs} checks at once, as many as the memory here holds\n`);
   }
   await using pool = Pool.make(jobs, positive(values.limit, "--limit"));
+  if (values.probe) {
+    return await probe(files, pool, jobs);
+  }
   const results = await verify({
     files,
     full: values.full,
