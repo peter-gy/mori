@@ -442,6 +442,57 @@ it.live("skips nothing of a run cancelled as soon as the notebook hands it over"
   }).pipe(Effect.scoped),
 );
 
+it("leaves a for await loop as the cell wrote it", async () => {
+  const s = await open(implementation, {
+    "loops.js": notebookFile({
+      missing: "const box = {};\nfor await (const row of box.rows) {}",
+      settled: `const items = {
+  [Symbol.asyncIterator]() {
+    let left = 2;
+    return {
+      next: async () =>
+        left-- > 0
+          ? { value: Promise.reject(new Error("no " + left)), done: false }
+          : { value: undefined, done: true },
+    };
+  },
+};
+const seen = [];
+for await (const item of items) seen.push(await item.catch((error) => error.message));
+seen.join()`,
+      labels: `let sum = 0;
+if (sum === 0) outer: inner: for await (const x of [1, 2, 3])
+  for (const y of [1, 2]) {
+    if (y === 2) continue outer;
+    if (x === 3) break outer;
+    sum += x;
+  }
+else sum = -1;
+sum`,
+    }),
+  });
+
+  try {
+    const notebook = await s.notebook("loops.js");
+
+    await notebook.start();
+    await notebook.run("missing", "settled", "labels");
+    const state = await notebook.state();
+    const missing = result(state, "missing").outcome;
+
+    // The engine words the error, and names what the cell iterates.
+    expect(missing).toMatchObject({
+      kind: "failed",
+      error: { name: "TypeError", range: { start: { line: 1 } } },
+    });
+    expect(JSON.stringify(missing)).not.toContain("items");
+    expect(result(state, "settled").output?.data).toContain("no 1,no 0");
+    expect(result(state, "labels").output?.data).toBe("3");
+  } finally {
+    await s.close();
+  }
+});
+
 it("runs none of an interrupted cell's code after its await", async () => {
   const s = await open(implementation, {
     "late.js": notebookFile({

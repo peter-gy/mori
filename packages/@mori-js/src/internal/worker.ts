@@ -98,8 +98,6 @@ interface Handle {
   readonly check: () => void;
   /** Checks as code goes on after an `await`, whose value it answers. */
   readonly resumed: <A>(value: A) => A;
-  /** The items of a `for await` loop, with a check once each one and the end arrived. */
-  readonly each: <A>(items: AsyncIterable<A> | Iterable<A>) => AsyncIterable<A>;
   value: unknown;
 }
 
@@ -128,14 +126,6 @@ function resumed<A>(value: A): A {
   check();
 
   return value;
-}
-
-async function* each<A>(items: AsyncIterable<A> | Iterable<A>) {
-  for await (const item of items) {
-    check();
-    yield item;
-  }
-  check();
 }
 
 /** Joins template parts, inserting markup as is and other values as `text` makes them. */
@@ -299,7 +289,7 @@ async function evaluate(
   context: Context,
   abandoned: Promise<never>,
 ): Promise<Messages.Result> {
-  const handle: Handle = { check, resumed, each, value: undefined };
+  const handle: Handle = { check, resumed, value: undefined };
 
   try {
     const compiled: unknown = NodeVm.runInThisContext(request.source, {
@@ -476,7 +466,8 @@ const decodeRequest = Schema.decodeUnknownSync(Messages.Request);
 const filenameOf = (request: typeof Messages.Run.Type) =>
   "cell:" + encodeURIComponent(request.label);
 
-port?.on("message", (message: unknown) => {
+/** Handles one message of the supervisor. */
+const receive = (message: unknown) => {
   const request = decodeRequest(message);
 
   switch (request.kind) {
@@ -549,6 +540,7 @@ port?.on("message", (message: unknown) => {
       });
       break;
   }
-});
+};
 
+port?.on("message", receive);
 post({ kind: "ready" });

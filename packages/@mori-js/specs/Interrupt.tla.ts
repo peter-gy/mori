@@ -6,10 +6,12 @@
  * @covers packages/@mori-js/src/internal/worker.ts#stopped 76adaca6d7ec0b0a
  * @covers packages/@mori-js/src/internal/worker.ts#check bd491c744eff50f2
  * @covers packages/@mori-js/src/internal/worker.ts#resumed c2e13cf068a71ad5
- * @covers packages/@mori-js/src/internal/worker.ts#each 2ef47c379fa07e7c
- * @covers packages/@mori-js/src/internal/worker.ts#evaluate a2d72f857945869a
+ * @covers packages/@mori-js/src/internal/compile.ts#after d80a8779f593326e
+ * @covers packages/@mori-js/src/internal/worker.ts#evaluate b6d36f90684abbbb
  * @covers packages/@mori-js/src/internal/worker.ts#run 1ab3803ca21f48e2
- * @covers packages/@mori-js/src/internal/compile.ts#interruptible 3a1ec7520d6644fe
+ * @covers packages/@mori-js/src/internal/worker.ts#receive bed65a74946b90a4
+ * @covers packages/@mori-js/src/internal/compile.ts#guard ba7f515ec96f2997
+ * @covers packages/@mori-js/src/internal/compile.ts#interruptible b36d6f08ad2e88f2
  * @covers packages/@mori-lua/src/internal/worker.ts#halted 2d0ffee6c44d8759
  * @covers packages/@mori-lua/src/internal/worker.ts#evaluate 3d2b8cd594c0a724
  * @covers packages/@mori-core/src/Worker.ts#spawn c1dac94cdff0efbb

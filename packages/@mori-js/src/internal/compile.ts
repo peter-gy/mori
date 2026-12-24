@@ -85,16 +85,34 @@ function guard(
       ];
 }
 
-/** Passes the value of an expression through the handle's `method`. */
-const through = (
+/**
+ * Checks for an interrupt behind a `for await` loop, which awaited the end of its items.
+ *
+ * The loop and the labels in front of it become a block with the check, so a `continue`
+ * still finds its label and the loop itself stays as the cell wrote it.
+ */
+function after(
   handle: string,
-  method: "resumed" | "each",
-  node: Acorn.Expression,
-  depth: number,
-): Array<Insertion> => [
-  { at: node.start, text: handle + "." + method + "(", closes: false, depth },
-  { at: node.end, text: ")", closes: true, depth },
-];
+  loop: Acorn.ForOfStatement,
+  ancestors: ReadonlyArray<Acorn.Node>,
+): Array<Insertion> {
+  let outer: Acorn.Node = loop;
+  // Between the loop and the node around it, whose own insertions enclose these.
+  let depth = ancestors.length - 0.5;
+
+  for (const node of ancestors.slice(0, -1).toReversed()) {
+    if (node.type !== "LabeledStatement") {
+      break;
+    }
+    outer = node;
+    depth--;
+  }
+
+  return [
+    { at: outer.start, text: "{", closes: false, depth },
+    { at: outer.end, text: ";" + handle + ".check();}", closes: true, depth },
+  ];
+}
 
 /** The insertions that make loops, functions, and what follows an `await` interruptible. */
 function interruptible(handle: string, program: Acorn.Program): Array<Insertion> {
@@ -113,12 +131,15 @@ function interruptible(handle: string, program: Acorn.Program): Array<Insertion>
       insertions.push(...guard(handle, node.body, depth, false));
 
       if (node.type === "ForOfStatement" && node.await) {
-        insertions.push(...through(handle, "each", node.right, depth));
+        insertions.push(...after(handle, node, ancestors));
       }
     } else if (node.type === "CatchClause") {
       insertions.push(...guard(handle, node.body, depth, false));
     } else if (node.type === "AwaitExpression") {
-      insertions.push(...through(handle, "resumed", node, depth));
+      insertions.push(
+        { at: node.start, text: handle + ".resumed(", closes: false, depth },
+        { at: node.end, text: ")", closes: true, depth },
+      );
     } else if (
       node.type === "FunctionDeclaration" ||
       node.type === "FunctionExpression" ||
