@@ -300,4 +300,36 @@ describe("a notebook whose creation was not answered", () => {
       2000,
     );
   });
+
+  it("is another one once the client was shown the first", async () => {
+    const served = await host();
+    const { client, unanswered } = lossy(served);
+    const create = (options: { readonly signal?: AbortSignal } = {}) =>
+      client.createNotebook({ project_id: "p1", name: "Costs" }, options);
+    await unanswered(create);
+    // The catalog opens after the creation, so nothing in it names the request.
+    const catalog = new Session.HostSession(client);
+    cleanup.push(() => catalog.close());
+    const found = await catalog.waitFor(({ notebooks }) => notebooks.size === 2);
+    const shown = [...found.notebooks.keys()];
+
+    const again = await create();
+    expect(again).toMatchObject({ ok: true });
+    expect(shown).not.toContain(again.ok && again.data.id);
+  });
+
+  it("is the first one while nothing showed it to the client", async () => {
+    const served = await host();
+    const { client, unanswered } = lossy(served);
+    const create = (options: { readonly signal?: AbortSignal } = {}) =>
+      client.createNotebook({ project_id: "p1", name: "Costs" }, options);
+    await unanswered(create);
+
+    const again = await create();
+    const catalog = new Session.HostSession(client);
+    cleanup.push(() => catalog.close());
+    const { notebooks } = await catalog.ready;
+    expect([...notebooks.keys()]).toHaveLength(2);
+    expect([...notebooks.keys()]).toContain(again.ok && again.data.id);
+  });
 });

@@ -468,8 +468,8 @@ export class Client {
   readonly #mutations;
   /** What each open stream that carries a whole notebook has shown, by notebook id. */
   readonly #shown = new Map<string, Set<{ current: Shown.Shown }>>();
-  /** The notebooks that left the host. */
-  readonly #gone = new Set<string>();
+  /** The notebooks that the streams have shown, or that this client deleted. */
+  readonly #known = new Set<string>();
   #sequence = 0;
 
   constructor(url: string | URL, options: ClientOptions = {}) {
@@ -525,8 +525,20 @@ export class Client {
     });
   }
 
-  /** Whether the notebook a request made has left the host. */
-  readonly #left = ({ id }: { readonly id: string }) => this.#gone.has(id);
+  /**
+   * Sends a request that makes a notebook. A caller who had been shown the notebook of an
+   * earlier identical request asks for another one, whether or not the first is still there.
+   */
+  #make<A extends { readonly id: string }, E>(
+    send: (
+      idempotencyKey: string,
+    ) => Effect.Effect<[A, HttpClientResponse.HttpClientResponse], E>,
+  ) {
+    return Effect.suspend(() => {
+      const known = new Set(this.#known);
+      return this.#anew(send, ({ id }) => known.has(id));
+    });
+  }
 
   /** What the streams have shown of a notebook until now, for {@link Client.#anew}. */
   #views(id: string) {
@@ -606,9 +618,7 @@ export class Client {
       this.#mutations.saw(key);
     }
     if (event.event === "notebook") {
-      this.#gone.delete(event.data.notebook.id);
-    } else if (event.event === "notebook.removed") {
-      this.#gone.add(event.data.id);
+      this.#known.add(event.data.notebook.id);
     }
   };
 
@@ -671,14 +681,12 @@ export class Client {
     options: Mutation = {},
   ) {
     return this.#reply(
-      this.#anew(
-        (idempotencyKey) =>
-          this.#api.Host.create({
-            payload: Schema.decodeUnknownSync(Schemas.CreateNotebookRequest)(payload),
-            headers: { idempotencyKey },
-            responseMode: "decoded-and-response",
-          }),
-        this.#left,
+      this.#make((idempotencyKey) =>
+        this.#api.Host.create({
+          payload: Schema.decodeUnknownSync(Schemas.CreateNotebookRequest)(payload),
+          headers: { idempotencyKey },
+          responseMode: "decoded-and-response",
+        }),
       ),
       options,
     );
@@ -709,18 +717,16 @@ export class Client {
   /** Creates a scratch SQL notebook over two admitted data notebooks. */
   sqlJoin(projectId: string, left: string, right: string, options: Mutation = {}) {
     return this.#reply(
-      this.#anew(
-        (idempotencyKey) =>
-          this.#api["mori.sql.projects"].join({
-            params: { projectId: Schemas.ProjectId.make(projectId) },
-            payload: {
-              left: Schemas.NotebookId.make(left),
-              right: Schemas.NotebookId.make(right),
-            },
-            headers: { idempotencyKey },
-            responseMode: "decoded-and-response",
-          }),
-        this.#left,
+      this.#make((idempotencyKey) =>
+        this.#api["mori.sql.projects"].join({
+          params: { projectId: Schemas.ProjectId.make(projectId) },
+          payload: {
+            left: Schemas.NotebookId.make(left),
+            right: Schemas.NotebookId.make(right),
+          },
+          headers: { idempotencyKey },
+          responseMode: "decoded-and-response",
+        }),
       ),
       options,
     );
@@ -734,16 +740,14 @@ export class Client {
     options: Mutation = {},
   ) {
     return this.#reply(
-      this.#anew(
-        (idempotencyKey) =>
-          this.#api["mori.files.projects"].import({
-            params: { projectId: Schemas.ProjectId.make(projectId) },
-            query: { filename },
-            payload: bytes,
-            headers: { idempotencyKey },
-            responseMode: "decoded-and-response",
-          }),
-        this.#left,
+      this.#make((idempotencyKey) =>
+        this.#api["mori.files.projects"].import({
+          params: { projectId: Schemas.ProjectId.make(projectId) },
+          query: { filename },
+          payload: bytes,
+          headers: { idempotencyKey },
+          responseMode: "decoded-and-response",
+        }),
       ),
       options,
     );
@@ -870,7 +874,7 @@ export class Client {
         ),
       delete: (options: Mutation = {}) =>
         this.#reply(
-          Effect.tap(api.delete(call()), () => Effect.sync(() => this.#gone.add(id))),
+          Effect.tap(api.delete(call()), () => Effect.sync(() => this.#known.add(id))),
           options,
         ),
       open: (options: Mutation = {}) => this.#reply(api.open(call()), options),
