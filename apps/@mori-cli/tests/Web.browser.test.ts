@@ -2288,8 +2288,25 @@ it("previews the parameter while dragging and commits a drag or typed value once
     await expect.poll(() => doubled.textContent()).toBe(String(preview * 2));
     await slider.press("Enter");
     await slider.fill("3.125");
+    // A field that shows the earlier value for a frame reads as a refused one.
+    await slider.evaluate((field: HTMLInputElement) => {
+      const { get, set } =
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value") ?? {};
+      const shown: Array<string> = [];
+      Object.defineProperty(field, "value", {
+        configurable: true,
+        get: () => String(get?.call(field)),
+        set: (value: string) => {
+          shown.push(value);
+          set?.call(field, value);
+        },
+      });
+      Object.assign(window, { shownInField: shown });
+    });
     await slider.press("Enter");
     await expect.poll(() => doubled.textContent()).toBe("6.25");
+    const shown = await page.evaluate<Array<string>>("window.shownInField");
+    expect(shown.filter((value) => value !== "3.125")).toEqual([]);
     expect(await source.inputValue()).toBe("const rate = 3.125;");
     await slider.press("Enter");
     await slider.fill("99");

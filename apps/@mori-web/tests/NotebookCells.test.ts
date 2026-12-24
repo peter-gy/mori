@@ -399,6 +399,33 @@ describe("cell actions", () => {
     }),
   );
 
+  it.effect("keeps a name while the stream catches up, and sends it after", () =>
+    Effect.gen(function* () {
+      const { scene: s } = yield* openNotebook(props);
+      const field = HtmlLocator.role("textbox", { name: "Name of summary" });
+      s.loaded("notebook", live)
+        .expectMount(sorting)
+        .childEmit(Menu, "menu-summary", MenuEvents.Picked({ value: "rename" }))
+        .resolve(HtmlCommand.Focus, { found: true })
+        .type(field, "peak")
+        .loaded("notebook", { ...live, phase: "replay" })
+        .keydown(field, "Enter")
+        .expectExact()
+        .expect(field)
+        .toHaveValue("peak")
+        .loaded("notebook", live)
+        .expectMount(sorting)
+        .keydown(field, "Enter")
+        .expectExact(HtmlCommand.Focus, Notebook.Edit);
+      assert.deepStrictEqual(sent(s.pending[1]?.command.args).changes, [
+        { kind: "replace_cell", cell: { id: "summary", name: "peak" } },
+      ]);
+      s.resolve(HtmlCommand.Focus, { found: true })
+        .resolve(Notebook.Edit, { document: "doc-2", version: 2, cells: [] })
+        .resolve(Notebook.Save, "doc-2");
+    }),
+  );
+
   it.effect("adds a cell above the first from the right-click menu", () =>
     Effect.gen(function* () {
       const { scene: s } = yield* openNotebook(props);
