@@ -267,9 +267,11 @@ group("run dispatch", () => {
         // once it has returned, so the model takes them until nothing changes.
         const dispatch = () => {
           for (let step = 0; step < 4; step += 1) {
+            model.takeRun();
             model.reserve();
             model.send();
           }
+          model.closeRunner();
         };
         const observed = () => {
           const published = statuses(entries);

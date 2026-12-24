@@ -3,25 +3,57 @@
  * cancellation, interruption, a stop, and a backend that exits on its own take them
  * back.
  *
- * Each exported action is one indivisible step of `Notebook.ts`. The runner's hand-off
- * is two steps: `reserve` runs under the notebook's lock and `send` calls the backend after
- * the lock is released, still holding `control`. Commands that take `control` (cancel,
- * interrupt, stop) cannot run between them, while backend reports and new runs can.
- * The backend's `Exited` report is one of them: it closes the runner from a fiber of
- * its own, so a run reserved just before can still go to the exited backend.
+ * Each exported action is one indivisible step of `Notebook.ts`. The runner takes a run
+ * from its queue, waits until the backend works on none, and hands it over in two steps:
+ * `reserve` runs under the notebook's lock and `send` calls the backend after the lock is
+ * released, still holding `control`. Commands that take `control` (cancel, interrupt,
+ * stop) cannot run between them, while backend reports and new runs can. The runtime can
+ * also schedule a run of its own, which the runner waits for too. The backend's `Exited`
+ * report ends the runtime at any moment and closes the runner from a fiber of its own, so
+ * a run reserved just before can still go to the exited backend.
  *
  * The runtime's state is the shipped `internal/lifecycle.ts`, whose transitions the
  * actions take. A restart reserves a second runtime, which takes over once the first has
  * ended, as one does after a reset. Its `start` goes out under control once it is
  * prepared, which `Preparation.tla.ts` describes. No runs go to it.
  *
- * @covers packages/@mori-core/src/Notebook.ts 4cd06c06d932d699
+ * @covers packages/@mori-core/src/Notebook.ts#whenIdle 451c23ab7a09edfc
+ * @covers packages/@mori-core/src/Notebook.ts#make.landed 5901a66080c0c5a7
+ * @covers packages/@mori-core/src/Notebook.ts#make.reserve bb819bfad099d4e1
+ * @covers packages/@mori-core/src/Notebook.ts#make.reserveRuntime 64c717c7013ea9e8
+ * @covers packages/@mori-core/src/Notebook.ts#make.cancelPending e34e07cf3d62b86c
+ * @covers packages/@mori-core/src/Notebook.ts#make.finish 26490edc310be4e1
+ * @covers packages/@mori-core/src/Notebook.ts#make.advance 22c1433bbfb5d346
+ * @covers packages/@mori-core/src/Notebook.ts#make.accept 4e50583c3c177948
  * @covers packages/@mori-core/src/internal/lifecycle.ts 1e6039aa5f01c798
- * @covers packages/@mori-core/src/internal/executions.ts c7296973e490587b
- * @bounds two runs, one restart or reset, each run accepted at most once
+ * @bounds two runs accepted at most once each, one run the runtime schedules, one restart or reset
+ * @omits executions and what they show, which `CellResults` checks, and input replies, which only hold reports back
+ * @mutation sendsCompleted cancelledRunNeverReachesBackend the runner hands over a run without checking that it still waits
+ * @mutation jumpsQueue backendReceivesRunsInOrder the runner takes the newest run first
+ * @mutation skipsWait atMostOneRunInFlight the runner hands over a run while the backend works on another
+ * @mutation keepsPending pendingAndInFlightAreDisjoint a run handed over still counts as waiting
+ * @mutation forgetsEnd endedBackendGetsNoNewRuns the end of a runtime neither completes its runs nor stops its runner, which each keep them from the backend
+ * @mutation startsOutsideControl replacementGetsNoEarlierRuns a replacement's start does not wait for a run on its way out
+ * @mutation keepsEndedRuntime streamShowsTheState a runtime that was replaced stays on the stream
+ * @mutation leaksResources resourcesAreHeldOrReleasedOnce a runtime that ended keeps its runner and preparation
+ * @mutation revivesRun completedRunsStayCompleted a late report starts a run that was cancelled
+ * @mutation missesWakeup acceptedRunsSettle a run that lands does not wake the runner
  * @module
  */
 import * as Lifecycle from "../src/internal/lifecycle.ts";
+
+const variant = "none" as
+  | "none"
+  | "sendsCompleted"
+  | "jumpsQueue"
+  | "skipsWait"
+  | "keepsPending"
+  | "forgetsEnd"
+  | "startsOutsideControl"
+  | "keepsEndedRuntime"
+  | "leaksResources"
+  | "revivesRun"
+  | "missesWakeup";
 
 type Run = "r1" | "r2";
 type Status = "absent" | "queued" | "running" | "completed";
@@ -35,8 +67,10 @@ const status = new Map<Run, Status>([
 ]);
 // `pending`: accepted runs the backend has not received.
 const pending = new Set<Run>();
-// `inFlight`: the run the runner reserved for or handed to the backend.
-const inFlight = new Set<Run>();
+// `inFlight`: the run the runner reserved for or handed to the backend, and the one the
+// runtime scheduled itself.
+const inFlight = new Set<Run | "own">();
+let scheduled = false;
 // The runner's `Queue.unbounded<QueuedRun>`. Cancelling a run leaves its entry here.
 const queue: Array<Run> = [];
 // A runtime as a restart or a start reserves it, with resources named after it. The
@@ -69,7 +103,9 @@ let restarted = false;
 // The status the stream shows of each runtime, and what `advance` released, in order.
 const shown = new Map<string, string>([["rt1", "ready"]]);
 const released: Array<string> = [];
-// Whether the runner holds `control` between its `reserve` and its `send`.
+// The runner's fiber: whether it waits for `idle` or for control with the run it took,
+// and whether it holds `control` between its `reserve` and its `send`.
+let runner: "free" | "waits" | "asks" | "closed" = "free";
 let control: "free" | "dispatch" = "free";
 let taken: Run | "none" = "none";
 
@@ -78,6 +114,7 @@ let taken: Run | "none" = "none";
 const sent: Array<Run> = [];
 const cancelledInQueue = new Set<Run>();
 const completed = new Set<Run>();
+const accepted: Array<Run> = [];
 // Whether the backend exited on its own, the run the runner had reserved at that
 // moment, and the runs the backend received after that.
 let exited = false;
@@ -87,12 +124,22 @@ const sentAfterExit: Array<Run> = [];
 let replacementStarted = false;
 const sentAfterStart: Array<Run> = [];
 
+// landed(): the backend is done with a run, which wakes the runner once it has no other.
+const landed = (run: Run | "own") => {
+  if (!inFlight.delete(run) || inFlight.size > 0 || runner !== "waits") {
+    return;
+  }
+  if (variant !== "missesWakeup") {
+    runner = "asks";
+  }
+};
+
 const complete = (run: Run) => {
   status.set(run, "completed");
   completed.add(run);
   // apply(): a completed `Run` change leaves `pending` and lands the run.
   pending.delete(run);
-  inFlight.delete(run);
+  landed(run);
 };
 
 // advance(): enters the step's state, publishes what it shows, and lets go of resources.
@@ -101,11 +148,11 @@ const advance = (step: Lifecycle.Step<Lifecycle.State<string, string>, string>) 
   for (const change of step.published) {
     if (change._tag === "Put") {
       shown.set(change.runtime.id, change.runtime.state.status);
-    } else {
+    } else if (variant !== "keepsEndedRuntime") {
       shown.delete(change.id);
     }
   }
-  for (const resources of step.released) {
+  for (const resources of variant === "leaksResources" ? [] : step.released) {
     released.push(resources);
   }
 };
@@ -121,17 +168,35 @@ const cancelPending = () => {
   }
 };
 
-// finish(): interrupts every run, and the runner goes with the runtime. Its scope closes
-// from a fiber of its own, so a run it reserved can still be sent.
+// finish(): interrupts every run, and the runtime's resources go. The runner's scope
+// closes from a fiber of its own, so until then it may take its next step.
 const finish = (step: Lifecycle.Step<Lifecycle.State<string, string>, string>) => {
-  for (const run of runs) {
-    if (status.get(run) === "queued" || status.get(run) === "running") {
-      complete(run);
+  if (variant !== "forgetsEnd") {
+    for (const run of runs) {
+      if (status.get(run) === "queued" || status.get(run) === "running") {
+        complete(run);
+      }
     }
   }
+  landed("own");
   advance(step);
+};
+
+/** Scope.close(runner.scope): a run on its way out still goes. @fair */
+export const closeRunner = () => {
+  if (
+    state._tag === "Ready" ||
+    state._tag === "Stopping" ||
+    state._tag === "Replacing"
+  ) {
+    return;
+  }
+  if (runner === "closed" || control === "dispatch") {
+    return;
+  }
+  runner = "closed";
+  taken = "none";
   pending.clear();
-  inFlight.clear();
   queue.length = 0;
 };
 
@@ -143,28 +208,48 @@ export const accept = (run: Run) => {
   status.set(run, "queued");
   pending.add(run);
   queue.push(run);
+  accepted.push(run);
 };
 
-// handOver() waits for whenIdle, then decide() runs reserve() under the lock.
-export const reserve = () => {
-  if (!commands() || queue.length === 0 || inFlight.size > 0) {
+/** The runner takes the next run, then waits until the backend works on none. @fair */
+export const takeRun = () => {
+  if (runner !== "free" || queue.length === 0) {
     return;
   }
-  const run = queue.shift();
+  const run = variant === "jumpsQueue" ? queue.pop() : queue.shift();
   if (run === undefined) {
     return;
   }
-  // reserve(): "drop" once the runtime is not ready or the run completed.
-  if (state._tag !== "Ready" || status.get(run) === "completed") {
+  taken = run;
+  runner = inFlight.size === 0 || variant === "skipsWait" ? "asks" : "waits";
+};
+
+/** handOver(): decide() runs reserve() under the lock, with control. @fair */
+export const reserve = () => {
+  if (!commands() || runner !== "asks" || taken === "none") {
     return;
   }
-  pending.delete(run);
-  inFlight.add(run);
-  taken = run;
+  const ended = state._tag !== "Ready" && variant !== "forgetsEnd";
+  const gone = status.get(taken) === "completed" && variant !== "sendsCompleted";
+  // reserve(): "drop" once the runtime is not ready or the run completed.
+  if (ended || gone) {
+    taken = "none";
+    runner = "free";
+    return;
+  }
+  // "wait": the runtime scheduled a run of its own since the runner woke.
+  if (inFlight.size > 0 && variant !== "skipsWait") {
+    runner = "waits";
+    return;
+  }
+  if (variant !== "keepsPending") {
+    pending.delete(taken);
+  }
+  inFlight.add(taken);
   control = "dispatch";
 };
 
-// send(): engine.runCells, without the lock, still holding control.
+/** send(): engine.runCells, without the lock, still holding control. @fair */
 export const send = () => {
   if (control !== "dispatch" || taken === "none") {
     return;
@@ -178,11 +263,32 @@ export const send = () => {
   }
   taken = "none";
   control = "free";
+  runner = "free";
+};
+
+// The backend's Scheduled report: the runtime runs cells of its own accord.
+export const runtimeSchedules = () => {
+  if (state._tag !== "Ready" || scheduled) {
+    return;
+  }
+  scheduled = true;
+  inFlight.add("own");
+};
+
+/** The RunDone of the run the runtime scheduled. @fair */
+export const ownRunFinishes = () => {
+  if (!inFlight.has("own")) {
+    return;
+  }
+  landed("own");
 };
 
 // launch(): sends the start a replacement is owed, once it is prepared.
 export const sendOwedStart = () => {
-  if (!commands() || state._tag !== "Starting" || !state.owed) {
+  if (!commands() && variant !== "startsOutsideControl") {
+    return;
+  }
+  if (state._tag !== "Starting" || !state.owed) {
     return;
   }
   state = Lifecycle.claim(state);
@@ -208,7 +314,7 @@ export const cancelHeld = (run: Run) => {
 
 // interrupt(): every pending run finishes cancelled before engine.interrupt.
 export const interrupt = () => {
-  if (!commands() || state._tag !== "Ready") {
+  if (!commands() || state._tag !== "Ready" || pending.size === 0) {
     return;
   }
   cancelPending();
@@ -255,7 +361,7 @@ export const backendExits = () => {
     return;
   }
   exited = true;
-  reservedAtExit = taken;
+  reservedAtExit = control === "dispatch" ? taken : "none";
   // @ts-expect-error SAFETY: as above.
   finish(Lifecycle.end(state, { kind: "failed", message: null }, "t1"));
 };
@@ -267,20 +373,22 @@ export const backendResets = () => {
   }
   restarted = true;
   exited = true;
-  reservedAtExit = taken;
+  reservedAtExit = control === "dispatch" ? taken : "none";
   // @ts-expect-error SAFETY: as above.
   finish(Lifecycle.reset(state, "lost", "t1", reserved("rt2")));
 };
 
 // The backend's Started report for the run's first execution.
 export const backendStarts = (run: Run) => {
-  if (!sent.includes(run) || status.get(run) !== "queued") {
+  // Executions.start: only an execution that waits begins.
+  const waits = status.get(run) === "queued" || variant === "revivesRun";
+  if (!sent.includes(run) || !waits || status.get(run) === "running") {
     return;
   }
   status.set(run, "running");
 };
 
-// The backend's RunDone report.
+/** The backend's RunDone report, which follows every run it was sent. @fair */
 export const backendFinishes = (run: Run) => {
   if (!sent.includes(run) || status.get(run) === "completed") {
     return;
@@ -288,7 +396,8 @@ export const backendFinishes = (run: Run) => {
   complete(run);
 };
 
-const quiescent = () => commands() && queue.length === 0 && inFlight.size === 0;
+const quiescent = () =>
+  commands() && queue.length === 0 && taken === "none" && inFlight.size === 0;
 
 // Rules
 
@@ -296,21 +405,22 @@ const quiescent = () => commands() && queue.length === 0 && inFlight.size === 0;
 export const cancelledRunNeverReachesBackend = () =>
   ![...cancelledInQueue].some((run) => sent.includes(run));
 
-/** The backend receives each run at most once. */
-export const runSentAtMostOnce = () => new Set(sent).size === sent.length;
+/** The backend receives runs in the order they were accepted, each at most once. */
+export const backendReceivesRunsInOrder = () =>
+  sent.every(
+    (run, index) =>
+      index === 0 || accepted.indexOf(run) > accepted.indexOf(sent[index - 1] ?? run),
+  );
 
 /** The runner hands the backend one run at a time. */
-export const atMostOneRunInFlight = () => inFlight.size <= 1;
+export const atMostOneRunInFlight = () =>
+  runs.filter((run) => inFlight.has(run)).length <= 1;
 
 export const pendingAndInFlightAreDisjoint = () =>
   ![...pending].some((run) => inFlight.has(run));
 
-/** A run starts only once the backend received it. */
-export const onlySentRunsStart = () =>
-  runs.every((run) => status.get(run) !== "running" || sent.includes(run));
-
 /** After the backend exits, only the run the runner had reserved at exit reaches it. */
-export const exitedBackendGetsNoNewRuns = () =>
+export const endedBackendGetsNoNewRuns = () =>
   sentAfterExit.every((run) => run === reservedAtExit);
 
 /** No run reaches the backend after the replacement's `start`, which takes no run. */
@@ -344,6 +454,17 @@ export const resourcesAreHeldOrReleasedOnce = () => {
 /** A completed run stays completed. */
 export const completedRunsStayCompleted = () =>
   [...completed].every((run) => status.get(run) === "completed");
+
+const settled = () =>
+  runs.every((run) => status.get(run) === "absent" || status.get(run) === "completed");
+
+/**
+ * Every run the notebook accepted ends, though runs, commands and reports interleave.
+ *
+ * @leadsTo settled
+ */
+export const acceptedRunsSettle = () =>
+  runs.some((run) => status.get(run) === "queued" || status.get(run) === "running");
 
 /**
  * The model's observable state, which property tests compare with the real notebook.
