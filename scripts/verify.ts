@@ -372,13 +372,14 @@ const probe = async (files: ReadonlyArray<string>, pool: Pool.Pool, jobs: number
       return { file, source, rules: run.rules, status: run.status };
     }),
   );
-  const broken = written.filter(({ status: ended }) => ended !== "passed");
-  if (broken.length > 0) {
-    throw new Error(
-      `a spec has to pass as written first: ${broken.map(({ file }) => file).join(", ")}`,
+  const skipped = written.filter(({ status: ended }) => ended !== "passed");
+  for (const { file, status: ended } of skipped) {
+    process.stdout.write(
+      `skip ${file}  ${ended} as written, so its changes say nothing\n`,
     );
   }
-  await Probe.run(written, jobs, check, ({ file, changes, open, unbroken }) => {
+  const sound = written.filter(({ status: ended }) => ended === "passed");
+  await Probe.run(sound, jobs, check, ({ file, changes, open, unbroken }) => {
     const unknown = open === 0 ? "" : `, ${open} without an answer`;
     process.stdout.write(
       `${unbroken.length === 0 ? "ok  " : "look"} ${file}  ${changes} changes${unknown}\n${unbroken
@@ -386,7 +387,7 @@ const probe = async (files: ReadonlyArray<string>, pool: Pool.Pool, jobs: number
         .join("")}`,
     );
   });
-  return 0;
+  return skipped.length > 0 ? 2 : 0;
 };
 
 const positive = (value: string, flag: string) => {
