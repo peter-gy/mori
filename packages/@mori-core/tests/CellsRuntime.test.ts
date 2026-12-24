@@ -4,7 +4,7 @@
  */
 import { describe as group, expect, it } from "@effect/vitest";
 import type * as Bindings from "@mori/protocol/Bindings";
-import { Deferred, Effect, Stream } from "effect";
+import { Deferred, Effect, Fiber, Stream } from "effect";
 import * as Cells from "../src/Cells.ts";
 import type * as Engine from "../src/Engine.ts";
 import * as Host from "../src/Host.ts";
@@ -12,7 +12,7 @@ import type * as Protocol from "../src/Protocol.ts";
 import { Schemas } from "../src/Protocol.ts";
 import type * as Records from "../src/Records.ts";
 import type * as Transfer from "../src/Transfer.ts";
-import { body, cell, cellId, project, projectId } from "./fixtures.ts";
+import { body, cell, cellId, lockOf, project, projectId } from "./fixtures.ts";
 
 const n1 = "n1";
 
@@ -68,9 +68,15 @@ const gate = () => {
 /** What the sessions of a test's engine do, and wait for. */
 interface Script {
   /** Waits before an execution of the cell labelled so ends. */
-  readonly running?: (label: string, session: number) => Effect.Effect<void>;
+  readonly running?: (
+    label: string,
+    session: number,
+    reads: string,
+  ) => Effect.Effect<void>;
   /** Runs as a session launches, which fails when it throws. */
   readonly launching?: (session: number) => void;
+  /** Waits before a value a client committed is in the namespace. */
+  readonly assigning?: Effect.Effect<void>;
   /** Waits before the session has closed. */
   readonly closing?: (session: number) => Effect.Effect<void>;
   readonly spool?: Transfer.Spool;
@@ -111,7 +117,7 @@ const setup = Effect.fnUntraced(function* (
           Effect.gen(function* () {
             const read = inputs.map((name) => `${name}=${namespace.get(name) ?? "?"}`);
 
-            yield* script.running?.(label, session) ?? Effect.void;
+            yield* script.running?.(label, session, read.join(" ")) ?? Effect.void;
             for (const name of outputs) {
               namespace.set(name, label);
             }
@@ -127,7 +133,11 @@ const setup = Effect.fnUntraced(function* (
             return succeed([name]);
           }),
         export: () => Effect.sync(() => succeed([])),
-        assign: (name, text) => Effect.sync(() => void namespace.set(name, text)),
+        assign: (name, text) =>
+          Effect.andThen(
+            script.assigning ?? Effect.void,
+            Effect.sync(() => void namespace.set(name, text)),
+          ),
         forget: (names) =>
           Effect.sync(() => names.forEach((name) => namespace.delete(name))),
         read: () => Effect.succeed(null),
@@ -364,6 +374,105 @@ group("a live value", () => {
       yield* s.commit("pick", null);
       yield* s.finish("a");
       expect(s.ran).toEqual(["1 pick=null", "1 b pick=null"]);
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("runs its readers though an edit lands as the commit asks for them", () =>
+    Effect.gen(function* () {
+      const held = gate();
+      const s = yield* setup(
+        { a: "live pick 3", b: "y <- pick", c: "z <-" },
+        { assigning: held.pass },
+      );
+      const unlock = yield* Deferred.make<void>();
+
+      yield* s.finish("a");
+      const committing = yield* Effect.forkChild(s.commit("pick", 4));
+      yield* held.entered;
+      // A report under way holds the lock, and the edit waits for it before the commit does.
+      yield* lockOf(s.notebook)
+        .withPermits(1)(Deferred.await(unlock))
+        .pipe(Effect.forkChild);
+      yield* quiet;
+      const editing = yield* Effect.forkChild(
+        s.edit([{ kind: "replace_cell", base_etag: "*", cell: cell("c", "w <-") }]),
+      );
+      yield* quiet;
+      yield* held.open;
+      yield* quiet;
+      yield* Deferred.succeed(unlock, undefined);
+      yield* Fiber.join(editing);
+      yield* Fiber.join(committing);
+      yield* quiet;
+
+      expect(s.ran).toEqual(["1 pick=3", "1 b pick=3", "1 b pick=4"]);
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("never leaves a cell that read the earlier value looking current", () =>
+    Effect.gen(function* () {
+      const assigning = gate();
+      const first = gate();
+      let gated = false;
+      const s = yield* setup(
+        { a: "live pick 3", b: "y <- pick", c: "z <- pick y" },
+        {
+          onCellChange: "lazy",
+          assigning: assigning.pass,
+          running: (label) => (label === "b" && gated ? first.pass : Effect.void),
+        },
+      );
+
+      yield* s.finish("a");
+      yield* s.finish("c");
+      gated = true;
+      const run = yield* s.host.run({
+        key: null,
+        notebookId: n1,
+        body: { cells: [{ id: cellId("b") }, { id: cellId("c") }] },
+      });
+      yield* first.entered;
+      const committing = yield* Effect.forkChild(s.commit("pick", 4));
+      yield* assigning.entered;
+      // `c` runs while the value is on its way to the namespace.
+      yield* first.open;
+      yield* s.notebook.awaitRun(run.id);
+      yield* assigning.open;
+      yield* Fiber.join(committing);
+
+      const entries = yield* s.snapshot;
+      const read = records<Protocol.Execution>(entries, "execution").find(
+        (item) => item.cell_id === "c",
+      );
+      const pick = records<Protocol.Variable>(entries, "variable").find(
+        (item) => item.name === "pick",
+      );
+
+      expect(s.ran.at(-1)).toBe("1 c pick=3 y=b");
+      expect(pick?.revision.update).toBe(1);
+      expect(read?.state).toMatchObject({ depends_on: { pick: { update: 0 } } });
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("reruns its readers once for the values committed while they wait", () =>
+    Effect.gen(function* () {
+      const first = gate();
+      const s = yield* setup(
+        { a: "live pick 0", b: "y <- pick" },
+        { running: (_, __, reads) => (reads === "pick=1" ? first.pass : Effect.void) },
+      );
+
+      yield* s.finish("a");
+      yield* s.commit("pick", 1);
+      yield* first.entered;
+
+      for (let value = 2; value <= 20; value++) {
+        yield* s.commit("pick", value);
+      }
+      yield* first.open;
+      yield* quiet;
+
+      expect(s.ran).toEqual(["1 pick=0", "1 b pick=0", "1 b pick=1", "1 b pick=20"]);
     }).pipe(Effect.scoped),
   );
 });

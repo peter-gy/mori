@@ -70,3 +70,16 @@ it("counts its own runs and the runtime's reruns of the cells it reaches", () =>
     }).map((run) => run.id),
   ).toEqual(["mine", "rerun"]);
 });
+
+it("counts a rerun that was waiting as a commit arrived", () => {
+  const origin = { kind: "runtime" } as const;
+  const shown = state([{ id: "waiting", origin, cell: "total" }]);
+
+  expect(
+    Runs.caused(shown, {
+      before: Runs.begun(shown),
+      requestId: "agent-1",
+      cells: new Set(["total"]),
+    }).map((run) => run.id),
+  ).toEqual(["waiting"]);
+});

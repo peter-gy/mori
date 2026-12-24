@@ -1345,7 +1345,7 @@ export const layer = Tools.toolkit.toLayer(
                 if (runs) {
                   yield* allow(opened, "runtime.run");
                 }
-                const before = new Set(state.runs.keys());
+                const before = Runs.begun(state);
                 const { data, requestId } = yield* operations["mori.binding.commit"](
                   id,
                   {

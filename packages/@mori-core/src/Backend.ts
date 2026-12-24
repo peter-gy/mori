@@ -542,7 +542,7 @@ export interface Backend<Prepared = void> {
     | undefined;
 }
 
-/** A run the notebook accepted from {@link Context.schedule}. */
+/** The run that serves a request made with {@link Context.schedule}. */
 export interface Scheduled {
   readonly runId: Protocol.RunId;
   /**
@@ -565,7 +565,9 @@ export interface Context {
    *
    * Answers the run the notebook accepted, with a way to wait for its completion, or
    * null when it declined: the runtime is no longer the ready one, the document's etag
-   * moved, no cells were named, or the runtime stopped taking runs.
+   * moved, no cells were named, or the runtime stopped taking runs. A request for the
+   * same cells of the same document as a scheduled run that the backend has yet to
+   * receive answers with that run, which reads what changed until it begins.
    */
   readonly schedule?: (
     runtimeId: Protocol.RuntimeId,

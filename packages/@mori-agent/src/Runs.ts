@@ -127,6 +127,18 @@ export interface Change {
   readonly cells: ReadonlySet<string>;
 }
 
+/**
+ * The runs that began before a commit, which `before` names. A host answers a commit with
+ * a rerun of the same cells that still waits, and that run reads the new value.
+ */
+export const begun = ({ runs }: Pick<NotebookState, "runs">): ReadonlySet<string> =>
+  new Set(
+    runs
+      .values()
+      .filter((run) => run.state.status !== "queued")
+      .map((run) => run.id),
+  );
+
 /** The runs `change` caused so far, oldest first. */
 export const caused = (
   state: Pick<NotebookState, "runs" | "requests" | "executions">,

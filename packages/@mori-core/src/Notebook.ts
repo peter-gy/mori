@@ -381,8 +381,12 @@ interface Accepted {
 interface Runner {
   readonly scope: Scope.Closeable;
   readonly queue: Queue.Queue<Accepted>;
-  /** Runs accepted by the notebook that the backend has not received yet. */
-  readonly pending: Set<string>;
+  /**
+   * Runs accepted by the notebook that the backend has not received yet. One the backend
+   * asked for has the document and cells it asked for, which name the run it would get
+   * by asking again.
+   */
+  readonly pending: Map<string, string | null>;
   /**
    * Runs the backend is working on: the one the runner handed over, and any the
    * runtime scheduled itself. The runner hands over the next run only once it is empty.
@@ -591,12 +595,26 @@ export const make = Effect.fnUntraced(function* (options: Options) {
           ) {
             return null;
           }
+          const { pending } = state.resources.runner;
+          const asked = JSON.stringify([etag, cellIds]);
+
+          // A run that has yet to begin reads what its cells hold by then, so it serves
+          // a later request for the same cells too.
+          for (const [runId, held] of pending) {
+            const waiting = held === asked ? executions.run(runId) : undefined;
+
+            if (waiting !== undefined) {
+              return { runId: waiting.id, completed: Effect.asVoid(awaitRun(runId)) };
+            }
+          }
           const run = yield* accept(
             state,
             { kind: "runtime" },
             (runId) => ({ kind: "cells", runId, document: current, cellIds }),
             null,
           );
+
+          pending.set(run.id, asked);
 
           return { runId: run.id, completed: Effect.asVoid(awaitRun(run.id)) };
         }),
@@ -975,7 +993,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     const owner: Runner = {
       scope: yield* Scope.fork(scope),
       queue: yield* Queue.unbounded<Accepted>(),
-      pending: new Set(),
+      pending: new Map(),
       inFlight: new Set(),
       idle: null,
     };
@@ -1018,7 +1036,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
   const cancelPending = Effect.fnUntraced(function* ({ resources }: Live) {
     const at = now();
 
-    for (const runId of resources.runner.pending) {
+    for (const runId of resources.runner.pending.keys()) {
       yield* apply(executions.finish(runId, "cancelled", null, at));
     }
   });
@@ -1673,7 +1691,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       state: { status: "queued" },
     };
 
-    resources.runner.pending.add(run.id);
+    resources.runner.pending.set(run.id, null);
     yield* apply(executions.begin(run, requestId));
     yield* Queue.offer(resources.runner.queue, {
       run: queued(run.id),

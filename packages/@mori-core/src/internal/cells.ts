@@ -698,6 +698,31 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
         }),
       );
 
+    /**
+     * Has the notebook run the cells that read `name`, whose value a client changed.
+     *
+     * The notebook declines a run for a document an edit has replaced meanwhile, and the
+     * edit runs nothing, so the readers are then found in the document it left.
+     */
+    const rerun = (runtime: Runtime<C>, name: string): Effect.Effect<void> =>
+      Effect.suspend(() => {
+        const document = ctx.currentDocument?.() ?? committed;
+        const graph = analyze(document);
+        const readers = [...document.cells.values()].flatMap((cell) =>
+          graph.cells[cell.id]?.refs.includes(name) ? [cell.id] : [],
+        );
+
+        return ctx.schedule === undefined || current !== runtime
+          ? Effect.void
+          : Effect.flatMap(
+              ctx.schedule(runtime.id, document.etag, readers),
+              (scheduled) =>
+                scheduled === null && ctx.currentDocument?.().etag !== document.etag
+                  ? rerun(runtime, name)
+                  : Effect.void,
+            );
+      });
+
     const backend: Backend.Backend = {
       queryRelation: tables.query,
       prepare: () => Effect.void,
@@ -760,10 +785,16 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
 
           runtime.live.set(id, { ...held, binding: { ...held.binding, value } });
 
-          if (session === null || !results.update(id)) {
+          if (session === null || results.revision(id) === undefined) {
             return;
           }
+          // The namespace changes before the revision does, so a cell that runs in
+          // between can look outdated, and none looks current with the earlier value.
           yield* session.assign(id, JSON.stringify(value), held.cell);
+
+          if (!results.update(id)) {
+            return;
+          }
           report(
             Backend.Event.VariableUpdated({
               runtimeId: runtime.id,
@@ -773,16 +804,9 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
           );
 
           // Under `lazy`, an owner such as a composite host runs the readers itself.
-          if (options.onCellChange !== "autorun" || ctx.schedule === undefined) {
-            return;
+          if (options.onCellChange === "autorun") {
+            yield* rerun(runtime, id);
           }
-          const document = ctx.currentDocument?.() ?? committed;
-          const graph = analyze(document);
-          const readers = [...document.cells.values()].flatMap((cell) =>
-            graph.cells[cell.id]?.refs.includes(id) ? [cell.id] : [],
-          );
-
-          yield* ctx.schedule(runtime.id, document.etag, readers);
         }),
       syntax: options.syntax,
       readValue: (name, revision, accept) =>
