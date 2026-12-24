@@ -126,12 +126,15 @@ describe("Runtime inputs", () => {
     Effect.gen(function* () {
       const control = { kind: "number" as const, min: 0, max: 10, step: 1 };
       const scene = yield* editor(control, 5);
-      const settle = (value: number, version: string) =>
+      const settle = (value: number, version: number) =>
         scene
           .childEmit(
             NumberControl,
             "level",
-            NumberControlEvents.Committed({ value, version }),
+            NumberControlEvents.Committed({
+              value,
+              seen: { name: String(version), version },
+            }),
           )
           .keepPending(Notebook.CommitBinding);
       const commit = () => sent(scene.pending[0]?.command.args);
@@ -143,9 +146,9 @@ describe("Runtime inputs", () => {
         value,
       });
 
-      settle(6, "3");
-      settle(7, "3");
-      settle(8, "3").expectExact(Notebook.CommitBinding);
+      settle(6, 3);
+      settle(7, 3);
+      settle(8, 3).expectExact(Notebook.CommitBinding);
       assert.deepStrictEqual(commit(), { runtime_id: "rt1", revision: 3, value: 6 });
       scene
         .resolve(Notebook.CommitBinding, taken(4, 6))
@@ -154,7 +157,7 @@ describe("Runtime inputs", () => {
       scene.resolve(Notebook.CommitBinding, taken(5, 8)).expectNone();
 
       // A gesture that began before the last answer goes on from the control's own work.
-      settle(9, "4");
+      settle(9, 4);
       assert.deepStrictEqual(commit(), { runtime_id: "rt1", revision: 5, value: 9 });
       scene.resolve(Notebook.CommitBinding, taken(6, 9));
     }),

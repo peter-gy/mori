@@ -7,7 +7,7 @@ const props = {
   label: "growth",
   value: 0.06,
   step: 0.0006,
-  version: "etag-1",
+  seen: { name: "etag-1", version: 1 },
   disabled: false,
   pending: false,
 };

@@ -54,6 +54,17 @@ const conflict = (current: string) =>
     decisions: [],
   });
 
+/** The parameter `year` in a cell at `version`, whose etag names its content. */
+const at = (year: number, version: number) => {
+  const input = props(`%%sql\nyear = ${year}`);
+  return {
+    ...input,
+    run: false,
+    save: false,
+    cell: { ...input.cell, etag: `etag-${year}`, version },
+  };
+};
+
 describe("SourceParameter", () => {
   it.effect("runs and saves the accepted source revision", () =>
     Effect.gen(function* () {
@@ -139,7 +150,11 @@ describe("SourceParameter", () => {
 
   it.effect("runs and saves only the last of several quick changes", () =>
     Effect.gen(function* () {
-      const s = yield* HtmlScene.make(SourceParameter, props("%%sql\nyear = 2020"));
+      const s = yield* HtmlScene.make(SourceParameter, {
+        ...at(2020, 1),
+        run: true,
+        save: true,
+      });
       const increase = HtmlLocator.role("button", { name: "Increase year" });
 
       s.click(increase)
@@ -172,6 +187,30 @@ describe("SourceParameter", () => {
       })
         .resolve(Notebook.Settle, { run: null, save: null })
         .expectNone();
+    }),
+  );
+
+  it.effect("goes on after someone put the value back", () =>
+    Effect.gen(function* () {
+      const s = yield* HtmlScene.make(SourceParameter, at(2020, 1));
+      const increase = HtmlLocator.role("button", { name: "Increase year" });
+      const accept = (version: number) =>
+        s.resolve(Notebook.Edit, {
+          cells: [{ id: "growth", etag: "etag-2021", version }],
+          document: `doc-${version}`,
+          version,
+        });
+
+      s.click(increase);
+      accept(2).props(at(2021, 2));
+      // An etag names content, so the first one is back.
+      s.props(at(2020, 3)).click(increase).expectExact(Notebook.Edit);
+      assert.deepStrictEqual(read(s.pending[0]?.command.args), {
+        cells: { growth: "etag-2020" },
+        order: null,
+        appConfig: null,
+      });
+      accept(4).expectNone();
     }),
   );
 

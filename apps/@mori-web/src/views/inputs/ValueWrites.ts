@@ -16,27 +16,37 @@
  */
 import type { Schema } from "effect";
 
+/**
+ * A revision of the value: what the host calls it, and its place in the host's count.
+ *
+ * Only the count tells two revisions apart. An etag names content, so it comes back once
+ * someone takes a change back.
+ */
+export interface Revision {
+  readonly name: string;
+  readonly version: number;
+}
+
 /** One control's changes that the stream does not show yet. */
 export interface State {
   /** The change on its way, and the revision it names as its precondition. */
   readonly sending: Write | null;
-  /** The latest change made while another was on its way. */
-  readonly next: { readonly value: Schema.Json } | null;
+  /** The latest change made while another was on its way, and what its person saw. */
+  readonly next: { readonly value: Schema.Json; readonly seen: Revision } | null;
   /** The latest change the host took. */
   readonly taken: {
     readonly value: Schema.Json;
-    /** The revision it wrote, and that revision's place in the host's count. */
-    readonly revision: string;
-    readonly version: number;
-    /** The revisions this control replaced on the way there. */
-    readonly replaced: ReadonlyArray<string>;
+    /** The revision it wrote. */
+    readonly revision: Revision;
+    /** The version from which every change up to that revision is this control's own. */
+    readonly since: number;
   } | null;
 }
 
 /** A change to send: the value, and the revision it replaces. */
 export interface Write {
   readonly value: Schema.Json;
-  readonly base: string;
+  readonly base: Revision;
 }
 
 /** What a step leaves, with the change to send now, if any. */
@@ -52,53 +62,48 @@ export const initial: State = { sending: null, next: null, taken: null };
  * The person settled on `value`, having begun at the revision `seen`. It goes out now,
  * or replaces the change that waits for the one on its way.
  */
-export function change(state: State, value: Schema.Json, seen: string): Step {
-  if (state.sending !== null) {
-    return { state: { ...state, next: { value } }, write: null };
+export function change(state: State, value: Schema.Json, seen: Revision): Step {
+  const { sending, taken } = state;
+  if (sending !== null) {
+    return { state: { ...state, next: { value, seen } }, write: null };
   }
-  const base =
-    state.taken?.replaced.includes(seen) === true ? state.taken.revision : seen;
+  const own =
+    taken !== null &&
+    seen.version >= taken.since &&
+    seen.version < taken.revision.version;
+  const base = own ? taken.revision : seen;
   const write = { value, base };
 
   return { state: { ...state, sending: write }, write };
 }
 
 /**
- * The host took the change on its way as `revision`, the `version`th, and holds `value`
- * now. The change that waited goes out on top of it.
+ * The host took the change on its way as `revision`, and holds `value` now. The change
+ * that waited goes out on top of it.
  */
 export function succeeded(
   state: State,
-  {
-    value,
-    revision,
-    version,
-  }: {
-    readonly value: Schema.Json;
-    readonly revision: string;
-    readonly version: number;
-  },
+  { value, revision }: { readonly value: Schema.Json; readonly revision: Revision },
 ): Step {
   const { sending, next, taken } = state;
   if (sending === null) {
     return { state, write: null };
   }
-  const earlier = taken?.revision === sending.base ? taken.replaced : [];
+  const { base } = sending;
+  const follows = taken !== null && taken.revision.version === base.version;
   const step: State = {
     sending: null,
     next: null,
     taken: {
       value,
       revision,
-      version,
-      // At most two changes settle during one gesture, which may name what they replaced.
-      replaced: [...earlier, sending.base].slice(-3),
+      since: follows ? taken.since : base.version,
     },
   };
 
   return next === null
     ? { state: step, write: null }
-    : change(step, next.value, revision);
+    : change(step, next.value, next.seen);
 }
 
 /** The host refused the change on its way, or nobody knows. What waited goes with it. */
@@ -119,7 +124,9 @@ export function shown(
   const own =
     state.next ??
     state.sending ??
-    (state.taken !== null && state.taken.version > version ? state.taken : null);
+    (state.taken !== null && state.taken.revision.version > version
+      ? state.taken
+      : null);
 
   return own === null ? value : own.value;
 }

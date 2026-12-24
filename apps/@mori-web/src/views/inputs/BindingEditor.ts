@@ -15,12 +15,12 @@ import * as Snapshot from "@mori/view/Snapshot";
 import { Option, Schema } from "effect";
 import { NumberControl } from "../../components/NumberControl.ts";
 import * as ValueWrites from "./ValueWrites.ts";
-import { Writes } from "./Writes.ts";
+import { Revision, Writes } from "./Writes.ts";
 import "./inputs.css";
 
 /** Typed text and the revision it was typed over, or null once the host refused that one. */
 const Draft = Schema.Struct({
-  seen: Schema.NullOr(Schema.String),
+  seen: Schema.NullOr(Revision),
   text: Schema.String,
 });
 
@@ -28,7 +28,7 @@ const Message = UiSchema.TaggedEnum({
   Edited: { text: Schema.String },
   Submitted: {},
   Discarded: {},
-  Committed: { seen: Schema.String, value: Schema.Json },
+  Committed: { seen: Revision, value: Schema.Json },
   Accepted: { binding: Snapshot.Binding },
   Failed: { error: Notebook.OperationFailed },
 });
@@ -61,6 +61,12 @@ const Editor = Html.component({
 
 const parseJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Json));
 
+/** A binding counts its own revisions, so the count names each of them. */
+const revisionOf = ({ revision }: Snapshot.Binding): ValueWrites.Revision => ({
+  name: String(revision),
+  version: revision,
+});
+
 // An HTTP receipt can arrive before its stream event, or after a newer commit.
 const latest = (binding: Snapshot.Binding, receipt: Snapshot.Binding | null) =>
   receipt !== null &&
@@ -92,7 +98,7 @@ export const BindingEditor = Editor.make({
               id: binding.id,
               commit: {
                 runtime_id: binding.runtime_id,
-                revision: Number(write.base),
+                revision: write.base.version,
                 value: write.value,
               },
             }).pipe(
@@ -103,14 +109,14 @@ export const BindingEditor = Editor.make({
             ),
           );
     };
-    const commit = (value: Schema.Json, seen: string) =>
+    const commit = (value: Schema.Json, seen: ValueWrites.Revision) =>
       follow(ValueWrites.change(writes, value, seen));
     const takes = $.props.writable && $.props.ready && !$.model.retired;
 
     return Message.match(message, {
       Edited: ({ text }) =>
         $.evolve({
-          draft: { seen: draft?.seen ?? String(binding.revision), text },
+          draft: { seen: draft?.seen ?? revisionOf(binding), text },
           error: null,
         }),
       Submitted: () => {
@@ -123,7 +129,7 @@ export const BindingEditor = Editor.make({
             : Option.some(draft.text);
         return Option.isNone(value)
           ? $.evolve({ error: "Enter a valid JSON value." })
-          : commit(value.value, draft.seen ?? String(binding.revision)).evolve({
+          : commit(value.value, draft.seen ?? revisionOf(binding)).evolve({
               draft: null,
               submitted: draft.text,
             });
@@ -134,8 +140,7 @@ export const BindingEditor = Editor.make({
         follow(
           ValueWrites.succeeded(writes, {
             value: receipt.value,
-            revision: String(receipt.revision),
-            version: receipt.revision,
+            revision: revisionOf(receipt),
           }),
         ).evolve({
           receipt,
@@ -172,7 +177,7 @@ export const BindingEditor = Editor.make({
     const binding = latest(h.props.binding, model.receipt);
     const disabled = !h.props.writable || model.retired;
     const { control, id, revision } = binding;
-    const seen = String(revision);
+    const seen = revisionOf(binding);
     const value = ValueWrites.shown(model.writes, {
       value: binding.value,
       version: revision,
@@ -193,14 +198,14 @@ export const BindingEditor = Editor.make({
                 min: control.min,
                 max: control.max,
                 step: control.step,
-                version: seen,
+                seen,
                 disabled: model.retired,
                 pending: !h.props.ready,
                 variant: "binding",
               },
               onEmit: {
-                Committed: ({ version, value: next }) =>
-                  Message.Committed({ seen: version, value: next }),
+                Committed: ({ seen: began, value: next }) =>
+                  Message.Committed({ seen: began, value: next }),
               },
             })
           );

@@ -7,16 +7,17 @@
 import { Schema } from "effect";
 import type * as ValueWrites from "./ValueWrites.ts";
 
+/** A {@link ValueWrites.Revision}. */
+export const Revision: Schema.Codec<ValueWrites.Revision> = Schema.Struct({
+  name: Schema.String,
+  version: Schema.Number,
+});
+
 /** A {@link ValueWrites.State}. */
 export const Writes: Schema.Codec<ValueWrites.State> = Schema.Struct({
-  sending: Schema.NullOr(Schema.Struct({ value: Schema.Json, base: Schema.String })),
-  next: Schema.NullOr(Schema.Struct({ value: Schema.Json })),
+  sending: Schema.NullOr(Schema.Struct({ value: Schema.Json, base: Revision })),
+  next: Schema.NullOr(Schema.Struct({ value: Schema.Json, seen: Revision })),
   taken: Schema.NullOr(
-    Schema.Struct({
-      value: Schema.Json,
-      revision: Schema.String,
-      version: Schema.Number,
-      replaced: Schema.Array(Schema.String),
-    }),
+    Schema.Struct({ value: Schema.Json, revision: Revision, since: Schema.Number }),
   ),
 });

@@ -24,7 +24,7 @@ import {
   overtaken,
 } from "../../components/SaveDecision.ts";
 import * as ValueWrites from "./ValueWrites.ts";
-import { Writes } from "./Writes.ts";
+import { Revision, Writes } from "./Writes.ts";
 import "./inputs.css";
 
 const Scalar = Schema.Union([Schema.Finite, Schema.Boolean, Schema.String]);
@@ -34,24 +34,29 @@ const Draft = Schema.Struct({
   text: Schema.String,
   /** The literal it was typed over. */
   from: Schema.String,
-  /** The cell's etag then, or null once the host refused that one. */
-  seen: Schema.NullOr(Schema.String),
+  /** The cell's revision then, or null once the host refused that one. */
+  seen: Schema.NullOr(Revision),
 });
 
 const Message = UiSchema.TaggedEnum({
-  Committed: { value: Scalar, version: Schema.String },
+  Committed: { value: Scalar, seen: Revision },
   EditedText: { text: Schema.String },
   SubmittedText: {},
   DiscardedText: {},
   SucceededEdit: { accepted: Notebook.Accepted },
   FailedEdit: { error: Notebook.OperationFailed },
-  /** The run and the save of the cell's revision `etag` are through. */
+  /** The run and the save of the cell's revision `version` are through. */
   Settled: {
     document: Schema.String,
-    etag: Schema.String,
+    version: Schema.Number,
     settled: Notebook.Settled,
   },
   FailedSave: { etag: Schema.String, error: Notebook.OperationFailed },
+});
+
+const revisionOf = (cell: Snapshot.Cell): ValueWrites.Revision => ({
+  name: cell.etag,
+  version: cell.version,
 });
 
 /** Renders a literal the host declared and guards its edits with the cell etag. */
@@ -103,7 +108,11 @@ export const SourceParameter = Html.component({
         : step.run(
             Notebook.Edit.make({
               target,
-              read: { cells: { [cell.id]: write.base }, order: null, appConfig: null },
+              read: {
+                cells: { [cell.id]: write.base.name },
+                order: null,
+                appConfig: null,
+              },
               changes: [
                 {
                   kind: "set_parameter",
@@ -127,7 +136,7 @@ export const SourceParameter = Html.component({
         : Snapshot.withParameter(cell.code, parameter, value) === undefined
           ? { error: "This value does not fit the literal." }
           : null;
-    const commit = (value: typeof Scalar.Type, seen: string) => {
+    const commit = (value: typeof Scalar.Type, seen: ValueWrites.Revision) => {
       const refused = refusal(value);
       return refused === null
         ? follow(ValueWrites.change(writes, value, seen))
@@ -147,12 +156,12 @@ export const SourceParameter = Html.component({
         : [];
 
     return Message.match(message, {
-      Committed: ({ value, version }) => commit(value, version),
+      Committed: ({ value, seen }) => commit(value, seen),
       EditedText: ({ text }) =>
         $.evolve({
           draft:
             draft === null
-              ? { text, from: String(value), seen: cell.etag }
+              ? { text, from: String(value), seen: revisionOf(cell) }
               : { ...draft, text },
           error: null,
         }),
@@ -162,7 +171,8 @@ export const SourceParameter = Html.component({
         }
         const refused = refusal(draft.text);
         // An etag covers the whole cell, so it may move while the literal stays.
-        const seen = draft.from === value ? cell.etag : (draft.seen ?? cell.etag);
+        const seen =
+          draft.from === value ? revisionOf(cell) : (draft.seen ?? revisionOf(cell));
         return refused === null
           ? commit(draft.text, seen).evolve({
               draft: null,
@@ -183,8 +193,7 @@ export const SourceParameter = Html.component({
         const next = follow(
           ValueWrites.succeeded(writes, {
             value: writes.sending.value,
-            revision: etag,
-            version,
+            revision: { name: etag, version },
           }),
         );
         if (writes.next !== null) {
@@ -199,7 +208,9 @@ export const SourceParameter = Html.component({
                 document,
                 save: $.props.save,
               }).pipe(
-                Command.map((settled) => Message.Settled({ document, etag, settled })),
+                Command.map((settled) =>
+                  Message.Settled({ document, version, settled }),
+                ),
               ),
             )
           : step.run(...save(document));
@@ -224,11 +235,11 @@ export const SourceParameter = Html.component({
             : (error.detail ?? error.title),
         });
       },
-      Settled: ({ document, etag, settled: { run, save: stored } }) => {
+      Settled: ({ document, version, settled: { run, save: stored } }) => {
         // A later value of this control replaced the revision, and runs in its place.
         const replaced =
           run?.status === 412 &&
-          (writes.sending !== null || writes.taken?.revision !== etag);
+          (writes.sending !== null || writes.taken?.revision.version !== version);
         const told =
           run === null || replaced
             ? $.evolve({})
@@ -246,7 +257,7 @@ export const SourceParameter = Html.component({
   view: (h, model) => {
     const { parameter, cell, writable, ready } = h.props;
     const { name, literal } = parameter;
-    const seen = cell.etag;
+    const seen = revisionOf(cell);
     const value = ValueWrites.shown(model.writes, {
       value: literal.value,
       version: cell.version,
@@ -268,7 +279,7 @@ export const SourceParameter = Html.component({
               "aria-label": (direction === 1 ? "Increase " : "Decrease ") + name,
             })
             .disabled(!ready || stepped === value)
-            .on("click", Message.Committed({ version: seen, value: stepped }))
+            .on("click", Message.Committed({ seen, value: stepped }))
             .children(direction === 1 ? "+" : "−");
         };
         return h.span.class("nudge-group").children(
@@ -278,7 +289,7 @@ export const SourceParameter = Html.component({
               props: {
                 label: name,
                 value,
-                version: seen,
+                seen,
                 disabled: !writable,
                 pending: !ready,
                 step: literal.integer
@@ -297,9 +308,7 @@ export const SourceParameter = Html.component({
           .attrs({ type: "checkbox", "aria-label": name })
           .checked(value === true)
           .disabled(!ready)
-          .on("change", ({ checked }) =>
-            Message.Committed({ value: checked, version: seen }),
-          );
+          .on("change", ({ checked }) => Message.Committed({ value: checked, seen }));
       }
       return h.form
         .class("binding-entry")

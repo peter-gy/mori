@@ -7,6 +7,7 @@ import * as Decimal from "@mori/protocol/Decimal";
 import * as NumberGrid from "@mori/protocol/NumberGrid";
 import * as stylex from "@stylexjs/stylex";
 import { Effect, Queue, Schema, Stream } from "effect";
+import { Revision } from "../views/inputs/Writes.ts";
 
 const styles = stylex.create({
   input: {
@@ -79,7 +80,8 @@ const Options = Schema.Struct({
   step: Schema.Finite.check(Schema.isGreaterThan(0)),
   min: Schema.optional(Schema.Finite),
   max: Schema.optional(Schema.Finite),
-  version: Schema.String,
+  /** The revision on screen, which a commit names if its gesture began at it. */
+  seen: Revision,
   disabled: Schema.Boolean,
   pending: Schema.Boolean,
   variant: Schema.optional(Schema.Literals(["default", "nudge", "binding"])),
@@ -88,7 +90,7 @@ type Options = typeof Options.Type;
 
 /** What the control asks of its owner once a gesture settles on a value. */
 export const NumberControlEvents = UiSchema.TaggedEnum({
-  Committed: { value: Schema.Finite, version: Schema.String },
+  Committed: { value: Schema.Finite, seen: Revision },
 });
 
 type Edit =
@@ -168,7 +170,7 @@ const scale = (event: PointerEvent, base: Options) =>
 
 /**
  * Previews drags and typing on the field and emits completed gestures. A commit
- * targets the version observed at gesture start even if a peer's update arrived
+ * targets the revision observed at gesture start even if a peer's update arrived
  * during the gesture. The latest accepted value wins on cancellation.
  */
 export const NumberField = Mount.makeStream(
@@ -216,7 +218,7 @@ export const NumberField = Mount.makeStream(
             show(input, value);
             Queue.offerUnsafe(
               queue,
-              NumberControlEvents.Committed({ value, version: base.version }),
+              NumberControlEvents.Committed({ value, seen: base.seen }),
             );
           }
         };
