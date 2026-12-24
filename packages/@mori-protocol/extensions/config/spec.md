@@ -20,6 +20,7 @@ Idempotency-Key: arrange-1
 - The host MUST replace the keys in `set`, remove those in `remove`, and leave every other key as it is. A key in `remove` that the app config lacks is ignored.
 - The host MUST answer `200` with the edit response `notebook.edit` returns, and MUST publish the new `document` with the request's key.
 - The host MUST answer a retry with the same key and body with the first answer, and MUST refuse the key with another body as a `conflict`.
+- The host MUST add the header `Mori-Replay: superseded` to that answer once a key the request named no longer has the value it was given, or a key it removed is back, and MUST leave the header out while the change stands. A client that asks for the change anew sends it again with a new key.
 
 The change counts like any other: the document's `etag` and `version` advance, and a host that saves explicitly writes it with the next `notebook.save`.
 

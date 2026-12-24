@@ -141,3 +141,20 @@ async def test_configure_retry_returns_the_first_answer(host, scratch):
     problem(
         await configure(host, scratch, "*", key=key, set={"example.width": 3}), 409, "conflict"
     )
+
+
+async def test_configure_marks_a_retry_whose_change_no_longer_stands(host, scratch):
+    require(scratch, "mori.notebook.configure")
+    key = uuid4().hex
+
+    async def width(value, key=None):
+        answer = await configure(host, scratch, "*", key=key, set={"example.width": value})
+        accepted(answer, 200, "EditResponse")
+        return answer.headers.get("mori-replay")
+
+    assert await width(1, key) is None
+    assert await width(1, key) is None
+    assert await width(2) is None
+    assert await width(1, key) == "superseded"
+    assert await width(1) is None
+    assert await width(1, key) is None
