@@ -12,11 +12,13 @@
  * can be lost on the way, so
  * it treats the process as a **generation** that any ambiguity retires: a request
  * whose answer is lost, a service error, a request that outlasts its bound, a stream
- * that resets or breaks, or a probe that fails. Retiring ends the process with
+ * that resets or breaks, a probe that fails, or an exit. Retiring ends the process with
  * `SIGTERM`, then `SIGKILL` after a grace period, and every child notebook in it
  * reports that its owner's account of it is gone. Each request goes once, under a key
  * of its own, and is never sent again, so nothing a retired process admitted can run.
- * The next child opens a fresh process on a new port with a new token.
+ * The next child opens a fresh process on a new port with a new token. A request that
+ * changes a child runs to its end though whoever asked for it is interrupted, so giving
+ * up on one is no ambiguity.
  *
  * marimo serves `input()` to a run only when its request names the session behind the
  * notebook's runtime, `host-<runtime id>`, so the engine submits runs and input
@@ -140,7 +142,20 @@ const readyRecord = (port: number, stateDir: string | undefined) =>
  * Closing the scope or losing the parent process sends `SIGTERM` to the owned
  * process group. The supervisor gives it ten seconds before sending `SIGKILL`.
  */
-export const serve = Effect.fnUntraced(function* (options: ServeOptions) {
+export const serve = (options: ServeOptions) =>
+  Effect.map(supervised(options), ({ server }) => server);
+
+/**
+ * Starts `marimo edit` as {@link serve} does, with a wait for the process to exit. Another
+ * program can take the free port before marimo listens on it, so it then looks for one again.
+ */
+const supervised = (options: ServeOptions) =>
+  Effect.retry(spawned(options), {
+    times: 2,
+    while: (error) => /address already in use/i.test(error.message),
+  });
+
+const spawned = Effect.fnUntraced(function* (options: ServeOptions) {
   const port = yield* freePort;
   const stateDir =
     options.state === undefined ? undefined : NodePath.join(options.state, "marimo");
@@ -206,7 +221,7 @@ export const serve = Effect.fnUntraced(function* (options: ServeOptions) {
 
   const server: Server = { url: record.url, token: record.token };
 
-  return server;
+  return { server, exited: Effect.promise(() => ended) };
 });
 
 /** How the composite runs its Python engine. */
@@ -324,6 +339,8 @@ const isChildError = Schema.is(Child.ChildError);
 const processLost =
   "The Python engine stopped. Run the cell again to start a new Python process.";
 
+const processGone = Effect.fail(new Child.ChildError({ message: processLost }));
+
 const unavailable = (message: string) =>
   new Child.ChildError({ message: `The python engine is unavailable: ${message}` });
 
@@ -371,10 +388,7 @@ export const engine = Effect.fnUntraced(function* (options: EngineOptions) {
     });
 
   const lost = (generation: Generation, reason: string) =>
-    Effect.andThen(
-      retire(generation, reason),
-      Effect.fail(new Child.ChildError({ message: processLost })),
-    );
+    Effect.andThen(retire(generation, reason), processGone);
 
   /** Runs a request with the engine's `fetch`, as every request of the engine does. */
   const fetching = <A, E>(effect: Effect.Effect<A, E>) =>
@@ -393,7 +407,7 @@ export const engine = Effect.fnUntraced(function* (options: EngineOptions) {
   ): Effect.Effect<Answer<A>, Child.ChildError> =>
     Effect.suspend(() => {
       if (generation.state !== "live") {
-        return Effect.fail(new Child.ChildError({ message: processLost }));
+        return processGone;
       }
 
       return fetching(call(client)).pipe(
@@ -421,9 +435,27 @@ export const engine = Effect.fnUntraced(function* (options: EngineOptions) {
       );
     });
 
-  /** A request whose outcome does not matter, such as a cleanup's, within the bound. */
-  const quietly = (effect: Effect.Effect<unknown, unknown>) =>
-    fetching(effect).pipe(Effect.timeout(bound), Effect.ignore);
+  /**
+   * Stops the runtime of a notebook and deletes it. A process that does not answer either
+   * is retired, which ends what the notebook ran, and a retired one has nothing to remove.
+   */
+  const remove = (generation: Generation, id: string) => {
+    const api = generation.client.Notebook;
+    const params = { notebookId: Protocol.Schemas.NotebookId.make(id) };
+
+    // Each request carries a key of its own: marimo fingerprints a keyed request by its
+    // operation and refuses a second operation under the same key.
+    return send(generation, "runtime.stop", () =>
+      api.stop({ params, headers: { idempotencyKey: key() } }),
+    ).pipe(
+      Effect.andThen(
+        send(generation, "notebook.delete", () =>
+          api.delete({ params, headers: { idempotencyKey: key() } }),
+        ),
+      ),
+      Effect.ignore,
+    );
+  };
 
   /** Opens a child notebook in `generation`, following its stream from its creation. */
   const open = Effect.fnUntraced(function* (
@@ -433,6 +465,8 @@ export const engine = Effect.fnUntraced(function* (options: EngineOptions) {
     const records = yield* Child.inbox(owner);
     /** The runtime and runs as the stream last showed them, for waits the owner makes. */
     let runtime: Protocol.Runtime | null = null;
+    /** The runtimes the stream showed ended. */
+    const ended = new Set<string>();
     const runs = new Map<string, Protocol.Run["state"]["status"]>();
     /**
      * The cancellations in flight, each with the furthest status the stream showed for
@@ -498,7 +532,21 @@ export const engine = Effect.fnUntraced(function* (options: EngineOptions) {
         );
       });
 
-    const created = yield* Effect.acquireRelease(
+    // The child learns of a retirement from before its first request, since a process that
+    // is ending can still answer one.
+    yield* Effect.acquireRelease(
+      Effect.sync(() => {
+        generation.children.add(lose);
+
+        if (generation.state !== "live") {
+          lose(processLost);
+        }
+      }),
+      () => Effect.sync(() => generation.children.delete(lose)),
+    );
+
+    const created = yield* Child.lend(
+      generation.scope,
       send(generation, "notebook.create", (api) =>
         api.Host.create({
           payload: {
@@ -514,38 +562,10 @@ export const engine = Effect.fnUntraced(function* (options: EngineOptions) {
             : Effect.fail(refusal(answer.problem)),
         ),
       ),
-      (record) =>
-        Effect.suspend(() => {
-          generation.children.delete(lose);
-
-          if (generation.state !== "live") {
-            return Effect.void;
-          }
-
-          // Each request carries a key of its own: marimo fingerprints a keyed request
-          // by its operation and refuses a second operation under the same key.
-          const params = { notebookId: record.id };
-
-          return quietly(
-            generation.client.Notebook.stop({
-              params,
-              headers: { idempotencyKey: key() },
-            }),
-          ).pipe(
-            Effect.andThen(
-              quietly(
-                generation.client.Notebook.delete({
-                  params,
-                  headers: { idempotencyKey: key() },
-                }),
-              ),
-            ),
-          );
-        }),
+      (record) => remove(generation, record.id),
+      processGone,
     );
     const notebookId = created.id;
-
-    generation.children.add(lose);
 
     // The coordinator is the child's only writer, so it keeps the document as its
     // edits left it, starting from the snapshot the stream opens with.
@@ -622,6 +642,10 @@ export const engine = Effect.fnUntraced(function* (options: EngineOptions) {
 
       if (decoded?._tag === "Runtime") {
         runtime = decoded.runtime;
+
+        if (runtime.state.status === "ended") {
+          ended.add(runtime.id);
+        }
       } else if (decoded?._tag === "Run") {
         const { id, state } = decoded.run;
 
@@ -708,7 +732,36 @@ export const engine = Effect.fnUntraced(function* (options: EngineOptions) {
     const session = (runtimeId: string) =>
       connect(generation.server, `host-${runtimeId}`);
     const runtimeOf = () =>
-      runtime !== null && runtime.state.status !== "ended" ? runtime : null;
+      gone === null && runtime !== null && runtime.state.status !== "ended"
+        ? runtime
+        : null;
+
+    /**
+     * Sends a request that changes the child, after the ones before it, and to its end
+     * though its caller goes away. So the kept document stays what the process holds, and
+     * a stop reaches the process after the start it takes back.
+     */
+    const change = <A>(
+      turns: Semaphore.Semaphore,
+      operation: string,
+      call: () => Effect.Effect<A, unknown>,
+      accepted: (data: A) => void = () => {},
+    ) =>
+      Child.within(
+        generation.scope,
+        turns.withPermits(1)(
+          Effect.tap(send(generation, operation, call), (answer) =>
+            Effect.sync(() => {
+              if (answer.ok) {
+                accepted(answer.data);
+              }
+            }),
+          ),
+        ),
+        processGone,
+      );
+    const writes = yield* Semaphore.make(1);
+    const lifecycle = yield* Semaphore.make(1);
 
     /** Brings the kept document to what an accepted edit made of it. */
     const apply = (
@@ -753,28 +806,29 @@ export const engine = Effect.fnUntraced(function* (options: EngineOptions) {
         path: options.files.path,
         limit: options.spool.limit,
       }),
-      document: Effect.sync(() => contents),
+      // A write whose caller went away may still be on its way.
+      document: writes.withPermits(1)(Effect.sync(() => contents)),
       edit: (changes) =>
-        send(generation, "notebook.edit", () =>
-          api.edit({
-            params,
-            headers: { idempotencyKey: key() },
-            payload: { changes },
-          }),
+        change(
+          writes,
+          "notebook.edit",
+          () =>
+            api.edit({
+              params,
+              headers: { idempotencyKey: key() },
+              payload: { changes },
+            }),
+          (answer) => apply(changes, answer),
         ).pipe(
-          Effect.flatMap((answer) => {
-            if (!answer.ok) {
-              return Effect.fail(refusal(answer.problem));
-            }
-
-            apply(changes, answer.data);
-
-            return Effect.succeed(answer.data);
-          }),
+          Effect.flatMap((answer) =>
+            answer.ok
+              ? Effect.succeed(answer.data)
+              : Effect.fail(refusal(answer.problem)),
+          ),
         ),
       live: Effect.sync(runtimeOf),
       start: Effect.gen(function* () {
-        const answer = yield* send(generation, "runtime.start", () =>
+        const answer = yield* change(lifecycle, "runtime.start", () =>
           api.start({ params, headers: { idempotencyKey: key() }, payload: {} }),
         );
 
@@ -803,8 +857,10 @@ export const engine = Effect.fnUntraced(function* (options: EngineOptions) {
 
         return settled;
       }),
+      // The runtime of a process that is being retired ends as the process exits, with
+      // whatever its cells started.
       stop: Effect.gen(function* () {
-        const answer = yield* send(generation, "runtime.stop", () =>
+        const answer = yield* change(lifecycle, "runtime.stop", () =>
           api.stop({ params, headers: { idempotencyKey: key() } }),
         );
 
@@ -814,13 +870,16 @@ export const engine = Effect.fnUntraced(function* (options: EngineOptions) {
             : yield* refusal(answer.problem);
         }
 
-        const stopped = answer.data;
+        const { id } = answer.data;
 
-        yield* until(
-          () => runtime?.id !== stopped.id || runtime.state.status === "ended",
-          `runtime ${stopped.id} ended`,
-        );
-      }),
+        yield* until(() => ended.has(id), `runtime ${id} ended`);
+      }).pipe(
+        Effect.catch((error) =>
+          generation.state === "live"
+            ? Effect.fail(error)
+            : Deferred.await(generation.retired),
+        ),
+      ),
       run: (cells) =>
         Effect.gen(function* () {
           const held = runtimeOf();
@@ -936,8 +995,8 @@ export const engine = Effect.fnUntraced(function* (options: EngineOptions) {
   const probe = (generation: Generation) =>
     Effect.gen(function* () {
       const marker = NodePath.join(generation.root, "probe.txt");
-      const asked = Deferred.makeUnsafe<Protocol.Input>();
-      const finished = Deferred.makeUnsafe<Protocol.Run>();
+      const asked = Deferred.makeUnsafe<Protocol.Input, Child.ChildError>();
+      const finished = Deferred.makeUnsafe<Protocol.Run, Child.ChildError>();
       const child = yield* open(generation, {
         name: Ids.make("mori-probe"),
         observe: (record) =>
@@ -949,6 +1008,11 @@ export const engine = Effect.fnUntraced(function* (options: EngineOptions) {
               record.run.state.status === "completed"
             ) {
               Deferred.doneUnsafe(finished, Exit.succeed(record.run));
+            } else if (record._tag === "Lost") {
+              const lost = Exit.fail(new Child.ChildError({ message: record.message }));
+
+              Deferred.doneUnsafe(asked, lost);
+              Deferred.doneUnsafe(finished, lost);
             }
           }),
         locked: (effect) => effect,
@@ -968,9 +1032,15 @@ export const engine = Effect.fnUntraced(function* (options: EngineOptions) {
       yield* child.start;
       yield* child.run([{ id: "probe", etag: edited.cells["probe"]?.etag ?? "" }]);
 
-      const input = yield* Deferred.await(asked).pipe(Effect.timeout(bound));
+      // A cell that fails before it asks for a line completes its run instead.
+      const input = yield* Effect.raceFirst(
+        Deferred.await(asked),
+        Effect.as(Deferred.await(finished), null),
+      ).pipe(Effect.timeout(bound));
 
-      yield* child.reply(input.id, "ok");
+      if (input !== null) {
+        yield* child.reply(input.id, "ok");
+      }
 
       const run = yield* Deferred.await(finished).pipe(Effect.timeout(bound));
       const written = yield* Effect.promise(() =>
@@ -998,93 +1068,107 @@ export const engine = Effect.fnUntraced(function* (options: EngineOptions) {
       yield* child.stop;
     }).pipe(Effect.scoped);
 
-  /** Starts a process in a folder of its own and proves it with the probe. */
-  const spawn = Effect.gen(function* () {
-    count += 1;
-
-    const root = NodePath.join(options.directory, `g${count}`);
+  /** Starts a process in the folder `root`, which both go with the scope. */
+  const launch = Effect.fnUntraced(function* (root: string) {
     const notebooks = NodePath.join(root, "notebooks");
-    const own = yield* Scope.fork(scope);
 
-    const generation = yield* Effect.gen(function* () {
-      yield* Effect.acquireRelease(
-        Effect.promise(async () => {
-          await NodeFs.mkdir(notebooks, { recursive: true, mode: 0o700 });
-          await NodeFs.writeFile(NodePath.join(notebooks, "pyproject.toml"), pyproject);
-        }),
-        () => Effect.promise(() => NodeFs.rm(root, { recursive: true, force: true })),
-      );
+    yield* Effect.acquireRelease(
+      Effect.promise(async () => {
+        await NodeFs.mkdir(notebooks, { recursive: true, mode: 0o700 });
+        await NodeFs.writeFile(NodePath.join(notebooks, "pyproject.toml"), pyproject);
+      }),
+      () => Effect.promise(() => NodeFs.rm(root, { recursive: true, force: true })),
+    );
 
-      const server = yield* serve({
-        checkout: options.checkout,
-        notebooks,
-        state: NodePath.join(root, "state"),
-      }).pipe(Effect.mapError((error) => unavailable(error.message)));
-      const client = yield* connect(server);
-      const projectId = yield* Effect.scoped(
-        Effect.gen(function* () {
-          const response = yield* fetching(
-            client.Host.events({
-              query: { kinds: "project" },
-              headers: {},
-              responseMode: "response-only",
-            }),
-          );
-          const found = yield* frames(response).pipe(
-            Stream.takeUntil((frame) => frame.event === "ready"),
-            Stream.runCollect,
-          );
+    const { server, exited } = yield* supervised({
+      checkout: options.checkout,
+      notebooks,
+      state: NodePath.join(root, "state"),
+    }).pipe(Effect.mapError((error) => unavailable(error.message)));
+    const client = yield* connect(server);
+    const projectId = yield* Effect.scoped(
+      Effect.gen(function* () {
+        const response = yield* fetching(
+          client.Host.events({
+            query: { kinds: "project" },
+            headers: {},
+            responseMode: "response-only",
+          }),
+        );
+        const found = yield* frames(response).pipe(
+          Stream.takeUntil((frame) => frame.event === "ready"),
+          Stream.runCollect,
+        );
 
-          for (const frame of found) {
-            if (frame.event === "project") {
-              return Schema.decodeUnknownSync(
-                Schema.Struct({ project: Protocol.Schemas.Project }),
-              )(frame.data).project.id;
-            }
+        for (const frame of found) {
+          if (frame.event === "project") {
+            return Schema.decodeUnknownSync(
+              Schema.Struct({ project: Protocol.Schemas.Project }),
+            )(frame.data).project.id;
           }
+        }
 
-          return yield* unavailable("marimo serves no project");
-        }),
+        return yield* unavailable("marimo serves no project");
+      }),
+    ).pipe(
+      Effect.timeoutOrElse({
+        duration: bound,
+        orElse: () => Effect.fail(unavailable("marimo did not list its project")),
+      }),
+      Effect.catch((error) =>
+        Effect.fail(isChildError(error) ? error : unavailable(String(error))),
+      ),
+    );
+
+    return { root, server, client, projectId, exited };
+  });
+
+  /**
+   * Starts a process in a folder of its own and proves it with the probe. One that fails
+   * either, or whose start is interrupted, ends here, since no later open finds it.
+   */
+  const spawn = Effect.uninterruptibleMask((restore) =>
+    Effect.gen(function* () {
+      count += 1;
+
+      const own = yield* Scope.fork(scope);
+      const { exited, ...process } = yield* restore(
+        launch(NodePath.join(options.directory, `g${count}`)),
       ).pipe(
-        Effect.timeoutOrElse({
-          duration: bound,
-          orElse: () => Effect.fail(unavailable("marimo did not list its project")),
-        }),
-        Effect.catch((error) =>
-          Effect.fail(isChildError(error) ? error : unavailable(String(error))),
-        ),
+        Scope.provide(own),
+        Effect.onError(() => Scope.close(own, Exit.void)),
       );
-
-      return {
-        root,
-        server,
-        client,
-        projectId,
+      const generation: Generation = {
+        ...process,
         state: "live",
         children: new Set(),
         retired: Deferred.makeUnsafe<void>(),
         scope: own,
-      } satisfies Generation;
-    }).pipe(
-      Scope.provide(own),
-      Effect.onError(() => Scope.close(own, Exit.void)),
-    );
+      };
 
-    yield* probe(generation).pipe(
-      Effect.catch((error) =>
-        Effect.andThen(
-          retire(generation, `its probe failed: ${error.message}`),
-          Effect.fail(unavailable(error.message)),
+      yield* restore(probe(generation)).pipe(
+        Effect.onExit((exit) =>
+          Exit.isSuccess(exit)
+            ? Effect.void
+            : retire(
+                generation,
+                Cause.hasInterruptsOnly(exit.cause)
+                  ? "its start was interrupted"
+                  : `its probe failed: ${Cause.pretty(exit.cause)}`,
+              ),
         ),
-      ),
-      // No later open finds a process whose probe a stop interrupted, so it ends here.
-      Effect.onInterrupt(() => retire(generation, "its start was interrupted")),
-    );
+        Effect.mapError((error) => unavailable(error.message)),
+      );
+      // A process can exit while no child has a stream that would show it.
+      yield* exited.pipe(
+        Effect.andThen(retire(generation, "its process exited")),
+        Effect.forkIn(own),
+      );
+      current = generation;
 
-    current = generation;
-
-    return generation;
-  });
+      return generation;
+    }),
+  );
 
   /** The live generation, starting one when there is none. */
   const live = once.withPermits(1)(
@@ -1093,8 +1177,32 @@ export const engine = Effect.fnUntraced(function* (options: EngineOptions) {
     ),
   );
 
+  /**
+   * Opens a child in the live process, and once more in a fresh one when that was retired
+   * meanwhile. Opening runs nothing of the owner's, so it can begin again.
+   */
   const remote: Engines.Remote = {
-    open: (options) => Effect.flatMap(live, (generation) => open(generation, options)),
+    open: Effect.fnUntraced(function* (options) {
+      const outer = yield* Scope.Scope;
+      let used: Generation | undefined;
+
+      return yield* Effect.uninterruptibleMask((restore) =>
+        Effect.gen(function* () {
+          used = yield* restore(live);
+          const own = yield* Scope.fork(outer);
+
+          return yield* restore(open(used, options)).pipe(
+            Scope.provide(own),
+            Effect.onError(() => Scope.close(own, Exit.void)),
+          );
+        }),
+      ).pipe(
+        Effect.retry({
+          times: 1,
+          while: () => used !== undefined && used.state !== "live",
+        }),
+      );
+    }),
   };
 
   return remote;

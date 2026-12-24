@@ -935,18 +935,29 @@ notebooks in it.
 | `retiring` | the coordinator is ending the process                                           |
 | `retired`  | the process has exited, so nothing it admitted can run                          |
 
-| From       | Event                                                                                                                                                              | To                      | Effect                                                                                                                     |
-| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| `live`     | an answer is lost, a service error answers a request, a request outlasts its bound, the stream resets or breaks, or a record contradicts the coordinator's account | `retiring`              | the composite runtime ends `failed`, naming the Python engine, and every run is fenced                                     |
-| `retiring` | the process exits after `SIGTERM`, or after `SIGKILL` once a grace period passed                                                                                   | `retired`               | every attempt of the generation ends, and unfinished public executions fail `indeterminate` unless their run was cancelled |
-| `retired`  | a later composite runtime needs Python                                                                                                                             | a new `live` generation | a fresh process on a new port with a new token, and fresh child notebooks                                                  |
+| From       | Event                                                                                                                                                                                 | To                      | Effect                                                                                                                     |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `live`     | an answer is lost, a service error answers a request, a request outlasts its bound, the stream resets or breaks, the process exits, or a record contradicts the coordinator's account | `retiring`              | the composite runtime ends `failed`, naming the Python engine, and every run is fenced                                     |
+| `retiring` | the process exits after `SIGTERM`, or after `SIGKILL` once a grace period passed                                                                                                      | `retired`               | every attempt of the generation ends, and unfinished public executions fail `indeterminate` unless their run was cancelled |
+| `retired`  | a later composite runtime needs Python                                                                                                                                                | a new `live` generation | a fresh process on a new port with a new token, and fresh child notebooks                                                  |
 
 A marimo attempt is `sent` while its one submission is on the wire, `admitted` once marimo
 answered with its run, and `ended` once that run completed or its generation retired. A
 submission goes once and is never sent again, so no copy can outlive its attempt. A
 cancellation, interrupt, or stop of a `sent` attempt waits under the lock for the answer,
 within the request's bound, and then cancels the run it names, or retires the generation. So
-a cancellation answers once the run is cancelled by id or its process has exited.
+a cancellation answers once the run is cancelled by id or its process has exited. A stop of a
+child whose generation is retired also waits for the exit, which takes the programs its cells
+started along, so the next runtime never runs a cell beside them.
+
+A child registers with its generation before it asks for a notebook, since a process that is
+ending can still answer, and learns of the retirement at once. An opening or an analysis that
+lost its process begins once more on a fresh one, because neither runs a cell. An edit, a
+start, and a stop go out in order from fibers of the generation, and run to their end though
+the run that asked is interrupted. The engine keeps the child's document as the process
+answered each edit, so an edit whose run went away still counts, and the next one names the
+revision the process holds. `PythonProcess.tla.ts` and `ChildDocument.tla.ts` check these
+steps.
 
 | Request                                                                                             | Composite                                                                                                                                                  | Children                                                                                                                                                             |
 | --------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -1351,8 +1362,9 @@ version, so a policy change never serves an old conversion.
 
 - Each composite host process owns one instance directory under a fresh id. Only its owner
   writes, pins, and removes there. A starting host removes instance directories whose
-  `owner.json` names a process that has exited, checked by process id and start time as
-  discovery records are.
+  `owner.json` names a process that has exited: no process has its id, or `ps` reports
+  another start time for the one that does. It keeps a directory when `ps` cannot tell, and
+  leaves one the disk does not let go of to the next host.
 - Pins hold blobs that a bridge stages, a link holds, a reader streams, or a conversion uses.
   The blob captured for a composite revision stays pinned while the execution that bound the
   revision is retained, and is released when core forgets that execution's run, so a
