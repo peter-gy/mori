@@ -21,6 +21,9 @@
  * @covers packages/@mori-core/src/Host.ts#make.mutate 37d32f11a2a87f59
  * @covers packages/@mori-core/src/Host.ts#make.host.create 5afaca06d6d2f351
  * @covers packages/@mori-clients/src/Mutations.ts#make.mutate d31e5c51c27f0f80
+ * @covers packages/@mori-core/src/Idempotency.ts#make.sweep d3d506b17c107acf
+ * @covers packages/@mori-core/src/Idempotency.ts#make.settle 50760cc3ddee1600
+ * @covers packages/@mori-core/src/Http.ts#security d6b4650583532965
  * @bounds one change or creation sent twice and asked for once more, one client that writes the cell once and puts it back twice, one stop
  * @omits a key reused with another body, one comparison of fingerprints that tests/Idempotency.test.ts covers
  * @mutation hidesSuperseded acceptedMeansMade the host marks a replayed answer whose change is gone, and the client asks again
@@ -70,7 +73,36 @@ let forgot = false;
 // Observations for the rules.
 let made = 0;
 let acceptedUnmade = false;
-let refusedByReplay = false;
+let refusedUnread = false;
+// The calls that waited while the change stood, and those that waited while the content
+// was not the one the change is based on, which is what a refusal says.
+const stood = new Set<Call>();
+const moved = new Set<Call>();
+
+// Notes what every call that waits could have seen, after each change of the content.
+const witness = () => {
+  for (const call of calls) {
+    if (outcome.get(call) !== "waiting") {
+      continue;
+    }
+    if (content === "changed") {
+      stood.add(call);
+    }
+    if (content !== "base") {
+      moved.add(call);
+    }
+  }
+};
+
+const accept = (call: Call) => {
+  acceptedUnmade = acceptedUnmade || (call === "anew" && !stood.has(call));
+  outcome.set(call, "accepted");
+};
+
+const refuse = (call: Call) => {
+  refusedUnread = refusedUnread || !moved.has(call);
+  outcome.set(call, "refused");
+};
 
 const before = (call: Call) =>
   call === "first" || outcome.get(call === "retry" ? "first" : "retry") === "lost";
@@ -97,6 +129,7 @@ export const send = (call: Call) => {
     claimer = call;
   }
   outcome.set(call, "waiting");
+  witness();
 };
 
 // worker: the notebook checks the precondition and applies the change under its lock. A
@@ -109,11 +142,12 @@ export const work = () => {
     content = "changed";
     made += 1;
     receipt = "done";
+    witness();
     return;
   }
   for (const call of calls) {
     if (outcome.get(call) === "waiting") {
-      outcome.set(call, "refused");
+      refuse(call);
     }
   }
   receipt = variant === "keepsFailures" ? "failed" : "none";
@@ -126,8 +160,7 @@ export const answer = (call: Call) => {
     return;
   }
   if (receipt === "failed") {
-    refusedByReplay = content === "base" || refusedByReplay;
-    outcome.set(call, "refused");
+    refuse(call);
     return;
   }
   if (call === "anew" && claimer !== call && content !== "changed") {
@@ -135,16 +168,18 @@ export const answer = (call: Call) => {
       variant === "hidesSuperseded" ||
       (variant === "forgetsCreations" && kind === "create")
     ) {
-      acceptedUnmade = true;
-    } else if (content === "base") {
-      // The client sends the request once more, with a key of its own.
-      content = "changed";
-    } else {
-      outcome.set(call, "refused");
+      accept(call);
       return;
     }
+    if (content !== "base") {
+      refuse(call);
+      return;
+    }
+    // The client sends the request once more, with a key of its own.
+    content = "changed";
+    witness();
   }
-  outcome.set(call, "accepted");
+  accept(call);
 };
 
 // The connection breaks before the answer arrives.
@@ -167,6 +202,7 @@ export const interfere = () => {
   }
   content = "theirs";
   interfered = true;
+  witness();
 };
 
 // Another client puts the cell back as it was.
@@ -222,7 +258,7 @@ export const acceptedMeansMade = () => !acceptedUnmade;
 export const workIsDoneOncePerKey = () => made <= 1;
 
 /** A refusal says how things are now, never how an earlier request found them. */
-export const refusalsAreFresh = () => !refusedByReplay;
+export const refusalsAreFresh = () => !refusedUnread;
 
 /** Every request of a host that stopped has an answer. */
 export const nobodyWaitsForAStoppedHost = () =>

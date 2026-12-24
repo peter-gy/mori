@@ -17,9 +17,12 @@
  * client created the second there.
  *
  * @covers packages/@mori-core/src/FileStore.ts#make eb02869c88768c92
- * @covers packages/@mori-core/src/Files.ts#remove ac8bb3e8f85232b7
+ * @covers packages/@mori-core/src/Files.ts#remove c5047564d2439f54
  * @covers packages/@mori-core/src/Host.ts#make.discard b886d661b9210fc8
  * @covers packages/@mori-core/src/Host.ts#make.removeEntry 2c1d01a09fea5cd0
+ * @covers packages/@mori-core/src/Host.ts#make.retryDeletion 6f2d2d015ce29918
+ * @covers packages/@mori-core/src/Host.ts#keeps 0da52c20e1087688
+ * @covers packages/@mori-core/src/Host.ts#make.host.create 5afaca06d6d2f351
  * @bounds two documents, two paths, one other program that acts twice, of removing, replacing and writing into a file, one refused deletion
  * @omits reloading, which writes no file and is covered by tests/Reload.test.ts
  * @mutation holdsByPath neverTouchesAnothersFile a document changes only the file it holds, whatever its path names now
