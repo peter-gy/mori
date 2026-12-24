@@ -496,6 +496,11 @@ export const make = Effect.fnUntraced(function* (options: Options) {
    * first: it is never taken while the lock is held.
    */
   const control = yield* Semaphore.make(1);
+  /**
+   * Held by one save at a time, from the revision it takes to what it records as saved,
+   * so the document never says that the store holds a revision a later save replaced.
+   */
+  const saves = yield* Semaphore.make(1);
   const controlled = <A, E>(effect: Effect.Effect<A, E>) =>
     control.withPermits(1)(effect);
   /**
@@ -1837,7 +1842,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
             return response({});
           }),
         );
-      }),
+      }).pipe(saves.withPermits(1)),
 
     start: (requestId, decisions) => {
       /** Publishes the runtime that adopts `preparation` and starts it, unless another start did. */

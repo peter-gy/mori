@@ -13,7 +13,7 @@ import * as Files from "../src/Files.ts";
 import * as FileStore from "../src/FileStore.ts";
 import * as Host from "../src/Host.ts";
 import { Schemas } from "../src/Protocol.ts";
-import { cell, project, projectId } from "./fixtures.ts";
+import { cell, project, projectId, setup } from "./fixtures.ts";
 import * as MockBackend from "./MockBackend.ts";
 
 const n1 = Schemas.NotebookId.make("n1");
@@ -121,5 +121,41 @@ it.live("saves over what it reloaded, wherever the file moved meanwhile", () =>
       yield* Effect.promise(() => NodeFs.readFile(moved, "utf8")),
     );
     expect(cells.map(({ code }) => code)).toEqual(["ours"]);
+  }).pipe(Effect.scoped),
+);
+
+it.live("records what the store holds when two saves overlap", () =>
+  Effect.gen(function* () {
+    const wrote = yield* Deferred.make<void>();
+    const answer = yield* Deferred.make<void>();
+    const stored: Array<string> = [];
+    const { host, notebook } = yield* setup({
+      mock: {
+        // The first save answers late, after its revision reached the store.
+        save: (document) =>
+          Effect.suspend(() => {
+            stored.push(document.etag);
+
+            return stored.length > 1
+              ? Effect.void
+              : Effect.andThen(
+                  Deferred.succeed(wrote, undefined),
+                  Deferred.await(answer),
+                );
+          }),
+      },
+    });
+    const first = yield* Effect.forkChild(host.save(save()));
+
+    yield* Deferred.await(wrote);
+    yield* notebook.edit([{ kind: "create_cell", cell: cell("c", "newer") }], null);
+    const second = yield* Effect.forkChild(host.save(save()));
+    yield* Effect.sleep(20);
+    yield* Deferred.succeed(answer, undefined);
+    yield* Fiber.join(first);
+    yield* Fiber.join(second);
+
+    expect((yield* notebook.document).savedEtag).toBe(stored.at(-1));
+    expect(stored).toHaveLength(2);
   }).pipe(Effect.scoped),
 );
