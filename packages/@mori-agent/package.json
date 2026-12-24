@@ -26,5 +26,8 @@
     "@mori/view": "workspace:*",
     "apache-arrow": "^21.2.0",
     "effect": "4.2.1"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/client": "2.6.0"
   }
 }

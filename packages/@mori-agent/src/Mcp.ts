@@ -30,6 +30,7 @@ import {
   Sink,
   Stdio,
   Stream,
+  SubscriptionRef,
 } from "effect";
 import { McpProtocol, McpSchema, McpServer } from "effect/ai";
 import { HttpServerRequest } from "effect/http";
@@ -42,6 +43,7 @@ import * as Reads from "./Reads.ts";
 import * as Renders from "./Renders.ts";
 import * as Skill from "./Skill.ts";
 import * as Tools from "./Tools.ts";
+import * as Notices from "./internal/notices.ts";
 
 /** The server's name and version as MCP clients see them. */
 export const server = { name: "mori", version: "0.2.0" };
@@ -174,23 +176,27 @@ const advertisedOnly = McpServer.visibility(
  * Looks for hosts every two seconds and tells the client to list the tools again when
  * the operations they advertise change, as when a host starts or stops.
  */
-const announce = Layer.effectDiscard(
-  Effect.gen(function* () {
-    const hosts = yield* Hosts.Service;
-    const mcp = yield* McpServer.McpServer;
-    let listed = [...(yield* hosts.advertised)].sort().join(" ");
-    yield* Effect.forkScoped(
-      Effect.gen(function* () {
-        yield* hosts.hosts;
-        const now = [...(yield* hosts.advertised)].sort().join(" ");
-        if (now !== listed) {
-          listed = now;
-          yield* mcp.notifications["notifications/tools/list_changed"]({});
-        }
-      }).pipe(Effect.repeat(Schedule.spaced("2 seconds"))),
-    );
-  }),
-);
+const announce = (changes: Notices.Changes | undefined) =>
+  Layer.effectDiscard(
+    Effect.gen(function* () {
+      const hosts = yield* Hosts.Service;
+      const mcp = yield* McpServer.McpServer;
+      let listed = [...(yield* hosts.advertised)].sort().join(" ");
+      yield* Effect.forkScoped(
+        Effect.gen(function* () {
+          yield* hosts.hosts;
+          const now = [...(yield* hosts.advertised)].sort().join(" ");
+          if (now !== listed) {
+            listed = now;
+            yield* mcp.notifications["notifications/tools/list_changed"]({});
+            if (changes !== undefined) {
+              yield* SubscriptionRef.update(changes, (count) => count + 1);
+            }
+          }
+        }).pipe(Effect.repeat(Schedule.spaced("2 seconds"))),
+      );
+    }),
+  );
 
 const hostParam = McpSchema.param("host", Schema.String);
 const notebookParam = McpSchema.param("notebook", Schema.String);
@@ -225,7 +231,11 @@ const completeNotebook = (hosts: Hosts.Interface, prefix: string) =>
 export const registrations = (
   hosts: Hosts.Interface,
   initial: ReadonlyArray<Hosts.Host>,
-  options: { readonly announceChanges?: boolean } = {},
+  options: {
+    readonly announceChanges?: boolean;
+    /** Counts the changes of the tools for sessions over HTTP. */
+    readonly changes?: Notices.Changes;
+  } = {},
 ) =>
   Layer.mergeAll(
     McpServer.toolkit(Tools.toolkit, {
@@ -236,7 +246,7 @@ export const registrations = (
         notebook_render: rendered,
       },
     }).pipe(Layer.provide(Handlers.layer), Layer.provide(advertisedOnly.layer)),
-    ...(options.announceChanges === false ? [] : [announce]),
+    ...(options.announceChanges === false ? [] : [announce(options.changes)]),
     McpServer.resource({
       uri: "mori://guide",
       name: "mori guide",
@@ -464,15 +474,18 @@ export const layerHttp = (options: HttpOptions) =>
     Effect.gen(function* () {
       const hosts = yield* Hosts.Service;
       const found = yield* hosts.hosts;
-      return McpServer.layerHttp({
+      const changes = yield* SubscriptionRef.make(0);
+      const path = options.path ?? "/mcp";
+      const served = McpServer.layerHttp({
         ...server,
-        path: options.path ?? "/mcp",
+        path,
         description:
           "Work with the notebooks of every mori and marimo host on this machine",
         instructions: instructions(found),
         protocols,
         allowedOrigins: options.allowedOrigins,
-        registrations: registrations(hosts, found.hosts),
+        registrations: registrations(hosts, found.hosts, { changes }),
       });
+      return Layer.merge(served, Notices.serve(path, changes));
     }),
   ).pipe(Layer.provide(localServices(options, sessionReads)));
