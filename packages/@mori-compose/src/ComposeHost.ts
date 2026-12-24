@@ -108,7 +108,7 @@ const internal = (cause: unknown) =>
 
 const Owner = Schema.Struct({ pid: Schema.Number, started_at: Schema.String });
 
-/** When a process started, as `ps` reports it, or null when it is not running. */
+/** When a process started, as `ps` reports it, or null when `ps` cannot tell. */
 const startedAtOf = (pid: number) =>
   new Promise<number | null>((resolve) => {
     NodeChildProcess.execFile(
@@ -123,7 +123,29 @@ const startedAtOf = (pid: number) =>
     );
   });
 
-/** Removes instance directories whose owning process has exited. */
+/**
+ * Whether the process `owner` names has exited. Another process may have taken its id,
+ * which started at another time. A process whose start `ps` cannot tell counts as the
+ * owner, since a directory that stays costs less than one taken from a running host.
+ */
+async function exited(owner: typeof Owner.Type) {
+  try {
+    process.kill(owner.pid, 0);
+  } catch (error) {
+    if (Predicate.hasProperty(error, "code") && error.code === "ESRCH") {
+      return true;
+    }
+  }
+
+  const started = await startedAtOf(owner.pid);
+
+  return started !== null && Math.abs(started - Date.parse(owner.started_at)) > 1000;
+}
+
+/**
+ * Removes instance directories whose owning process has exited. One the disk does not
+ * let go of yet is left to the next host that starts.
+ */
 async function sweep(base: string) {
   for (const entry of await NodeFs.readdir(base, { withFileTypes: true })) {
     if (!entry.isDirectory()) {
@@ -140,17 +162,8 @@ async function sweep(base: string) {
         ? undefined
         : Schema.decodeUnknownOption(Schema.fromJsonString(Owner))(text);
 
-    if (owner === undefined || owner._tag === "None") {
-      continue;
-    }
-
-    const started = await startedAtOf(owner.value.pid);
-
-    if (
-      started === null ||
-      Math.abs(started - Date.parse(owner.value.started_at)) > 1000
-    ) {
-      await NodeFs.rm(directory, { recursive: true, force: true });
+    if (owner?._tag === "Some" && (await exited(owner.value))) {
+      await NodeFs.rm(directory, { recursive: true, force: true }).catch(() => {});
     }
   }
 }
