@@ -172,12 +172,11 @@ describe.each([
         await holds(seen, second);
       }
 
-      const again = await client.edit(change);
+      // Once the stream showed the client its change, the same request is a second one,
+      // and what it asks for is there.
+      expect((await client.edit(change)).status).toBe(200);
       await holds(seen, second);
       expect(seen.state.document?.version).toBe(started + 1);
-      // The stream showed the client its change, so the same request is a second one,
-      // based on a cell that has moved on.
-      expect(again.status).toBe(streams && how === "get lost" ? 412 : 200);
     },
   );
 });
