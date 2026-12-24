@@ -53,23 +53,45 @@ options(
 .mori_told <- file.path(Sys.getenv("MORI_R_TEMPORARY"), "interrupted")
 Sys.unsetenv("MORI_R_TEMPORARY")
 
-# R ignores `SIGINT` while it waits in `system()`, so a cell that runs one command after
-# another could miss every one. The host also leaves a file for as long as an interrupted
-# request goes on, and `system()` looks for it as each command returns.
+# R ignores `SIGINT` while it waits for a command, so a cell that runs one after another
+# could miss every one. The host also leaves a file for as long as an interrupted request
+# goes on, and the functions that run commands look for it: `system()` and `system2()`,
+# which others such as `untar()` call, `pipe()`, and `close()`, which waits for the command
+# of one. R by itself looks for an interrupt only every thousand steps, which takes a loop
+# around a command too long.
 local({
-  checked <- base::system
-  body(checked) <- bquote({
-    returned <- withVisible(.(body(checked)))
-    if (file.exists(.(.mori_told))) {
-      tools::pskill(Sys.getpid(), tools::SIGINT)
+  # Loaded now, since an interrupt while R loads a package keeps it from ever loading.
+  pskill <- tools::pskill
+  sigint <- tools::SIGINT
+  check <- function() {
+    if (file.exists(.mori_told)) {
+      pskill(Sys.getpid(), sigint)
       # A loop this long checks for an interrupt.
       for (i in 1:5000) NULL
     }
-    if (returned$visible) returned$value else invisible(returned$value)
-  })
-  unlockBinding("system", baseenv())
-  assign("system", checked, envir = baseenv())
-  lockBinding("system", baseenv())
+  }
+  for (name in c("system", "system2", "pipe", "close.connection")) {
+    checked <- get(name, envir = baseenv())
+    statements <- as.list(body(checked))
+    if (!identical(statements[[1L]], as.name("{"))) {
+      statements <- list(as.name("{"), body(checked))
+    }
+    # Right before the last statement, which runs the command, so that it stays the
+    # function's own call and an earlier `on.exit()` stays in place.
+    body(checked) <- as.call(append(
+      statements,
+      list(bquote(on.exit(.(check)(), add = TRUE))),
+      after = length(statements) - 1L
+    ))
+    unlockBinding(name, baseenv())
+    assign(name, checked, envir = baseenv())
+    lockBinding(name, baseenv())
+    # A call of `close()` finds its method here.
+    methods <- get(".__S3MethodsTable__.", envir = baseenv())
+    if (exists(name, envir = methods, inherits = FALSE)) {
+      assign(name, checked, envir = methods)
+    }
+  }
 })
 .mori_ns <- new.env(parent = emptyenv())
 .mori_default_width <- 7.5

@@ -1,7 +1,12 @@
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFs from "node:fs/promises";
+import * as NodeOs from "node:os";
+import * as NodePath from "node:path";
 import * as Chart from "@mori/design/Chart";
 import { describe, expect, it } from "@effect/vitest";
 import { data, cellFile, open, result, until } from "@mori/core/testing/Served";
 import { implementation } from "../src/host.ts";
+import * as R from "../src/R.ts";
 
 const notebookFile = cellFile("#");
 
@@ -126,6 +131,65 @@ describe("R execution", () => {
         message: "no data for 1",
         range: { start: { line: 2 } },
         traceback: { data: "Error in fail(first): no data for 1" },
+      },
+    });
+  });
+
+  it("words the errors and warnings of commands as R does", async () => {
+    const calls = [
+      "system(1)",
+      'system("true", wait = NA)',
+      'system("exit 3", intern = TRUE)',
+      'system("exit 3")',
+      'system("mori-no-such-command", ignore.stderr = TRUE)',
+      'system2("true", wait = NA)',
+      'system2("mori-no-such-command", stderr = FALSE)',
+      'system2("sh", c("-c", shQuote("exit 3")), stdout = TRUE)',
+      'system2("true", stderr = TRUE)',
+      'close(pipe("exit 3", "r"))',
+      'close(pipe("true", "r"), 1)',
+      "close(textConnection(1))",
+    ];
+    // Each call's condition, the call that raised it, and whether its value shows.
+    const source = `said <- function(e) {
+  paste(class(e)[1], paste(deparse(conditionCall(e)), collapse = " "), conditionMessage(e))
+}
+seen <- vapply(c(${calls.map((call) => JSON.stringify(call)).join(", ")}), function(text) {
+  notes <- character()
+  value <- tryCatch(
+    withCallingHandlers(
+      withVisible(eval(parse(text = text))),
+      warning = function(w) {
+        notes <<- c(notes, said(w))
+        invokeRestart("muffleWarning")
+      }
+    ),
+    error = said
+  )
+  paste(c(text, notes, deparse(value)), collapse = " | ")
+}, "")
+paste(seen, collapse = "\\n")`;
+    const script = NodePath.join(
+      await NodeFs.mkdtemp(NodePath.join(NodeOs.tmpdir(), "mori-r-plain-")),
+      "plain.R",
+    );
+
+    await NodeFs.writeFile(script, `cat(local({\n${source}\n}))`);
+    const plain = NodeChildProcess.spawnSync(R.find() ?? "", ["--vanilla", script], {
+      encoding: "utf8",
+      env: { ...process.env, LANGUAGE: "en" },
+    }).stdout;
+
+    await NodeFs.rm(NodePath.dirname(script), { recursive: true });
+    const state = await ran({ said: source, fails: "system(1)" });
+
+    expect(plain.split("\n")).toHaveLength(calls.length);
+    expect(result(state, "said").output?.data).toBe(plain);
+    expect(result(state, "fails").outcome).toMatchObject({
+      error: {
+        traceback: {
+          data: "Error in system(1): non-empty character argument expected",
+        },
       },
     });
   });

@@ -102,6 +102,19 @@ it.each([
   ["system()", (command: string) => `status <- system("${command}")`],
   // R is hardly ever outside `system()` here, where it could take the signal.
   ["repeated system()", (command: string) => `repeat status <- system("${command}")`],
+  [
+    "repeated system2()",
+    (command: string) =>
+      `repeat status <- system2("sleep", "${command.replace("sleep ", "")}")`,
+  ],
+  [
+    "repeated close()",
+    (command: string) => `repeat status <- close(pipe("${command}", "r"))`,
+  ],
+  [
+    "repeated pipe()",
+    (command: string) => `repeat status <- readLines(pipe("${command}"))`,
+  ],
   ["pipe()", (command: string) => `status <- readLines(pipe("${command}"))`],
 ])(
   "interrupts a cell that waits for a %s command, ends the command, and keeps the namespace",

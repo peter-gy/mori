@@ -5,7 +5,7 @@
  * runs the engine's `turn.ts` against a model of `prelude.R`.
  *
  * @covers packages/@mori-r/src/internal/turn.ts 3a4f1f3fcd8e494e
- * @covers packages/@mori-r/src/internal/prelude.R c31c6115eba9747f
+ * @covers packages/@mori-r/src/internal/prelude.R 9635a289e1b862da
  * @covers packages/@mori-r/src/internal/engine.ts#commands 6bdc57c5dc0af162
  * @covers packages/@mori-r/src/internal/engine.ts#spawn.clearTimer d6067104aa21b339
  * @covers packages/@mori-r/src/internal/engine.ts#spawn.end c5c6035977c41831
