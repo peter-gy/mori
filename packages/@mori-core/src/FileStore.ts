@@ -21,7 +21,8 @@
  *
  * A move or deletion that finds the file changed is refused, and the document no longer
  * counts as saved. Its next save asks whether to take the file's text or write over it,
- * after which the move or deletion goes ahead.
+ * after which the move or deletion goes ahead. Another document that names the same path
+ * no longer counts as saved either, once the file there moved or went.
  *
  * The host discovers its notebook files, hands each one to the store with
  * {@link Store.own}, and registers its notebook. Its backend saves through
@@ -273,6 +274,17 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       .some(([other, { path }]) => other !== notebookId && path === held.path),
   });
 
+  /**
+   * Notes that `path` names no file any more, for the notebooks that still name it. One
+   * may have taken the file that another one moved or deleted.
+   */
+  const emptied = (path: string) =>
+    Effect.forEach(
+      [...files].filter(([, held]) => held.path === path),
+      ([notebookId]) => host.doubtSaved(notebookId),
+      { discard: true },
+    );
+
   const store: Store = {
     own: (notebookId, held) => {
       files.set(notebookId, held);
@@ -422,6 +434,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
           }
 
           files.set(notebook.id, { path: to, text: held.text, file: moved.file });
+          yield* emptied(from);
 
           return {
             path: to,
@@ -468,6 +481,8 @@ export const make = Effect.fnUntraced(function* (options: Options) {
             yield* Effect.logWarning("mori.store.delete_kept").pipe(
               Effect.annotateLogs({ notebook_id: id, copies: removed.copies }),
             );
+          } else {
+            yield* emptied(held.path);
           }
         }),
       ),

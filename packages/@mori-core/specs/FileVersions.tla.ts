@@ -14,7 +14,7 @@
  * The store changes one file at a time, and `FileSave.tla.ts` and `FileMove.tla.ts`
  * describe the steps of each change.
  *
- * @covers packages/@mori-core/src/FileStore.ts#make b28c827e250eab4d
+ * @covers packages/@mori-core/src/FileStore.ts#make 8e73f08bbeab067f
  * @covers packages/@mori-core/src/FileStore.ts#changed 60c4b4efa963c233
  * @covers packages/@mori-core/src/FileStore.ts#question 63e9a787b46f1d22
  * @covers packages/@mori-core/src/Files.ts#saveOnce 2227e301db45caae

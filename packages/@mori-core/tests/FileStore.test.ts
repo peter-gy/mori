@@ -265,6 +265,30 @@ group("a decision to overwrite", () => {
 });
 
 group("two documents that name one path", () => {
+  it.live.each(["moves away", "is deleted"])(
+    "one no longer counts as saved once their file goes, as the other %s",
+    (how) =>
+      Effect.gen(function* () {
+        const { host, older, newer, text, ...served } = yield* sharedPath;
+        const notebook = yield* host.notebook(newer.id);
+
+        // The older one takes the file as it is, so both hold it.
+        yield* host.save({
+          key: null,
+          notebookId: older.id,
+          body: { decisions: { file: "reload" } },
+        });
+        const { etag, savedEtag } = yield* notebook.document;
+        expect(savedEtag).toBe(etag);
+
+        yield* how === "is deleted"
+          ? served.delete(older.id)
+          : served.update(older.id, { path: "b.calc" });
+        expect(yield* text("a.calc")).toBeNull();
+        expect((yield* notebook.document).savedEtag).toBeNull();
+      }).pipe(Effect.scoped),
+  );
+
   it.live("leave each other's file alone while both hold the same text", () =>
     Effect.gen(function* () {
       const root = yield* directory;

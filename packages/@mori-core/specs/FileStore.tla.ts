@@ -20,7 +20,7 @@
  * `FileVersions.tla.ts` describes one document whose file goes on changing: which text
  * counts as known, and what a decision to overwrite covers.
  *
- * @covers packages/@mori-core/src/FileStore.ts#make b28c827e250eab4d
+ * @covers packages/@mori-core/src/FileStore.ts#make 8e73f08bbeab067f
  * @covers packages/@mori-core/src/Files.ts#remove 67d291bec2af46b7
  * @covers packages/@mori-core/src/Files.ts#meets 67bb3b0ce59ec4aa
  * @covers packages/@mori-core/src/Files.ts#save 6c086dd68b873247
@@ -31,6 +31,7 @@
  * @covers packages/@mori-core/src/Host.ts#make.host.create 5afaca06d6d2f351
  * @bounds two documents, two paths, one other program that acts twice, of removing a file, replacing it and writing into it, one refused deletion
  * @omits reloading, and another file with the text a document knows, which are in FileVersions.tla.ts
+ * @omits whether a document counts as saved, which the store takes back when its file goes, as tests/FileStore.test.ts covers
  * @mutation holdsByPath neverTouchesAnothersFile a document changes only the file it holds, whatever its path names now
  * @mutation deletesUnread neverTouchesAnothersFile a deletion compares the file with the text the document knows
  * @mutation goesByTextAlone neverTouchesAnothersFile the file itself has to be the one the document holds while another names the path
