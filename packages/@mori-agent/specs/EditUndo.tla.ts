@@ -10,10 +10,10 @@
  *
  * `pinned`, `moved`, `reached` and `after` are the shipped functions.
  *
- * @covers packages/@mori-agent/src/internal/revisions.ts
- * @covers packages/@mori-agent/src/Handlers.ts#applyCells
- * @covers packages/@mori-agent/src/Handlers.ts#caughtUp
- * @covers packages/@mori-agent/src/Undo.ts#cells
+ * @covers packages/@mori-agent/src/internal/revisions.ts 1a9b4a588f444f1a
+ * @covers packages/@mori-agent/src/Handlers.ts#applyCells cba6f12ce3eb2893
+ * @covers packages/@mori-agent/src/Handlers.ts#caughtUp 5fc3edffaeec60a7
+ * @covers packages/@mori-agent/src/Undo.ts#cells c17278d54e838e24
  * @bounds two overlapping calls, two edits of the agent, one edit of a person
  * @omits the cell order, whose etag follows the same rule, and creating or deleting the
  *   cell, which the host refuses by its id
@@ -141,7 +141,7 @@ export const personEdits = () => {
   history = [...history, `c9/${nameOf(current())}`];
 };
 
-/** @fair The stream reconnects and resumes until it has delivered everything. */
+/** The stream reconnects and resumes until it has delivered everything. */
 export const deliver = () => {
   if (delivered < history.length) {
     delivered += 1;
@@ -231,7 +231,7 @@ const breaks = ({ kind, content }: Sent) => {
   return isKept ? "" : "older";
 };
 
-/** @fair The host answers. Document.apply takes the cell at the revision a change names. */
+/** The host answers. Document.apply takes the cell at the revision a change names. */
 export const take = (call: Call) => {
   const sent = calls[call];
   if (idle(call) || sent.taken !== 0) {
@@ -248,7 +248,7 @@ export const take = (call: Call) => {
   calls = put(call, { ...sent, taken: history.length });
 };
 
-/** @fair The answer arrives. The agent records it with `after`, and gets the undo. */
+/** The answer arrives. The agent records it with `after`, and gets the undo. */
 export const hear = (call: Call) => {
   const { kind, part, was, content, taken } = calls[call];
   if (idle(call) || taken === 0) {
@@ -301,9 +301,7 @@ export const refusesOnlyForSomeoneElse = () => broken !== "itself";
 /** A read shows every edit a reply told the agent of. */
 export const readShowsTheAgentsOwnEdits = () => broken !== "past";
 
-/** @leadsTo settled */
-export const waiting = () => !settled();
-
+/** Every step uses something up, so a call that could not end would be a deadlock. */
 export const stops = () => {
   if (settled()) {
     process.exit();
