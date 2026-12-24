@@ -91,6 +91,32 @@ export function splitStatements(sql: string, dialect?: Dialect): Array<Statement
   return statements;
 }
 
+/** Reads how a statement opens, ends, or nests a transaction, or answers null. */
+export function transactionControl({ tokens }: Pick<Statement, "tokens">) {
+  const words = tokens.map(keyword);
+  const name = tokens.at(-1)?.value.toLowerCase() ?? "";
+
+  switch (words[0]) {
+    case "BEGIN":
+    case "START":
+      return { kind: "begin" } as const;
+    case "COMMIT":
+    case "END":
+      return { kind: "commit" } as const;
+    case "SAVEPOINT":
+      return { kind: "savepoint", name } as const;
+    case "RELEASE":
+      return { kind: "release", name } as const;
+    case "ROLLBACK":
+    case "ABORT":
+      return words[1] === "TO" || words[2] === "TO"
+        ? ({ kind: "rollback-to", name } as const)
+        : ({ kind: "rollback" } as const);
+    default:
+      return null;
+  }
+}
+
 /** Places a diagnostic in editor coordinates, including the Python wrapper. */
 export function diagnostic(
   code: string,

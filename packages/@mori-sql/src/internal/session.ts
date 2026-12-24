@@ -10,19 +10,7 @@ import { Data, Effect } from "effect";
 import * as Analysis from "../SqlAnalysis.ts";
 import * as Cell from "../SqlCell.ts";
 import * as Render from "../Render.ts";
-import { quote, keyword } from "@mori/sql-language/Lexer";
-
-/** The first keywords of statements that open, end, or nest transactions. */
-const controls = new Set([
-  "BEGIN",
-  "START",
-  "COMMIT",
-  "END",
-  "ROLLBACK",
-  "ABORT",
-  "SAVEPOINT",
-  "RELEASE",
-]);
+import { quote } from "@mori/sql-language/Lexer";
 
 export interface Options {
   /** Permit persistent changes in file-backed databases. Defaults to false. */
@@ -64,10 +52,14 @@ export interface Evaluated {
   readonly source?: { source: Selection.Source; identity: string } | undefined;
   /** The scalar the cell bound, which other cells read by value. */
   readonly literal?: Cell.Literal | undefined;
-  /** The session views the cell bound. */
-  readonly views: ReadonlyArray<string>;
-  /** Whether the cell ended inside a transaction. */
-  readonly open: boolean;
+}
+
+/** What evaluation needs to know about the session, and tells it. */
+export interface Session {
+  /** Identifies the open transaction, or answers null in autocommit. */
+  readonly transaction: () => number | null;
+  /** Records a session view before the cell binds it, so a cell that fails leaks none. */
+  readonly binds: (name: string) => void;
 }
 
 export interface Evaluation {
@@ -90,11 +82,17 @@ export interface Evaluation {
  */
 export const evaluate = (
   driver: Driver,
+  session: Session,
   cell: Evaluation,
 ): Effect.Effect<Evaluated, SqlFailure> => {
   const { parsed, binding, info, relation, parameters, revision } = cell;
   const { engine } = driver.catalog;
   let statement = parsed.text;
+  const bind = (name: string, sql: string) =>
+    Effect.suspend(() => {
+      session.binds(name);
+      return driver.bind(name, sql);
+    });
 
   const work = Effect.gen(function* (): Effect.gen.Return<Evaluated, BackendError> {
     const error = cell.diagnostics.find((d) => d.severity === "error");
@@ -114,25 +112,18 @@ export const evaluate = (
       return {
         media: Render.markdownCell(parsed.text),
         count: 0,
-        views: [],
-        open: false,
       };
     }
 
     if (parsed.kind === "parameter") {
       if (binding) {
-        yield* driver.bind(
-          binding,
-          "SELECT " + parsed.literal.sql + " AS " + quote(binding),
-        );
+        yield* bind(binding, "SELECT " + parsed.literal.sql + " AS " + quote(binding));
       }
 
       return {
         media: { mimetype: "text/plain", data: parsed.literal.preview },
         literal: parsed.literal,
         count: 1,
-        views: binding ? [binding] : [],
-        open: yield* driver.transaction,
       };
     }
 
@@ -163,22 +154,22 @@ export const evaluate = (
     let source: Selection.Source | undefined;
 
     // A transaction open before the cell belongs to an earlier cell, so the cell runs
-    // inside it and its failure leaves it to that cell's author. A statement that
-    // controls transactions can end that one and open the cell's own, so ownership
-    // follows the engine's answer after each such statement.
-    let open = yield* driver.transaction;
+    // inside it and its failure leaves it to that cell's author. A cell that ends that
+    // one and opens another owns the new one.
+    const inherited = session.transaction();
+    const owns = () => {
+      const open = session.transaction();
+      return open !== null && open !== inherited;
+    };
     const transaction =
-      !open &&
+      inherited === null &&
       !relation &&
       (info.mutating || info.writes.length > 0) &&
       statements.length > 1 &&
-      !statements.some((s) => controls.has(keyword(s.tokens[0])));
-    let owned = false;
+      !statements.some((s) => Analysis.transactionControl(s) !== null);
 
     const run = Effect.gen(function* () {
       if (transaction) {
-        // Claimed first, since an interrupted BEGIN may still have opened it.
-        owned = true;
         yield* driver.execute("BEGIN");
       }
       let query: string | undefined;
@@ -190,22 +181,14 @@ export const evaluate = (
         const retain = last && parsed.output ? revision : undefined;
 
         if (part.tempView) {
-          yield* driver.bind(part.tempView.name, part.tempView.sql);
+          yield* bind(part.tempView.name, part.tempView.sql);
           views.add(part.tempView.name);
           query = "SELECT * FROM " + quote(part.tempView.name);
           result = yield* driver.execute(query, retain);
         } else {
-          const control = controls.has(keyword(stmt.tokens[0]));
-          owned ||= control && !open;
           result = yield* driver.execute(statement, part.target ? undefined : retain);
 
           query = part.statementKind === "select" ? statement : undefined;
-
-          if (control) {
-            const now = yield* driver.transaction;
-            owned = now && (owned || !open);
-            open = now;
-          }
 
           if (part.target && last) {
             query = "SELECT * FROM " + part.target;
@@ -222,7 +205,7 @@ export const evaluate = (
         (!relation || relation.schema === "main");
 
       if (binding && query && !sameName) {
-        yield* driver.bind(binding, query);
+        yield* bind(binding, query);
         views.add(binding);
       }
 
@@ -241,15 +224,13 @@ export const evaluate = (
       }
     });
 
-    // A probe that fails leaves the state unknown, and a rollback without a
-    // transaction fails harmlessly.
+    // An interrupt meant for the cell can reach its ROLLBACK, so that runs again.
     yield* run.pipe(
       Effect.onError(() =>
-        Effect.gen(function* () {
-          if (owned && (yield* Effect.orElseSucceed(driver.transaction, () => true))) {
-            yield* Effect.ignore(driver.execute("ROLLBACK"));
-          }
-        }),
+        Effect.ignore(driver.execute("ROLLBACK")).pipe(
+          Effect.repeat({ while: owns, times: 8 }),
+          Effect.when(Effect.sync(owns)),
+        ),
       ),
     );
 
@@ -270,8 +251,6 @@ export const evaluate = (
       relation: result.relation,
       source: source && replay ? { source, identity: replay.identity } : undefined,
       count: result.count,
-      views: [...views],
-      open,
     };
   });
 

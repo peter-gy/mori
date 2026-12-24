@@ -6,15 +6,16 @@ import {
   StatementType,
   listValue,
 } from "@duckdb/node-api";
-import type { DuckDBConnection } from "@duckdb/node-api";
+import type { DuckDBConnection, DuckDBResult } from "@duckdb/node-api";
 import { Effect, Predicate, Schema } from "effect";
 import * as Results from "./DuckDbResults.ts";
 import type { CatalogRelation, Column } from "./Render.ts";
-import { quote } from "@mori/sql-language/Lexer";
+import { analyzeCell, splitStatements, transactionControl } from "./SqlAnalysis.ts";
+import { qualified, quote } from "@mori/sql-language/Lexer";
 import { attachmentPath } from "./internal/attachment.ts";
 import type { Attachment } from "./internal/attachment.ts";
 import { attempt, settled } from "./internal/driver.ts";
-import type { Driver } from "./internal/driver.ts";
+import type { Driver, SessionEvent } from "./internal/driver.ts";
 import type * as RelationFiles from "./internal/relationFiles.ts";
 import * as Relations from "./internal/duckdbRelations.ts";
 import * as Preview from "./internal/duckdbPreview.ts";
@@ -231,8 +232,8 @@ export const open = Effect.fnUntraced(function* (
     }
   };
 
-  /** Whether two reads of the transaction id agree, or the transaction refuses them. */
-  const inTransaction = async () => {
+  /** What the engine answers about the session's transaction. */
+  const transactionState = async (): Promise<"none" | "open" | "aborted"> => {
     // In autocommit each statement runs in a transaction of its own, so two reads of
     // the transaction id agree only inside an explicit one. An aborted transaction
     // refuses the read. The qualified name reaches the built-in function past a macro
@@ -247,20 +248,83 @@ export const open = Effect.fnUntraced(function* (
         ids.push(String(reader.getRows()[0]?.[0]));
       }
 
-      return ids[0] === ids[1];
+      return ids[0] === ids[1] ? "open" : "none";
     } catch (error) {
-      if (error instanceof Error && /transaction is aborted/i.test(error.message)) {
-        return true;
+      const message = error instanceof Error ? error.message : "";
+      if (/^INTERRUPT/i.test(message)) {
+        // The interrupt was for the statement before.
+        return transactionState();
+      }
+      if (/transaction is aborted/i.test(message)) {
+        return "aborted";
       }
       throw error;
     }
   };
 
-  const tables = new Set<string>();
+  let listener: ((event: SessionEvent) => void) | undefined;
+  let state: "none" | "open" | "aborted" = "none";
+
+  /**
+   * Runs one statement and tells the listener what it left. DuckDB undoes a statement
+   * that fails or is interrupted, and such a failure aborts an open transaction.
+   */
+  const statement = async <A>(
+    sql: string,
+    signal: AbortSignal,
+    read: (result: DuckDBResult) => Promise<A>,
+  ) => {
+    const [parsed] = splitStatements(sql, "duckdb");
+    const control = parsed ? transactionControl(parsed) : null;
+    let failed = true;
+    try {
+      const value = await read(await stream(sql, signal));
+      // DuckDB answers a COMMIT of an aborted transaction as a success.
+      if (control?.kind === "commit" && state === "aborted") {
+        throw new Error(
+          "An earlier error aborted the transaction, so COMMIT rolled back its changes.",
+        );
+      }
+      failed = false;
+      return value;
+    } finally {
+      if (control !== null || (failed && state !== "none")) {
+        state = await transactionState();
+      }
+      listener?.({
+        kind: "settled",
+        control,
+        failed,
+        open: state !== "none",
+        wrote: failed ? [] : analyzeCell(sql, "duckdb").writes,
+      });
+    }
+  };
+
+  const bound = (name: string) =>
+    listener?.({
+      kind: "settled",
+      control: null,
+      failed: false,
+      open: state !== "none",
+      wrote: [qualified(["temp", name])],
+    });
+
+  /** The names `materialize` stored as tables, where a rollback can put a view back. */
+  const materialized = new Set<string>();
+  const holdsTable = async (name: string) => {
+    if (!materialized.has(name)) {
+      return false;
+    }
+    const found = await execution.runAndReadAll(
+      "SELECT 1 FROM duckdb_tables() WHERE database_name = 'temp' AND lower(table_name) = lower(?)",
+      [name],
+    );
+    return found.currentRowCount > 0;
+  };
   const discard = async (name: string, signal: AbortSignal) => {
-    const kind = tables.has(name) ? "TABLE" : "VIEW";
+    const kind = (await holdsTable(name)) ? "TABLE" : "VIEW";
     await stream("DROP " + kind + " IF EXISTS temp.main." + quote(name), signal);
-    tables.delete(name);
   };
   const driver: Driver = {
     catalog: { engine: "duckdb", path, ...meta },
@@ -302,13 +366,13 @@ export const open = Effect.fnUntraced(function* (
         Results.table(await stream("SELECT * FROM " + quote(name), signal), signal),
       ),
     execute: (sql, revision) =>
-      session(async (signal) => {
-        const result = await stream(sql, signal);
-        return revision !== undefined &&
-          result.returnType === ResultReturnType.QUERY_RESULT
-          ? results.capture(revision, result, signal)
-          : Relations.consume(result, signal);
-      }),
+      session((signal) =>
+        statement(sql, signal, (result) =>
+          revision !== undefined && result.returnType === ResultReturnType.QUERY_RESULT
+            ? results.capture(revision, result, signal)
+            : Relations.consume(result, signal),
+        ),
+      ),
     queryCatalog: (relation, request) =>
       settled(async (signal) => {
         const temporary = relation.schema === "temp" && relation.database === undefined;
@@ -334,7 +398,7 @@ export const open = Effect.fnUntraced(function* (
     releaseRelation: (revision) => settled(() => results.release(revision)),
     bind: (name, sql) =>
       session(async (signal) => {
-        if (tables.has(name)) {
+        if (await holdsTable(name)) {
           await discard(name, signal);
         }
         const query = /^(?:DESCRIBE|SUMMARIZE|SHOW)\b/i.test(sql)
@@ -345,29 +409,40 @@ export const open = Effect.fnUntraced(function* (
           "CREATE OR REPLACE TEMP VIEW " + quote(name) + " AS " + query,
           signal,
         );
+        bound(name);
       }),
     materialize: (name, sql) =>
       session(async (signal) => {
-        if (!tables.has(name)) {
+        if (!(await holdsTable(name))) {
           await discard(name, signal);
         }
+        materialized.add(name);
         await stream(
           "CREATE OR REPLACE TEMP TABLE " + quote(name) + " AS " + sql,
           signal,
         );
-        tables.add(name);
+        bound(name);
       }),
     discard: (name) => session((signal) => discard(name, signal)),
-    transaction: session(inTransaction),
     interrupt: Effect.sync(() => execution.interrupt()),
     reset: settled(async () => {
       const next = await instance.connect();
       execution.closeSync();
       execution = next;
-      tables.clear();
+      state = "none";
+      materialized.clear();
     }),
-    // An interrupt stops the statement alone and the connection keeps its session.
-    watchSession: () => Effect.void,
+    // An interrupt stops the statement alone, so the connection never loses a session.
+    watchSession: (listen) =>
+      Effect.acquireRelease(
+        Effect.sync(() => {
+          listener = listen;
+        }),
+        () =>
+          Effect.sync(() => {
+            listener = undefined;
+          }),
+      ),
     validate: (sql) =>
       settled(async () => {
         try {

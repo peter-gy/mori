@@ -4,7 +4,7 @@ import { isUint8Array } from "node:util/types";
 import * as Crypto from "node:crypto";
 import * as Snapshots from "./sqliteRelations.ts";
 import type { Answer, Calls, Message, Op, Session } from "./sqliteProtocol.ts";
-import { attach, authorize, inspect, objects } from "./sqliteCatalog.ts";
+import { attach, authorize, inspect, objects, writtenBy } from "./sqliteCatalog.ts";
 import { decodeAttachment } from "./attachment.ts";
 import { quote } from "@mori/sql-language/Lexer";
 import { queryCatalog } from "./relationQuery.ts";
@@ -15,8 +15,31 @@ let schemas = ["main", "temp"];
 let abandoned = 0;
 /** What the current call changed: the session's temporary relations, or possibly anything. */
 let changed: "nothing" | "bindings" | "database" = "nothing";
+/** The relations the current call may write, by what it changes of them. */
+const writes = { rows: new Set<string>(), definition: new Set<string>() };
+/** The rows this connection had changed when the current statement began. */
+let rowsBefore = 0;
 
-function session(): Session {
+function forgetWrites() {
+  writes.rows.clear();
+  writes.definition.clear();
+}
+
+function rowsChanged() {
+  return Number(db.prepare("SELECT total_changes() AS n").get()?.n);
+}
+
+function settled(failed: boolean): Session["settled"] {
+  // A statement that fails keeps rows under `OR FAIL` alone, and never a definition.
+  const rows = writes.rows.size > 0 && rowsChanged() !== rowsBefore ? writes.rows : [];
+  return {
+    failed,
+    open: db.isTransaction,
+    wrote: [...rows, ...(failed ? [] : writes.definition)],
+  };
+}
+
+function session(failed: boolean): Session {
   const objects = db
     .prepare(
       "SELECT name, type, sql FROM sqlite_temp_schema WHERE type IN ('table', 'view') AND name NOT GLOB 'sqlite_*' ORDER BY name",
@@ -24,6 +47,7 @@ function session(): Session {
     .all();
 
   return {
+    settled: settled(failed),
     temporary: objects.map(({ name }) => String(name)),
     committed: db.isTransaction
       ? undefined
@@ -173,7 +197,13 @@ const handlers: Handlers = {
     const sources = attachments.map(decodeAttachment);
     await attach(db, sources);
     schemas = ["main", "temp", ...sources.map(({ alias }) => alias)];
-    db.setAuthorizer(authorize);
+    db.setAuthorizer((action, first, second, schema) => {
+      const write = writtenBy(action, first, second, schema);
+      if (write !== undefined) {
+        writes[write.part].add(write.relation);
+      }
+      return authorize(action);
+    });
     Snapshots.registerSearch(db);
 
     for (const { sql } of views) {
@@ -183,7 +213,6 @@ const handlers: Handlers = {
     return null;
   },
   "temporary-catalog": () => inspect(db, "temp"),
-  transaction: () => db.isTransaction,
   "selection-sources": () =>
     schemas.flatMap((schema) =>
       objects(db, schema).map((object) => ({
@@ -216,6 +245,8 @@ const handlers: Handlers = {
   discard({ name }) {
     changed = "bindings";
     db.exec("DROP VIEW IF EXISTS temp." + quote(name));
+    // The caller drops a name it already forgot.
+    forgetWrites();
     return null;
   },
   bind({ name, sql }) {
@@ -236,7 +267,9 @@ const handlers: Handlers = {
   execute({ sql, reads, destination }) {
     if (/^ALTER\s+TABLE\b/i.test(sql)) {
       dropBrokenViews();
+      forgetWrites();
     }
+    rowsBefore = rowsChanged();
     const statement = db.prepare(sql);
     // Set first, since a statement such as `INSERT OR FAIL` keeps the rows it changed
     // before it failed.
@@ -270,11 +303,17 @@ async function answer<K extends Op>(
   request: Calls[K]["request"],
 ): Promise<Answer<K>> {
   changed = "nothing";
+  forgetWrites();
   const outcome = await Promise.resolve()
     .then(() => handlers[op](request, id))
     .then((reply) => ({ reply }), failed);
+  const failure = "error" in outcome;
   try {
-    return { id, ...outcome, ...(changed !== "nothing" && { session: session() }) };
+    return {
+      id,
+      ...outcome,
+      ...(changed !== "nothing" && { session: session(failure) }),
+    };
   } catch (error) {
     return { id, ...failed(error) };
   }

@@ -4,12 +4,52 @@ import type { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { attachmentPath } from "./attachment.ts";
 import type { Attachment } from "./attachment.ts";
-import { quote } from "@mori/sql-language/Lexer";
+import { qualified, quote } from "@mori/sql-language/Lexer";
 
 export const authorize = (action: number) =>
   action === constants.SQLITE_ATTACH || action === constants.SQLITE_DETACH
     ? constants.SQLITE_DENY
     : constants.SQLITE_OK;
+
+/**
+ * The relation an authorized action writes, qualified by its schema, or undefined.
+ * SQLite authorizes what triggers and foreign keys of a statement do along with it.
+ */
+export function writtenBy(
+  action: number,
+  first: string | null,
+  second: string | null,
+  schema: string | null,
+): { readonly relation: string; readonly part: "rows" | "definition" } | undefined {
+  // ALTER TABLE names the schema first.
+  const altered = action === constants.SQLITE_ALTER_TABLE;
+  const name = altered ? second : first;
+  const part = rowActions.has(action)
+    ? "rows"
+    : altered || definitionActions.has(action)
+      ? "definition"
+      : undefined;
+
+  return part === undefined || name === null || /^sqlite_/i.test(name)
+    ? undefined
+    : { relation: qualified([(altered ? first : schema) ?? "main", name]), part };
+}
+
+const rowActions = new Set([
+  constants.SQLITE_INSERT,
+  constants.SQLITE_UPDATE,
+  constants.SQLITE_DELETE,
+]);
+const definitionActions = new Set([
+  constants.SQLITE_CREATE_TABLE,
+  constants.SQLITE_CREATE_TEMP_TABLE,
+  constants.SQLITE_CREATE_VIEW,
+  constants.SQLITE_CREATE_TEMP_VIEW,
+  constants.SQLITE_DROP_TABLE,
+  constants.SQLITE_DROP_TEMP_TABLE,
+  constants.SQLITE_DROP_VIEW,
+  constants.SQLITE_DROP_TEMP_VIEW,
+]);
 
 export async function attach(db: DatabaseSync, sources: ReadonlyArray<Attachment>) {
   for (const source of sources) {

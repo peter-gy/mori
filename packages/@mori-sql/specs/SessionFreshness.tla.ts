@@ -1,0 +1,361 @@
+/**
+ * Which results still hold after the statements of a SQL session: a reader of a table
+ * reads as current exactly while the session holds the rows it showed.
+ *
+ * The session is the engine as SQLite and DuckDB document it: a transaction with
+ * savepoints, statements that fail and keep or undo their rows, a DuckDB error that
+ * aborts the transaction, and a process that is killed with the session inside it. The
+ * driver tells the runtime about each statement, the shipped `internal/transaction.ts`
+ * says what it left, and the runtime publishes the changes once the cell ended.
+ *
+ * Each exported action is one statement, or the end of a cell. A cell of the notebook
+ * writes the table over several statements, and the reader is another cell that runs
+ * between them.
+ *
+ * @covers packages/@mori-sql/src/internal/bindings.ts#make.apply 41e93d6def90e42c
+ * @covers packages/@mori-sql/src/internal/bindings.ts#make.publish f984947728fe915d
+ * @covers packages/@mori-sql/src/internal/transaction.ts 7b0f86720ef6f057
+ * @covers packages/@mori-sql/src/internal/runtime.ts#makeRuntime.publish cc0c243e8b44d680
+ * @covers packages/@mori-sql/src/internal/runtime.ts#makeRuntime.account 919d6b1893dc9e85
+ * @covers packages/@mori-sql/src/internal/runtime.ts#makeRuntime.discard da6d8f9b14b8a5a4
+ * @covers packages/@mori-sql/src/internal/session.ts#evaluate c42b1ae16c6647c4
+ * @bounds one table and one reader, one change of its rows, or two with `--full`, and one savepoint at a time
+ *   in any number of transactions
+ * @omits changes by other programs, which arrive as updates of the same names. Reads of
+ *   other tables, which no statement here touches.
+ * @mutation ignoresFailures currentReaderSawTheRows a statement that fails and keeps rows goes untold
+ * @mutation forgetsCancelled currentReaderSawTheRows a cancelled cell publishes nothing
+ * @mutation trustsCommit undoneScriptOutdatesNothing a COMMIT of an aborted transaction counts as one
+ * @mutation missesRollback heldResultHasItsView a rollback forgets no result
+ * @mutation missesSavepoint heldResultHasItsView a return to a savepoint forgets no result
+ * @mutation forgetsPublished currentReaderSawTheRows a rollback leaves the names it changed back as they were
+ * @mutation losesSilently heldResultHasItsView a killed session goes untold
+ * @mutation bindsUntracked everyViewIsKnown a cell that fails leaks the view it bound
+ * @mutation publishesAtOnce undoneScriptOutdatesNothing each statement publishes its changes
+ * @mutation leavesOpen failedCellLeavesNoTransaction a cell that fails keeps the transaction it opened
+ * @module
+ */
+import * as Transaction from "../src/internal/transaction.ts";
+
+const variant = "none" as
+  | "none"
+  | "ignoresFailures"
+  | "forgetsCancelled"
+  | "trustsCommit"
+  | "missesRollback"
+  | "missesSavepoint"
+  | "forgetsPublished"
+  | "losesSilently"
+  | "bindsUntracked"
+  | "publishesAtOnce"
+  | "leavesOpen";
+
+const tier = "quick" as "quick" | "full";
+const mostChanges = tier === "full" ? 2 : 1;
+
+type Rows = 0 | 1 | 2;
+
+/** What a frame of the engine's transaction goes back to. */
+interface Snapshot {
+  readonly savepoint: boolean;
+  readonly rows: Rows;
+  readonly view: boolean;
+}
+
+/** What the engine does with a statement that changes the table. */
+type Fate = "succeeds" | "fails" | "keepsRows" | "rollsBack";
+
+// The engine's session: the table's rows, whether the reader's view exists, and what
+// each open frame restores.
+let engine: "none" | "sqlite" | "duckdb" = "none";
+let rows: Rows = 0;
+let view = false;
+let snapshots: ReadonlyArray<Snapshot> = [];
+let aborted = false;
+let changes = 0;
+
+// `bindings.ts`: the open transaction, whose frames remember whether the runtime knew
+// the reader's view, and the changes nobody heard of yet.
+let transaction: Transaction.Transaction<"reader" | "writer", boolean> = [];
+let knowsView = false;
+let changed = false;
+// The reader's result as clients read it, which a new revision of the table outdates,
+// with the rows it showed, and whether the runtime still holds what it bound.
+let result: "none" | "current" | "outdated" = "none";
+let held = false;
+let saw: Rows = 0;
+
+// The cell that writes, and whether it opened the transaction that is open.
+let cell: "idle" | "running" = "idle";
+let opened = false;
+// Whether the reader was current as the cell began, and the cell ended no transaction of
+// an earlier cell since. Its rows are then the ones the reader saw.
+let watching = false;
+let outdatedForNothing = false;
+let leftOpen = false;
+
+const readerIsCurrent = () => result === "current";
+
+// `make.publish` in `bindings.ts`.
+const publish = () => {
+  const told = Transaction.publish(transaction);
+  transaction = told.transaction;
+  if (result === "current" && (changed || told.names.length > 0)) {
+    result = "outdated";
+    saw = 0;
+  }
+  changed = false;
+};
+
+// `make.apply` in `bindings.ts`.
+const follow = (step: Transaction.Step<"reader" | "writer", boolean>) => {
+  transaction = step.transaction;
+  opened = opened && transaction.length > 0;
+  changed = changed || step.written.length > 0;
+  const missed = step.transaction.length > 0 ? "missesSavepoint" : "missesRollback";
+  if (step.undone !== null && variant !== missed) {
+    knowsView = step.undone.views;
+    held = held && !step.undone.cells.includes("reader");
+    changed =
+      changed || (step.undone.published.length > 0 && variant !== "forgetsPublished");
+  }
+  if (variant === "publishesAtOnce") {
+    publish();
+  }
+};
+
+const tell = (
+  control: Transaction.Control | null,
+  failed: boolean,
+  wrote: ReadonlyArray<"t"> = [],
+) => {
+  const open = snapshots.length > 0;
+  follow(Transaction.settle(transaction, { control, failed, open, wrote }, knowsView));
+};
+
+/** Puts the engine back to where the frame at `from` opened. */
+const restore = (from: number) => {
+  const snapshot = snapshots[from];
+  if (snapshot !== undefined) {
+    rows = snapshot.rows;
+    view = snapshot.view;
+    snapshots = snapshots.slice(0, from);
+  }
+  aborted = false;
+};
+
+const undoAll = () => {
+  restore(0);
+  tell({ kind: "rollback" }, false);
+};
+
+const endCellState = () => {
+  cell = "idle";
+  opened = false;
+  watching = false;
+};
+
+// `account`: the runtime publishes what the cell's statements left, however it ended.
+const account = () => {
+  const undone = watching && rows === saw;
+  publish();
+  outdatedForNothing = outdatedForNothing || (undone && !readerIsCurrent());
+  endCellState();
+};
+
+export const open = (kind: "sqlite" | "duckdb") => {
+  if (engine === "none") {
+    engine = kind;
+  }
+};
+
+// `execute` reaches the cell that writes, which `evaluate` runs statement by statement.
+export const beginCell = () => {
+  if (cell === "running" || engine === "none") {
+    return;
+  }
+  cell = "running";
+  watching = readerIsCurrent();
+};
+
+export const change = (fate: Fate) => {
+  if (cell === "idle" || aborted) {
+    return;
+  }
+  // DuckDB undoes a statement that fails. SQLite keeps the rows of an `OR FAIL`, and an
+  // `OR ROLLBACK` ends the transaction with the statement.
+  if (engine === "duckdb" && (fate === "keepsRows" || fate === "rollsBack")) {
+    return;
+  }
+  if (fate === "rollsBack" && snapshots.length === 0) {
+    return;
+  }
+  // A statement that fails and undoes itself matters only where it aborts a transaction.
+  if (fate === "fails") {
+    if (engine === "duckdb" && snapshots.length > 0) {
+      aborted = true;
+      tell(null, true);
+    }
+    return;
+  }
+  if (changes === mostChanges) {
+    return;
+  }
+  changes += 1;
+  switch (fate) {
+    case "succeeds":
+      rows = changes === 1 ? 1 : 2;
+      tell(null, false, ["t"]);
+      return;
+    case "keepsRows":
+      rows = changes === 1 ? 1 : 2;
+      tell(null, true, variant === "ignoresFailures" ? [] : ["t"]);
+      return;
+    case "rollsBack":
+      watching = watching && opened;
+      restore(0);
+      tell(null, true);
+  }
+};
+
+export const begin = () => {
+  if (cell === "idle" || snapshots.length > 0) {
+    return;
+  }
+  opened = true;
+  snapshots = [{ savepoint: false, rows, view }];
+  tell({ kind: "begin" }, false);
+};
+
+export const commit = () => {
+  if (cell === "idle" || snapshots.length === 0) {
+    return;
+  }
+  watching = watching && opened;
+  if (aborted) {
+    // DuckDB answers success and keeps nothing, which the driver reports as a failure.
+    restore(0);
+    tell({ kind: "commit" }, variant !== "trustsCommit");
+    return;
+  }
+  snapshots = [];
+  tell({ kind: "commit" }, false);
+};
+
+export const rollback = () => {
+  if (cell === "idle" || snapshots.length === 0) {
+    return;
+  }
+  watching = watching && opened;
+  undoAll();
+};
+
+export const savepoint = () => {
+  if (cell === "idle" || engine === "duckdb" || snapshots.length !== 1) {
+    return;
+  }
+  snapshots = [...snapshots, { savepoint: true, rows, view }];
+  tell({ kind: "savepoint", name: "s" }, false);
+};
+
+export const release = () => {
+  if (cell === "idle" || snapshots.length !== 2) {
+    return;
+  }
+  snapshots = snapshots.slice(0, 1);
+  tell({ kind: "release", name: "s" }, false);
+};
+
+export const rollbackTo = () => {
+  const inner = snapshots[1];
+  if (cell === "idle" || inner === undefined) {
+    return;
+  }
+  watching = watching && opened;
+  restore(1);
+  snapshots = [...snapshots, inner];
+  tell({ kind: "rollback-to", name: "s" }, false);
+};
+
+// The cell ends. `evaluate` rolls back the transaction a failed or cancelled cell opened.
+export const endCell = (outcome: "succeeded" | "failed" | "cancelled") => {
+  if (cell === "idle") {
+    return;
+  }
+  if (outcome !== "succeeded" && transaction.length > 0 && opened) {
+    if (variant === "leavesOpen") {
+      leftOpen = true;
+    } else {
+      undoAll();
+    }
+  }
+  if (outcome === "cancelled" && variant === "forgetsCancelled") {
+    endCellState();
+    return;
+  }
+  account();
+  if (outcome === "succeeded") {
+    transaction = Transaction.succeed(transaction, "writer");
+  }
+};
+
+// Interrupting SQLite kills the session's process. A database file may hold a commit
+// whose answer never came. An in-memory database restarts from its committed image.
+export const kill = (committed: boolean) => {
+  if (cell === "idle" || engine === "duckdb") {
+    return;
+  }
+  watching = false;
+  const kept = rows;
+  restore(0);
+  if (committed) {
+    rows = kept;
+  }
+  if (variant !== "losesSilently") {
+    const unsettled = committed
+      ? ({ control: { kind: "commit" }, wrote: [] } as const)
+      : null;
+    follow(Transaction.lose(transaction, unsettled, knowsView));
+  }
+  account();
+};
+
+// The reader runs between the cells: `discard` drops its old view, and it binds a new
+// one before anything can fail.
+export const read = (succeeds: boolean) => {
+  if (
+    cell === "running" ||
+    engine === "none" ||
+    aborted ||
+    (succeeds && held && readerIsCurrent())
+  ) {
+    return;
+  }
+  result = "none";
+  held = false;
+  saw = 0;
+  view = true;
+  knowsView = succeeds || variant !== "bindsUntracked";
+  if (!succeeds) {
+    return;
+  }
+  result = "current";
+  held = true;
+  saw = rows;
+  transaction = Transaction.succeed(transaction, "reader");
+};
+
+export const currentReaderSawTheRows = () =>
+  cell === "running" || !readerIsCurrent() || saw === rows;
+
+// The runtime reruns no cell whose result it holds, so what the cell bound has to exist.
+export const heldResultHasItsView = () =>
+  cell === "running" || !readerIsCurrent() || !held || view;
+
+// A view the runtime does not know of would answer for its name after its cell left.
+export const everyViewIsKnown = () => !view || knowsView;
+
+// A script that changed nothing in the end leaves the results it found alone.
+export const undoneScriptOutdatesNothing = () => !outdatedForNothing;
+
+export const failedCellLeavesNoTransaction = () => !leftOpen;

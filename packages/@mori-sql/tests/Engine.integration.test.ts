@@ -246,7 +246,6 @@ it("closes a runtime whose driver never settles the interrupted query", async ()
     selectionSources: Effect.succeed([]),
     stableFunctions: () => Effect.succeed([]),
     readTable: () => unused,
-    transaction: Effect.succeed(false),
     execute: () =>
       settled(() => {
         started.resolve();

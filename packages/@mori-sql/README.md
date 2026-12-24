@@ -35,6 +35,14 @@ Cancelling a DuckDB cell keeps its session. A running SQLite statement stops onl
 
 Choosing a relation in the **Database** pane reads its rows and column profiles through the catalog. Reads of persistent relations run beside a running cell on their own connection and see the database's committed state. A DuckDB read opens a new connection in a read transaction. In SQLite, reads of a database file, a join document's attachments, or an in-memory document's `main` schema run in a separate reader process, and cancelling one stops that process at once. An in-memory document's reader opens the state of its last committed statement. A `temp` relation exists only on the session connection, so its reads wait for the running cell and then run there. While a cell runs, the Database pane lists the temp relations from before the run. A cancelled read of a `temp` relation leaves the session as it is and finishes before the document's next query starts. A client that leaves during `mori.value.read` ends that read within a few thousand rows. **Interrupt** stops either one at once, at the cost of the session.
 
+## Changes and transactions
+
+A cell or scratch query that changes a table outdates the results that read it, whether it succeeds, fails, or is cancelled. A cell of several statements that change the database runs in a transaction of its own, so a failure undoes all of them and leaves other results current. The exceptions are the statements that keep work by design. A cell that runs `COMMIT` before it fails has changed the database, and so has a SQLite `INSERT OR FAIL` that stored rows before the one it refused. For SQLite, Mori asks the engine which tables a statement wrote, so changes made by triggers and `ON DELETE CASCADE` count as well.
+
+A cell can also leave a transaction open with `BEGIN`, and later cells then run inside it. Their results stay current when a later cell runs `COMMIT`. When the transaction is rolled back, or the session ends with it open, Mori unbinds the names those cells bound and outdates the results that read what changed. `ROLLBACK TO` a SQLite savepoint does the same for the cells that ran since the savepoint.
+
+In DuckDB an error or a cancellation inside an open transaction aborts it, and every statement fails until a cell runs `ROLLBACK`. A cell that runs `COMMIT` at that point fails too, because DuckDB rolls the transaction back.
+
 ## Data sources
 
 Pass a CSV, TSV, JSON, NDJSON, or Parquet path in `files`, or let `directory` discover sources directly inside a directory. Each tabular file becomes a document with a read-only table named `data`. The host materializes a new database when it opens the source and saves document edits beside the source as `<filename>.mori.json`.

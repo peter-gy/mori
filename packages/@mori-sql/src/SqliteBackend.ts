@@ -2,17 +2,18 @@
 import * as Child from "node:child_process";
 import { DatabaseSync, backup } from "node:sqlite";
 import { Effect, Semaphore } from "effect";
-import { analyzeCell } from "./SqlAnalysis.ts";
+import { analyzeCell, splitStatements, transactionControl } from "./SqlAnalysis.ts";
 import { tokenize } from "@mori/sql-language/Lexer";
 import { encodeAttachment } from "./internal/attachment.ts";
 import type { Attachment } from "./internal/attachment.ts";
 import { attempt, backendError, settled } from "./internal/driver.ts";
-import type { Driver, Issue } from "./internal/driver.ts";
+import type { Driver, Issue, SessionEvent } from "./internal/driver.ts";
 import * as RelationFiles from "./internal/relationFiles.ts";
 import { attach, authorize, inspect } from "./internal/sqliteCatalog.ts";
 import * as Channel from "./internal/sqliteChannel.ts";
-import type { Database } from "./internal/sqliteProtocol.ts";
+import type { Calls, Database } from "./internal/sqliteProtocol.ts";
 import { registerSearch } from "./internal/sqliteRelations.ts";
+import type { Settled } from "./internal/transaction.ts";
 
 /** Checks that the SQLite worker's Node.js supports database serialization. */
 export function checkSqliteNode(): void {
@@ -113,12 +114,18 @@ export const open = Effect.fnUntraced(function* (
   /** What a fresh session process restores, and the temporary relations it would miss. */
   let committed: Pick<Database, "views" | "image"> = { views: [] };
   let temporary: ReadonlyArray<string> = [];
-  let listener: ((lost: ReadonlyArray<string>) => void) | undefined;
+  let listener: ((event: SessionEvent) => void) | undefined;
+  /** The statement the session is running, unless it only reads. */
+  let running: Pick<Settled, "control" | "wrote"> | null = null;
 
   const session = yield* start({
     database: () => ({ path, readWrite, attachments: sources, ...committed }),
     abandoned: "finish",
     onSession: (held) => {
+      const { control = null } = running ?? {};
+      // Its answer is here, so a process that closes now takes nothing uncertain along.
+      running = null;
+      listener?.({ kind: "settled", control, ...held.settled });
       temporary = held.temporary;
       if (held.committed) {
         const { views, image = committed.image } = held.committed;
@@ -132,7 +139,14 @@ export const open = Effect.fnUntraced(function* (
       const restored = new Set(committed.views.map(({ name }) => name));
       const lost = temporary.filter((name) => !restored.has(name));
       temporary = [...restored];
-      listener?.(lost);
+      // An in-memory database restarts from its last image. A file may hold a commit
+      // whose answer never came.
+      listener?.({
+        kind: "lost",
+        temporary: lost,
+        unsettled: memory ? null : running,
+      });
+      running = null;
     },
   });
   // The catalog reader of an in-memory database opens the session's last committed image.
@@ -178,9 +192,6 @@ export const open = Effect.fnUntraced(function* (
     inspectTemporary: Effect.suspend(() =>
       session.active() ? session.call("temporary-catalog", null) : Effect.succeed([]),
     ),
-    transaction: Effect.suspend(() =>
-      session.active() ? session.call("transaction", null) : Effect.succeed(false),
-    ),
     selectionSources: session.call("selection-sources", null),
     stableFunctions: (names) => session.call("stable-functions", { names }),
     readTable: (name) =>
@@ -193,14 +204,32 @@ export const open = Effect.fnUntraced(function* (
         })),
       ),
     execute: (sql, revision) => {
-      const reads = analyzeCell(sql, "sqlite").statementKind === "select";
+      const { statementKind, writes } = analyzeCell(sql, "sqlite");
+      const reads = statementKind === "select";
+      const run = (request: Calls["execute"]["request"]) =>
+        Effect.suspend(() => {
+          const [statement] = splitStatements(sql, "sqlite");
+          running = reads
+            ? null
+            : {
+                control: statement ? transactionControl(statement) : null,
+                wrote: writes,
+              };
+          return session.call("execute", request);
+        }).pipe(
+          Effect.ensuring(
+            Effect.sync(() => {
+              running = null;
+            }),
+          ),
+        );
       if (revision === undefined) {
-        return session.call("execute", { sql, reads });
+        return run({ sql, reads });
       }
       const release = settled(() => files.release(revision));
       return settled(() => files.create(revision)).pipe(
         Effect.flatMap((path) =>
-          session.call("execute", {
+          run({
             sql,
             reads,
             destination: { path, revision, ...retain },
@@ -274,7 +303,14 @@ export const open = Effect.fnUntraced(function* (
     database: () => ({ path, readWrite: false, attachments: [], views: [] }),
     abandoned: "stop",
   });
-  const names = relations.filter((r) => r.kind === "table").map((r) => r.name);
+  /** Every table of the file, with those the session's cells made. */
+  const tables = () =>
+    db
+      .prepare(
+        "SELECT name FROM main.sqlite_schema WHERE type = 'table' AND name NOT GLOB 'sqlite_*' ORDER BY name",
+      )
+      .all()
+      .map((row) => String(row.name));
   const versionOfData = () => {
     const row = db.prepare("PRAGMA data_version").get();
     if (!row) {
@@ -303,8 +339,9 @@ export const open = Effect.fnUntraced(function* (
         if (version === sampled) {
           return [];
         }
+        const names = yield* sync(tables);
         const taken = new Map(Object.entries(yield* watcher.call("hash", { names })));
-        const changed = names.filter((name) => {
+        const changed = [...new Set([...names, ...hashes.keys()])].filter((name) => {
           const hash = taken.get(name);
           return hash === "over-budget" || hash !== hashes.get(name);
         });

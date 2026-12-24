@@ -24,7 +24,7 @@ import { backendError } from "./driver.ts";
 import type { Driver } from "./driver.ts";
 import * as Retained from "./retained.ts";
 import { evaluate, SqlFailure } from "./session.ts";
-import type { Evaluated, Source, Options } from "./session.ts";
+import type { Evaluated, Options, Session, Source } from "./session.ts";
 
 /** The SQL literal of a scalar another engine captured, or undefined for a table or a list. */
 function literalOf(value: unknown): Cell.Literal | undefined {
@@ -190,13 +190,34 @@ export const makeRuntime = Effect.fnUntraced(function* (
     session: () => (live ? generation : null),
   });
 
-  yield* driver.watchSession((lost) => {
-    const runtimeId = current;
-    if (!live || runtimeId === null) {
-      return;
-    }
-    for (const name of bindings.lose(lost)) {
-      Effect.runSync(report(Backend.Event.VariableUnbound({ runtimeId, name })));
+  /**
+   * Tells clients which names hold other values than their readers saw. `cell` made the
+   * changes, so its result stays current. Answers the names it wrote or committed.
+   */
+  const publish = (cell?: Protocol.CellId) =>
+    Effect.suspend(() => {
+      const { updated, unbound, own } = bindings.publish();
+      const runtimeId = current;
+      if (!live || runtimeId === null) {
+        return Effect.succeed(own);
+      }
+      return Effect.forEach(
+        [
+          ...unbound.map((name) => Backend.Event.VariableUnbound({ runtimeId, name })),
+          ...updated.map((name) =>
+            Backend.Event.VariableUpdated({ runtimeId, name, exemptCell: cell }),
+          ),
+        ],
+        report,
+        { discard: true },
+      ).pipe(Effect.as(own));
+    });
+
+  yield* driver.watchSession((event) => {
+    bindings.follow(event);
+    // A statement's changes wait for the end of its cell, which may still undo them.
+    if (event.kind === "lost") {
+      Effect.runSync(publish());
     }
   });
 
@@ -242,38 +263,36 @@ export const makeRuntime = Effect.fnUntraced(function* (
     }
   });
 
-  const readChanges = Effect.fnUntraced(function* (exemptCell?: Protocol.CellId) {
+  const readChanges = Effect.fnUntraced(function* (own: ReadonlySet<string>) {
     if (!driver.external || !live) {
       return;
     }
     const sampled = generation;
     const changed = yield* driver.external.changes;
 
-    for (const source of relations.values()) {
-      if (changed.includes(source.name)) {
-        for (const name of new Set([
-          source.binding,
-          qualified([source.name]),
-          qualified([source.schema, source.name]),
-        ])) {
-          if (generation !== sampled) {
-            return;
-          }
-          yield* update(name, exemptCell);
-        }
+    for (const name of bindings.holders(
+      changed.map((table) => qualified(["main", table])),
+    )) {
+      if (generation !== sampled) {
+        return;
+      }
+      // The cell that just ran published its own writes.
+      if (!own.has(name)) {
+        yield* update(name);
       }
     }
   });
 
-  const refresh = (cell?: Protocol.CellId) => watcher.withPermits(1)(readChanges(cell));
+  const refresh = (own: ReadonlySet<string> = new Set()) =>
+    watcher.withPermits(1)(readChanges(own));
   const checkExternalChanges = () => refresh();
   let unread = false;
   /**
    * Looks for what another program changed. A look that fails leaves results current that
    * may not be, so it is logged, once until a look succeeds again.
    */
-  const look = (cell?: Protocol.CellId) =>
-    refresh(cell).pipe(
+  const look = (own?: ReadonlySet<string>) =>
+    refresh(own).pipe(
       Effect.tap(() =>
         Effect.sync(() => {
           unread = false;
@@ -336,14 +355,40 @@ export const makeRuntime = Effect.fnUntraced(function* (
     return graph;
   };
 
-  /** Whether the session holds an open transaction, failing as `fail` says when unknown. */
-  const inTransaction = (fail: (message: string) => SqlFailure) =>
-    Effect.mapError(driver.transaction, (error) => fail(error.message));
+  /**
+   * Accounts for what a cell or scratch code left in the database, however it ended, and
+   * answers the names it wrote.
+   */
+  const account = Effect.fnUntraced(function* (
+    mutating: boolean,
+    cell?: Protocol.CellId,
+  ) {
+    const own = yield* publish(cell);
+    if (mutating && driver.external) {
+      yield* look(own);
+    }
+    return own;
+  });
+  /** Deletes the rows of a result that a cancellation left without a reader. */
+  const abandon = (executionId: Protocol.ExecutionId) =>
+    Effect.ignore(driver.releaseRelation(executionId), {
+      log: "Warn",
+      message: "mori.sql.release_failed",
+    });
+  const sessionOf = (cell?: Protocol.CellId): Session => ({
+    transaction: bindings.transaction,
+    binds: (name) => {
+      if (cell !== undefined) {
+        bindings.bindView(name, cell);
+      }
+    },
+  });
 
   /** Binds an import's staged scalar as a parameter view of the literal's type. */
   const load = Effect.fnUntraced(function* (
     parsed: Extract<Cell.ParsedCell, { kind: "import" }>,
     spool: Transfer.Spool,
+    session: Session,
   ): Effect.fn.Return<Evaluated, SqlFailure> {
     const fail = (message: string) =>
       new SqlFailure({ message, statement: parsed.text, kind: "transfer" });
@@ -360,14 +405,13 @@ export const makeRuntime = Effect.fnUntraced(function* (
           dialect: catalog.engine,
         })
         .pipe(Effect.mapError((error) => fail(error.message)));
+      session.binds(parsed.name);
       yield* driver
         .materialize(parsed.name, rel.sql)
         .pipe(Effect.mapError((error) => fail(error.message)));
       return {
         media: { mimetype: "text/plain", data: rel.count + " rows" },
         count: rel.count,
-        views: [parsed.name],
-        open: yield* inTransaction(fail),
       };
     }
     const json = yield* spool
@@ -387,6 +431,7 @@ export const makeRuntime = Effect.fnUntraced(function* (
       );
     }
 
+    session.binds(parsed.name);
     yield* driver
       .bind(parsed.name, "SELECT " + literal.sql + " AS " + quote(parsed.name))
       .pipe(Effect.mapError((error) => fail(error.message)));
@@ -394,8 +439,6 @@ export const makeRuntime = Effect.fnUntraced(function* (
     return {
       media: { mimetype: "text/plain", data: literal.preview },
       count: 1,
-      views: [parsed.name],
-      open: yield* inTransaction(fail),
       literal,
     };
   });
@@ -418,7 +461,7 @@ export const makeRuntime = Effect.fnUntraced(function* (
         const media = yield* spool
           .captureTable({ notebookId: ctx.notebookId, name, chunks: table.chunks })
           .pipe(Effect.mapError((error) => fail(error.message)));
-        return { media, count: 0, views: [], open: yield* inTransaction(fail) };
+        return { media, count: 0 };
       }
       return yield* fail(
         bindings.views.has(name)
@@ -437,7 +480,7 @@ export const makeRuntime = Effect.fnUntraced(function* (
       .capture({ notebookId: ctx.notebookId, name, json: json.success })
       .pipe(Effect.mapError((error) => fail(error.message)));
 
-    return { media, count: 0, views: [], open: yield* inTransaction(fail) };
+    return { media, count: 0 };
   });
 
   const analyze = Effect.fnUntraced(function* (doc: Document.State) {
@@ -562,21 +605,36 @@ export const makeRuntime = Effect.fnUntraced(function* (
     return { graph, cells };
   }
 
+  /**
+   * Drops the views no result stands behind: those of the cells a run is about to
+   * evaluate, of a cell that failed or was rolled back, and of code the document gave up.
+   *
+   * An aborted transaction refuses to drop anything until it is rolled back, and refuses
+   * every read as well. Such views stay listed, and the next cell's turn drops them.
+   */
   const discard = Effect.fnUntraced(function* (
     graph: ReturnType<typeof plan>["graph"],
-    plannedCells: Set<string>,
   ) {
     for (const [name, owner] of bindings.views) {
       if (
-        !plannedCells.has(owner) &&
+        bindings.has(owner) &&
         graph[owner]?.defs.some((n) => n === name || n === qualified([name]))
       ) {
         continue;
       }
-      yield* driver.discard(name);
+      const dropped = yield* Effect.result(driver.discard(name));
+
+      if (Result.isFailure(dropped)) {
+        if (bindings.transaction() === null) {
+          // Without its old names gone, the session would answer with stale values.
+          return yield* Effect.die(dropped.failure);
+        }
+        continue;
+      }
+      const bound = bindings.revision(name) !== null;
       bindings.drop(name);
 
-      if (!plannedCells.has(owner) && current !== null) {
+      if (bound && current !== null) {
         yield* report(Backend.Event.VariableUnbound({ runtimeId: current, name }));
       }
     }
@@ -588,9 +646,8 @@ export const makeRuntime = Effect.fnUntraced(function* (
   ): Effect.fn.Return<Runner.Outcome> {
     bindings.keep(run.document);
     const { graph, cells } = plan(run);
-    const plannedCells = new Set<string>(cells.map((c) => c.id));
-    // Without its old names gone, the session would answer the run with stale values.
-    yield* Effect.orDie(discard(graph, plannedCells));
+    bindings.replace(new Set(cells.map((c) => c.id)));
+    yield* discard(graph);
 
     const executions = cells.map((c) => ({
       id: Ids.execution(),
@@ -599,13 +656,14 @@ export const makeRuntime = Effect.fnUntraced(function* (
     }));
 
     yield* report(Backend.Event.Planned({ runId: run.runId, executions }));
-    bindings.replace(plannedCells);
 
     const skipped = new Set<string>();
     let failed = false;
 
     for (const [index, cell] of cells.entries()) {
       const executionId = executions[index].id;
+      // A rollback brings names back that this run or an earlier one had dropped.
+      yield* discard(graph);
 
       const blocked = (graph[cell.id].parents ?? []).filter(
         (p) => skipped.has(p) || run.document.cells.get(p)?.config.disabled,
@@ -653,14 +711,15 @@ export const makeRuntime = Effect.fnUntraced(function* (
       const info = Analysis.analyzeCell(cell.code, catalog.engine);
       const spool = options.spool;
       const diagnosed = node.diagnostics.some((d) => d.severity === "error");
+      const session = sessionOf(cell.id);
 
       const executed = yield* abortable(
         signal,
         spool !== undefined && !diagnosed && parsed.kind === "import"
-          ? load(parsed, spool)
+          ? load(parsed, spool, session)
           : spool !== undefined && !diagnosed && parsed.kind === "export"
             ? capture(parsed, spool)
-            : evaluate(driver, {
+            : evaluate(driver, session, {
                 parsed,
                 binding,
                 info,
@@ -672,7 +731,10 @@ export const makeRuntime = Effect.fnUntraced(function* (
               }),
       );
 
+      const own = yield* account(!relation && info.mutating, cell.id);
+
       if (executed === undefined) {
+        yield* abandon(executionId);
         return "cancelled";
       }
 
@@ -706,12 +768,6 @@ export const makeRuntime = Effect.fnUntraced(function* (
       const done = executed.success;
       const { count, literal } = done;
 
-      for (const name of done.views) {
-        bindings.bindView(name, cell.id);
-      }
-      if (parsed.kind !== "markdown") {
-        bindings.transaction(done.open, cell.id);
-      }
       yield* display(run.runId, executionId, done, {
         id: cell.id,
         fingerprint: cell.code_fingerprint,
@@ -748,29 +804,11 @@ export const makeRuntime = Effect.fnUntraced(function* (
         );
       }
 
-      if (!relation && info.mutating) {
-        if (driver.external) {
-          yield* look(cell.id);
-        } else {
-          for (const parent of node.parents ?? []) {
-            const source = relations.get(parent);
-            const names = graph[parent].defs;
-
-            const targets = new Set(
-              [...names, ...(source ? [qualified([source.name])] : [])].map((n) =>
-                n.toLowerCase(),
-              ),
-            );
-
-            if (info.writes.some((name) => targets.has(name.toLowerCase()))) {
-              for (const name of names) {
-                yield* update(name, cell.id);
-              }
-            }
-          }
+      for (const name of own) {
+        // The cell read these before it changed them, and no other name.
+        if (Object.hasOwn(dependsOn, name)) {
+          dependsOn[name] = bindings.revision(name);
         }
-
-        Object.assign(dependsOn, bindings.inputs(node.refs));
       }
 
       bindings.succeed(cell, dependsOn);
@@ -815,7 +853,7 @@ export const makeRuntime = Effect.fnUntraced(function* (
     const readWrite = options.readWrite === true;
     const result = yield* abortable(
       signal,
-      evaluate(driver, {
+      evaluate(driver, sessionOf(), {
         parsed: {
           kind: "sql",
           text: run.code,
@@ -843,7 +881,10 @@ export const makeRuntime = Effect.fnUntraced(function* (
       }),
     );
 
+    yield* account(info.mutating);
+
     if (result === undefined) {
+      yield* abandon(executionId);
       return "cancelled";
     }
     if (Result.isFailure(result)) {
@@ -865,21 +906,7 @@ export const makeRuntime = Effect.fnUntraced(function* (
       return "failed";
     }
 
-    bindings.transaction(result.success.open, null);
     yield* display(run.runId, executionId, result.success);
-    if (info.mutating) {
-      if (driver.external) {
-        yield* look();
-      } else {
-        for (const name of bindings.names()) {
-          if (
-            info.writes.some((target) => target.toLowerCase() === name.toLowerCase())
-          ) {
-            yield* update(name);
-          }
-        }
-      }
-    }
     yield* report(
       Backend.Event.Completed({
         executionId,
@@ -1057,8 +1084,11 @@ export const makeRuntime = Effect.fnUntraced(function* (
 
               return report(Backend.Event.Stopped({ runtimeId: id }));
             },
-            onFailure: (e) =>
-              report(Backend.Event.Exited({ runtimeId: id, reason: e.message })),
+            onFailure: (e) => {
+              bindings.clear();
+
+              return report(Backend.Event.Exited({ runtimeId: id, reason: e.message }));
+            },
           }),
         );
       }),

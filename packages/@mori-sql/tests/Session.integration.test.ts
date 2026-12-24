@@ -7,149 +7,14 @@ import * as Os from "node:os";
 import * as Path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import * as Arrow from "apache-arrow";
-import type * as Backend from "@mori/core/Backend";
-import * as Document from "@mori/core/Document";
 import * as Protocol from "@mori/core/Protocol";
 import { Arbitrary, Effect, Fiber, Schema } from "effect";
 import { describe, expect, it } from "@effect/vitest";
-import * as DuckDb from "../src/DuckDbBackend.ts";
-import * as Sqlite from "../src/SqliteBackend.ts";
-import { makeRuntime } from "../src/internal/runtime.ts";
 import * as Relations from "@mori/protocol/Relations";
 import { interrupted, setup, snapshot } from "./host.ts";
+import { start } from "./session.ts";
 
 const arrow = "application/vnd.apache.arrow.stream";
-const cellId = (id: string) => Protocol.Schemas.CellId.make(id);
-const runtimeId = Protocol.Schemas.RuntimeId.make("rt");
-
-/** Starts a backend over a document whose cells are named by their ids. */
-const start = Effect.fnUntraced(function* (
-  engine: "duckdb" | "sqlite",
-  codes: Readonly<Record<string, string>>,
-  path = ":memory:",
-) {
-  const driver = yield* (engine === "duckdb" ? DuckDb : Sqlite).open(path, true);
-  const document = Document.make({
-    notebookId: Protocol.Schemas.NotebookId.make("db"),
-    cells: Object.entries(codes).map(([id, code]) => ({
-      id: cellId(id),
-      name: id,
-      code,
-    })),
-  });
-  const events: Array<Backend.Event> = [];
-  const waiting = new Set<() => void>();
-  const { backend } = yield* makeRuntime(
-    driver,
-    {
-      notebookId: document.notebookId,
-      document,
-      report: (event) =>
-        Effect.sync(() => {
-          events.push(event);
-          for (const check of waiting) {
-            check();
-          }
-        }),
-    },
-    new Map(),
-    { pollIntervalMs: 0 },
-    undefined,
-  );
-  yield* backend.start(runtimeId);
-
-  /** Waits for the first event `find` answers for. */
-  const awaited = <A>(find: (event: Backend.Event) => A | undefined) =>
-    Effect.callback<A>((resume) => {
-      const check = () => {
-        for (const event of events) {
-          const found = find(event);
-          if (found !== undefined) {
-            waiting.delete(check);
-            resume(Effect.succeed(found));
-            return;
-          }
-        }
-      };
-      waiting.add(check);
-      check();
-      return Effect.sync(() => waiting.delete(check));
-    });
-  let runs = 0;
-  const submit = Effect.fnUntraced(function* (...ids: ReadonlyArray<string>) {
-    runs += 1;
-    const runId = Protocol.Schemas.RunId.make(`r${runs}`);
-    yield* backend.runCells({ runId, document, cellIds: ids.map(cellId) });
-    return {
-      runId,
-      done: awaited((event) =>
-        event._tag === "RunDone" && event.runId === runId ? event.outcome : undefined,
-      ),
-      started: awaited((event) =>
-        event._tag === "Planned" && event.runId === runId
-          ? events.find(
-              (other) =>
-                other._tag === "Started" &&
-                event.executions.some(({ id }) => id === other.executionId),
-            )
-          : undefined,
-      ),
-    };
-  });
-  /** Runs cells and answers the outcome with the ids of the cells it evaluated. */
-  const run = Effect.fnUntraced(function* (...ids: ReadonlyArray<string>) {
-    const { runId, done } = yield* submit(...ids);
-    const outcome = yield* done;
-    const cells = events.flatMap((event) =>
-      event._tag === "Planned" && event.runId === runId
-        ? event.executions.map(({ cellId }) => cellId)
-        : [],
-    );
-    return { outcome, cells };
-  });
-  /** Reads a binding at the revision it was last reported with. */
-  const read = Effect.fnUntraced(function* (name: string) {
-    const bound = events.findLast(
-      (event) => event._tag === "VariableBound" && event.name === name,
-    );
-    if (bound?._tag !== "VariableBound") {
-      return yield* Effect.die(new Error(`Nothing bound ${name}`));
-    }
-    const value = yield* backend.readValue(
-      name,
-      { execution_id: bound.executionId, update: 0 },
-      arrow,
-    );
-    if (value === null || !("chunks" in value)) {
-      return null;
-    }
-    const table = Arrow.tableFromIPC([...value.chunks]);
-    const first: unknown = table.getChildAt(0)?.get(0);
-    return { rows: table.numRows, first: String(first) };
-  });
-  const unbound = () =>
-    events.flatMap((event) => (event._tag === "VariableUnbound" ? [event.name] : []));
-
-  /** Waits for a scratch run and answers its execution. */
-  const finished = Effect.fnUntraced(function* (runId: Protocol.RunId) {
-    const outcome = yield* awaited((event) =>
-      event._tag === "RunDone" && event.runId === runId ? event.outcome : undefined,
-    );
-    const executionId = events.flatMap((event) =>
-      event._tag === "Planned" && event.runId === runId
-        ? event.executions.map(({ id }) => id)
-        : [],
-    )[0];
-    const media = events.flatMap((event) =>
-      event._tag === "OutputDisplayed" && event.executionId === executionId
-        ? [event.media?.data ?? ""]
-        : [],
-    );
-    return { outcome, media: media.join("") };
-  });
-
-  return { backend, driver, events, submit, run, read, finished, unbound };
-});
 
 const rows = (engine: "duckdb" | "sqlite", count: number, tag: string) =>
   engine === "duckdb"
@@ -348,7 +213,7 @@ describe("a lost SQLite session", () => {
             durable: "SELECT x FROM stored",
             bound: "SELECT tag FROM query",
           },
-          storage === "file" ? yield* file : ":memory:",
+          storage === "file" ? { path: yield* file } : {},
         );
         yield* s.run("staging", "stored", "query");
         yield* cancelEndless(s);

@@ -4,6 +4,7 @@ import type { CatalogRelation, Result } from "../Render.ts";
 import type { EncodedAttachment } from "./attachment.ts";
 import type { Definition } from "./driver.ts";
 import type { Destination } from "./sqliteRelations.ts";
+import type { Settled } from "./transaction.ts";
 
 /** The database a worker opens, with the session state a fresh worker can restore. */
 export interface Database {
@@ -22,6 +23,8 @@ interface View {
 
 /** What a session holds after a call changed it. */
 export interface Session {
+  /** What the call did to the database, and whether it left a transaction open. */
+  readonly settled: Omit<Settled, "control">;
   /** Every temporary table and view, committed or not. */
   readonly temporary: ReadonlyArray<string>;
   /**
@@ -40,7 +43,6 @@ export interface Calls {
     reply: ReadonlyArray<string>;
   };
   "temporary-catalog": { request: null; reply: ReadonlyArray<CatalogRelation> };
-  transaction: { request: null; reply: boolean };
   "catalog-query": {
     request: { relation: CatalogRelation; query: Relations.Query };
     reply: Relations.Result;

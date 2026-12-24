@@ -7,6 +7,7 @@ import { Effect } from "effect";
 import type { Scope } from "effect";
 import type * as Render from "../Render.ts";
 import type * as Cell from "../SqlCell.ts";
+import type { Settled } from "./transaction.ts";
 
 export const backendError = (cause: unknown) =>
   new Backend.BackendError({
@@ -45,6 +46,20 @@ export interface Issue {
   readonly kind: string;
 }
 
+/** What the session did, told in the step it did it, before the call that asked settles. */
+export type SessionEvent =
+  | ({ readonly kind: "settled" } & Settled)
+  | {
+      /**
+       * The engine lost the session. The next call finds a new one without the
+       * `temporary` relations, the session's settings, and the open transaction.
+       */
+      readonly kind: "lost";
+      readonly temporary: ReadonlyArray<string>;
+      /** The statement it was running, when the database may hold its effect. */
+      readonly unsettled: Pick<Settled, "control" | "wrote"> | null;
+    };
+
 type Reply<A> = Effect.Effect<A, Backend.BackendError>;
 
 /**
@@ -55,7 +70,7 @@ type Reply<A> = Effect.Effect<A, Backend.BackendError>;
  * behind. Interrupting a call never costs the session its state. `interrupt` may, and
  * then the driver tells {@link Driver.watchSession}. The caller runs one session call at
  * a time: `inspectTemporary`, `selectionSources`, `stableFunctions`, `readTable`,
- * `transaction`, `execute`, `bind`, `materialize`, `discard`, and `queryCatalog` of a
+ * `execute`, `bind`, `materialize`, `discard`, and `queryCatalog` of a
  * temporary relation.
  */
 export interface Driver {
@@ -78,11 +93,6 @@ export interface Driver {
   ) => Reply<ReadonlyArray<string>>;
   /** Reads every row of a session relation as one Arrow stream. */
   readonly readTable: (name: string) => Reply<Capture>;
-  /**
-   * Whether the session holds an open transaction, as the engine reports it, including
-   * one a failed statement left aborted.
-   */
-  readonly transaction: Reply<boolean>;
   /**
    * Executes one statement, and retains its rows when a revision is supplied. A
    * statement that fails or is interrupted retains nothing.
@@ -113,13 +123,12 @@ export interface Driver {
   /** Replaces the session with an empty one. */
   readonly reset: Reply<void>;
   /**
-   * Tells `listener` which temporary relations left with a session the engine lost, in
-   * the step it lost them and before the call it was running fails. The next call finds
-   * a new session without them, without the session's settings, and without the writes
-   * of an open transaction. A `reset` is not a loss.
+   * Tells `listener` about every statement that may have changed the database or the
+   * transaction, also one that failed or whose caller went away, and about a session the
+   * engine lost. A `reset` is not a loss.
    */
   readonly watchSession: (
-    listener: (lost: ReadonlyArray<string>) => void,
+    listener: (event: SessionEvent) => void,
   ) => Effect.Effect<void, never, Scope.Scope>;
   readonly validate: (sql: string) => Reply<Issue | undefined>;
   readonly copy: (target: string) => Reply<void>;
