@@ -1,4 +1,5 @@
 import * as NodeChildProcess from "node:child_process";
+import * as NodeEvents from "node:events";
 import * as NodeFs from "node:fs";
 import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
@@ -794,6 +795,46 @@ describe("a pool", { timeout: 60_000 }, () => {
       message: "it needed more than the 320 MB of memory a check may use",
     });
     expect(next.message).toContain("declaration expected");
+  });
+
+  it("survives a thread that dies when no check runs on it", async () => {
+    const threads: Array<Thread> = [];
+    class Thread extends NodeEvents.EventEmitter {
+      constructor() {
+        super();
+        threads.push(this);
+        setImmediate(() => this.emit("message", "ready"));
+      }
+      postMessage({ source }: { source: string }) {
+        if (source === "answers") {
+          setImmediate(() => this.emit("message", { status: "passed" }));
+        }
+      }
+      terminate() {
+        return Promise.resolve(0);
+      }
+      die() {
+        this.emit("error", new Error("out of memory"));
+        this.emit("exit", 1);
+      }
+    }
+    vi.resetModules();
+    vi.doMock("node:worker_threads", () => ({ Worker: Thread }));
+    try {
+      const { make } = await import("./verify/pool.ts");
+      await using single = make(1, 1);
+      const check = (source: string) => single.check({ source, path: "", weight: 1 });
+
+      expect((await check("hangs")).status).toBe("unfinished");
+      threads[0]?.die();
+      expect((await check("answers")).status).toBe("passed");
+      threads[1]?.die();
+      expect((await check("answers")).status).toBe("passed");
+      expect(threads).toHaveLength(3);
+    } finally {
+      vi.doUnmock("node:worker_threads");
+      vi.resetModules();
+    }
   });
 
   it("leaves nothing in the temporary folder", async () => {

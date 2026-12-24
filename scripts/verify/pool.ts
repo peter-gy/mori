@@ -60,6 +60,17 @@ export const make = (size: number, limit: number, megabytes = heap): Pool => {
       // Deep specs need the stack tla-ts gives its own threads.
       resourceLimits: { stackSizeMb: 8, maxOldGenerationSizeMb: megabytes },
     });
+    // A thread can also run out of memory between two checks, or after one it was given
+    // up on. An error nobody listens to would end this process, and a check sent to a
+    // thread that is gone would never end.
+    thread.on("error", () => {});
+    thread.on("exit", () => {
+      const at = idle.indexOf(thread);
+      if (at !== -1) {
+        idle.splice(at, 1);
+        all.delete(thread);
+      }
+    });
     all.set(thread, 0);
     return thread;
   };
