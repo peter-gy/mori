@@ -860,6 +860,13 @@ notebook's command, as the coordinator waits for its children's, as long as the 
 whose commands wait on each other form no cycle. Each composite notebook's coordinator has
 its own lock too, so an engine call that stalls delays its own notebook and no other.
 
+A commit of a live value answers once its engine took the value and the coordinator applied
+what the engine reported. Which cells read the value is for the analysis of the document to
+say, which an engine can take long over, so the composite runtime looks for them in a fiber
+of its own and asks the notebook for one run of them. The notebook declines a run for a
+document an edit replaced, and the runtime then looks in the new one. After an analysis that
+failed, the next one that succeeds asks again. `LiveReaders.tla.ts` checks these steps.
+
 **The engine.** A notebook reaches its backend only through its engine, `internal/engine.ts`,
 which builds each call's effect inside `Effect.suspend` and answers a throw, a defect, or a
 failure as one fault. A command's fault ends its runtime `failed`, naming the operation, and

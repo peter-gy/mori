@@ -1,6 +1,9 @@
+import * as NodeTimers from "node:timers/promises";
 import * as Session from "@mori/clients/Session";
 import { Effect } from "effect";
 import { expect, it } from "vite-plus/test";
+import { Engines } from "../src/index.ts";
+import { clock, controlled } from "./faults.ts";
 import { document, open } from "./host.ts";
 
 const connect = (url: string | URL, notebook: string) =>
@@ -153,6 +156,73 @@ it("reruns the readers of a value committed while another cell is edited", async
       expect(await committing).toMatchObject({ ok: true });
       await session.waitFor((state) => preview(state, "fall") === String(value * 2));
     }
+  } finally {
+    session.close();
+    await source.close();
+  }
+});
+
+it("answers a commit and a stop while an engine never finishes an analysis", async () => {
+  const lua = controlled(Engines.lua, clock());
+  const source = await open(
+    {
+      "scene.mori": document({
+        gravity: "%%js\nconst gravity = mori.live(9, { min: 0, max: 50, step: 1 });",
+        fall: "%%js\nconst fall = gravity * 2;",
+        other: "%%lua\nlocal other = 0",
+      }),
+    },
+    { engines: [Engines.js, lua.engine] },
+  );
+  const notebook = await source.notebook("scene.mori");
+  const session = connect(source.client.url, notebook.id);
+
+  try {
+    await session.ready;
+    const runtime = await notebook.start();
+    await session.waitFor((state) => state.bindings.has("gravity"));
+    await notebook.run("gravity", "other");
+    const { promise: analyzed, resolve: analyze } = Promise.withResolvers<void>();
+
+    // The engine that analyzes the edited cell holds the analysis of the whole document.
+    lua.inject({
+      operation: "edit",
+      kind: "hold",
+      until: analyzed,
+      when: (call) => call.notebookId !== lua.execution(),
+    });
+    await notebook.replace("other", "%%lua\nlocal other = 1");
+    const commit = session.client.commitBinding("gravity", {
+      runtime_id: runtime.id,
+      revision: 0,
+      value: 10,
+    });
+
+    expect(
+      await Promise.race([commit, NodeTimers.setTimeout(5000, "waits")]),
+    ).toMatchObject({ ok: true });
+    // The readers run once the analysis says which cells they are.
+    analyze();
+    await session.waitFor((state) => preview(state, "fall") === "20");
+
+    lua.inject({
+      operation: "edit",
+      kind: "hold",
+      until: new Promise(() => {}),
+      when: (call) => call.notebookId !== lua.execution(),
+    });
+    await notebook.replace("other", "%%lua\nlocal other = 2");
+    void session.client.commitBinding("gravity", {
+      runtime_id: runtime.id,
+      revision: 1,
+      value: 11,
+    });
+    expect(
+      await Promise.race([
+        notebook.client.stop().then((stopped) => stopped.ok),
+        NodeTimers.setTimeout(5000, "waits"),
+      ]),
+    ).toBe(true);
   } finally {
     session.close();
     await source.close();

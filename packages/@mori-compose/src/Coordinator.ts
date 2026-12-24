@@ -136,6 +136,10 @@ interface Runtime {
    * leaves with the child's binding, and none joins later.
    */
   readonly bindings: Map<string, Forwarded>;
+  /** The committed values whose readers still have to run. */
+  readonly changed: Set<string>;
+  /** Whether a fiber of the runtime looks for the readers of `changed`. */
+  rerunning: boolean;
   /**
    * `live` until a stop or a fault. A `stopping` runtime still mirrors what its children
    * report as they end, and an `ended` one mirrors nothing.
@@ -727,6 +731,73 @@ export const make =
             ),
           );
         }
+      });
+
+      /**
+       * Asks for a run of the cells that read a committed value, in a fiber of the runtime.
+       *
+       * Only the analysis of the document says which cells those are, and an engine can
+       * take long over it. So a commit never waits here, since every later command waits
+       * for the commit. The notebook declines a run for a document an edit replaced
+       * meanwhile, and the readers are then found in the new one. When an analysis fails,
+       * the next one that succeeds asks again.
+       */
+      const rerun = Effect.suspend(() => {
+        const current = live();
+        const schedule = ctx.schedule;
+
+        if (
+          options.onCellChange !== "autorun" ||
+          schedule === undefined ||
+          current === null ||
+          current.rerunning ||
+          current.changed.size === 0
+        ) {
+          return Effect.void;
+        }
+        const latest = () => ctx.currentDocument?.() ?? statusDocument;
+
+        current.rerunning = true;
+
+        return Effect.gen(function* () {
+          while (current.changed.size > 0 && live() === current) {
+            const document = latest();
+            const analysis = yield* Effect.option(analyzer.latest(document));
+
+            if (latest().etag !== document.etag) {
+              continue;
+            }
+
+            if (Option.isNone(analysis)) {
+              return;
+            }
+            const changed = [...current.changed];
+            const readers = [...document.cells.values()].flatMap((cell) => {
+              const refs = analysis.value.cells[cell.id]?.refs ?? [];
+
+              return changed.some((id) => refs.includes(id)) ? [cell.id] : [];
+            });
+
+            current.changed.clear();
+
+            if (
+              (yield* schedule(current.id, document.etag, readers)) === null &&
+              latest().etag !== document.etag
+            ) {
+              for (const id of changed) {
+                current.changed.add(id);
+              }
+            }
+          }
+        }).pipe(
+          Effect.ensuring(
+            Effect.sync(() => {
+              current.rerunning = false;
+            }),
+          ),
+          Effect.forkIn(current.scope),
+          Effect.asVoid,
+        );
       });
 
       // ---- orchestration -------------------------------------------------
@@ -1545,32 +1616,8 @@ export const make =
             // The change the child reported counts before any reader is planned.
             yield* locked(drain);
 
-            if (options.onCellChange !== "autorun" || ctx.schedule === undefined) {
-              return;
-            }
-            // The notebook declines a run for a document an edit replaced while its
-            // analysis was under way, so the readers are then found in the new one.
-            for (;;) {
-              const document = ctx.currentDocument?.() ?? statusDocument;
-              // The analysis of this document reports its own failure, and without it
-              // nothing says which cells read the binding.
-              const analysis = Option.getOrNull(
-                yield* Effect.option(analyzer.latest(document)),
-              );
-              const readers = [...document.cells.values()].flatMap((cell) =>
-                analysis?.cells[cell.id]?.refs.includes(id) ? [cell.id] : [],
-              );
-              const scheduled = yield* ctx.schedule(current.id, document.etag, readers);
-              const now = ctx.currentDocument?.() ?? document;
-
-              if (
-                scheduled !== null ||
-                now.etag === document.etag ||
-                live() !== current
-              ) {
-                return;
-              }
-            }
+            current.changed.add(id);
+            yield* rerun;
           }),
         syntax: Syntax.make(
           options.languages,
@@ -1745,6 +1792,8 @@ export const make =
               }),
               loaded: new Map(),
               bindings: forwarded,
+              changed: new Set(),
+              rerunning: false,
               phase: "live",
             };
 
@@ -1923,6 +1972,7 @@ export const make =
               ),
             ),
             Effect.tap(() => pruneLive),
+            Effect.tap(() => rerun),
             Effect.map((result) => {
               graph = result;
               return result.cells;
