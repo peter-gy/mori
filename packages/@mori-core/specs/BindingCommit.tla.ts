@@ -69,6 +69,7 @@ const accepted: Array<{
   readonly before: Binding;
   readonly after: Binding;
 }> = [];
+const retried = new Set<Editor>();
 let changedReceipt = false;
 let acceptedAfterRemoval = false;
 
@@ -137,9 +138,10 @@ export const publish = () => {
 export const retry = (editor: Editor) => {
   const receipt = receipts.get(editor);
   const first = accepted.find((commit) => commit.editor === editor);
-  if (receipt === undefined || first === undefined) {
+  if (receipt === undefined || first === undefined || retried.has(editor)) {
     return;
   }
+  retried.add(editor);
   const answer = variant === "answersCurrent" ? binding : receipt;
   changedReceipt =
     changedReceipt || answer === "none" || answer.revision !== first.after.revision;
