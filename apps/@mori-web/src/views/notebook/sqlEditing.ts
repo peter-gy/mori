@@ -93,16 +93,21 @@ export function suggestions(
     return undefined;
   }
   const quote = frame.quoted?.quote;
+  const last = offsets[options.to] === body.end - body.start;
+  /** Whether a raw string can hold `text`, which must not close it. */
+  const fits = (text: string, delimiter: string) =>
+    !text.includes(delimiter) && !(last && text.endsWith(delimiter[0] ?? ""));
 
   return {
     from: body.start + (offsets[options.from] ?? 0),
     to: body.start + (offsets[options.to] ?? 0),
     choices: options.choices
-      // A raw string cannot hold its own delimiter.
       .filter(
-        (choice) =>
-          quote === undefined || frame.quoted?.escapes || !choice.text.includes(quote),
+        ({ text }) => quote === undefined || frame.quoted?.escapes || fits(text, quote),
       )
-      .map((choice) => ({ ...choice, text: Syntax.encode(choice.text, frame.quoted) })),
+      .map((choice) => ({
+        ...choice,
+        text: Syntax.encode(choice.text, frame.quoted, last),
+      })),
   };
 }

@@ -124,7 +124,7 @@ export function describe(code: string): Syntax.Description {
 }
 
 const literal = (text: string) =>
-  '"""' + Syntax.encode(text, { quote: '"', escapes: true, braces: false }) + '"""';
+  '"""' + Syntax.encode(text, { quote: '"""', escapes: true, braces: false }) + '"""';
 
 /** Shows the table in the document and prints its values for the terminal. */
 export function sql(query: string): string {

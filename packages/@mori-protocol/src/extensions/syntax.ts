@@ -318,17 +318,36 @@ export function decode(source: string, quoted: Quoted | null): Decoded {
   return { text, offsets };
 }
 
-/** Text written into an embedding so that it decodes back to `text`. */
-export function encode(text: string, quoted: Quoted | null): string {
+/**
+ * Text written into an embedding so that it decodes back to `text`. `last` says whether
+ * the closing delimiter follows it, which a quote at its end would join, and defaults to
+ * true. A literal without escapes cannot hold its own delimiter.
+ */
+export function encode(text: string, quoted: Quoted | null, last = true): string {
   if (quoted === null) {
     return text;
   }
   let encoded = text;
 
   if (quoted.escapes) {
-    encoded = encoded
-      .replaceAll("\\", String.raw`\\`)
-      .replaceAll(quoted.quote, ("\\" + quoted.quote[0]).repeat(quoted.quote.length));
+    const mark = quoted.quote[0] ?? "";
+    let end = text.length;
+
+    while (last && end > 0 && text[end - 1] === mark) {
+      end--;
+    }
+    encoded =
+      text
+        .slice(0, end)
+        .replaceAll("\\", String.raw`\\`)
+        .replaceAll(quoted.quote, ("\\" + mark).repeat(quoted.quote.length)) +
+      ("\\" + mark).repeat(text.length - end);
+
+    if (quoted.quote.length === 1) {
+      encoded = encoded
+        .replaceAll("\n", String.raw`\n`)
+        .replaceAll("\r", String.raw`\r`);
+    }
   }
 
   return quoted.braces ? encoded.replaceAll("{", "{{").replaceAll("}", "}}") : encoded;

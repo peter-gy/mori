@@ -63,6 +63,12 @@ describe("the marimo convention", () => {
     ).toBe(query);
   });
 
+  it("generates Python for SQL that ends with a quoted name", () => {
+    expect(MarimoSyntax.sql('SELECT * FROM "a"')).toContain(
+      String.raw`_mo.sql("""SELECT * FROM "a\"""")`,
+    );
+  });
+
   it("tells SQL a person typed from Python that opens with an SQL keyword", () => {
     expect(MarimoSyntax.looksLikeSql("x = 1")).toBe(false);
     expect(MarimoSyntax.looksLikeSql("FROM orders SELECT total")).toBe(true);

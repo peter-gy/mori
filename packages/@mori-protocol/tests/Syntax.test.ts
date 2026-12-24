@@ -72,3 +72,33 @@ describe("embedded text", () => {
     expect(Syntax.encode(text, null)).toBe(text);
   });
 });
+
+/** The text a Python string literal closed by `quote` holds, or undefined without one. */
+function python(code: string, quote: string) {
+  let end = quote.length;
+
+  while (end < code.length && !code.startsWith(quote, end)) {
+    end += code[end] === "\\" ? 2 : 1;
+  }
+  const body = code.slice(quote.length, end);
+
+  return end === code.length - quote.length &&
+    (quote.length > 1 || !body.includes("\n"))
+    ? Syntax.decode(body, { quote, escapes: true, braces: false }).text
+    : undefined;
+}
+
+it("writes any text into a whole Python string", () => {
+  const parts = ["", "a", '"', '""', '"""', "'", "\\", "\n", "{"];
+  const texts = parts.flatMap((a) => parts.flatMap((b) => parts.map((c) => a + b + c)));
+
+  for (const quote of ['"""', "'''", '"', "'"]) {
+    const lost = texts.filter((text) => {
+      const quoted = { quote, escapes: true, braces: false };
+
+      return python(quote + Syntax.encode(text, quoted) + quote, quote) !== text;
+    });
+
+    expect(lost).toEqual([]);
+  }
+});
