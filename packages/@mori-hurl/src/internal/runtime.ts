@@ -314,9 +314,8 @@ export const make = (options: Options): Backend.Make =>
         holding.set(id, false);
         const found = (graph.cells[id]?.parents ?? []).some(
           (parent) =>
-            !requested.has(parent) &&
             !settled(parent) &&
-            (manual(parent) || held(parent)),
+            (manual(parent) ? !requested.has(parent) : held(parent)),
         );
 
         holding.set(id, found);

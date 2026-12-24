@@ -426,6 +426,8 @@ describe("held dependents", () => {
           write: `POST {{js_api}}/notebooks/{{notebook}}/edits\nAuthorization: Bearer {{js_token}}\nIdempotency-Key: {{newUuid}}\n{"changes": [{"kind": "create_cell", "cell": {"id": "x", "code": "const x = 1;"}}]}\nHTTP 200\n[Captures]\netag: jsonpath "$.cells.x.etag"`,
           status: probe("{{etag}}"),
           read: probe("unknown"),
+          relayed: `GET ${repository}/releases\n[Query]\nper_page: {{etag}}\nHTTP *\n[Captures]\nkind: status`,
+          reader: `GET ${repository}/releases\n[Query]\nper_page: {{kind}}\nHTTP *`,
         }),
       },
       {},
@@ -458,6 +460,14 @@ describe("held dependents", () => {
         reason: "manual",
         related: [{ cell_id: "write" }, { cell_id: "status" }],
       });
+
+      const reader = result(await notebook.state(), "reader");
+
+      expect(reader.outcome?.kind).toBe("succeeded");
+      await notebook.run("relayed");
+      state = await notebook.state();
+      expect(result(state, "relayed").outcome).toMatchObject({ reason: "manual" });
+      expect(result(state, "reader").execution?.id).toBe(reader.execution?.id);
     } finally {
       await s.close();
     }
