@@ -8,12 +8,12 @@
  * releases its blob. A client relies on both sides: a cell loads the sample its run chose,
  * and a composite that links this notebook traces a result through the sample it read.
  *
- * @covers packages/@mori-compose/src/Links.ts#install
- * @covers packages/@mori-compose/src/Links.ts#trim
- * @covers packages/@mori-compose/src/Links.ts#read
- * @covers packages/@mori-compose/src/Coordinator.ts#segment
- * @covers packages/@mori-compose/src/Coordinator.ts#evaluate
- * @covers packages/@mori-compose/src/Results.ts#make
+ * @covers packages/@mori-compose/src/Links.ts#install cb1137f5ee20b7af
+ * @covers packages/@mori-compose/src/Links.ts#trim 45f49b9456a1dc47
+ * @covers packages/@mori-compose/src/Links.ts#make.read 261872781ca4d29f
+ * @covers packages/@mori-compose/src/Coordinator.ts#segment 7a6dacd510702d85
+ * @covers packages/@mori-compose/src/Coordinator.ts#evaluate 2228fbc5d08565a8
+ * @covers packages/@mori-compose/src/Results.ts#make d8aeb2cd72c322c8
  * @bounds one link with one name, two newer source revisions, one reader cell run twice
  * @omits samples of equal bytes, which share a blob the spool pins once per owner, and
  * the samples of links that ended, which `pastOf` filters by the same `read`

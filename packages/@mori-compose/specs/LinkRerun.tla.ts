@@ -16,13 +16,29 @@
  * the link, which then holds the revision the source has at that moment, or is
  * cancelled before it gets there. Either way the run completes and the link learns it.
  *
- * @covers packages/@mori-compose/src/Links.ts 8f40e47998cd76c5
  * @covers packages/@mori-compose/src/internal/rerun.ts 5c3b97ed17c78954
- * @covers packages/@mori-core/src/Notebook.ts 4cd06c06d932d699
+ * @covers packages/@mori-compose/src/Links.ts#make.ask 55e5df861d0fd59b
+ * @covers packages/@mori-compose/src/Links.ts#refresh 36f85b68fad7092d
+ * @covers packages/@mori-core/src/Notebook.ts#schedule fb97b99444d6f07e
  * @bounds one link, one name, one reader cell, two source revisions, two edits, one cancellation
+ * @omits what a read of the source does, which `LinkCommit` checks, and links that share a
+ * reader, which ask for it one by one
+ * @mutation forgetsServed oneRunPerRevision a completed run no longer marks its revision as served
+ * @mutation keepsReadersOwed oneReaderRunPerSample a completed reader run leaves the readers owed
+ * @mutation wantsHeldRevision asksOnlyForWhatItLacks a refresh wants the link run for a revision it holds
+ * @mutation ignoresCancellation publishedAfterCancelIsSampled a cancelled run never completes for the link
+ * @mutation dropsDeclined sampleWantsItsReaders a request the notebook declined is not owed any more
  * @module
  */
 import * as Rerun from "../src/internal/rerun.ts";
+
+const variant = "none" as
+  | "none"
+  | "forgetsServed"
+  | "keepsReadersOwed"
+  | "wantsHeldRevision"
+  | "ignoresCancellation"
+  | "dropsDeclined";
 
 // The source's revision of the name, 0 before it binds, and the revision the link holds.
 let revision = 0;
@@ -95,7 +111,7 @@ const ask = (which: "link" | "readers", want: Rerun.Want | null) => {
 
 /**
  * refresh(): a held name whose source moved is committed as a new sample, and commit()
- * wants its readers run. One fiber refreshes every link and waits for the notebook's
+ * wants its readers run. The link refreshes on one fiber, which waits for the notebook's
  * answer to each request, so the rest of the refresh comes after it.
  *
  * @fair
@@ -121,7 +137,9 @@ export const refreshLink = () => {
   pass = "readers";
   ask(
     "link",
-    held === 0 && revision > held ? { key: keyOf(revision), cells: ["link"] } : null,
+    (held === 0 && revision > held) || (variant === "wantsHeldRevision" && held > 0)
+      ? { key: keyOf(revision), cells: ["link"] }
+      : null,
   );
 };
 
@@ -156,7 +174,10 @@ export const decide = () => {
       }
     }
   }
-  const next = Rerun.step(state, { _tag: "Answered", run })[0];
+  const next =
+    variant === "dropsDeclined" && run === null
+      ? Rerun.initial
+      : Rerun.step(state, { _tag: "Answered", run })[0];
   if (askingFor === "link") {
     demand = next;
   } else {
@@ -170,7 +191,10 @@ export const readersRun = () => {
   if (readersAdmitted === "none") {
     return;
   }
-  readers = Rerun.step(readers, { _tag: "Completed", run: readersAdmitted })[0];
+  readers =
+    variant === "keepsReadersOwed" && readers._tag === "Admitted"
+      ? { _tag: "Owed", want: readers.want }
+      : Rerun.step(readers, { _tag: "Completed", run: readersAdmitted })[0];
   readersAdmitted = "none";
   woken = true;
 };
@@ -196,7 +220,11 @@ export const cancel = () => {
   if (admitted === "none" || cancelled === 1) {
     return;
   }
-  demand = Rerun.step(demand, { _tag: "Completed", run: admitted })[0];
+  if (variant === "forgetsServed") {
+    demand = Rerun.initial;
+  } else if (variant !== "ignoresCancellation") {
+    demand = Rerun.step(demand, { _tag: "Completed", run: admitted })[0];
+  }
   admitted = "none";
   cancelled += 1;
   woken = true;

@@ -220,7 +220,6 @@ live("the stock marimo sampler", () => {
           spool,
           owner: "sample",
           reader: { notebook: "reader", patience: Duration.seconds(30) },
-          follow: false,
         });
         await Effect.runPromise(take);
         expect(await entries()).toEqual(baseline);

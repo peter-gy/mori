@@ -23,20 +23,29 @@ const notebookFile = cellFile("//");
 /** A request the link made, and the run the notebook admitted for it, if any. */
 interface Request {
   readonly cells: ReadonlyArray<string>;
+  /** The source execution behind each name the link held as it asked, by source name. */
+  readonly held: Readonly<Record<string, string | undefined>>;
   readonly run: Protocol.RunId | null;
 }
 
 /**
- * A composite notebook whose link cell binds `names` from a JS source with the cell
- * `growth`, which binds `growth`. The link binds `rate = growth` unless `names` says
- * otherwise, and `readers` names the cells that read its names. The notebook admits a
+ * A composite notebook whose link cell binds `names` from a JS source with the cells
+ * `source`, by default the cell `growth`, which binds `growth`. The link binds
+ * `rate = growth` unless `names` says otherwise, and `readers` names the cells that read
+ * its names. `catalog` builds the sources the link resolves in. The notebook admits a
  * request while `admit(true)` is in effect, and a test completes an admitted run with
  * `complete`. Everything it opens closes, newest first, when the calling test ends.
  */
 export async function linked(
-  options: { readonly names?: string; readonly readers?: ReadonlyArray<string> } = {},
+  options: {
+    readonly names?: string;
+    readonly readers?: ReadonlyArray<string>;
+    readonly source?: Readonly<Record<string, string>>;
+    readonly catalog?: (...args: ConstructorParameters<typeof Sources>) => Sources;
+  } = {},
 ) {
   const readers = options.readers ?? [];
+  const catalog = options.catalog ?? ((...args) => new Sources(...args));
   const closing: Array<() => Promise<void>> = [];
   onTestFinished(async () => {
     for (const close of closing.splice(0).reverse()) {
@@ -44,7 +53,7 @@ export async function linked(
     }
   });
   const source = await serve(js, {
-    "rates.js": notebookFile({ growth: "const growth = 2;" }),
+    "rates.js": notebookFile(options.source ?? { growth: "const growth = 2;" }),
   });
   closing.push(() => source.close());
   const spoolDirectory = await NodeFs.mkdtemp(
@@ -78,7 +87,17 @@ export async function linked(
     schedule: (_runtime, _etag, cells) =>
       Effect.sync(() => {
         const run = state.admitting ? Ids.run() : null;
-        requests.push({ cells, run });
+        const names = Object.values(links.state(document).link?.names ?? {});
+        requests.push({
+          cells,
+          held: Object.fromEntries(
+            names.map((name) => [
+              name.source,
+              name.samples.at(-1)?.source_revision.execution_id,
+            ]),
+          ),
+          run,
+        });
         if (run === null) {
           return null;
         }
@@ -98,7 +117,7 @@ export async function linked(
   const links = await Effect.runPromise(
     Effect.gen(function* () {
       return yield* Links.make({
-        sources: new Sources(NodePath.dirname(path), [
+        sources: catalog(NodePath.dirname(path), [
           {
             name: "source",
             engine: "js",
@@ -132,6 +151,8 @@ export async function linked(
   return {
     source: sourceNotebook,
     links,
+    /** What the notebook publishes about the link cell. */
+    state: () => links.state(document).link,
     spool,
     requests,
     admit: (admitting: boolean) => {

@@ -16,8 +16,15 @@
  * a retained result read them or a name still holds them, since a composite that links
  * this notebook traces its own samples through them.
  *
- * A link that runs waits for its source outside the notebook's own work, so other links
- * keep following their sources meanwhile, and {@link Sources} bounds each wait.
+ * The names of one link come from one state of its source. A run whose source moves
+ * between two reads reads every name again, and a link that follows its source waits for
+ * the names the source is evaluating before it commits the others, so the cells that read
+ * them run once for each change.
+ *
+ * Each link waits for its source on a fiber of its own, outside the notebook's work, so
+ * the others keep following their sources meanwhile, and {@link Sources} bounds each wait.
+ * A link whose source went away resolves its locator again, so it follows whichever
+ * notebook the path names once its host is back.
  *
  * @module
  */
@@ -29,7 +36,7 @@ import * as Freshness from "@mori/clients/Freshness";
 import * as Crypto from "node:crypto";
 import * as Session from "@mori/clients/Session";
 import type { Duration } from "effect";
-import { Data, Effect, Queue, Scope, Semaphore, Schema, Result } from "effect";
+import { Cause, Data, Effect, Queue, Scope, Semaphore, Schema, Result } from "effect";
 import * as Grammar from "./Grammar.ts";
 import * as Rerun from "./internal/rerun.ts";
 import * as Results from "./Results.ts";
@@ -44,6 +51,12 @@ interface Past {
   readonly source: string;
   readonly samples: ReadonlyArray<Sample>;
 }
+/** A name to commit, at the source revision a refresh saw when it saw one. */
+interface Wanted {
+  readonly local: string;
+  readonly source: string;
+  readonly revision?: Sources.Tried["revision"] | undefined;
+}
 interface Link {
   readonly cell: Document.Cell;
   readonly definition: Grammar.Link;
@@ -51,11 +64,17 @@ interface Link {
   readonly execution: Results.Execution;
   /** Whether its execution still runs, which settles the link's first samples itself. */
   running: boolean;
+  /** Where its refreshes stand. `again` asks the one under way for another. */
+  refreshing: "idle" | "busy" | "again";
+  /** Whether it waits before it contacts a source again that did not answer, and how long. */
+  readonly retry: { waiting: boolean; wait: number };
+  /** The source revisions a refresh failed to commit, and how often it tried them. */
+  readonly refused: { revisions: string; times: number };
   binding?: Sources.Binding;
   generation?: string | undefined;
   /** The runs the link owes: of its own cell, and of the cells that read its names. */
   readonly owed: { link: Rerun.State; readers: Rerun.State };
-  /** The source names the source did not bind when the link ran. */
+  /** The source names the link ran without, and runs again for once the source binds them. */
   readonly waiting: Set<string>;
   status: State["status"];
   message: string | null;
@@ -73,6 +92,8 @@ interface Link {
 export class LinkError extends Data.TaggedError("@mori/compose/LinkError")<{
   readonly kind: "link" | "link-cycle" | "moved";
   readonly message: string;
+  /** The source revision a `moved` read asked for, when it knew one. */
+  readonly tried?: Sources.Tried | undefined;
 }> {}
 
 export interface Options {
@@ -96,11 +117,10 @@ export interface Options {
   readonly patience: Duration.Duration;
   readonly autorun: boolean;
 }
+const describe = (cause: unknown) =>
+  cause instanceof Error ? cause.message : String(cause);
 const problem = (cause: unknown, kind: LinkError["kind"] = "link") =>
-  new LinkError({
-    kind,
-    message: cause instanceof Error ? cause.message : String(cause),
-  });
+  new LinkError({ kind, message: describe(cause) });
 const blank = (source: string): Name => ({
   source,
   state: "disconnected",
@@ -137,6 +157,8 @@ function codeOf(binding: Sources.Binding) {
     )
     .digest("hex");
 }
+const replacedMessage =
+  "The source document changed. Edit the link to confirm the binding.";
 /** Names a source revision of `name`, so a link recognizes a want it already served. */
 const revisionOf = (
   name: string,
@@ -228,6 +250,35 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     }
   };
 
+  /**
+   * Resolves the link's locator and attaches the binding in place of the one it had. A
+   * link that ended while its source answered closes the binding, which nothing else holds.
+   */
+  const attach = (link: Link) =>
+    Effect.tryPromise({
+      try: async (signal) => {
+        const resolution = await options.sources.resolve(
+          link.definition.locator,
+          changed,
+          signal,
+        );
+        if (resolution.status === "disconnected") {
+          throw new Error(resolution.message);
+        }
+        if (resolution.status !== "resolved") {
+          return resolution;
+        }
+        if (signal.aborted || !current(link)) {
+          resolution.binding.close();
+          throw new Error("The link changed during resolution");
+        }
+        link.binding?.close();
+        link.binding = resolution.binding;
+        return resolution;
+      },
+      catch: (error) => error,
+    }).pipe(Trace.span("Source.resolve", { cell_id: link.cell.id }));
+
   /** Ends a link: it stops following its source, and its samples join the cell's past. */
   const clear = (link: Link) => {
     link.binding?.close();
@@ -286,20 +337,14 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     return Object.fromEntries(output);
   };
 
-  const transfer = (
-    link: Link,
-    local: string,
-    source: string,
-    binding: Sources.Binding,
-  ) =>
+  const transfer = (link: Link, wanted: Wanted, binding: Sources.Binding) =>
     Sources.take(binding, {
-      name: source,
-      local,
+      name: wanted.source,
+      local: wanted.local,
       spool: options.spool,
       owner: Results.owner(link.execution.id),
       reader,
-      follow: link.running,
-    }).pipe(Effect.map((sampled) => ({ sampled, local })));
+    }).pipe(Effect.map((sampled) => ({ ...wanted, sampled })));
 
   /** Why a sample of `local` with `provenance` would feed this notebook its own output. */
   const refusal = (link: Link, local: string, provenance: Sources.Provenance) => {
@@ -327,16 +372,11 @@ export const make = Effect.fnUntraced(function* (options: Options) {
    * that fails, an interruption, or a commit that refuses a sample, as for a cycle or a
    * revision that moved, releases every sample the link does not hold.
    */
-  const commit = (
-    link: Link,
-    names: ReadonlyArray<readonly [local: string, source: string]>,
-    binding: Sources.Binding,
-  ) =>
-    Effect.forEach(names, ([local, source]) =>
-      transfer(link, local, source, binding),
-    ).pipe(
-      Effect.mapError((error) =>
-        problem(error, error.kind === "moved" ? "moved" : "link"),
+  const commit = (link: Link, names: ReadonlyArray<Wanted>, binding: Sources.Binding) =>
+    Effect.forEach(names, (wanted) => transfer(link, wanted, binding)).pipe(
+      Effect.mapError(
+        ({ kind, message, tried }) =>
+          new LinkError({ kind: kind === "moved" ? "moved" : "link", message, tried }),
       ),
       Effect.flatMap((values) =>
         permit.withPermits(1)(Effect.uninterruptible(install(link, values))),
@@ -366,10 +406,15 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     for (const value of values) {
       const { sampled, local } = value;
       const v = Sources.variable(binding, sampled.variable.name);
+      // A refresh takes only the names that moved, so its samples belong beside the
+      // others only at the revisions it saw them all at.
       if (
         binding.session.state.runtime?.id !== sampled.generation ||
-        v?.revision.execution_id !== sampled.source_revision.execution_id ||
-        v.revision.update !== sampled.source_revision.update
+        !Sources.same(v?.revision, sampled.source_revision) ||
+        !Sources.same(
+          value.revision ?? sampled.source_revision,
+          sampled.source_revision,
+        )
       ) {
         return yield* problem("The source revision moved before commit", "moved");
       }
@@ -523,6 +568,9 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       runtime,
       execution,
       running: true,
+      refreshing: "idle",
+      retry: { waiting: false, wait: 1000 },
+      refused: { revisions: "", times: 0 },
       status: "resolving",
       message: null,
       names: new Map(
@@ -563,53 +611,69 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     yield* options.publish;
     // A resolve that throws, as when the source catalog's stream failed, settles the
     // link disconnected with the failure.
-    const resolved = yield* Effect.tryPromise({
-      try: (signal) => options.sources.resolve(definition.locator, changed, signal),
-      catch: (error) => error,
-    }).pipe(
-      Trace.span("Source.resolve"),
+    const resolved = yield* attach(link).pipe(
       Effect.catch((error) =>
         Effect.succeed({
           status: "disconnected" as const,
-          message: error instanceof Error ? error.message : String(error),
+          message: describe(error),
         }),
       ),
     );
     link.status = resolved.status;
     if (resolved.status !== "resolved") {
       link.message = resolved.message;
+      awaitNames(link);
       yield* options.publish;
       return yield* problem(resolved.message);
     }
     const binding = resolved.binding;
-    link.binding = binding;
-    if (!current(link)) {
-      binding.close();
-      return yield* problem("The link changed during resolution");
-    }
     if (replaced(options.document(), link, binding)) {
       link.status = "replaced";
-      link.message =
-        "The source document changed. Edit the link to confirm the binding.";
+      link.message = replacedMessage;
       yield* options.publish;
       return yield* problem(link.message);
     }
-    const sources = [...definition.names.values()];
-    yield* Sources.prepare(binding, sources, reader).pipe(
+    const names = [...definition.names].map(([local, source]) => ({ local, source }));
+    const sources = names.map(({ source }) => source);
+    const read = Sources.prepare(binding, sources, reader).pipe(
       Effect.andThen(Sources.traced(binding, sources, reader)),
-      Effect.ensuring(
-        Effect.sync(() => {
-          for (const source of sources) {
-            if (Sources.variable(binding, source) === undefined) {
-              link.waiting.add(source);
-            }
-          }
-        }),
-      ),
       Effect.mapError((error) => problem(error)),
+      Effect.andThen(commit(link, names, binding)),
     );
-    yield* commit(link, [...definition.names], binding);
+    let result = yield* Effect.result(read);
+
+    // A source that moved between two reads is read again for every name, twice at most.
+    for (let again = 0; again < 2; again++) {
+      if (Result.isSuccess(result) || result.failure.kind !== "moved") {
+        break;
+      }
+      result = yield* Sources.settled(
+        binding,
+        sources,
+        reader,
+        result.failure.tried,
+      ).pipe(
+        Effect.mapError((error) => problem(error)),
+        Effect.andThen(read),
+        Effect.result,
+      );
+    }
+    if (Result.isFailure(result)) {
+      // A source that kept moving still binds the names, and the link runs again for them.
+      awaitNames(link, result.failure.kind === "moved" ? undefined : binding);
+
+      return yield* result.failure;
+    }
   });
+
+  /** Has the link run again for each name, or for those `binding` does not bind now. */
+  const awaitNames = (link: Link, binding?: Sources.Binding) => {
+    for (const source of link.definition.names.values()) {
+      if (binding === undefined || Sources.variable(binding, source) === undefined) {
+        link.waiting.add(source);
+      }
+    }
+  };
 
   /**
    * Asks the notebook for a run the link owes, after recording `want` when one is
@@ -687,43 +751,66 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     }
   });
 
-  const refresh = Effect.fnUntraced(function* (link: Link) {
-    if (!current(link)) {
-      clear(link);
-      yield* options.publish;
+  /**
+   * Whether the link has no source to follow: it never resolved one, the notebook left
+   * its host or its path, or its stream ended for good, as one of a restarted host does.
+   * A stream that is still connecting may yet return to the same notebook.
+   */
+  const lost = ({ binding }: Link) =>
+    binding === undefined ||
+    binding.session.state.status === "closed" ||
+    (!binding.admitted() && binding.session.state.status === "connected");
+
+  /**
+   * Resolves the locator of a link that lost its source again. A source that did not
+   * answer is asked again after a wait that doubles up to 30 seconds. One whose catalog
+   * lists no such notebook wakes the links when the catalog changes.
+   */
+  const recover = Effect.fnUntraced(function* (link: Link) {
+    const { retry } = link;
+    if (retry.waiting) {
       return;
     }
+    const result = yield* Effect.result(attach(link));
+    if (Result.isSuccess(result)) {
+      const resolution = result.success;
+      retry.wait = 1000;
+      link.status = resolution.status;
+      link.message = resolution.status === "resolved" ? null : resolution.message;
+      return;
+    }
+    link.status = "disconnected";
+    link.message = describe(result.failure);
+    retry.waiting = true;
+    yield* later(retry.wait, () => {
+      retry.waiting = false;
+    });
+    retry.wait = Math.min(retry.wait * 2, 30_000);
+  });
+
+  /** Does `work` and wakes the links after `wait` milliseconds. */
+  const later = (wait: number, work: () => void = () => {}) =>
+    Effect.sync(() => {
+      work();
+      changed();
+    }).pipe(Effect.delay(wait), Effect.forkIn(scope), Effect.asVoid);
+
+  const refresh = Effect.fnUntraced(function* (link: Link) {
+    if (!current(link)) {
+      return clear(link);
+    }
     yield* trim(link);
-    let binding = link.binding;
     if (link.status === "replaced") {
       return;
     }
-    if (
-      binding &&
-      !binding.admitted() &&
-      binding.session.state.status === "connected"
-    ) {
-      const result = yield* Effect.result(
-        Effect.tryPromise({
-          try: (signal) =>
-            options.sources.resolve(link.definition.locator, changed, signal),
-          catch: (cause) => problem(cause),
-        }).pipe(Trace.span("Source.resolve", { cell_id: link.cell.id })),
-      );
-      if (Result.isSuccess(result) && result.success.status === "resolved") {
-        const replacement = result.success.binding;
-        binding.close();
-        binding = replacement;
-        link.binding = replacement;
-        if (replaced(options.document(), link, replacement)) {
-          link.status = "replaced";
-          link.message =
-            "The source document changed. Edit the link to confirm the binding.";
-          yield* options.publish;
-          return;
-        }
+    const before = link.binding;
+    if (lost(link)) {
+      yield* recover(link);
+      if (!current(link)) {
+        return clear(link);
       }
     }
+    const binding = link.binding;
     if (!binding) {
       return;
     }
@@ -731,17 +818,18 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     const connected =
       binding.admitted() && state.status === "connected" && state.phase === "live";
     if (
-      connected &&
-      link.generation &&
-      state.runtime &&
-      state.runtime.id !== link.generation &&
-      replaced(options.document(), link, binding)
+      binding !== before ||
+      (connected &&
+        link.generation &&
+        state.runtime &&
+        state.runtime.id !== link.generation)
     ) {
-      link.status = "replaced";
-      link.message =
-        "The source document changed. Edit the link to confirm the binding.";
-      yield* options.publish;
-      return;
+      if (replaced(options.document(), link, binding)) {
+        link.status = "replaced";
+        link.message = replacedMessage;
+        return;
+      }
+      committed.set(link.cell.id, identity(binding));
     }
     // A refused sample keeps the link cyclic until a later sample commits.
     if (!connected) {
@@ -753,6 +841,10 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     }
     /** The source revisions the link lacks, which its own cell has to run again for. */
     const lacking: Array<string> = [];
+    /** The names whose source revision moved, which one commit takes together. */
+    const moved: Array<Wanted> = [];
+    /** Whether the source is still evaluating a name of the link. */
+    let evaluating = false;
     for (const [local, name] of link.names) {
       const held = name.samples.at(-1);
       if (!held) {
@@ -807,6 +899,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
         if (status === "unbound") {
           yield* results.unbind(local, link.execution.id);
         }
+        evaluating ||= status === "pending";
         link.names.set(local, {
           ...name,
           state: status,
@@ -815,28 +908,17 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       } else if (results.binding(local) === undefined) {
         lacking.push(revisionOf(name.source, v.revision));
       } else if (
-        (v.revision.execution_id !== held.source_revision.execution_id ||
-          v.revision.update !== held.source_revision.update ||
-          name.state === "unbound") &&
+        !Sources.same(v.revision, held.source_revision) ||
+        name.state === "unbound"
+      ) {
         // A moved revision waits for a later refresh until its provenance is published.
-        Sources.provenance(binding, name.source, v.revision) !== undefined
-      ) {
-        const result = yield* Effect.result(
-          commit(link, [[local, name.source]], binding),
-        );
-        // A source that moved on wakes the link again with its newer revision.
-        if (Result.isFailure(result) && result.failure.kind === "link") {
-          link.names.set(local, {
-            ...name,
-            state: "disconnected",
-            freshness: "unknown",
-          });
+        if (Sources.provenance(binding, name.source, v.revision) !== undefined) {
+          moved.push({ local, source: name.source, revision: v.revision });
+        } else if (Sources.running(state)) {
+          evaluating = true;
+          link.names.set(local, { ...name, state: "pending", freshness: "unknown" });
         }
-      } else if (
-        v.revision.execution_id === held.source_revision.execution_id &&
-        v.revision.update === held.source_revision.update &&
-        name.state !== "unbound"
-      ) {
+      } else {
         link.names.set(local, {
           ...name,
           state: "held",
@@ -844,6 +926,20 @@ export const make = Effect.fnUntraced(function* (options: Options) {
             Sources.provenance(binding, name.source, v.revision)?.freshness ??
             name.freshness,
         });
+      }
+    }
+    if (evaluating) {
+      // Its readers run once for one change of the source, so the names move together.
+      for (const { local } of moved) {
+        const name = link.names.get(local);
+        if (name !== undefined) {
+          link.names.set(local, { ...name, state: "pending", freshness: "unknown" });
+        }
+      }
+    } else if (moved.length > 0) {
+      yield* advance(link, moved, binding);
+      if (!current(link)) {
+        return clear(link);
       }
     }
     yield* ask(
@@ -854,7 +950,94 @@ export const make = Effect.fnUntraced(function* (options: Options) {
         : undefined,
     );
     yield* ask(link, "readers");
-    yield* options.publish;
+  });
+
+  /**
+   * Commits the names whose source moved, all at once. When the link can't take one of
+   * them, such as one that would feed the notebook its own output, the others still move.
+   * A commit that failed is tried again a few times, since a source that stays quiet
+   * would not wake the link for it.
+   */
+  const advance = Effect.fnUntraced(function* (
+    link: Link,
+    moved: ReadonlyArray<Wanted>,
+    binding: Sources.Binding,
+  ) {
+    const revisions = moved
+      .map(({ source, revision }) => revision && revisionOf(source, revision))
+      .join(" ");
+    const all = yield* Effect.result(commit(link, moved, binding));
+    if (Result.isSuccess(all) || !current(link)) {
+      return;
+    }
+    let failures: Array<{ readonly local: string; readonly error: LinkError }> = [];
+    if (all.failure.kind === "moved" || moved.length === 1) {
+      failures = moved.map(({ local }) => ({ local, error: all.failure }));
+    } else {
+      for (const name of moved) {
+        const result = yield* Effect.result(commit(link, [name], binding));
+        if (Result.isFailure(result)) {
+          failures.push({ local: name.local, error: result.failure });
+        }
+      }
+    }
+    if (!current(link)) {
+      return;
+    }
+    let again = false;
+    for (const { local, error } of failures) {
+      if (error.kind === "link-cycle") {
+        link.status = "cyclic";
+        link.message = error.message;
+        continue;
+      }
+      again = true;
+      const name = link.names.get(local);
+      if (error.kind === "link" && name !== undefined) {
+        link.names.set(local, { ...name, state: "disconnected", freshness: "unknown" });
+        link.message ??= error.message;
+      }
+    }
+    if (again) {
+      const { refused } = link;
+      refused.times = refused.revisions === revisions ? refused.times + 1 : 1;
+      refused.revisions = revisions;
+      if (refused.times <= 5) {
+        yield* later(1000 * 2 ** (refused.times - 1));
+      }
+    }
+  });
+
+  /**
+   * Refreshes a link on a fiber of its own, so a source that is slow to answer holds up
+   * no other link. A wake that finds a refresh under way has it start over once it ends.
+   */
+  const follow = Effect.fnUntraced(function* (link: Link) {
+    if (link.refreshing !== "idle") {
+      link.refreshing = "again";
+      return;
+    }
+    link.refreshing = "busy";
+    yield* refresh(link).pipe(
+      Effect.andThen(options.publish),
+      // A refresh that broke leaves the link as it stood, and the next wake tries again.
+      Effect.catchDefect((defect) =>
+        Effect.logError("mori.link.refresh_failed", Cause.die(defect)).pipe(
+          Effect.annotateLogs({
+            notebook_id: options.context.notebookId,
+            cell_id: link.cell.id,
+          }),
+        ),
+      ),
+      Effect.repeat({
+        while: () => {
+          const again = link.refreshing === "again" && !link.running;
+          link.refreshing = again ? "busy" : "idle";
+          return again;
+        },
+      }),
+      Effect.forkIn(scope),
+    );
   });
   /** Refreshes every link that is not running, and drops what no cell or result needs. */
   const pass = Effect.gen(function* () {
@@ -872,7 +1055,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     }
     for (const link of links.values()) {
       if (!link.running) {
-        yield* refresh(link);
+        yield* follow(link);
       }
     }
     yield* options.publish;

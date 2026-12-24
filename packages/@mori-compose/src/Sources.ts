@@ -40,12 +40,20 @@ import type * as Spool from "./Spool.ts";
  * Why a link could not read its source.
  *
  * A source that bound the name again while the link read it has `moved`, and the link
- * reads it again. Every other failure leaves the source `unavailable` to the link.
+ * reads its names again. Every other failure leaves the source `unavailable` to the link.
  */
 export class SourceError extends Data.TaggedError("@mori/compose/SourceError")<{
   readonly kind: "moved" | "unavailable";
   readonly message: string;
+  /** The revision a `moved` read asked for, when it knew one. */
+  readonly tried?: Tried | undefined;
 }> {}
+
+/** A source's name at the revision a read asked for. */
+export interface Tried {
+  readonly name: string;
+  readonly revision: VariableOutput["revision"];
+}
 
 const unavailable = (message: string) =>
   new SourceError({ kind: "unavailable", message });
@@ -156,6 +164,8 @@ export class Sources {
     Map<string, { session: Session.NotebookSession; users: number }>
   >();
   readonly #identity = crypto.randomUUID();
+  /** Who to wake when a catalog changes, whether or not it still lists their source. */
+  readonly #wakes = new Set<() => void>();
   readonly #sources: ReadonlyArray<Source>;
   #closed = false;
   readonly root: string;
@@ -209,15 +219,26 @@ export class Sources {
           fetch: (url, init) => send(url, { ...init, redirect: "error" }),
         }),
       );
+      host.subscribe(() => {
+        for (const wake of this.#wakes) {
+          wake();
+        }
+      });
       this.#hosts.set(source, host);
     }
     return host;
   }
+  /**
+   * Finds the notebook `locator` names and follows it until the binding closes. `wake` is
+   * called whenever the notebook or a catalog changes. The catalogs go on calling it
+   * after the binding closed or a resolve failed, so a link can find its source later.
+   */
   async resolve(
     locator: string,
     wake: () => void,
     signal: AbortSignal,
   ): Promise<Resolution> {
+    this.#wakes.add(wake);
     const qualifier = Path.isAbsolute(locator)
       ? null
       : /^([a-zA-Z][\w.-]*):/.exec(locator);
@@ -290,7 +311,6 @@ export class Sources {
     watchers.set(notebook.id, watcher);
     watcher.users++;
     const detach = watcher.session.subscribe(wake);
-    const unwatch = host.subscribe(wake);
     let closed = false;
     const close = () => {
       if (closed) {
@@ -298,7 +318,6 @@ export class Sources {
       }
       closed = true;
       detach();
-      unwatch();
       watcher.users--;
       if (watcher.users === 0) {
         watcher.session.close();
@@ -551,8 +570,12 @@ export function provenance(
 }
 
 /** Whether a source notebook has a run that has not completed. */
-const running = (state: Session.NotebookState) =>
+export const running = (state: Session.NotebookState) =>
   [...state.runs.values()].some((run) => run.state.status !== "completed");
+
+/** Whether a source shows that `run` has completed. */
+const completed = (run: string) => (state: Session.NotebookState) =>
+  state.runs.get(run)?.state.status === "completed";
 
 const labelOf = (binding: Binding) => Path.basename(binding.notebook.path);
 
@@ -753,6 +776,31 @@ export const prepare = (
 };
 
 /**
+ * Waits until the source has no run in progress and no longer holds the revision a
+ * `moved` read tried, so the next read finds one state of the source. The stream can
+ * still show that revision when the source already refuses it.
+ */
+export const settled = (
+  binding: Binding,
+  names: ReadonlyArray<string>,
+  reader: Reader,
+  tried: Tried | undefined,
+): Effect.Effect<void, SourceError> =>
+  waiting(
+    binding,
+    names,
+    reader,
+    () => `finish binding ${names.join(", ")} again`,
+    until(
+      binding,
+      (state) =>
+        !running(state) &&
+        (tried === undefined ||
+          !same(variable(binding, tried.name)?.revision, tried.revision)),
+    ),
+  );
+
+/**
  * Waits until the source has published the provenance of every name it binds, which a
  * composite source does just after binding a revision and any source does once the
  * execution that bound it completes.
@@ -806,8 +854,7 @@ export interface Sample {
  * `owner`.
  *
  * A source that binds the name again meanwhile, as a run in progress does, fails the
- * read with a `moved` {@link SourceError}. With `follow`, the link instead waits until the source holds
- * a newer revision and no run of it is in progress, then reads that.
+ * read with a `moved` {@link SourceError}. {@link settled} then waits for what it holds next.
  */
 export const take = (
   binding: Binding,
@@ -818,10 +865,9 @@ export const take = (
     readonly spool: Spool.Spool;
     readonly owner: string;
     readonly reader: Reader;
-    readonly follow: boolean;
   },
 ): Effect.Effect<Sample, SourceError> => {
-  const { name, local, spool, owner, reader, follow } = request;
+  const { name, local, spool, owner, reader } = request;
 
   return bounded(
     binding,
@@ -830,7 +876,7 @@ export const take = (
     () => `answer the read of ${name}`,
     binding.read === "sampler"
       ? scratch(binding, name, spool, owner)
-      : read(binding, name, local, spool, owner, follow ? reader : undefined),
+      : read(binding, name, local, spool, owner),
   );
 };
 
@@ -849,11 +895,13 @@ function read(
   local: string,
   spool: Spool.Spool,
   owner: string,
-  following: Reader | undefined,
 ): Effect.Effect<Sample, SourceError> {
   return Effect.gen(function* () {
     const began = Date.now();
-    const sampled = yield* settledValue(binding, name, following);
+    const sampled = yield* Effect.tryPromise({
+      try: (signal) => fetchValue(binding, name, signal),
+      catch: (error) => (error instanceof SourceError ? error : failed(error)),
+    });
     const target = { notebookId: "link-" + crypto.randomUUID(), name: local };
     const capture =
       sampled.encoding === "arrow"
@@ -882,48 +930,14 @@ function read(
   });
 }
 
-/**
- * Reads `name` from the source, and for a reader that follows it, reads again up to
- * twice when the source bound the name anew meanwhile.
- */
-const settledValue = Effect.fnUntraced(function* (
-  binding: Binding,
-  name: string,
-  following: Reader | undefined,
-) {
-  for (let attempt = 1; ; attempt++) {
-    const read = yield* Effect.tryPromise({
-      try: (signal) => fetchValue(binding, name, signal),
-      catch: failed,
-    });
-    if (read.moved === undefined) {
-      return read;
-    }
-    if (following === undefined || attempt === 3) {
-      return yield* Effect.fail(
-        new SourceError({ kind: "moved", message: read.moved }),
-      );
-    }
-    const tried = read.revision;
-    yield* waiting(
-      binding,
-      [name],
-      following,
-      () => `finish binding ${name} again`,
-      until(
-        binding,
-        (state) => !running(state) && !same(variable(binding, name)?.revision, tried),
-      ),
-    );
-  }
-});
-
 async function fetchValue(binding: Binding, name: string, signal: AbortSignal) {
   const v = variable(binding, name);
   const generation = binding.session.state.runtime?.id;
   if (!v || !generation) {
     throw unbound(binding, name);
   }
+  const moved = (message: string) =>
+    new SourceError({ kind: "moved", message, tried: { name, revision: v.revision } });
   const response = await Effect.runPromise(
     binding.session.client.readValue(name, v.revision),
     { signal },
@@ -938,7 +952,7 @@ async function fetchValue(binding: Binding, name: string, signal: AbortSignal) {
   signal.addEventListener("abort", cancel, { once: true });
   try {
     if (response.status === 412) {
-      return { moved: "Source read returned HTTP 412", revision: v.revision } as const;
+      throw moved("Source read returned HTTP 412");
     }
     if (!response.ok) {
       throw new Error("Source read returned HTTP " + response.status);
@@ -988,13 +1002,9 @@ async function fetchValue(binding: Binding, name: string, signal: AbortSignal) {
       now?.revision.execution_id !== v.revision.execution_id ||
       now.revision.update !== v.revision.update
     ) {
-      return {
-        moved: "Source revision changed during transfer",
-        revision: v.revision,
-      } as const;
+      throw moved("Source revision changed during transfer");
     }
     return {
-      moved: undefined,
       encoding,
       chunks,
       capture: mode,
@@ -1012,7 +1022,8 @@ async function fetchValue(binding: Binding, name: string, signal: AbortSignal) {
   }
 }
 
-const same = (
+/** Whether both are known and name one revision. */
+export const same = (
   a: { readonly execution_id: string; readonly update: number } | undefined,
   b: { readonly execution_id: string; readonly update: number } | undefined,
 ) =>
@@ -1059,7 +1070,12 @@ function scratch(
           execution.state.status !== "queued" &&
           !starts.has(execution.run_id)
         ) {
-          starts.set(execution.run_id, variable(binding, name));
+          // A connection that dropped can show the execution only once it completed,
+          // when the source may already have bound the name again.
+          starts.set(
+            execution.run_id,
+            execution.state.status === "running" ? variable(binding, name) : undefined,
+          );
         }
       }
     };
@@ -1078,10 +1094,7 @@ function scratch(
         );
       }
       const run = submitted.data.id;
-      yield* until(
-        binding,
-        (state) => state.runs.get(run)?.state.status === "completed",
-      );
+      yield* until(binding, completed(run));
       const execution = [...session.state.executions.values()].find(
         (candidate) => candidate.run_id === run && candidate.cell_id === null,
       );
@@ -1110,6 +1123,7 @@ function scratch(
           new SourceError({
             kind: "moved",
             message: "Source revision changed during sampling",
+            tried: at && { name, revision: at.revision },
           }),
         );
       }
