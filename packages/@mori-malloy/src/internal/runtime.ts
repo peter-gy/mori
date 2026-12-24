@@ -8,7 +8,8 @@
  * reads define and nothing else. Cells whose model annotations (`##`) precede it in
  * the document join every chain, so a flag such as `##! experimental.givens` holds for
  * the cells below it. Imports resolve against the notebook's own file, and every run
- * reads imported files again, so a rerun sees a model file's latest saved text.
+ * reads imported files again, so a rerun sees a model file's latest saved text. What a
+ * cell bound keeps the model it was evaluated on, which later reads of it use.
  *
  * A run evaluates the requested cells, the cells that read from them when the
  * notebook runs dependents automatically, and every ancestor whose result is not
@@ -70,9 +71,23 @@ export interface Options {
   readonly spool?: Transfer.Spool | undefined;
 }
 
+/**
+ * The Malloy documents a cell was evaluated on, in order and ending with its own, with
+ * the files they imported. Edits and saved files reach it with the cell's next run.
+ */
+interface Model {
+  readonly documents: ReadonlyArray<{
+    readonly id: string;
+    readonly url: string;
+    readonly text: string;
+  }>;
+  /** The text of each imported file by address, kept from its first read. */
+  readonly files: Map<string, string>;
+}
+
 /** What a name holds, to answer value reads and exports. */
 type Held =
-  | { readonly kind: "source" | "query"; readonly owner: Protocol.CellId }
+  | { readonly kind: "source" | "query"; readonly model: Model }
   | { readonly kind: "given"; readonly value: Protocol.Json }
   | { readonly kind: "type" };
 
@@ -180,7 +195,27 @@ async function reading<A>(
   }
 }
 
-/** Starts a query on a connection, after checking that `signal` has not aborted. */
+/**
+ * Runs native work and waits for it to settle, also when the caller is interrupted, so
+ * the caller can release what the work used.
+ */
+const settled = <A>(work: (signal: AbortSignal) => Promise<A>) =>
+  Effect.callback<A, Backend.BackendError>((resume, signal) => {
+    const running = work(signal).then(
+      (value) => resume(Effect.succeed(value)),
+      (error: unknown) =>
+        resume(
+          Effect.fail(
+            new Backend.BackendError({
+              message: error instanceof Error ? error.message : String(error),
+            }),
+          ),
+        ),
+    );
+    return Effect.promise(() => running);
+  });
+
+/** Starts a query on a connection, unless `signal` aborted before DuckDB runs it. */
 async function stream(
   connection: DuckDBConnection,
   sql: string,
@@ -190,6 +225,8 @@ async function stream(
   const prepared = await connection.prepare(sql);
 
   try {
+    // An interrupt stops a running query and leaves one that is being prepared alone.
+    signal.throwIfAborted();
     return await prepared.startStream().getResult();
   } finally {
     prepared.destroySync();
@@ -237,9 +274,13 @@ async function translate(
 }
 
 /** Runs a spool request, failing the cell with the spool's refusal. */
-const spooled = <A>(effect: Effect.Effect<A, Transfer.TransferError>) =>
+const spooled = <A>(
+  effect: Effect.Effect<A, Transfer.TransferError>,
+  signal: AbortSignal,
+) =>
   Effect.runPromise(
     effect.pipe(Effect.mapError((error) => fail(error.message, "transfer"))),
+    { signal },
   );
 
 const failed = (failure: CellFailure): Protocol.ExecutionOutcome => ({
@@ -314,8 +355,8 @@ export const make = (options: Options): Backend.Make =>
       string,
       { readonly runId: string; readonly relation: Relations.Descriptor }
     >();
-    /** The files whole-file imports name, with the names each defines. */
-    const imported = new Map<string, ReadonlyArray<string> | null>();
+    /** What each cell's last successful run was evaluated on, for scratch code. */
+    const models = new Map<string, Model>();
     let database: Database | null = null;
     let current: Protocol.RuntimeId | null = null;
     let committed = ctx.document;
@@ -339,31 +380,39 @@ export const make = (options: Options): Backend.Make =>
       return NodeFs.readFile(path, "utf8");
     };
 
-    /** Reads the names each whole-file import of `document` defines. */
-    const resolveImports = async (document: Document.State) => {
+    const addressOf = (url: string) => URL.parse(url, notebookUrl())?.href;
+
+    /**
+     * Analyzes `document` with the names its whole-file imports bring in. An edit can be
+     * analyzed while a run starts, so each call reads the files for itself.
+     */
+    const analyze = async (document: Document.State) => {
       const urls = new Set<string>();
 
       for (const cell of document.cells.values()) {
         for (const entry of Analysis.parseCell(cell.code).imports) {
-          if (entry.names === null) {
-            urls.add(new URL(entry.url, notebookUrl()).href);
+          const url = entry.names === null ? addressOf(entry.url) : undefined;
+
+          if (url !== undefined) {
+            urls.add(url);
           }
         }
       }
-      imported.clear();
-      await Promise.all(
-        [...urls].map(async (url) => {
-          const text = await readFile(new URL(url)).catch(() => null);
-          imported.set(url, text === null ? null : Analysis.definitions(text));
-        }),
-      );
-    };
+      const imported = new Map(
+        await Promise.all(
+          [...urls].map(async (url) => {
+            const text = await readFile(new URL(url)).catch(() => null);
 
-    const analyze = (document: Document.State) =>
-      Analysis.analyze(document, {
+            return [url, text === null ? null : Analysis.definitions(text)] as const;
+          }),
+        ),
+      );
+
+      return Analysis.analyze(document, {
         spool: options.spool !== undefined,
-        resolve: (url) => imported.get(new URL(url, notebookUrl()).href) ?? null,
+        resolve: (url) => imported.get(addressOf(url) ?? "") ?? null,
       });
+    };
 
     const forget = (names: Iterable<string>) => {
       for (const name of names) {
@@ -376,6 +425,11 @@ export const make = (options: Options): Backend.Make =>
       const gone = cellResults.prune(document, graph);
 
       forget(gone);
+      for (const id of models.keys()) {
+        if (!document.cells.has(id)) {
+          models.delete(id);
+        }
+      }
       for (const name of gone) {
         if (current !== null) {
           report(Backend.Event.VariableUnbound({ runtimeId: current, name }));
@@ -411,12 +465,12 @@ export const make = (options: Options): Backend.Make =>
       }
     };
 
-    /** The Malloy documents a cell's model layers, in order, ending with the cell. */
-    const chain = (
+    /** The model of a cell on what its ancestors hold now. */
+    const modelOf = (
       document: Document.State,
       graph: Graph.Graph<Analysis.Cell>,
       id: string,
-    ) => {
+    ): Model => {
       const order = [...document.cells.keys()];
       const position = order.indexOf(id);
       const needed = Analysis.ancestors(graph, [id]);
@@ -428,53 +482,85 @@ export const make = (options: Options): Backend.Make =>
       }
       needed.add(id);
 
-      return Graph.topological(graph, needed, order).flatMap((member) => {
+      const documents = Graph.topological(graph, needed, order).flatMap((member) => {
         const parsed = graph.sources.get(member);
 
         if (parsed === undefined || parsed.kind !== "malloy") {
           return [];
         }
-        if (parsed.form?.kind === "load") {
-          const fragment = loads.get(member);
-          return fragment === undefined ? [] : [{ id: member, text: fragment }];
-        }
-        return parsed.form === null ? [{ id: member, text: parsed.body }] : [];
+        const text =
+          parsed.form?.kind === "load"
+            ? loads.get(member)
+            : parsed.form === null
+              ? parsed.body
+              : undefined;
+
+        return text === undefined
+          ? []
+          : [{ id: member, url: cellUrl(member).href, text }];
       });
+
+      return { documents, files: new Map() };
     };
 
-    /** A Malloy runtime whose documents are the fragments of `members`. */
-    const malloy = (
-      members: ReadonlyArray<{ readonly id: string; readonly text: string }>,
+    /** The model of every cell with a result, on which scratch code runs. */
+    const everyModel = (): Model => {
+      const documents = new Map<string, Model["documents"][number]>();
+      const files = new Map<string, string>();
+
+      for (const id of committed.cells.keys()) {
+        const model = models.get(id);
+
+        for (const document of model?.documents ?? []) {
+          // A cell's ancestor may have run again since, with other code.
+          const last = models.get(document.id)?.documents.at(-1) ?? document;
+
+          documents.set(document.id, documents.get(document.id) ?? last);
+        }
+        for (const [url, text] of model?.files ?? []) {
+          files.set(url, text);
+        }
+      }
+
+      return { documents: [...documents.values()], files };
+    };
+
+    /** Opens a model for translation, which reads each imported file once. */
+    const load = (
+      { documents, files }: Model,
       connection: DuckDBConnection,
+      signal: AbortSignal,
     ) => {
-      const texts = new Map(
-        members.map((member) => [cellUrl(member.id).href, member.text]),
-      );
+      const texts = new Map(documents.map(({ url, text }) => [url, text]));
       const urlReader: Malloy.URLReader = {
-        readURL: async (url) => texts.get(url.href) ?? (await readFile(url)),
+        readURL: async (url) => {
+          const known = texts.get(url.href) ?? files.get(url.href);
+
+          if (known !== undefined) {
+            return known;
+          }
+          const text = await readFile(url);
+
+          files.set(url.href, text);
+          return text;
+        },
       };
       const duckdb = new DuckDBHostConnection("duckdb", {
         databaseId: ctx.notebookId,
-        query: async (sql) => (await connection.runAndReadAll(sql)).getRowObjectsJson(),
+        query: async (sql) => {
+          signal.throwIfAborted();
+          return (await connection.runAndReadAll(sql)).getRowObjectsJson();
+        },
       });
-
-      return new Malloy.Runtime({
+      const runtime = new Malloy.Runtime({
         urlReader,
         connections: { lookupConnection: async () => duckdb },
       });
-    };
+      const [first, ...rest] = documents;
+      let materializer = runtime.loadModel(new URL(first?.url ?? cellUrl("empty")));
 
-    /** The model of `members`, or the failure its first problem describes. */
-    const model = (
-      members: ReadonlyArray<{ readonly id: string; readonly text: string }>,
-      connection: DuckDBConnection,
-    ) => {
-      const runtime = malloy(members, connection);
-      const [first, ...rest] = members;
-      let materializer = runtime.loadModel(cellUrl(first?.id ?? "empty"));
-
-      for (const member of rest) {
-        materializer = materializer.extendModel(cellUrl(member.id));
+      for (const { url } of rest) {
+        materializer = materializer.extendModel(new URL(url));
       }
       return materializer;
     };
@@ -509,32 +595,10 @@ export const make = (options: Options): Backend.Make =>
       return fail(where + (problem?.message ?? message), "compile", range, message);
     };
 
-    /** The SQL that reads every row `name` holds, for a value read or an export. */
-    const rowsOf = async (
-      name: string,
-      connection: DuckDBConnection,
-      document: Document.State,
-    ) => {
-      const entry = held.get(name);
-
-      if (entry?.kind !== "source" && entry?.kind !== "query") {
-        return null;
-      }
-      const graph = analyze(document);
-      const materializer = model(chain(document, graph, entry.owner), connection);
-      const query =
-        entry.kind === "query"
-          ? materializer.loadQueryByName(name)
-          : materializer.loadQuery(`run: ${name} -> { select: * }`);
-
-      return transferable(connection, (await query.getPreparedResult()).sql);
-    };
-
     /** The value `name` holds, as JSON for a given or Arrow for rows. */
     const capture = async (
       name: string,
       connection: DuckDBConnection,
-      document: Document.State,
       signal: AbortSignal,
     ): Promise<Value.Capture | null> => {
       const entry = held.get(name);
@@ -542,11 +606,17 @@ export const make = (options: Options): Backend.Make =>
       if (entry?.kind === "given") {
         return Value.json(entry.value);
       }
-      const sql = await rowsOf(name, connection, document);
+      if (entry === undefined || entry.kind === "type") {
+        return null;
+      }
+      const materializer = load(entry.model, connection, signal);
+      const query =
+        entry.kind === "query"
+          ? materializer.loadQueryByName(name)
+          : materializer.loadQuery(`run: ${name} -> { select: * }`);
+      const sql = await transferable(connection, (await query.getPreparedResult()).sql);
 
-      return sql === null
-        ? null
-        : DuckDbResults.table(await stream(connection, sql, signal), signal);
+      return DuckDbResults.table(await stream(connection, sql, signal), signal);
     };
 
     /** Runs a load or export form. */
@@ -554,7 +624,6 @@ export const make = (options: Options): Backend.Make =>
       cell: Document.Cell,
       form: Analysis.Form,
       connection: DuckDBConnection,
-      document: Document.State,
       signal: AbortSignal,
     ): Promise<{ readonly media: Protocol.Media; readonly given?: Protocol.Json }> => {
       const spool = options.spool;
@@ -579,6 +648,7 @@ export const make = (options: Options): Backend.Make =>
               handle: form.handle,
               dialect: "duckdb",
             }),
+            signal,
           );
 
           signal.throwIfAborted();
@@ -595,6 +665,7 @@ export const make = (options: Options): Backend.Make =>
         const decoded = Transfer.decode(
           await spooled(
             spool.load({ notebookId: ctx.notebookId, handle: form.handle }),
+            signal,
           ),
         );
 
@@ -611,7 +682,7 @@ export const make = (options: Options): Backend.Make =>
         };
       }
 
-      const value = await capture(form.name, connection, document, signal);
+      const value = await capture(form.name, connection, signal);
 
       if (value === null) {
         throw fail(form.name + " is not bound in malloy", "transfer");
@@ -620,13 +691,17 @@ export const make = (options: Options): Backend.Make =>
       const media =
         value.encoding === "arrow"
           ? spool.captureTable
-            ? await spooled(spool.captureTable({ ...request, chunks: value.chunks }))
+            ? await spooled(
+                spool.captureTable({ ...request, chunks: value.chunks }),
+                signal,
+              )
             : undefined
           : await spooled(
               spool.capture({
                 ...request,
                 json: new TextDecoder().decode(value.chunks[0]),
               }),
+              signal,
             );
 
       if (media === undefined) {
@@ -660,14 +735,17 @@ export const make = (options: Options): Backend.Make =>
         return [];
       }
       if (parsed.form !== null) {
-        const moved = await transfer(cell, parsed.form, connection, document, signal);
+        const moved = await transfer(cell, parsed.form, connection, signal);
 
         report(Backend.Event.OutputDisplayed({ executionId, media: moved.media }));
         if (parsed.form.kind === "load") {
+          const model = modelOf(document, graph, cell.id);
+
+          models.set(cell.id, model);
           held.set(
             parsed.form.name,
             moved.given === undefined
-              ? { kind: "source", owner: cell.id }
+              ? { kind: "source", model }
               : { kind: "given", value: moved.given },
           );
           return [
@@ -681,31 +759,34 @@ export const make = (options: Options): Backend.Make =>
         return [];
       }
 
-      const members = chain(document, graph, cell.id);
-      const materializer = model(members, connection);
+      const model = modelOf(document, graph, cell.id);
+      const materializer = load(model, connection, signal);
       const built = await materializer.getModel().catch((error: unknown) => {
         throw compileFailure(error, cell.id, parsed);
       });
       const prepared = await translate(materializer, parsed).catch((error: unknown) => {
         throw compileFailure(error, cell.id, parsed);
       });
+      signal.throwIfAborted();
       const bindings = Describe.bindings(built, parsed);
-
-      for (const binding of bindings) {
-        held.set(
-          binding.name,
-          binding.type === "given"
-            ? {
-                kind: "given",
-                value:
-                  parsed.givens.find((given) => given.name === binding.name)?.literal
-                    ?.value.value ?? null,
-              }
-            : binding.type === "type"
-              ? { kind: "type" }
-              : { kind: binding.type, owner: cell.id },
-        );
-      }
+      const bind = () => {
+        models.set(cell.id, model);
+        for (const { name, type } of bindings) {
+          held.set(
+            name,
+            type === "given"
+              ? {
+                  kind: "given",
+                  value:
+                    parsed.givens.find((given) => given.name === name)?.literal?.value
+                      .value ?? null,
+                }
+              : type === "type"
+                ? { kind: "type" }
+                : { kind: type, model },
+          );
+        }
+      };
 
       if (prepared === null) {
         const media = Describe.describe(built, parsed);
@@ -713,6 +794,7 @@ export const make = (options: Options): Backend.Make =>
         if (media !== null) {
           report(Backend.Event.OutputDisplayed({ executionId, media }));
         }
+        bind();
         return bindings;
       }
 
@@ -743,6 +825,7 @@ export const make = (options: Options): Backend.Make =>
         }),
       );
 
+      bind();
       return bindings.map((binding) =>
         binding.name === parsed.query
           ? { ...binding, preview: result.count.toLocaleString("en-US") + " rows" }
@@ -754,8 +837,7 @@ export const make = (options: Options): Backend.Make =>
       run: Backend.CellRun,
       signal: AbortSignal,
     ) {
-      yield* Effect.promise(() => resolveImports(run.document));
-      const graph = analyze(run.document);
+      const graph = yield* Effect.promise(() => analyze(run.document));
 
       prune(run.document, graph);
       yield* Effect.promise(() => unloadGone(graph));
@@ -767,6 +849,9 @@ export const make = (options: Options): Backend.Make =>
       }));
 
       forget(cellResults.release(new Set(cells.map((cell) => cell.id))));
+      for (const { id } of cells) {
+        models.delete(id);
+      }
       report(Backend.Event.Planned({ runId: run.runId, executions }));
       const skips = new Map<string, Graph.Skip>();
       let outcome: Runner.Outcome = "succeeded";
@@ -908,18 +993,12 @@ export const make = (options: Options): Backend.Make =>
           if (parsed.error !== null) {
             throw fail(parsed.error.message, "compile", parsed.error.range);
           }
-          const graph = analyze(committed);
-          const owned = new Set(
-            [...committed.cells.keys()].filter((id) => cellResults.has(id)),
-          );
-          const members = Graph.topological(graph, owned, [
-            ...committed.cells.keys(),
-          ]).flatMap((id) =>
-            chain(committed, graph, id).filter((member) => member.id === id),
-          );
-          const materializer = model(
-            [...members, { id: scratch, text: parsed.body }],
+          const { documents, files } = everyModel();
+          const own = { id: scratch, url: cellUrl(scratch).href, text: parsed.body };
+          const materializer = load(
+            { documents: [...documents, own], files },
             connection,
+            signal,
           );
           const prepared = await materializer
             .loadFinalQuery()
@@ -982,65 +1061,52 @@ export const make = (options: Options): Backend.Make =>
       held.clear();
       loads.clear();
       staged.clear();
+      models.clear();
     });
 
     yield* Effect.addFinalizer(() => close);
 
     const backend: Backend.Backend = {
       queryRelation: (executionId, revision, query) =>
-        Effect.tryPromise({
-          try: async (signal) => {
-            const entry = relations.get(executionId);
+        settled(async (signal) => {
+          const entry = relations.get(executionId);
 
-            return entry && revision === entry.relation.revision
-              ? results.query(entry.relation, query, signal)
-              : null;
-          },
-          catch: (error) =>
-            new Backend.BackendError({
-              message: error instanceof Error ? error.message : String(error),
-            }),
+          return entry && revision === entry.relation.revision
+            ? results.query(entry.relation, query, signal)
+            : null;
         }),
       exportRelation: (executionId, revision, selection, destination) =>
-        Effect.tryPromise({
-          try: async (signal) => {
-            const entry = relations.get(executionId);
+        settled(async (signal) => {
+          const entry = relations.get(executionId);
 
-            if (!entry || revision !== entry.relation.revision) {
-              return false;
-            }
-            await results.export(entry.relation, selection, destination, signal);
-            return true;
-          },
-          catch: (error) =>
-            new Backend.BackendError({
-              message: error instanceof Error ? error.message : String(error),
-            }),
+          if (!entry || revision !== entry.relation.revision) {
+            return false;
+          }
+          await results.export(entry.relation, selection, destination, signal);
+          return true;
         }),
       prepare: () => Effect.void,
       start: (runtimeId) =>
-        Effect.tryPromise({
-          try: async () => {
-            const instance = await DuckDBInstance.create(":memory:", {
-              allow_persistent_secrets: "false",
-              autoinstall_known_extensions: "false",
-            });
-            const connection = await connect(instance, options.root);
-            const version = (
-              await connection.runAndReadAll("SELECT version() AS v")
-            ).getRowsJson()[0]?.[0];
+        // A start that settles lets the notebook's end close the database it opened.
+        settled(async () => {
+          const instance = await DuckDBInstance.create(":memory:", {
+            allow_persistent_secrets: "false",
+            autoinstall_known_extensions: "false",
+          });
+          const connection = await connect(instance, options.root);
+          const version = (
+            await connection.runAndReadAll("SELECT version() AS v")
+          ).getRowsJson()[0]?.[0];
 
-            database = { instance, connection, ended: new AbortController() };
-            current = runtimeId;
-            report(
-              Backend.Event.Running({
-                runtimeId,
-                version:
-                  "Malloy " + malloyPackage.version + " · DuckDB " + String(version),
-              }),
-            );
-          },
-          catch: (error) => new Backend.BackendError({ message: String(error) }),
+          database = { instance, connection, ended: new AbortController() };
+          current = runtimeId;
+          report(
+            Backend.Event.Running({
+              runtimeId,
+              version:
+                "Malloy " + malloyPackage.version + " · DuckDB " + String(version),
+            }),
+          );
         }).pipe(
           Effect.catch((error) =>
             Effect.sync(() =>
@@ -1081,40 +1147,36 @@ export const make = (options: Options): Backend.Make =>
       analyze: (document) =>
         Effect.promise(async () => {
           committed = document;
-          await resolveImports(document);
-          return analyze(document).cells;
+          return (await analyze(document)).cells;
         }),
       syntax: { language: "malloy", describe: Analysis.describe },
       readValue: (name, revision, accept) =>
-        Effect.tryPromise({
-          try: async (signal) => {
-            const open = database;
+        settled(async (signal) => {
+          const open = database;
+          const entry = held.get(name);
 
-            if (
-              open === null ||
-              !Graph.sameRevision(cellResults.revision(name), revision)
-            ) {
+          if (
+            open === null ||
+            entry === undefined ||
+            entry.kind === "type" ||
+            !Graph.sameRevision(cellResults.revision(name), revision)
+          ) {
+            return null;
+          }
+          const encoding = entry.kind === "given" ? "json" : "arrow";
+
+          if (!Value.accepts(accept, encoding)) {
+            return { encoding, mode: "sample" as const };
+          }
+          return reading(open, options.root, signal, (connection, stop) =>
+            capture(name, connection, stop),
+          ).catch((error: unknown) => {
+            // The value left with its runtime.
+            if (open.ended.signal.aborted) {
               return null;
             }
-            const entry = held.get(name);
-            const encoding = entry?.kind === "given" ? "json" : "arrow";
-
-            if (entry === undefined || entry.kind === "type") {
-              return null;
-            }
-            if (!Value.accepts(accept, encoding)) {
-              return { encoding, mode: "sample" as const };
-            }
-            const document = committed;
-
-            return reading(open, options.root, signal, (connection, stop) =>
-              capture(name, connection, document, stop),
-            );
-          },
-          catch: (error) =>
-            new Backend.BackendError({
-              message: error instanceof Error ? error.message : String(error),
-            }),
+            throw error;
+          });
         }),
       save: options.save,
     };

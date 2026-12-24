@@ -61,7 +61,10 @@ export interface Store {
     destination: string,
     signal: AbortSignal,
   ) => Promise<void>;
-  /** Deletes a retained result. */
+  /**
+   * Deletes a retained result once the reads and exports in progress let go of it. The
+   * caller starts no other read of it.
+   */
   readonly release: (revision: string) => Promise<void>;
 }
 
@@ -73,6 +76,19 @@ export const open = Effect.fnUntraced(function* (
   retain: RelationFiles.Retention = RelationFiles.retention,
 ) {
   const files = yield* RelationFiles.open();
+  const reads = new Map<string, Set<Promise<unknown>>>();
+  const reading = async <A>(revision: string, work: Promise<A>) => {
+    const open = reads.get(revision) ?? new Set();
+    reads.set(revision, open.add(work));
+    try {
+      return await work;
+    } finally {
+      open.delete(work);
+      if (open.size === 0) {
+        reads.delete(revision);
+      }
+    }
+  };
   const store: Store = {
     async capture(revision, result, signal) {
       const path = await files.create(revision);
@@ -84,16 +100,25 @@ export const open = Effect.fnUntraced(function* (
       }
     },
     query: (relation, request, signal) =>
-      Retained.read(files.path(relation.revision), relation, request, signal),
-    export: (relation, selection, destination, signal) =>
-      Parquet.exportDuckDb(
-        files.path(relation.revision),
-        relation,
-        selection,
-        destination,
-        signal,
+      reading(
+        relation.revision,
+        Retained.read(files.path(relation.revision), relation, request, signal),
       ),
-    release: files.release,
+    export: (relation, selection, destination, signal) =>
+      reading(
+        relation.revision,
+        Parquet.exportDuckDb(
+          files.path(relation.revision),
+          relation,
+          selection,
+          destination,
+          signal,
+        ),
+      ),
+    async release(revision) {
+      await Promise.allSettled(reads.get(revision) ?? []);
+      await files.release(revision);
+    },
   };
 
   return store;

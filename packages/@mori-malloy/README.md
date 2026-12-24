@@ -34,7 +34,7 @@ A model is a plain `.malloy` file. It opens as a document with a cell for each t
 
 `import "models/orders.malloy"` resolves against the importing file, as in Malloy, so a document composes several models and a model builds on another. An import brings in the names the imported file defines itself: `orders.malloy` in the example imports `catalog.malloy` and joins its `customers` and `products`, and a document that imports `orders.malloy` reads `orders`. Each run reads imported files again, so rerunning a cell picks up a model saved in another document or editor.
 
-Each runtime holds an in-memory [DuckDB](https://duckdb.org/docs/stable/) database. A relative path in `duckdb.table('data/orders.parquet')` or `duckdb.sql("""…""")` resolves against the project root, so a model reads the same files whichever document imports it. Reading a published value never waits for a run or disturbs one, since each read has a connection of its own.
+Each runtime holds an in-memory [DuckDB](https://duckdb.org/docs/stable/) database. A relative path in `duckdb.table('data/orders.parquet')` or `duckdb.sql("""…""")` resolves against the project root, so a model reads the same files whichever document imports it. Reading a published value never waits for a run or disturbs one, since each read has a connection of its own. A read and a scratch query see the definitions as each cell last ran them, with the imported files of that run, so an edit or a saved model reaches them with the next run.
 
 ## Cells and the graph
 
