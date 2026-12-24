@@ -43,6 +43,7 @@ import * as View from "@mori/view/View";
 import { Effect, Option, Queue, Schema, Stream } from "effect";
 import { AsyncResult } from "effect/reactivity";
 import * as Bridge from "../../agent/Bridge.ts";
+import { offerNow } from "../../components/offerNow.ts";
 import {
   AfterglowFields,
   TouchedCells,
@@ -219,9 +220,17 @@ export const Stage = Mount.makeStream(
   (node: HTMLElement, args, changes) =>
     Stream.callback<Report>(
       Effect.fnUntraced(function* (queue) {
+        const offer = yield* offerNow(queue);
         const running = yield* Effect.acquireRelease(
           Effect.sync(() => {
-            const started = stage(node, (report) => Queue.offerUnsafe(queue, report));
+            const started = stage(node, (report) => {
+              // Where someone dropped a node is kept before the page can go.
+              if (report._tag === "Moved") {
+                offer(report);
+              } else {
+                Queue.offerUnsafe(queue, report);
+              }
+            });
             started.update(args);
             return started;
           }),

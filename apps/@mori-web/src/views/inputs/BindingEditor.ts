@@ -1,27 +1,27 @@
 /**
  * Edits an input declared by the current runtime.
  *
- * The control shows the person's latest value at once and sends one commit at a time, as
- * `ValueWrites.ts` describes, so moving it on while a commit is out keeps the last value.
- * Text the host refused stays in its field.
+ * The app holds the person's changes in `Sent.ts`, so the last value stays on screen and
+ * goes out also when this control or the page goes. Text the host refused stays in its
+ * field.
  *
  * @module
  */
-import { Command, UiSchema } from "effect/ui";
+import { UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { Button } from "@mori/design";
 import * as Notebook from "@mori/view/Notebook";
 import * as Snapshot from "@mori/view/Snapshot";
 import { Option, Schema } from "effect";
-import { askBeforeUnload } from "../../components/BeforeUnload.ts";
 import { NumberControl } from "../../components/NumberControl.ts";
+import * as Sent from "../notebook/Sent.ts";
 import * as ValueWrites from "./ValueWrites.ts";
-import { Revision, Writes } from "./Writes.ts";
+import { Revision } from "./Writes.ts";
 import "./inputs.css";
 
-/** Typed text and the revision it was typed over, or null once the host refused that one. */
+/** Typed text and the revision it was typed over. */
 const Draft = Schema.Struct({
-  seen: Schema.NullOr(Revision),
+  seen: Revision,
   text: Schema.String,
 });
 
@@ -30,8 +30,6 @@ const Message = UiSchema.TaggedEnum({
   Submitted: {},
   Discarded: {},
   Committed: { seen: Revision, value: Schema.Json },
-  Accepted: { binding: Snapshot.Binding },
-  Failed: { error: Notebook.OperationFailed },
 });
 
 const Editor = Html.component({
@@ -48,16 +46,11 @@ const Editor = Html.component({
   }),
   model: Schema.Struct({
     draft: Schema.NullOr(Draft),
-    /** The text on its way, which goes back to the field if the host refuses it. */
-    submitted: Schema.NullOr(Schema.String),
-    writes: Writes,
-    /** The binding as the last commit found it, which the stream may not show yet. */
-    receipt: Schema.NullOr(Snapshot.Binding),
     error: Schema.NullOr(Schema.String),
-    retired: Schema.Boolean,
   }),
   message: Message,
   restore: false,
+  reads: { sent: Sent.Sent },
 });
 
 const parseJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Json));
@@ -76,43 +69,65 @@ const latest = (binding: Snapshot.Binding, receipt: Snapshot.Binding | null) =>
     ? receipt
     : binding;
 
+const placeOf = ({ runtime_id, id }: Snapshot.Binding): Sent.Place => ({
+  _tag: "Binding",
+  runtime: runtime_id,
+  id,
+});
+
+/** The input as the page knows it, with what became of its last change. */
+const stateOf = (work: Sent.Work, target: Notebook.Target, shown: Snapshot.Binding) => {
+  const entry = Sent.at(work, target, placeOf(shown));
+  const binding = latest(shown, entry?.binding ?? null);
+  return {
+    binding,
+    value: ValueWrites.shown(entry?.writes ?? ValueWrites.initial, {
+      value: { value: binding.value, cell: null },
+      version: binding.revision,
+    }).value,
+    refused: entry?.refused ?? null,
+    retired: entry?.retired === true,
+  };
+};
+
+/** The text of a refused value, for the inputs that take text. */
+const refusedText = (
+  { control }: Snapshot.Binding,
+  refused: { readonly value: Schema.Json } | null,
+) =>
+  refused === null || (control.kind !== "text" && control.kind !== "json")
+    ? undefined
+    : control.kind === "text" && typeof refused.value === "string"
+      ? refused.value
+      : JSON.stringify(refused.value, null, 2);
+
 export const BindingEditor = Editor.make({
-  init: () => ({
-    draft: null,
-    submitted: null,
-    writes: ValueWrites.initial,
-    receipt: null,
-    error: null,
-    retired: false,
-  }),
+  init: () => ({ draft: null, error: null }),
   update: ($, message) => {
-    const { draft, writes, submitted } = $.model;
-    const binding = latest($.props.binding, $.model.receipt);
-    /** Sends the change a step asks for. */
-    const follow = ({ state, write }: ValueWrites.Step) => {
-      const step = $.evolve({ writes: state, error: null });
-      return write === null
-        ? step
-        : step.run(
-            Notebook.CommitBinding.make({
-              target: $.props.target,
-              id: binding.id,
-              commit: {
-                runtime_id: binding.runtime_id,
-                revision: write.base.version,
-                value: write.value,
-              },
-            }).pipe(
-              Command.match({
-                onSuccess: (result) => Message.Accepted({ binding: result }),
-                onFailure: (error) => Message.Failed({ error }),
-              }),
-            ),
-          );
-    };
+    const { target } = $.props;
+    const { draft } = $.model;
+    const { binding, refused, retired } = stateOf(
+      $.reads.sent,
+      target,
+      $.props.binding,
+    );
+    const place = placeOf($.props.binding);
     const commit = (value: Schema.Json, seen: ValueWrites.Revision) =>
-      follow(ValueWrites.change(writes, value, seen));
-    const takes = $.props.writable && $.props.ready && !$.model.retired;
+      $.props.writable && $.props.ready && !retired
+        ? $.set({ draft: null, error: null }).send(
+            Sent.Sent,
+            Sent.SentMessage.ChangedValue({
+              target,
+              place,
+              label: binding.id,
+              value,
+              whole: null,
+              seen,
+              run: false,
+              save: false,
+            }),
+          )
+        : $.model;
 
     return Message.match(message, {
       Edited: ({ text }) =>
@@ -121,70 +136,49 @@ export const BindingEditor = Editor.make({
           error: null,
         }),
       Submitted: () => {
-        if (draft === null || !takes) {
+        const text = draft?.text ?? refusedText(binding, refused);
+        if (text === undefined) {
           return $.model;
         }
         const value =
-          binding.control.kind === "json"
-            ? parseJson(draft.text)
-            : Option.some(draft.text);
+          binding.control.kind === "json" ? parseJson(text) : Option.some(text);
         return Option.isNone(value)
           ? $.evolve({ error: "Enter a valid JSON value." })
-          : commit(value.value, draft.seen ?? revisionOf(binding)).evolve({
-              draft: null,
-              submitted: draft.text,
-            });
+          : // Text that was refused for someone's change replaces that one on purpose.
+            commit(
+              value.value,
+              draft === null || refused?.stale === true
+                ? revisionOf(binding)
+                : draft.seen,
+            );
       },
-      Discarded: () => $.evolve({ draft: null, error: null }),
-      Committed: ({ seen, value }) => (takes ? commit(value, seen) : $.model),
-      Accepted: ({ binding: receipt }) =>
-        follow(
-          ValueWrites.succeeded(writes, {
-            value: receipt.value,
-            revision: revisionOf(receipt),
-          }),
-        ).evolve({
-          receipt,
-          submitted: writes.next === null ? null : submitted,
-        }),
-      Failed: ({ error }) => {
-        const stale = error.status === 412;
-        const typed = draft !== null || submitted !== null;
-        return $.evolve({
-          writes: ValueWrites.failed(writes),
-          receipt: error.binding ? latest(binding, error.binding) : $.model.receipt,
-          // Text typed since the refused one went out is newer than it.
-          draft:
-            draft !== null
-              ? { ...draft, seen: stale ? null : draft.seen }
-              : submitted === null
-                ? null
-                : { seen: null, text: submitted },
-          submitted: null,
-          retired:
-            error.binding === null ||
-            (error.binding !== undefined &&
-              error.binding.runtime_id !== binding.runtime_id),
-          error: stale
-            ? typed
-              ? "Someone else changed this input. Apply again to replace their value, or press Escape to see it."
-              : "This input changed. Try again using its latest value."
-            : (error.detail ?? error.title),
-        });
-      },
+      Discarded: () =>
+        $.set({ draft: null, error: null }).send(
+          Sent.Sent,
+          Sent.SentMessage.LetGo({ target, place }),
+        ),
+      Committed: ({ seen, value }) => commit(value, seen),
     });
   },
-  // The last value may still wait for the one that is out.
-  subscriptions: ({ model }) => [model.writes.sending !== null && askBeforeUnload],
   view: (h, model) => {
-    const binding = latest(h.props.binding, model.receipt);
-    const disabled = !h.props.writable || model.retired;
-    const { control, id, revision } = binding;
+    const { binding, value, refused, retired } = stateOf(
+      h.reads.sent,
+      h.props.target,
+      h.props.binding,
+    );
+    const disabled = !h.props.writable || retired;
+    const { control, id } = binding;
     const seen = revisionOf(binding);
-    const value = ValueWrites.shown(model.writes, {
-      value: binding.value,
-      version: revision,
-    });
+    const typed = model.draft?.text ?? refusedText(binding, refused);
+    const error =
+      model.error ??
+      (refused === null
+        ? null
+        : !refused.stale
+          ? refused.message
+          : typed === undefined
+            ? "This input changed. Try again using its latest value."
+            : "Someone else changed this input. Apply again to replace their value, or press Escape to see it.");
     const field = () => {
       switch (control.kind) {
         case "number":
@@ -202,7 +196,7 @@ export const BindingEditor = Editor.make({
                 max: control.max,
                 step: control.step,
                 seen,
-                disabled: model.retired,
+                disabled: retired,
                 pending: !h.props.ready,
                 variant: "binding",
               },
@@ -220,7 +214,7 @@ export const BindingEditor = Editor.make({
             .on("change", ({ checked }) => Message.Committed({ seen, value: checked }));
         default: {
           const text =
-            model.draft?.text ??
+            typed ??
             (control.kind === "text" && typeof value === "string"
               ? value
               : JSON.stringify(value, null, 2));
@@ -236,7 +230,7 @@ export const BindingEditor = Editor.make({
               ({ key, ctrl, meta }) =>
                 key === "Enter" && (ctrl || meta)
                   ? Message.Submitted()
-                  : key === "Escape" && model.draft !== null
+                  : key === "Escape" && typed !== undefined
                     ? Message.Discarded()
                     : undefined,
               { preventDefault: true },
@@ -248,7 +242,7 @@ export const BindingEditor = Editor.make({
               entry,
               Button(h, { variant: "secondary", size: "sm" })
                 .attr("type", "submit")
-                .disabled(disabled || !h.props.ready || model.draft === null)
+                .disabled(disabled || !h.props.ready || typed === undefined)
                 .children("Apply"),
             );
         }
@@ -267,8 +261,8 @@ export const BindingEditor = Editor.make({
                 .children(`${control.min} to ${control.max} · step ${control.step}`),
           ),
         field(),
-        model.error !== null &&
-          h.p.class("binding-error").attr("role", "alert").children(model.error),
+        error !== null &&
+          h.p.class("binding-error").attr("role", "alert").children(error),
       );
   },
 });

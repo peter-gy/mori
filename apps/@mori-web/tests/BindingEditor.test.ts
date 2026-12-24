@@ -5,185 +5,165 @@ import type * as Snapshot from "@mori/view/Snapshot";
 import { Effect, Schema } from "effect";
 import { NumberControl, NumberControlEvents } from "../src/components/NumberControl.ts";
 import { BindingEditor } from "../src/views/inputs/BindingEditor.ts";
+import { pass, working } from "./scenes.ts";
 
 const target = { host: "engine", notebook: "game" };
-const editor = (
+const readCommit = Schema.decodeUnknownSync(
+  Schema.Struct({ id: Schema.String, commit: Schema.Json }),
+);
+
+/** The live input `level` with `control`, and what the app sends for it. */
+const editor = Effect.fnUntraced(function* (
   control: Snapshot.Binding["control"],
   value: Snapshot.Binding["value"],
   writable = true,
-) =>
-  HtmlScene.make(BindingEditor, {
+) {
+  const at = (revision: number, held: Snapshot.Binding["value"]): Snapshot.Binding => ({
+    id: "level",
+    runtime_id: "rt1",
+    revision,
+    control,
+    value: held,
+  });
+  const props = (binding: Snapshot.Binding) => ({
     target,
-    binding: { id: "level", runtime_id: "rt1", revision: 3, control, value },
+    binding,
     writable,
     ready: true,
   });
-
-/** The commit a control sent. */
-const sent = (args: unknown) =>
-  Schema.decodeUnknownSync(Schema.Struct({ commit: Schema.Json }))(args).commit;
+  const work = yield* working;
+  const scene = yield* HtmlScene.make(BindingEditor, props(at(3, value)));
+  const go = () => pass(scene, work);
+  return {
+    s: go(),
+    go,
+    work,
+    props: (revision: number, held: Snapshot.Binding["value"]) =>
+      props(at(revision, held)),
+    /** The commits that are out. */
+    out: () =>
+      work.pending.map(({ command }) => {
+        const { id, commit } = readCommit(command.args);
+        assert.strictEqual(id, "level");
+        return commit;
+      }),
+    take: (revision: number, held: Snapshot.Binding["value"]) => {
+      work.resolve(Notebook.CommitBinding, at(revision, held));
+      return go();
+    },
+    refuse: () => {
+      work.fail(
+        Notebook.CommitBinding,
+        new Notebook.OperationFailed({
+          operation: "mori.binding.commit",
+          status: 412,
+          title: "Stale binding",
+          detail: null,
+          cell: null,
+          current: null,
+          decisions: [],
+        }),
+      );
+      return go();
+    },
+  };
+});
+const commit = (revision: number, value: Schema.Json) => ({
+  runtime_id: "rt1",
+  revision,
+  value,
+});
 
 describe("Runtime inputs", () => {
   it.effect("validates the JSON draft and applies one revision-checked commit", () =>
     Effect.gen(function* () {
-      const scene = yield* editor({ kind: "json" }, { tiles: [] });
+      const { s, go, out, take } = yield* editor({ kind: "json" }, { tiles: [] });
       const field = HtmlLocator.role("textbox", { name: "level" });
-      scene
-        .type(field, "{")
-        .submit(field)
-        .expectNone()
+      s.type(field, "{").submit(field);
+      go()
         .expect(HtmlLocator.role("alert"))
-        .toHaveText("Enter a valid JSON value.");
-      scene
+        .toHaveText("Enter a valid JSON value.")
         .type(field, '{"tiles":[2,3]}')
-        .submit(field)
-        .keepPending(Notebook.CommitBinding)
-        .submit(field)
-        .expectExact(Notebook.CommitBinding);
-      assert.deepStrictEqual(scene.pending[0]?.command.args, {
-        target,
-        id: "level",
-        commit: { runtime_id: "rt1", revision: 3, value: { tiles: [2, 3] } },
-      });
-      scene.resolve(Notebook.CommitBinding, {
-        id: "level",
-        runtime_id: "rt1",
-        revision: 4,
-        control: { kind: "json" },
-        value: { tiles: [2, 3] },
-      });
+        .submit(field);
+      go().submit(field);
+      go();
+      assert.deepStrictEqual(out(), [commit(3, { tiles: [2, 3] })]);
+      take(4, { tiles: [2, 3] });
     }),
   );
+
   it.effect(
     "keeps the first-keystroke revision and the text when another client changes it",
     () =>
       Effect.gen(function* () {
-        const initial: Snapshot.Binding = {
-          id: "level",
-          runtime_id: "rt1",
-          revision: 3,
-          control: { kind: "text" },
-          value: "First",
-        };
+        const { s, go, props, out, refuse, take } = yield* editor(
+          { kind: "text" },
+          "First",
+        );
         const field = HtmlLocator.role("textbox", { name: "level" });
-        const scene = yield* HtmlScene.make(BindingEditor, {
-          target,
-          binding: initial,
-          writable: true,
-          ready: true,
-        });
-        scene
-          .type(field, "My edit")
-          .props({
-            target,
-            binding: { ...initial, revision: 4, value: "Their edit" },
-            writable: true,
-            ready: true,
-          })
-          .submit(field)
-          .expectExact(Notebook.CommitBinding);
-        assert.deepStrictEqual(scene.pending[0]?.command.args, {
-          target,
-          id: "level",
-          commit: { runtime_id: "rt1", revision: 3, value: "My edit" },
-        });
-        scene
-          .fail(
-            Notebook.CommitBinding,
-            new Notebook.OperationFailed({
-              operation: "mori.binding.commit",
-              status: 412,
-              title: "Stale binding",
-              detail: null,
-              cell: null,
-              current: null,
-              decisions: [],
-            }),
+        s.type(field, "My edit").props(props(4, "Their edit")).submit(field);
+        go();
+        assert.deepStrictEqual(out(), [commit(3, "My edit")]);
+        refuse()
+          .expect(HtmlLocator.role("alert"))
+          .toHaveText(
+            "Someone else changed this input. Apply again to replace their value, or press Escape to see it.",
           )
           .expect(field)
           .toHaveValue("My edit")
-          .submit(field)
-          .expectExact(Notebook.CommitBinding);
-        assert.deepStrictEqual(sent(scene.pending[0]?.command.args), {
-          runtime_id: "rt1",
-          revision: 4,
-          value: "My edit",
-        });
-        scene
-          .keepPending(Notebook.CommitBinding)
-          .type(field, "Later")
-          .keydown(field, "Escape")
-          .expect(field)
-          .toHaveValue("My edit")
-          .resolve(Notebook.CommitBinding, {
-            ...initial,
-            revision: 5,
-            value: "My edit",
-          });
+          .submit(field);
+        go();
+        assert.deepStrictEqual(out(), [commit(4, "My edit")]);
+        s.type(field, "Later").keydown(field, "Escape");
+        go().expect(field).toHaveValue("My edit");
+        take(5, "My edit");
       }),
   );
+
   it.effect("shows the last of several quick changes and commits it last", () =>
     Effect.gen(function* () {
-      const control = { kind: "number" as const, min: 0, max: 10, step: 1 };
-      const scene = yield* editor(control, 5);
-      const settle = (value: number, version: number) =>
-        scene
-          .childEmit(
-            NumberControl,
-            "level",
-            NumberControlEvents.Committed({
-              value,
-              seen: { name: String(version), version },
-            }),
-          )
-          .keepPending(Notebook.CommitBinding);
-      const commit = () => sent(scene.pending[0]?.command.args);
-      const taken = (revision: number, value: number): Snapshot.Binding => ({
-        id: "level",
-        runtime_id: "rt1",
-        revision,
-        control,
-        value,
-      });
+      const { s, go, out, take, work } = yield* editor(
+        { kind: "number", min: 0, max: 10, step: 1 },
+        5,
+      );
+      const settle = (value: number, version: number) => {
+        s.childEmit(
+          NumberControl,
+          "level",
+          NumberControlEvents.Committed({
+            value,
+            seen: { name: String(version), version },
+          }),
+        );
+        go();
+      };
 
       settle(6, 3);
       settle(7, 3);
-      settle(8, 3).expectExact(Notebook.CommitBinding);
-      assert.deepStrictEqual(commit(), { runtime_id: "rt1", revision: 3, value: 6 });
-      scene
-        .resolve(Notebook.CommitBinding, taken(4, 6))
-        .expectExact(Notebook.CommitBinding);
-      assert.deepStrictEqual(commit(), { runtime_id: "rt1", revision: 4, value: 8 });
-      scene.resolve(Notebook.CommitBinding, taken(5, 8)).expectNone();
+      settle(8, 3);
+      assert.deepStrictEqual(out(), [commit(3, 6)]);
+      take(4, 6);
+      assert.deepStrictEqual(out(), [commit(4, 8)]);
+      take(5, 8);
+      work.expectNone();
 
       // A gesture that began before the last answer goes on from the control's own work.
       settle(9, 4);
-      assert.deepStrictEqual(commit(), { runtime_id: "rt1", revision: 5, value: 9 });
-      scene.resolve(Notebook.CommitBinding, taken(6, 9));
+      assert.deepStrictEqual(out(), [commit(5, 9)]);
+      take(6, 9);
     }),
   );
+
   it.effect("commits a boolean directly and keeps read-only inputs visible", () =>
     Effect.gen(function* () {
       const checkbox = HtmlLocator.role("checkbox", { name: "level" });
       const reader = yield* editor({ kind: "boolean" }, true, false);
-      reader.expect(checkbox).toBeDisabled();
-      const writer = yield* editor({ kind: "boolean" }, false);
-      writer.click(checkbox).expectExact(Notebook.CommitBinding);
-      assert.deepStrictEqual(writer.pending[0]?.command.args, {
-        target,
-        id: "level",
-        commit: { runtime_id: "rt1", revision: 3, value: true },
-      });
-      writer
-        .resolve(Notebook.CommitBinding, {
-          id: "level",
-          runtime_id: "rt1",
-          revision: 4,
-          control: { kind: "boolean" },
-          value: true,
-        })
-        .expect(checkbox)
-        .toBeChecked();
+      reader.s.expect(checkbox).toBeDisabled();
+      const { s, go, out, take } = yield* editor({ kind: "boolean" }, false);
+      s.click(checkbox);
+      go();
+      assert.deepStrictEqual(out(), [commit(3, true)]);
+      take(4, true).expect(checkbox).toBeChecked();
     }),
   );
 });

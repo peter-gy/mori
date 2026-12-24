@@ -92,7 +92,11 @@ export const KeptDrafts = Html.component({
     view: (h) => {
       const { address, open } = h.props;
       const shared = h.reads.drafts;
-      const offers = Drafts.offersAt(shared, address);
+      // Code a tab sent as it closed can reach the document after all.
+      const landed = new Set(open?.cells.map(({ code }) => code));
+      const offers = Drafts.offersAt(shared, address).filter(
+        ({ draft }) => !landed.has(draft.code),
+      );
       const own = open === undefined ? [...Drafts.at(shared, address)] : [];
       const item = (key: string, { label, code }: Drafts.Draft, offer?: string) => {
         const found = offers.find(({ id }) => id === offer);

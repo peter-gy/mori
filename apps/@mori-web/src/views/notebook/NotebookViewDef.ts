@@ -22,27 +22,12 @@ import {
 import { ScratchRequest, isLeft } from "../database/ScratchResult.ts";
 import type * as CellOrder from "./CellOrder.ts";
 import { Draft, Drafts } from "./Drafts.ts";
-
-/**
- * Code this view sent for a cell, from the edit until the stream shows it.
- *
- * `Sending` waits for the host to take the code and admit its run, and `Accepted` for
- * the stream to catch up with the revision the code became.
- */
-export const Submission = Schema.Union([
-  Schema.TaggedStruct("Sending", { code: Schema.String }),
-  Schema.TaggedStruct("Accepted", {
-    code: Schema.String,
-    etag: Schema.String,
-    version: Schema.Number,
-  }),
-]);
-export type Submission = typeof Submission.Type;
+import * as Sent from "./Sent.ts";
 
 /** What the view holds for one cell beside the host's record. */
 export interface Held {
   readonly draft: Draft | undefined;
-  readonly submission: Submission | undefined;
+  readonly submission: Sent.Submission | undefined;
 }
 
 export const LivePreview = Schema.Struct({
@@ -161,14 +146,18 @@ export const NotebookViewMessage = UiSchema.TaggedEnum({
   SucceededCopyCode: { label: Schema.String },
   FailedCopyCode: { message: Schema.String },
   ApproachedCells: { cells: Schema.Array(Schema.String) },
-  SucceededSubmit: { cell: Schema.String, submitted: Notebook.Submitted },
-  AcceptedStructure: { accepted: Notebook.Accepted },
   SucceededCreate: { cell: Schema.String, accepted: Notebook.Accepted },
   ChangedNotebook,
   TouchedCells,
   SucceededSave: { etag: Schema.String },
   ClickedDownloadOutput: { id: Schema.String, revision: Schema.String },
-  FailedSubmit: { cell: Schema.String, error: Notebook.OperationFailed },
+  /** The host has a cell's new name or settings. */
+  AcceptedReplace: {
+    cell: Schema.String,
+    whole: Sent.Whole,
+    base: Sent.Known,
+    accepted: Notebook.Accepted,
+  },
   FailedSave: { etag: Schema.String, error: Notebook.OperationFailed },
   FailedOperation: { error: Notebook.OperationFailed },
 });
@@ -181,7 +170,6 @@ export const NotebookViewDef = Html.component({
   // doesn't restart, so none of them is saved.
   restore: (model) => ({
     ...model,
-    submissions: new Map(),
     selections: new Map(
       [...model.selections].filter(([, request]) => !isLeft(request)),
     ),
@@ -195,7 +183,6 @@ export const NotebookViewDef = Html.component({
     written: null,
   }),
   model: Schema.Struct({
-    submissions: Schema.ReadonlyMap(Schema.String, Submission),
     selections: Schema.ReadonlyMap(Schema.String, ScratchRequest),
     livePreview: Schema.NullOr(LivePreview),
     previewRevision: Schema.Number,
@@ -232,7 +219,7 @@ export const NotebookViewDef = Html.component({
   }),
   message: NotebookViewMessage,
   events: View.Events,
-  reads: { drafts: Drafts },
+  reads: { drafts: Drafts, sent: Sent.Sent },
   queries: {
     notebook: {
       query: Notebook.Live,
@@ -264,25 +251,9 @@ export const snapshotOf = (
   result: AsyncResult.AsyncResult<Snapshot.Snapshot, Notebook.Disconnected>,
 ) => (AsyncResult.isSuccess(result) ? result.value : Snapshot.empty);
 
-/** Whether the view waits for the host to take a cell's code and admit its run. */
-export const isSending = (submission: Submission | undefined) =>
-  submission !== undefined && submission._tag === "Sending";
-
-/** The etag of the revision an edit wrote, while the stream still shows an earlier one. */
-export const aheadOf = (cell: Snapshot.Cell, submission: Submission | undefined) =>
-  submission === undefined ||
-  submission._tag === "Sending" ||
-  cell.version >= submission.version
-    ? undefined
-    : submission.etag;
-
 /** The code the editor shows: what was typed, then what was sent, then the host's. */
 export const shownCode = (cell: Snapshot.Cell, { draft, submission }: Held) =>
-  draft?.code ??
-  (submission !== undefined &&
-  (submission._tag === "Sending" || aheadOf(cell, submission) !== undefined)
-    ? submission.code
-    : (cell.code ?? ""));
+  draft?.code ?? submission?.code ?? cell.code ?? "";
 
 /** The run of `cell` that is still going, if any. */
 export const activeRun = (

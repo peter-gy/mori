@@ -62,15 +62,16 @@ const sql = Layer.mergeAll(
 it.layer(Layer.provideMerge(Layer.merge(sql, silent), nudged.layer), {
   buildPerTest: true,
 })("Coming back to a document", (it) => {
-  it.effect("offers the hint's nudge again after an edit that was left behind", () =>
+  it.effect("keeps the hint's last number through leaving the document", () =>
     Effect.gen(function* () {
       const play = yield* open();
       const increase = HtmlLocator.role("button", { name: "Increase growth" });
       yield* play.click(increase);
-      yield* play.expect(increase).toBeDisabled();
+      yield* play.click(increase);
       yield* leave(play);
       yield* back;
       yield* play.expect(increase).toBeDisabled(false);
+      yield* play.expect(Locator.text("0.096")).toExist();
     }),
   );
 

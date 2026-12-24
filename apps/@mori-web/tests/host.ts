@@ -110,23 +110,35 @@ export const host = (
     ),
     Notebook.Edit.toLayer(({ changes }) =>
       Effect.sync(() => {
-        sent.push(
-          `edit ${changes.map((change) => (change.kind === "set_parameter" ? `${change.name} = ${change.value}` : change.kind)).join()}`,
-        );
+        sent.push(`edit ${changes.map((change) => change.kind).join()}`);
+
+        return { document: "doc-2", version: 2, cells: [] };
+      }),
+    ),
+    Notebook.Write.toLayer(({ cell }) =>
+      Effect.sync(() => {
+        sent.push(`edit ${cell.code}`);
 
         return {
           document: "doc-2",
           version: 2,
-          cells: changes.flatMap((change) =>
-            change.kind === "set_parameter" && change.cell !== undefined
-              ? [{ id: change.cell, etag: "etag-2", version: 2 }]
-              : [],
-          ),
+          cells: [{ id: cell.id, etag: "etag-2", version: 2 }],
         };
       }),
     ),
-    Notebook.Settle.toLayer(() => Effect.die("This test changes no control")),
-    Notebook.Submit.toLayer(() => Effect.die("This test submits no code")),
+    Notebook.Settle.toLayer(({ cells, document }) =>
+      Effect.sync(() => {
+        if (cells.length > 0) {
+          sent.push(`run ${cells.map((cell) => `${cell.id}@${cell.etag}`).join()}`);
+        }
+        if (document !== null) {
+          sent.push(`save ${document}`);
+        }
+
+        return { run: null, save: null };
+      }),
+    ),
+    Notebook.CommitBinding.toLayer(() => Effect.die("This test changes no input")),
     // A document whose etag is `doc-disk` has a file that changed on disk, so its save
     // needs a decision.
     Notebook.Save.toLayer(({ etag, decisions }) => {
@@ -159,13 +171,6 @@ export const host = (
           )
         : Effect.succeed(etag);
     }),
-    Notebook.Run.toLayer(({ cells }) =>
-      Effect.sync(() => {
-        sent.push(`run ${cells.map((cell) => `${cell.id}@${cell.etag}`).join()}`);
-
-        return "r1";
-      }),
-    ),
     Notebook.Reply.toLayer(() => Effect.void),
     Notebook.Control.toLayer(({ action }) =>
       Effect.sync(() => {

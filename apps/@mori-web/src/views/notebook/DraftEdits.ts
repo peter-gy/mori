@@ -76,17 +76,6 @@ export const refused = (draft: Origin, current: string | null): Origin => ({
 export const conflicts = (draft: Origin, cell: Shown): boolean =>
   draft.conflict && cell.code !== draft.from;
 
-/**
- * What is left of a draft once the host took `sent` as the revision `etag`: nothing, or
- * the code typed since, over the revision it wrote.
- */
-export const accepted = (
-  draft: Typed,
-  sent: string,
-  etag: string,
-): Origin | undefined =>
-  draft.code === sent ? undefined : { from: sent, base: etag, conflict: false };
-
 /** Whether the host holds a draft's code, whoever sent it. */
 export const landed = (draft: Typed, cell: Shown): boolean => draft.code === cell.code;
 

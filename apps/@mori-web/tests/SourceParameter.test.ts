@@ -4,6 +4,7 @@ import * as Notebook from "@mori/view/Notebook";
 import { Effect, Schema } from "effect";
 import { SourceParameter } from "../src/views/inputs/SourceParameter.ts";
 import { forecast } from "./notebooks.ts";
+import { pass, working } from "./scenes.ts";
 
 const target = { host: "example", notebook: "n1" };
 const props = (code: string) => {
@@ -22,30 +23,29 @@ const props = (code: string) => {
     save: true,
   };
 };
+type Props = ReturnType<typeof props>;
 
-/** What an edit names as read. */
-const read = (args: unknown) =>
-  Schema.decodeUnknownSync(Schema.Struct({ read: Schema.Json }))(args).read;
+/** The parameter in `code`, in a cell at `version` whose etag names its content. */
+const at = (code: string, version: number): Props => {
+  const input = props(code);
+  return { ...input, cell: { ...input.cell, etag: `etag-${code}`, version } };
+};
+const year = (value: number, version: number) => at(`%%sql\nyear = ${value}`, version);
 
-/** The run and the save that follow the edit that made the document's `version`. */
-const settling = (version: number) => ({
-  target,
-  cell: { id: "growth", etag: `etag-${version}` },
-  document: `doc-${version}`,
-  save: true,
-});
-
-/** The host's answer to the edit that made the document's `version`. */
-const edited = (version: number): Notebook.Accepted => ({
-  cells: [{ id: "growth", etag: `etag-${version}`, version }],
-  document: `doc-${version}`,
-  version,
-});
+const readWrite = Schema.decodeUnknownSync(
+  Schema.Struct({ cell: Schema.Struct({ code: Schema.String }), base: Schema.String }),
+);
+const readSettle = Schema.decodeUnknownSync(
+  Schema.Struct({
+    cells: Schema.Array(Schema.Struct({ id: Schema.String, etag: Schema.String })),
+    document: Schema.NullOr(Schema.String),
+  }),
+);
 
 /** The host's refusal of an edit whose cell has the etag `current` by now. */
-const conflict = (current: string) =>
+const conflict = (current: string, operation = "notebook.edit") =>
   new Notebook.OperationFailed({
-    operation: "notebook.edit",
+    operation,
     status: 412,
     title: "Precondition failed",
     detail: null,
@@ -54,74 +54,106 @@ const conflict = (current: string) =>
     decisions: [],
   });
 
-/** The parameter `year` in a cell at `version`, whose etag names its content. */
-const at = (year: number, version: number) => {
-  const input = props(`%%sql\nyear = ${year}`);
+/** A control and what the app sends for it. */
+const control = Effect.fnUntraced(function* (initial: Props) {
+  const work = yield* working;
+  const scene = yield* HtmlScene.make(SourceParameter, initial);
+  const go = () => pass(scene, work);
+  const named = (name: string) =>
+    work.pending.flatMap(({ command }) =>
+      command.name === name ? [command.args] : [],
+    );
   return {
-    ...input,
-    run: false,
-    save: false,
-    cell: { ...input.cell, etag: `etag-${year}`, version },
+    s: go(),
+    go,
+    work,
+    /** The code that is out, and the etag it replaces, for each write. */
+    writes: () =>
+      named("@mori/view/Notebook/Write").map((args) => {
+        const { cell, base } = readWrite(args);
+        return [cell.code, base];
+      }),
+    /** What is to run and to be saved. */
+    follows: () => named("@mori/view/Notebook/Settle").map((args) => readSettle(args)),
+    /** The host takes the write that is out as the document's `version`. */
+    take: (version: number, etag = `etag-${version}`) => {
+      work.resolve(Notebook.Write, {
+        cells: [{ id: "growth", etag, version }],
+        document: `doc-${version}`,
+        version,
+      });
+      return go();
+    },
+    refuse: (current: string) => {
+      work.fail(Notebook.Write, conflict(current));
+      return go();
+    },
+    settle: (settled: Partial<Notebook.Settled> = {}) => {
+      work.resolve(Notebook.Settle, { run: null, save: null, ...settled });
+      return go();
+    },
   };
+});
+const following = (version: number) => ({
+  cells: [{ id: "growth", etag: `etag-${version}` }],
+  document: `doc-${version}`,
+});
+
+const on = (value: string, version: number) => at(`%%sql\nenabled = ${value}`, version);
+/** The two controls of a cell at `version` whose code sets `rate` and then `months`. */
+const pair = (rate: number, version: number) => {
+  const code = `rate = ${rate}\nmonths = 5`;
+  const months = at(code, version);
+  const { parameter } = at(`rate = ${rate}`, version);
+  const cell = { ...months.cell, parameters: [parameter, months.parameter] };
+  return { months: { ...months, cell }, rate: { ...months, cell, parameter } };
 };
 
 describe("SourceParameter", () => {
   it.effect("runs and saves the accepted source revision", () =>
     Effect.gen(function* () {
       const input = props("%%sql\ngrowth = 0.08");
-      const s = yield* HtmlScene.make(SourceParameter, input);
-      const increase = HtmlLocator.role("button", { name: "Increase growth" });
+      const { s, go, writes, follows, take, settle, work } = yield* control(input);
 
-      s.click(increase).expectExact(Notebook.Edit);
-      assert.deepStrictEqual(s.pending[0]?.command.args, {
-        target,
-        read: { cells: { growth: input.cell.etag }, order: null, appConfig: null },
-        changes: [
-          { kind: "set_parameter", cell: "growth", name: "growth", value: 0.088 },
-        ],
-      });
-      s.resolve(Notebook.Edit, {
-        cells: [{ id: "growth", etag: "etag-2", version: 2 }],
-        document: "doc-2",
-        version: 2,
-      }).expectExact(Notebook.Settle);
-      assert.deepStrictEqual(s.pending[0]?.command.args, settling(2));
-      s.resolve(Notebook.Settle, { run: null, save: null }).expectNone();
+      s.click(HtmlLocator.role("button", { name: "Increase growth" }));
+      go();
+      assert.deepStrictEqual(writes(), [["%%sql\ngrowth = 0.088", input.cell.etag]]);
+      take(2);
+      assert.deepStrictEqual(follows(), [following(2)]);
+      settle();
+      work.expectNone();
     }),
   );
 
   it.effect("keeps the text draft's source etag through a peer edit", () =>
     Effect.gen(function* () {
-      const input = props('%%sql\nregion = "EMEA"');
-      const s = yield* HtmlScene.make(SourceParameter, input);
+      const input = at('%%sql\nregion = "EMEA"', 1);
+      const peer = at('%%sql\nregion = "EU"', 2);
+      const { s, go, writes, refuse } = yield* control(input);
       const field = HtmlLocator.role("textbox", { name: "region" });
-      const peer = props('%%sql\nregion = "EU"');
 
-      s.type(field, "O'Brien").props(peer).submit(field).expectExact(Notebook.Edit);
+      s.type(field, "O'Brien").props(peer).submit(field);
+      go();
       // The draft started from the input's etag, so the peer's edit is a conflict.
-      assert.deepStrictEqual(s.pending[0]?.command.args, {
-        target,
-        read: { cells: { growth: input.cell.etag }, order: null, appConfig: null },
-        changes: [
-          { kind: "set_parameter", cell: "growth", name: "region", value: "O'Brien" },
-        ],
-      });
-      s.fail(Notebook.Edit, conflict(peer.cell.etag))
+      assert.deepStrictEqual(
+        writes().map(([, base]) => base),
+        [input.cell.etag],
+      );
+      refuse(peer.cell.etag)
         .expect(field)
         .toHaveValue("O'Brien")
         .expect(HtmlLocator.role("alert"))
         .toHaveText(
           "Someone else changed this cell. Apply again to replace their value, or press Escape to see it.",
         )
-        .submit(field)
-        .expectExact(Notebook.Edit);
-      assert.deepStrictEqual(read(s.pending[0]?.command.args), {
-        cells: { growth: peer.cell.etag },
-        order: null,
-        appConfig: null,
-      });
-      s.fail(Notebook.Edit, conflict(peer.cell.etag))
-        .keydown(field, "Escape")
+        .submit(field);
+      go();
+      assert.deepStrictEqual(
+        writes().map(([, base]) => base),
+        [peer.cell.etag],
+      );
+      refuse(peer.cell.etag).keydown(field, "Escape");
+      go()
         .expect(field)
         .toHaveValue("EU")
         .expect(HtmlLocator.role("alert"))
@@ -131,186 +163,160 @@ describe("SourceParameter", () => {
 
   it.effect("keeps typed text sendable while only the rest of the cell changes", () =>
     Effect.gen(function* () {
-      const input = props('%%sql\nregion = "EMEA"');
-      const s = yield* HtmlScene.make(SourceParameter, input);
+      const input = at('%%sql\nregion = "EMEA"', 1);
+      const { s, go, writes, refuse } = yield* control(input);
       const field = HtmlLocator.role("textbox", { name: "region" });
 
       s.type(field, "US")
         .props({ ...input, cell: { ...input.cell, etag: "etag-hidden", version: 2 } })
-        .submit(field)
-        .expectExact(Notebook.Edit);
-      assert.deepStrictEqual(read(s.pending[0]?.command.args), {
-        cells: { growth: "etag-hidden" },
-        order: null,
-        appConfig: null,
-      });
-      s.fail(Notebook.Edit, conflict("etag-3"));
+        .submit(field);
+      go();
+      assert.deepStrictEqual(
+        writes().map(([, base]) => base),
+        ["etag-hidden"],
+      );
+      refuse("etag-3");
     }),
   );
 
   it.effect("runs and saves only the last of several quick changes", () =>
     Effect.gen(function* () {
-      const s = yield* HtmlScene.make(SourceParameter, {
-        ...at(2020, 1),
-        run: true,
-        save: true,
-      });
+      const { s, go, writes, follows, take, settle, work } = yield* control(
+        year(2020, 1),
+      );
       const increase = HtmlLocator.role("button", { name: "Increase year" });
+      const press = () => {
+        s.click(increase);
+        go();
+      };
 
-      s.click(increase)
-        .keepPending(Notebook.Edit)
-        .click(increase)
-        .keepPending(Notebook.Edit)
-        .click(increase)
-        .expectExact(Notebook.Edit)
-        .resolve(Notebook.Edit, edited(2))
-        .expectExact(Notebook.Edit);
-      assert.deepStrictEqual(s.pending[0]?.command.args, {
-        target,
-        read: { cells: { growth: "etag-2" }, order: null, appConfig: null },
-        changes: [{ kind: "set_parameter", cell: "growth", name: "year", value: 2023 }],
-      });
+      press();
+      press();
+      press();
+      assert.deepStrictEqual(writes(), [
+        ["%%sql\nyear = 2021", "etag-%%sql\nyear = 2020"],
+      ]);
+      // The stream is behind, and the next change needs nothing from it.
+      take(2);
+      assert.deepStrictEqual(writes(), [["%%sql\nyear = 2023", "etag-2"]]);
+      assert.deepStrictEqual(follows(), []);
+      take(3);
+      assert.deepStrictEqual(follows(), [following(3)]);
 
-      s.resolve(Notebook.Edit, edited(3)).expectExact(Notebook.Settle);
-      assert.deepStrictEqual(s.pending[0]?.command.args, settling(3));
       // The person moves on while the runtime starts, so the run finds a later value.
-      s.keepPending(Notebook.Settle)
-        .click(increase)
-        .keepPending(Notebook.Settle)
-        .resolve(Notebook.Edit, edited(4))
-        .keepPending(Notebook.Settle);
-      const [first] = s.pending;
-      assert.deepStrictEqual(first?.command.args, settling(3));
-      s.resolve(Notebook.Settle, {
-        run: conflict("etag-4"),
-        save: null,
-      })
-        .resolve(Notebook.Settle, { run: null, save: null })
-        .expectNone();
+      press();
+      take(4);
+      assert.deepStrictEqual(follows(), [following(3), following(4)]);
+      settle({ run: conflict("etag-4", "runtime.run") });
+      settle();
+      work.expectNone();
     }),
   );
 
   it.effect("goes on after someone put the value back", () =>
     Effect.gen(function* () {
-      const s = yield* HtmlScene.make(SourceParameter, at(2020, 1));
+      const { s, go, writes, take, settle } = yield* control(year(2020, 1));
       const increase = HtmlLocator.role("button", { name: "Increase year" });
-      const accept = (version: number) =>
-        s.resolve(Notebook.Edit, {
-          cells: [{ id: "growth", etag: "etag-2021", version }],
-          document: `doc-${version}`,
-          version,
-        });
 
       s.click(increase);
-      accept(2).props(at(2021, 2));
+      go();
+      take(2, year(2021, 2).cell.etag).props(year(2021, 2));
+      settle();
       // An etag names content, so the first one is back.
-      s.props(at(2020, 3)).click(increase).expectExact(Notebook.Edit);
-      assert.deepStrictEqual(read(s.pending[0]?.command.args), {
-        cells: { growth: "etag-2020" },
-        order: null,
-        appConfig: null,
-      });
-      accept(4).expectNone();
+      s.props(year(2020, 3)).click(increase);
+      go();
+      assert.deepStrictEqual(writes(), [
+        ["%%sql\nyear = 2021", "etag-%%sql\nyear = 2020"],
+      ]);
+      take(4);
+      settle();
     }),
   );
 
   it.effect("shows the last value until the stream has it", () =>
     Effect.gen(function* () {
-      const s = yield* HtmlScene.make(SourceParameter, {
-        ...props("%%sql\nenabled = True"),
-        run: false,
-        save: false,
-      });
+      const { s, go, take, settle } = yield* control(on("True", 1));
       const field = HtmlLocator.role("checkbox", { name: "enabled" });
-      const on = (code: string, version: number) => {
-        const input = props(code);
-        return {
-          ...input,
-          run: false,
-          save: false,
-          cell: { ...input.cell, version },
-        };
-      };
 
-      s.click(field)
-        .keepPending(Notebook.Edit)
-        .expect(field)
-        .toBeChecked(false)
-        .click(field)
-        .keepPending(Notebook.Edit)
+      s.click(field);
+      go().expect(field).toBeChecked(false).click(field);
+      go().expect(field).toBeChecked();
+      take(2)
         .expect(field)
         .toBeChecked()
-        .resolve(Notebook.Edit, edited(2))
-        .keepPending(Notebook.Edit)
         // The stream shows the first change while the second is on its way.
-        .props(on("%%sql\nenabled = False", 2))
+        .props(on("False", 2))
         .expect(field)
-        .toBeChecked()
-        .resolve(Notebook.Edit, edited(3))
+        .toBeChecked();
+      take(3)
         .expect(field)
         .toBeChecked()
         // Someone else set it since, and their revision is newer.
-        .props(on("%%sql\nenabled = False", 4))
+        .props(on("False", 4))
         .expect(field)
-        .toBeChecked(false)
-        .expectNone();
+        .toBeChecked(false);
+      settle();
     }),
   );
 
-  it.effect(
-    "uses document edits for booleans even when run and save are unavailable",
-    () =>
-      Effect.gen(function* () {
-        const input = props("%%sql\nenabled = True");
-        const s = yield* HtmlScene.make(SourceParameter, {
-          ...input,
-          run: false,
-          save: false,
-        });
-        s.click(HtmlLocator.role("checkbox", { name: "enabled" })).expectExact(
-          Notebook.Edit,
-        );
-        assert.deepStrictEqual(s.pending[0]?.command.args, {
-          target,
-          read: { cells: { growth: input.cell.etag }, order: null, appConfig: null },
-          changes: [
-            { kind: "set_parameter", cell: "growth", name: "enabled", value: false },
-          ],
-        });
-        s.resolve(Notebook.Edit, {
-          cells: [{ id: "growth", etag: "etag-2", version: 2 }],
-          document: "doc-2",
-          version: 2,
-        }).expectNone();
-      }),
+  it.effect("waits for another control of its cell until the page shows it", () =>
+    Effect.gen(function* () {
+      const { s, go, work, take, settle } = yield* control(pair(3, 1).rate);
+      const other = yield* HtmlScene.make(SourceParameter, pair(3, 1).months);
+      const more = HtmlLocator.role("button", { name: "Increase months" });
+
+      s.click(HtmlLocator.role("button", { name: "Increase rate" }));
+      go();
+      pass(other, work).expect(more).toBeDisabled();
+      take(2);
+      pass(other, work)
+        .expect(more)
+        .toBeDisabled()
+        .props(pair(4, 2).months)
+        .expect(more)
+        .toBeDisabled(false);
+      settle();
+    }),
+  );
+
+  it.effect("changes a boolean even when run and save are unavailable", () =>
+    Effect.gen(function* () {
+      const input = {
+        ...at("%%sql\nenabled = True", 1),
+        run: false,
+        save: false,
+      };
+      const { s, go, writes, take, work } = yield* control(input);
+
+      s.click(HtmlLocator.role("checkbox", { name: "enabled" }));
+      go();
+      assert.deepStrictEqual(writes(), [["%%sql\nenabled = False", input.cell.etag]]);
+      take(2);
+      work.expectNone();
+    }),
   );
 
   it.effect("saves an edit to a manual cell without running it", () =>
     Effect.gen(function* () {
       const input = props("%%hurl\nquantity = 3");
-      const s = yield* HtmlScene.make(SourceParameter, {
+      const { s, go, follows, take, settle, work } = yield* control({
         ...input,
         cell: { ...input.cell, manual: true },
       });
 
-      s.click(HtmlLocator.role("button", { name: "Increase quantity" })).expectExact(
-        Notebook.Edit,
-      );
-      s.resolve(Notebook.Edit, {
-        cells: [{ id: "growth", etag: "etag-2", version: 2 }],
-        document: "doc-2",
-        version: 2,
-      })
-        .expectExact(Notebook.Save)
-        .resolve(Notebook.Save, "doc-2")
-        .expectNone();
+      s.click(HtmlLocator.role("button", { name: "Increase quantity" }));
+      go();
+      take(2);
+      assert.deepStrictEqual(follows(), [{ cells: [], document: "doc-2" }]);
+      settle();
+      work.expectNone();
     }),
   );
 
   it.effect("keeps typed text and its field while the notebook catches up", () =>
     Effect.gen(function* () {
       const input = props("%%sql\nregion = 'EU'");
-      const s = yield* HtmlScene.make(SourceParameter, input);
+      const { s, go, writes, refuse } = yield* control(input);
       const field = HtmlLocator.role("textbox", { name: "region" });
 
       s.type(field, "US")
@@ -319,13 +325,13 @@ describe("SourceParameter", () => {
         .toHaveValue("US")
         .expect(field)
         .toHaveAttributes({ disabled: false })
-        .submit(field)
-        .expectNone()
-        .props(input)
-        .submit(field)
-        .expectExact(Notebook.Edit)
-        .resolve(Notebook.Edit, { cells: [], document: "doc-2", version: 2 })
-        .resolve(Notebook.Save, "doc-2");
+        .submit(field);
+      go();
+      assert.deepStrictEqual(writes(), []);
+      s.props(input).submit(field);
+      go();
+      assert.deepStrictEqual(writes(), [["%%sql\nregion = 'US'", input.cell.etag]]);
+      refuse("etag-2");
     }),
   );
 });

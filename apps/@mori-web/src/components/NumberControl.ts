@@ -6,8 +6,9 @@ import { colors, fonts, radii } from "@mori/design/tokens.stylex";
 import * as Decimal from "@mori/protocol/Decimal";
 import * as NumberGrid from "@mori/protocol/NumberGrid";
 import * as stylex from "@stylexjs/stylex";
-import { Effect, Queue, Schema, Stream } from "effect";
+import { Effect, Schema, Stream } from "effect";
 import { Revision } from "../views/inputs/Writes.ts";
+import { offerNow } from "./offerNow.ts";
 
 const styles = stylex.create({
   input: {
@@ -183,6 +184,7 @@ export const NumberField = Mount.makeStream(
           Effect.sync(() => new AbortController()),
           (lifetime) => Effect.sync(() => lifetime.abort()),
         );
+        const offer = yield* offerNow(queue);
         const listeners = { signal: signal.signal };
         const on = <K extends keyof HTMLElementEventMap>(
           type: K,
@@ -216,10 +218,7 @@ export const NumberField = Mount.makeStream(
             // The field keeps the value, which the control's owner shows from now on.
             edit = undefined;
             show(input, value);
-            Queue.offerUnsafe(
-              queue,
-              NumberControlEvents.Committed({ value, seen: base.seen }),
-            );
+            offer(NumberControlEvents.Committed({ value, seen: base.seen }));
           }
         };
         const enterText = (base: Options) => {

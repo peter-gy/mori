@@ -35,6 +35,7 @@ import * as View from "@mori/view/View";
 import { Clock, Effect, Schedule, Schema, Stream } from "effect";
 import { AsyncResult } from "effect/reactivity";
 import { failure, notice } from "../../components/Notice.ts";
+import * as Sent from "../notebook/Sent.ts";
 import {
   duration,
   explain,
@@ -48,7 +49,6 @@ const RunsViewMessage = UiSchema.TaggedEnum({
   Ticked: { now: Schema.Number },
   ClickedCell: { cell: Schema.String },
   ClickedRunCell: { cell: Schema.String },
-  SucceededRun: {},
   ClickedCancel: { run: Schema.String },
   SucceededCancel: {},
   FailedOperation: { error: Notebook.OperationFailed },
@@ -585,19 +585,15 @@ export const RunsView = RunsViewDef.make({
 
       return found === undefined
         ? $.model
-        : $.run(
-            Notebook.Run.make({
+        : $.send(
+            Sent.Sent,
+            Sent.SentMessage.AskedRun({
               target: View.target($.props),
+              label: found.label,
               cells: [{ id: found.id, etag: found.etag }],
-            }).pipe(
-              Command.match({
-                onSuccess: () => RunsViewMessage.SucceededRun(),
-                onFailure: (error) => RunsViewMessage.FailedOperation({ error }),
-              }),
-            ),
+            }),
           );
     },
-    SucceededRun: ($) => $.model,
     ClickedCancel: ($, { run }) =>
       $.run(
         Notebook.Cancel.make({ target: View.target($.props), run }).pipe(

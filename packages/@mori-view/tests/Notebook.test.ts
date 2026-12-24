@@ -1,7 +1,6 @@
-import type * as EditPlan from "@mori/clients/Edit";
 import type * as Protocol from "@mori/protocol/Schemas";
 import { assert, describe, it, vi } from "@effect/vitest";
-import { Deferred, Effect, Exit, Fiber, Layer, Redacted, Scope, Stream } from "effect";
+import { Effect, Exit, Fiber, Layer, Redacted, Scope, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { TestQuery } from "effect/ui/testing";
 import * as Gateway from "../src/Gateway.ts";
@@ -127,10 +126,10 @@ const scripted = (answers: ReadonlyArray<() => Response | Promise<Response>>) =>
   return {
     requests,
     layer: Layer.mergeAll(
-      Notebook.Live.layer,
       Notebook.Run.layer,
       Notebook.Edit.layer,
-      Notebook.Submit.layer,
+      Notebook.Write.layer,
+      Notebook.Settle.layer,
       Notebook.Save.layer,
       Notebook.Reply.layer,
       Notebook.ScratchRun.layer,
@@ -461,17 +460,6 @@ const opened = (cells: ReadonlyArray<Protocol.CellOutput>) => () => {
   );
 };
 
-const documentAt = (version: number, etag: string) => ({
-  document: { ...document(etag, etag), version },
-});
-/** Changes `growth`, read as `read`. */
-const edit = (change: EditPlan.Change, read: string) =>
-  Notebook.Edit.make({
-    target,
-    read: { cells: { growth: read }, order: null, appConfig: null },
-    changes: [change],
-  }).effect;
-
 describe("Notebook.Edit", () => {
   it.effect(
     "keeps a cell's settings and returns the etags the host gave the edit",
@@ -526,59 +514,6 @@ describe("Notebook.Edit", () => {
       }).pipe(Effect.provide(host.layer));
     },
   );
-
-  it.live("changes part of a cell it just wrote once the stream shows it", () => {
-    const before = cell("growth", "growth = 0.08");
-    const after = { ...cell("growth", "growth = 0.09"), etag: "etag-2" };
-    const shows = Promise.withResolvers<void>();
-    const host = scripted([
-      () =>
-        new Response(
-          new ReadableStream<Uint8Array>({
-            start(controller) {
-              const send = (...frames: ReadonlyArray<string>) =>
-                controller.enqueue(new TextEncoder().encode(frames.join("")));
-              send(
-                frame("cell", { cell: before }, 1),
-                frame("document", documentAt(1, "doc-1"), 2),
-                frame("ready", {}, 3),
-              );
-              void shows.promise.then(() =>
-                send(
-                  frame("cell", { cell: after }, 4),
-                  frame("document", documentAt(2, "doc-2"), 5),
-                ),
-              );
-            },
-          }),
-          { headers: { "content-type": "text/event-stream" } },
-        ),
-      taken,
-      taken,
-    ]);
-
-    return Effect.gen(function* () {
-      // The page keeps the notebook open, as a view does.
-      const live = yield* Notebook.Live;
-      const open = yield* Effect.forkChild(Stream.runDrain(live(target)));
-      yield* edit(
-        { kind: "replace_cell", cell: { id: "growth", code: "growth = 0.09" } },
-        before.etag,
-      );
-      const renaming = yield* Effect.forkChild(
-        edit({ kind: "replace_cell", cell: { id: "growth", name: "rate" } }, "etag-2"),
-      );
-      yield* Effect.sleep("50 millis");
-      assert.strictEqual(host.requests.length, 2);
-      shows.resolve();
-      yield* Fiber.join(renaming);
-      const { changes } = JSON.parse(host.requests[2]?.body ?? "{}");
-      assert.strictEqual(changes.length, 1);
-      assert.strictEqual(changes[0].base_etag, "etag-2");
-      assert.strictEqual(changes[0].cell.code, "growth = 0.09");
-      yield* Fiber.interrupt(open);
-    }).pipe(Effect.provide(host.layer));
-  });
 
   it.effect("replaces a cell's code against the etag the view read", () => {
     const growth = cell("growth", "growth = 0.08");
@@ -657,55 +592,62 @@ const stored = () => json(200, { document: document("doc-2", "doc-2"), cells: {}
 const sent = (requests: ReturnType<typeof scripted>["requests"]) =>
   requests.map(({ method, path }) => `${method} ${path.replace("/notebooks/n1", "")}`);
 
-describe("Notebook.Submit", () => {
-  const growth = cell("growth", "growth = 0.08");
-  const shown = Snapshot.fromState(state({ cells: [growth], graph: {} }));
-  const submit = Notebook.Submit.make({
-    target,
-    read: Snapshot.read(shown),
-    cell: "growth",
-    code: "growth = 0.09",
-    base: "etag-growth = 0.08",
-    save: true,
-  }).effect;
+/** What the tab sends for one cell on Shift+Enter: the code, then its run and the save. */
+const writing = Notebook.Write.make({
+  target,
+  cell: { id: "growth", code: "growth = 0.09", name: "_", config: { column: 2 } },
+  base: "etag-1",
+  key: "job",
+}).effect;
+const settling = Notebook.Settle.make({
+  target,
+  cells: [{ id: "growth", etag: "etag-2" }],
+  document: "doc-2",
+  key: "job",
+}).effect;
 
-  it.effect("runs the revision the edit wrote, then saves that document", () => {
-    const host = scripted([opened([growth]), taken, () => json(202, run), stored]);
+describe("Notebook.Write", () => {
+  it.effect("replaces the whole cell without waiting for the stream", () => {
+    const host = scripted([taken]);
 
     return Effect.gen(function* () {
-      const done = yield* submit;
-      assert.strictEqual(done.accepted.document, "doc-2");
-      assert.isNull(done.run);
-      assert.isNull(done.save);
-      assert.deepStrictEqual(sent(host.requests), [
-        "GET /events",
-        "POST /edits",
-        "POST /runtime/runs",
-        "POST /save",
+      const accepted = yield* writing;
+      assert.deepStrictEqual(accepted.cells, [
+        { id: "growth", etag: "etag-2", version: 2 },
       ]);
-      assert.deepStrictEqual(JSON.parse(host.requests[2]?.body ?? "{}").cells, [
-        { id: "growth", etag: "etag-2" },
+      assert.deepStrictEqual(sent(host.requests), ["POST /edits"]);
+      assert.deepStrictEqual(JSON.parse(host.requests[0]?.body ?? "{}").changes, [
+        {
+          kind: "replace_cell",
+          base_etag: "etag-1",
+          cell: {
+            id: "growth",
+            code: "growth = 0.09",
+            name: "_",
+            config: { column: 2 },
+          },
+        },
       ]);
-      assert.strictEqual(host.requests[3]?.headers.get("if-match"), '"doc-2"');
     }).pipe(Effect.provide(host.layer));
   });
+});
 
-  it.effect("runs in a page served over plain HTTP, which has no randomUUID", () => {
-    const host = scripted([opened([growth]), taken, () => json(202, run), stored]);
-    vi.stubGlobal("crypto", {
-      getRandomValues: (bytes: Uint8Array) => bytes.fill(7),
-    });
+describe("Notebook.Settle", () => {
+  it.effect("runs the revision an edit wrote, then saves that document", () => {
+    const host = scripted([() => json(202, run), stored]);
 
-    return submit.pipe(
-      Effect.provide(host.layer),
-      Effect.ensuring(Effect.sync(() => vi.unstubAllGlobals())),
-    );
+    return Effect.gen(function* () {
+      assert.deepStrictEqual(yield* settling, { run: null, save: null });
+      assert.deepStrictEqual(sent(host.requests), ["POST /runtime/runs", "POST /save"]);
+      assert.deepStrictEqual(JSON.parse(host.requests[0]?.body ?? "{}").cells, [
+        { id: "growth", etag: "etag-2" },
+      ]);
+      assert.strictEqual(host.requests[1]?.headers.get("if-match"), '"doc-2"');
+    }).pipe(Effect.provide(host.layer));
   });
 
   it.effect("leaves the save to whoever changed the cell before its run", () => {
     const host = scripted([
-      opened([growth]),
-      taken,
       () =>
         problem(412, "urn:marimo:problem:precondition-failed", "Precondition failed", {
           index: 0,
@@ -715,45 +657,14 @@ describe("Notebook.Submit", () => {
     ]);
 
     return Effect.gen(function* () {
-      const done = yield* submit;
+      const done = yield* settling;
       assert.strictEqual(done.run?.status, 412);
       assert.isNull(done.save);
       assert.strictEqual(sent(host.requests).at(-1), "POST /runtime/runs");
     }).pipe(Effect.provide(host.layer));
   });
-
-  it.live("goes on once nobody waits for it", () => {
-    const left = Deferred.makeUnsafe<void>();
-    const host = scripted([
-      opened([growth]),
-      taken,
-      async () => {
-        await Effect.runPromise(Deferred.await(left));
-        return json(202, run);
-      },
-      stored,
-    ]);
-
-    return Effect.gen(function* () {
-      const waiting = yield* Effect.forkChild(submit);
-      const reached = (count: number) =>
-        Effect.promise(() =>
-          vi.waitFor(() => assert.strictEqual(host.requests.length, count)),
-        );
-      yield* reached(3);
-      yield* Fiber.interrupt(waiting);
-      yield* Deferred.succeed(left, undefined);
-      yield* reached(4);
-      assert.strictEqual(sent(host.requests).at(-1), "POST /save");
-    }).pipe(Effect.provide(host.layer));
-  });
 });
 
-const posts = (requests: ReturnType<typeof scripted>["requests"]) =>
-  requests.flatMap(({ method, path, headers, body }) =>
-    method === "POST" ? [{ path, key: headers.get("idempotency-key"), body }] : [],
-  );
-const silent = () => new Promise<Response>(() => {});
 /** A page of the tab with this storage, until its scope closes. */
 const load = (host: ReturnType<typeof scripted>, tab: TabStorage.WebStorage) =>
   Effect.gen(function* () {
@@ -761,56 +672,48 @@ const load = (host: ReturnType<typeof scripted>, tab: TabStorage.WebStorage) =>
     const context = yield* Layer.buildWithScope(host.layer, scope);
     return { context, close: Scope.close(scope, Exit.void) };
   }).pipe(Effect.provideService(TabStorage.TabStorage, tab));
-const until = (check: () => void) => Effect.promise(() => vi.waitFor(check));
-
-describe("a page that loads again while code is on its way", () => {
-  const growth = cell("growth", "growth = 0.08");
-  const shown = Snapshot.fromState(state({ cells: [growth], graph: {} }));
-  const submit = Notebook.Submit.make({
-    target,
-    read: Snapshot.read(shown),
-    cell: "growth",
-    code: "growth = 0.09",
-    base: "etag-growth = 0.08",
-    save: true,
-  }).effect;
-  it.live.each([1, 2, 3])("sends all of it, when %i requests had gone out", (out) =>
-    Effect.gen(function* () {
-      const tab = storage();
-      const answers = [taken, () => json(202, run), stored];
-      const before = scripted([opened([growth]), ...answers.slice(0, out - 1), silent]);
-      const first = yield* load(before, tab);
-      yield* Effect.forkChild(submit.pipe(Effect.provide(first.context)));
-      yield* until(() => assert.strictEqual(posts(before.requests).length, out));
-      yield* first.close;
-
-      const after = scripted(answers);
-      const second = yield* load(after, tab);
-      yield* until(() => assert.strictEqual(posts(after.requests).length, 3));
-      const sent = posts(after.requests);
-      assert.deepStrictEqual(
-        sent.map(({ path }) => path),
-        ["/notebooks/n1/edits", "/notebooks/n1/runtime/runs", "/notebooks/n1/save"],
-      );
-      assert.deepStrictEqual(sent.slice(0, out), posts(before.requests));
-      yield* until(() => assert.isNull(tab.getItem("mori-web-outbox")));
-      yield* second.close;
-    }),
+const keysOf = (host: ReturnType<typeof scripted>) =>
+  host.requests.flatMap(({ method, headers }) =>
+    method === "POST" ? [headers.get("idempotency-key")] : [],
   );
 
-  it.effect("sends nothing the host may have forgotten", () =>
+const ask = (key: string) =>
+  Notebook.Settle.make({
+    target,
+    cells: [{ id: "growth", etag: "etag-2" }],
+    document: null,
+    key,
+  }).effect;
+const unanswered = () => new Response("{}", { status: 502 });
+
+describe("a page that loads again", () => {
+  it.live("sends a request again under the key the host knows it by", () =>
     Effect.gen(function* () {
       const tab = storage();
-      const before = scripted([opened([growth]), silent]);
+      const before = scripted([
+        unanswered,
+        unanswered,
+        unanswered,
+        unanswered,
+        () => new Promise<Response>(() => {}),
+      ]);
       const first = yield* load(before, tab);
-      yield* Effect.forkChild(submit.pipe(Effect.provide(first.context)));
-      yield* until(() => assert.strictEqual(posts(before.requests).length, 1));
+      // Nobody knows whether the first run landed, so the second takes its key.
+      yield* ask("job1").pipe(Effect.provide(first.context));
+      yield* Effect.forkChild(ask("job2").pipe(Effect.provide(first.context)));
+      yield* Effect.promise(() =>
+        vi.waitFor(() => assert.strictEqual(before.requests.length, 5)),
+      );
       yield* first.close;
-      yield* TestClock.adjust("5 minutes");
-      const after = scripted([]);
-      yield* load(after, tab);
-      assert.isNull(tab.getItem("mori-web-outbox"));
-      assert.deepStrictEqual(after.requests, []);
+
+      const after = scripted([() => json(202, run)]);
+      const second = yield* load(after, tab);
+      yield* ask("job2").pipe(Effect.provide(second.context));
+      assert.deepStrictEqual(
+        new Set([...keysOf(before), ...keysOf(after)]),
+        new Set(["job1-run"]),
+      );
+      yield* second.close;
     }),
   );
 });

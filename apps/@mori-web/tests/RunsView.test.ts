@@ -1,9 +1,9 @@
 import { HtmlLocator, HtmlScene } from "effect/ui/html/testing";
 import { Locator } from "effect/ui/testing";
-import * as Notebook from "@mori/view/Notebook";
 import * as View from "@mori/view/View";
-import { assert, it } from "@effect/vitest";
+import { it } from "@effect/vitest";
 import { Effect } from "effect";
+import * as Sent from "../src/views/notebook/Sent.ts";
 import { RunsView } from "../src/views/runs/RunsView.ts";
 import { forecast, tier } from "./notebooks.ts";
 
@@ -162,11 +162,14 @@ it.effect("lists the cells a manual cell holds apart, with no Run button", () =>
       .toBeAbsent()
       .click(HtmlLocator.role("button", { name: "Run growth" }));
 
-    assert.deepStrictEqual(scene.pending[0]?.command.args, {
-      target: { host: "py", notebook: "n1" },
-      cells: [{ id: "growth", etag: "etag-growth = 0.09" }],
-    });
-    scene.resolve(Notebook.Run, "run-2");
+    scene.sent(
+      Sent.Sent,
+      Sent.SentMessage.AskedRun({
+        target: { host: "py", notebook: "n1" },
+        label: "growth",
+        cells: [{ id: "growth", etag: "etag-growth = 0.09" }],
+      }),
+    );
   }),
 );
 

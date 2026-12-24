@@ -2371,16 +2371,23 @@ it("shows and keeps the last of several quick changes while the host is slow", a
     expect(edits).toBe(2);
     expect(await page.locator(".md-toast").count()).toBe(0);
 
-    // The last value waits here for the one that is out, so a reload would lose it.
-    await slider.press("ArrowUp");
-    await slider.press("ArrowUp");
-    const asked = page.waitForEvent("dialog");
-    const leaving = page.reload({ timeout: 1000 }).catch(() => null);
-    const dialog = await asked;
-    expect(dialog.type()).toBe("beforeunload");
-    await dialog.dismiss();
-    expect(await leaving).toBeNull();
+    // The page keeps a press before the browser can do anything else, so a reload loses
+    // neither the value that is out nor the one that waits for it.
+    const kept = await slider.evaluate((field: HTMLInputElement) => {
+      field.focus();
+      for (let press = 0; press < 2; press++) {
+        field.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }),
+        );
+      }
+      return sessionStorage.getItem("mori-web-sent") ?? "";
+    });
+    expect(kept).toContain("const rate = 8;");
+    expect(kept).toContain("const rate = 9;");
+    await page.reload();
+    await expect.poll(() => slider.inputValue()).toBe("9");
     await expect.poll(() => doubled.textContent(), { timeout: 10_000 }).toBe("18");
+    expect(await page.locator(".md-toast").count()).toBe(0);
   } finally {
     await page.close();
   }

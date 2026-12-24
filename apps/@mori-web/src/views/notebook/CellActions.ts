@@ -114,13 +114,17 @@ export function cellActions(facts: CellFacts): ReadonlyArray<CellActionGroup> {
               action("add-below", "Add cell below", "plus"),
             ]
           : []),
-        ...(configurable ? [action("rename", "Rename", "rename")] : []),
+        ...(configurable
+          ? [action("rename", "Rename", "rename", { disabled: facts.sending })]
+          : []),
         ...(facts.code ? [action("copy", "Copy code", "copy")] : []),
         ...(configurable
           ? [
               facts.disabled
-                ? action("enable", "Enable cell", "power")
-                : action("disable", "Disable cell", "power"),
+                ? action("enable", "Enable cell", "power", { disabled: facts.sending })
+                : action("disable", "Disable cell", "power", {
+                    disabled: facts.sending,
+                  }),
             ]
           : []),
       ],

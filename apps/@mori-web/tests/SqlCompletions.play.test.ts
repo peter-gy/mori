@@ -20,6 +20,7 @@ import {
   TakeOffers,
 } from "../src/views/notebook/Drafts.ts";
 import { DraftTabs } from "../src/views/notebook/DraftTabs.ts";
+import { KeepWork, Sent } from "../src/views/notebook/Sent.ts";
 import { tab } from "./browser.ts";
 import { NotebookView } from "../src/views/notebook/NotebookView.ts";
 import { forecast } from "./notebooks.ts";
@@ -95,7 +96,8 @@ const Workspace = Html.component({
         view: () =>
           SaveDecisionProvider(h, {
             props: {},
-            view: () => NotebookView(h, { props: h.props }),
+            view: () =>
+              Sent(h, { props: {}, view: () => NotebookView(h, { props: h.props }) }),
           }),
       }),
   })
@@ -105,6 +107,7 @@ const Workspace = Html.component({
       Layer.mergeAll(StoreDrafts.layer, TakeOffers.layer, SettleOffers.layer).pipe(
         Layer.provide(DraftTabs.layer),
       ),
+      KeepWork.layer,
     ]),
   );
 
@@ -148,12 +151,11 @@ it.effect("keeps SQL completions open while a finished run refreshes the catalog
       Notebook.CommitBinding.toLayer(unused),
       Notebook.DownloadOutput.toLayer(unused),
       Notebook.Edit.toLayer(unused),
-      Notebook.Submit.toLayer(unused),
+      Notebook.Write.toLayer(unused),
       Notebook.Settle.toLayer(unused),
       Notebook.Execute.toLayer(unused),
       Notebook.PreviewSqlDraft.toLayer(unused),
       Notebook.Reply.toLayer(unused),
-      Notebook.Run.toLayer(unused),
       Notebook.Save.toLayer(unused),
       Bridge.AnswerAgent.toLayer(unused),
       Calls.Calls.layer,

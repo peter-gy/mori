@@ -9,13 +9,11 @@
  * on its way or taken since, the change goes on from there. When someone else changed
  * the value first, the host refuses the change and the control shows their value.
  *
- * Every function is pure. A control keeps a {@link State} in its model, and
+ * Every function is pure. `Sent.ts` keeps a {@link State} for each control, and
  * `ValueWrites.tla.ts` checks them against a slow stream and a peer.
  *
  * @module
  */
-import type { Schema } from "effect";
-
 /**
  * A revision of the value: what the host calls it, and its place in the host's count.
  *
@@ -28,14 +26,14 @@ export interface Revision {
 }
 
 /** One control's changes that the stream does not show yet. */
-export interface State {
+export interface State<Value> {
   /** The change on its way, and the revision it names as its precondition. */
-  readonly sending: Write | null;
+  readonly sending: Write<Value> | null;
   /** The latest change made while another was on its way, and what its person saw. */
-  readonly next: { readonly value: Schema.Json; readonly seen: Revision } | null;
+  readonly next: { readonly value: Value; readonly seen: Revision } | null;
   /** The latest change the host took. */
   readonly taken: {
-    readonly value: Schema.Json;
+    readonly value: Value;
     /** The revision it wrote. */
     readonly revision: Revision;
     /** The version from which every change up to that revision is this control's own. */
@@ -44,25 +42,29 @@ export interface State {
 }
 
 /** A change to send: the value, and the revision it replaces. */
-export interface Write {
-  readonly value: Schema.Json;
+export interface Write<Value> {
+  readonly value: Value;
   readonly base: Revision;
 }
 
 /** What a step leaves, with the change to send now, if any. */
-export interface Step {
-  readonly state: State;
-  readonly write: Write | null;
+export interface Step<Value> {
+  readonly state: State<Value>;
+  readonly write: Write<Value> | null;
 }
 
 /** A control that changed nothing. */
-export const initial: State = { sending: null, next: null, taken: null };
+export const initial: State<never> = { sending: null, next: null, taken: null };
 
 /**
  * The person settled on `value`, having begun at the revision `seen`. It goes out now,
  * or replaces the change that waits for the one on its way.
  */
-export function change(state: State, value: Schema.Json, seen: Revision): Step {
+export function change<Value>(
+  state: State<Value>,
+  value: Value,
+  seen: Revision,
+): Step<Value> {
   const { sending, taken } = state;
   if (sending !== null) {
     return { state: { ...state, next: { value, seen } }, write: null };
@@ -81,17 +83,17 @@ export function change(state: State, value: Schema.Json, seen: Revision): Step {
  * The host took the change on its way as `revision`, and holds `value` now. The change
  * that waited goes out on top of it.
  */
-export function succeeded(
-  state: State,
-  { value, revision }: { readonly value: Schema.Json; readonly revision: Revision },
-): Step {
+export function succeeded<Value>(
+  state: State<Value>,
+  { value, revision }: { readonly value: Value; readonly revision: Revision },
+): Step<Value> {
   const { sending, next, taken } = state;
   if (sending === null) {
     return { state, write: null };
   }
   const { base } = sending;
   const follows = taken !== null && taken.revision.version === base.version;
-  const step: State = {
+  const step: State<Value> = {
     sending: null,
     next: null,
     taken: {
@@ -107,7 +109,7 @@ export function succeeded(
 }
 
 /** The host refused the change on its way, or nobody knows. What waited goes with it. */
-export const failed = (state: State): State => ({
+export const failed = <Value>(state: State<Value>): State<Value> => ({
   ...state,
   sending: null,
   next: null,
@@ -117,10 +119,10 @@ export const failed = (state: State): State => ({
  * The value to show: the person's latest, until the stream shows the revision that holds
  * it, and the host's `value`, of its `version`th revision, after that.
  */
-export function shown(
-  state: State,
-  { value, version }: { readonly value: Schema.Json; readonly version: number },
-): Schema.Json {
+export function shown<Value>(
+  state: State<Value>,
+  { value, version }: { readonly value: Value; readonly version: number },
+): Value {
   const own =
     state.next ??
     state.sending ??

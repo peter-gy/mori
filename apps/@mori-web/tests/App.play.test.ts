@@ -618,9 +618,6 @@ it.layer(nudged.layer, { buildPerTest: true })("App nudges", (it) => {
       const play = yield* HtmlPlay.make(Web, props);
 
       yield* play.click(HtmlLocator.role("button", { name: "Increase growth" }));
-      yield* play
-        .expect(HtmlLocator.role("button", { name: "Increase growth" }))
-        .toBeDisabled();
       assert.equal(nudged.sent[0], "edit growth = 0.088");
       assert.sameMembers(nudged.sent.slice(1), ["run growth@etag-2", "save doc-2"]);
     }),

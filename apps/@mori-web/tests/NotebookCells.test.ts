@@ -17,6 +17,13 @@ import { SortCells } from "../src/views/notebook/SortCells.ts";
 import { forecast } from "./notebooks.ts";
 import { openNotebook } from "./scenes.ts";
 
+/** The settings of a cell nobody changed. */
+const settings = {
+  column: null,
+  disabled: false,
+  hide_code: false,
+  expand_output: false,
+};
 const props = { host: "py", notebook: "n1", selected: null };
 const sorting = SortCells({ preview: null });
 const live = forecast(["current", "current", "current"]);
@@ -289,7 +296,9 @@ describe("cell actions", () => {
         .childEmit(Menu, "menu-growth", MenuEvents.Picked({ value: "delete" }))
         .expectExact(Notebook.Edit);
       const deleted = sent(s.pending[0]?.command.args);
-      assert.deepStrictEqual(deleted.changes, [{ kind: "delete_cell", id: "growth" }]);
+      assert.deepStrictEqual(deleted.changes, [
+        { kind: "delete_cell", id: "growth", base_etag: "etag-growth = 0.08" },
+      ]);
       assert.strictEqual(deleted.read.cells.growth, "etag-growth = 0.08");
       s.resolve(Notebook.Edit, { document: "doc-2", version: 2, cells: [] })
         .keepPending(WaitBeforeNoticeExpires)
@@ -377,12 +386,17 @@ describe("cell actions", () => {
         .expectExact(Notebook.Edit);
       const hidden = sent(s.pending[0]?.command.args);
       assert.deepStrictEqual(hidden.changes, [
-        { kind: "replace_cell", cell: { id: "forecast", config: { hide_code: true } } },
+        {
+          kind: "replace_cell",
+          base_etag: "etag-forecast = [growth * month for month in range(12)]",
+          cell: {
+            id: "forecast",
+            code: "forecast = [growth * month for month in range(12)]",
+            name: "_",
+            config: { ...settings, hide_code: true },
+          },
+        },
       ]);
-      assert.strictEqual(
-        hidden.read.cells.forecast,
-        "etag-forecast = [growth * month for month in range(12)]",
-      );
       s.resolve(Notebook.Edit, { document: "doc-2", version: 2, cells: [] })
         .resolve(Notebook.Save, "doc-2")
         .childEmit(Menu, "menu-summary", MenuEvents.Picked({ value: "rename" }))
@@ -391,7 +405,16 @@ describe("cell actions", () => {
         .keydown(HtmlLocator.role("textbox", { name: "Name of summary" }), "Enter")
         .expectExact(HtmlCommand.Focus, Notebook.Edit);
       assert.deepStrictEqual(sent(s.pending[1]?.command.args).changes, [
-        { kind: "replace_cell", cell: { id: "summary", name: "peak" } },
+        {
+          kind: "replace_cell",
+          base_etag: "etag-summary = max(forecast)",
+          cell: {
+            id: "summary",
+            code: "summary = max(forecast)",
+            name: "peak",
+            config: settings,
+          },
+        },
       ]);
       s.resolve(HtmlCommand.Focus, { found: true })
         .resolve(Notebook.Edit, { document: "doc-3", version: 3, cells: [] })
@@ -418,7 +441,16 @@ describe("cell actions", () => {
         .keydown(field, "Enter")
         .expectExact(HtmlCommand.Focus, Notebook.Edit);
       assert.deepStrictEqual(sent(s.pending[1]?.command.args).changes, [
-        { kind: "replace_cell", cell: { id: "summary", name: "peak" } },
+        {
+          kind: "replace_cell",
+          base_etag: "etag-summary = max(forecast)",
+          cell: {
+            id: "summary",
+            code: "summary = max(forecast)",
+            name: "peak",
+            config: settings,
+          },
+        },
       ]);
       s.resolve(HtmlCommand.Focus, { found: true })
         .resolve(Notebook.Edit, { document: "doc-2", version: 2, cells: [] })

@@ -1,7 +1,9 @@
 /** Which cell a draft belongs to after its notebook opens under new ids, and where it is stored. */
+import { HtmlLocator, HtmlScene } from "effect/ui/html/testing";
 import { assert, describe, it } from "@effect/vitest";
 import { Effect } from "effect";
 import * as Drafts from "../src/views/notebook/Drafts.ts";
+import { KeptDrafts } from "../src/views/notebook/KeptDrafts.ts";
 import { deliver, drafting } from "./scenes.ts";
 
 const { DiscardedOffer, KeptDraft, PlacedNotebook, ReopenedNotebook, RestoredOffer } =
@@ -187,6 +189,30 @@ describe("the drafts of a closed tab", () => {
     }),
   );
 });
+
+it.effect("a closed tab's code is not offered once a cell holds it", () =>
+  Effect.gen(function* () {
+    const place = JSON.stringify([after.host, after.notebook]);
+    const page = (code: string) => ({
+      address: after,
+      open: { target: after, cells: [{ id: "a", name: "a", etag: "e1", code }] },
+    });
+    const scene = yield* HtmlScene.make(KeptDrafts, page("before"));
+    const offered = HtmlLocator.role("article", { name: "a" });
+    scene
+      .shared(Drafts.Drafts, {
+        notebooks: new Map(),
+        sources: new Map(),
+        offers: [{ ...offer("a", "e1", after), place }],
+      })
+      .expect(offered)
+      .toExist()
+      // What the tab sent as it closed got to the document after all.
+      .props(page("typed over e1"))
+      .expect(offered)
+      .toBeAbsent();
+  }),
+);
 
 describe("a notebook that gets a file", () => {
   it.effect("keeps the drafts typed before it had one", () =>

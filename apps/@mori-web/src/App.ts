@@ -21,7 +21,9 @@ import { Effect, Layer, Match, Schema, Stream } from "effect";
 import * as Agent from "./agent/Agent.ts";
 import { AppRoute, WorkspaceRoute } from "./routes.ts";
 import { Boards, CanvasChanges, KeepBoards } from "./views/canvas/CanvasChanges.ts";
+import { SaveDecisionDialog, SaveDecisionProvider } from "./components/SaveDecision.ts";
 import { DraftTabs } from "./views/notebook/DraftTabs.ts";
+import * as Sent from "./views/notebook/Sent.ts";
 import {
   Drafts,
   DraftsMessage,
@@ -317,6 +319,8 @@ const root = <R, Services>(
       initialDrafts: Schema.optional(StoredDrafts),
       /** The canvas changes the tab kept before the page loaded. */
       initialCanvases: Schema.optional(Boards),
+      /** What the page before this one had on its way. */
+      initialSent: Schema.optional(Sent.Loaded),
     }),
     model: Schema.Struct({
       route: AppRoute,
@@ -397,63 +401,80 @@ const root = <R, Services>(
       return ToastProvider(h, {
         key: "toasts",
         props: { timeout: 6000, limit: 3 },
+        // Work and its questions outlive the document they came from.
         view: (toastProvider) =>
-          h.div.class("app").children(
-            AppRoute.match(model.route, {
-              Launcher: (route) =>
-                LauncherPage(h, {
-                  key: AppRoute.printPath(route),
-                  props: { views: infos, canRegisterHosts: model.canRegisterHosts },
-                }),
-              Workspace: showWorkspace,
-              SavedWorkspace: showWorkspace,
-              NotFound: () =>
-                h.main
-                  .class("gate")
-                  .children(
-                    h.div
-                      .class("gate-card md-card")
-                      .children(
-                        h.h1.class("md-heading").children("Nothing lives here"),
-                        LinkButton(h, { variant: "secondary" })
-                          .attr("href", AppRoute.print(AppRoute.Launcher()))
-                          .children("All hosts"),
-                      ),
-                  ),
-            }),
-            toastProvider.viewport(h.div.class("md-toasts")).children(
-              toastProvider.toasts.map((toast) =>
-                toastProvider
-                  .root({ element: h.div.class("md-toast"), toast })
-                  .children(
-                    h.span
-                      .class("toast-mark")
-                      .attr("data-type", toast.type)
-                      .children(Icon(h, toast.type === "error" ? "alert" : "check")),
-                    toastProvider.content({ element: h.div, toast }).children(
-                      toastProvider
-                        .title({ element: h.p.class("md-toast-title"), toast })
-                        .children(toast.title ?? ""),
-                      toast.description !== undefined &&
+          SaveDecisionProvider(h, {
+            key: "saves",
+            props: {},
+            view: () =>
+              Sent.Sent(h, {
+                key: "sent",
+                props: { initial: h.props.initialSent },
+                view: () =>
+                  h.div.class("app").children(
+                    AppRoute.match(model.route, {
+                      Launcher: (route) =>
+                        LauncherPage(h, {
+                          key: AppRoute.printPath(route),
+                          props: {
+                            views: infos,
+                            canRegisterHosts: model.canRegisterHosts,
+                          },
+                        }),
+                      Workspace: showWorkspace,
+                      SavedWorkspace: showWorkspace,
+                      NotFound: () =>
+                        h.main
+                          .class("gate")
+                          .children(
+                            h.div
+                              .class("gate-card md-card")
+                              .children(
+                                h.h1.class("md-heading").children("Nothing lives here"),
+                                LinkButton(h, { variant: "secondary" })
+                                  .attr("href", AppRoute.print(AppRoute.Launcher()))
+                                  .children("All hosts"),
+                              ),
+                          ),
+                    }),
+                    toastProvider.viewport(h.div.class("md-toasts")).children(
+                      toastProvider.toasts.map((toast) =>
                         toastProvider
-                          .description({
-                            element: h.p.class("md-toast-description"),
-                            toast,
-                          })
-                          .children(toast.description),
+                          .root({ element: h.div.class("md-toast"), toast })
+                          .children(
+                            h.span
+                              .class("toast-mark")
+                              .attr("data-type", toast.type)
+                              .children(
+                                Icon(h, toast.type === "error" ? "alert" : "check"),
+                              ),
+                            toastProvider.content({ element: h.div, toast }).children(
+                              toastProvider
+                                .title({ element: h.p.class("md-toast-title"), toast })
+                                .children(toast.title ?? ""),
+                              toast.description !== undefined &&
+                                toastProvider
+                                  .description({
+                                    element: h.p.class("md-toast-description"),
+                                    toast,
+                                  })
+                                  .children(toast.description),
+                            ),
+                            toastProvider
+                              .close({
+                                element: h.button
+                                  .class("md-icon-button")
+                                  .attr("aria-label", "Dismiss"),
+                                toast,
+                              })
+                              .children(Icon(h, "close", 14)),
+                          ),
+                      ),
                     ),
-                    toastProvider
-                      .close({
-                        element: h.button
-                          .class("md-icon-button")
-                          .attr("aria-label", "Dismiss"),
-                        toast,
-                      })
-                      .children(Icon(h, "close", 14)),
+                    SaveDecisionDialog(h, {}),
                   ),
-              ),
-            ),
-          ),
+              }),
+          }),
       });
     },
   });
@@ -466,6 +487,7 @@ const root = <R, Services>(
     ),
     { provider: CanvasChanges, props: (props) => ({ initial: props.initialCanvases }) },
     KeepBoards.layer,
+    Sent.KeepWork.layer,
   ]);
 };
 

@@ -15,6 +15,7 @@ import * as App from "./App.ts";
 import { AppRoute } from "./routes.ts";
 import * as Canvases from "./views/canvas/CanvasChanges.ts";
 import { stored } from "./views/notebook/DraftTabs.ts";
+import * as Sent from "./views/notebook/Sent.ts";
 import {
   notebook,
   inputs,
@@ -53,6 +54,7 @@ const Main = BrowserHost.mount(
     initialLaunchKey: Effect.succeed(launchKey),
     initialDrafts: stored,
     initialCanvases: Canvases.stored,
+    initialSent: Sent.stored,
   }),
   root,
 ).pipe(

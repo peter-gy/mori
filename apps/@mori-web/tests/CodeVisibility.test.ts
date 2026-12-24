@@ -39,6 +39,18 @@ const cellOf = (snapshot: Snapshot.Snapshot, id: string) => {
 };
 const resting = { override: undefined, selected: false, editing: false };
 
+/** The change that hides the code of `growth` or shows it. */
+const hiding = (hide: boolean) => ({
+  kind: "replace_cell",
+  base_etag: "etag-growth = 0.08",
+  cell: {
+    id: "growth",
+    code: "growth = 0.08",
+    name: "_",
+    config: { column: null, disabled: false, hide_code: hide, expand_output: false },
+  },
+});
+
 describe("code visibility", () => {
   it("shows a bare value's code and folds a chart's, unless the view says otherwise", () => {
     const snapshot = ran();
@@ -155,9 +167,7 @@ describe("showing and hiding code in the notebook", () => {
       assert.deepStrictEqual(s.pending[0]?.command.args, {
         target,
         read: Snapshot.read(ran()),
-        changes: [
-          { kind: "replace_cell", cell: { id: "growth", config: { hide_code: true } } },
-        ],
+        changes: [hiding(true)],
       });
       s.resolve(Notebook.Edit, { document: "doc-2", version: 2, cells: [] })
         .resolve(Notebook.Save, "doc-2")
@@ -174,12 +184,7 @@ describe("showing and hiding code in the notebook", () => {
       assert.deepStrictEqual(s.pending[0]?.command.args, {
         target,
         read: Snapshot.read(ran((id) => id === "growth")),
-        changes: [
-          {
-            kind: "replace_cell",
-            cell: { id: "growth", config: { hide_code: false } },
-          },
-        ],
+        changes: [hiding(false)],
       });
       s.resolve(Notebook.Edit, { document: "doc-3", version: 3, cells: [] }).resolve(
         Notebook.Save,

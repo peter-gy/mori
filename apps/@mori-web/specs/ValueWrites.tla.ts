@@ -8,7 +8,7 @@
  * brings its name back. The host counts its revisions, and the page's stream shows them
  * later. A gesture remembers the revision on screen as it began.
  *
- * @covers apps/@mori-web/src/views/inputs/ValueWrites.ts e4a0fea579f6705b
+ * @covers apps/@mori-web/src/views/inputs/ValueWrites.ts 04e5961a4dfebbe1
  * @bounds one control, three values settled on in turn, one change by a peer to a new value or back to the first one, one lost answer
  * @omits a control that waits because its page has not caught up, which takes no gesture. A runtime that restarts, which replaces the control. A live input's revisions, which are named by their count and never come back.
  * @mutation dropsNext neverJumpsBack the change kept while another is on its way
@@ -45,11 +45,12 @@ const start: Held = { value: 0, version: 0 };
 
 let host: Held = start;
 let stream: Held = start;
-let writes: ValueWrites.State = ValueWrites.initial;
+let writes: ValueWrites.State<Value> = ValueWrites.initial;
 let answer: { readonly ok: boolean; readonly held: Held } | null = null;
 
 // The change on its way to the host, and the revision its gesture began at.
-let request: { readonly write: ValueWrites.Write; readonly began: Held } | null = null;
+let request: { readonly write: ValueWrites.Write<Value>; readonly began: Held } | null =
+  null;
 
 // The revision on screen as the gesture under way began, the one the change that waits
 // began at, and the last value settled on.
@@ -62,7 +63,7 @@ let losses = 0;
 // For the rules: what the field shows, the last revision that was not the control's own
 // work as it knows it, whether the person was told that a change did not go through, and
 // what went wrong.
-let screen: ReturnType<typeof ValueWrites.shown> = 0;
+let screen: Value = 0;
 let foreign = 0;
 let told = false;
 let refusedOwn = false;
@@ -80,7 +81,7 @@ const draw = () => {
       : ValueWrites.shown(writes, stream);
 };
 
-const send = (step: ValueWrites.Step, began: Held) => {
+const send = (step: ValueWrites.Step<Value>, began: Held) => {
   writes = step.state;
   if (step.write !== null) {
     request = { write: step.write, began };
@@ -140,9 +141,7 @@ export const arrive = () => {
   // What a peer put back as the person saw it is no news to them.
   overwrote ||=
     foreign === host.version && foreign > began.version && host.value !== began.value;
-  const value =
-    write.value === 1 ? 1 : write.value === 2 ? 2 : write.value === 3 ? 3 : 0;
-  host = { value, version: host.version + 1 };
+  host = { value: write.value, version: host.version + 1 };
   answer = { ok: true, held: host };
 };
 

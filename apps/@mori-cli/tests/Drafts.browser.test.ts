@@ -45,6 +45,9 @@ beforeAll(async () => {
       "crashed",
       "closed",
       "refused",
+      "resumed",
+      "overtaken",
+      "behind",
       "returned",
       "left",
       ...cuts.map(({ name }) => name),
@@ -513,6 +516,153 @@ it.each(cuts)(
   },
   60_000,
 );
+
+it("locks code that goes out again after a reload, so nobody discards what lands", async () => {
+  const page = await browser.newPage();
+  try {
+    const pane = await open(page, "resumed");
+    const cell = pane.getByRole("article", { name: "Cell 2: beta" });
+    const beta = pane.getByRole("textbox", { name: "Code of beta" });
+    // The first page's edit never leaves, and the second page's takes its time.
+    const go = Promise.withResolvers<void>();
+    await page.route(/\/edits$/, () => {}, { times: 1 });
+    const pressed = page.waitForRequest(/\/edits$/);
+    await beta.fill("const beta = 20;");
+    await beta.press("Shift+Enter");
+    await pressed;
+    await page.route(/\/edits$/, async (route) => {
+      await go.promise;
+      await route.continue();
+    });
+    await page.reload();
+
+    await cell.getByText("sending…").waitFor();
+    expect(await cell.getByText("edited here").count()).toBe(0);
+    await beta.press("Escape");
+    await beta.press("End");
+    await beta.pressSequentially(" // later");
+    expect(await beta.inputValue()).toBe("const beta = 20;");
+    go.resolve();
+    await expect.poll(() => cell.getAttribute("data-status")).toBe("current");
+    await expect.poll(() => cell.getByText("sending…").count()).toBe(0);
+    expect(await cell.getByText("edited here").count()).toBe(0);
+
+    // What is typed now starts from the page's own edit, and meets no conflict.
+    await beta.press("End");
+    await beta.pressSequentially(" // later");
+    await beta.press("Shift+Enter");
+    await expect
+      .poll(() => NodeFs.readFile(NodePath.join(directory, "resumed.js"), "utf8"), {
+        timeout: 10_000,
+      })
+      .toContain("const beta = 20; // later");
+    expect(await page.locator(".md-toast").count()).toBe(0);
+  } finally {
+    await page.close();
+  }
+}, 60_000);
+
+it("says that code sent again after a reload met someone else's", async () => {
+  const page = await browser.newPage();
+  const peer = await browser.newPage();
+  try {
+    const pane = await open(page, "overtaken");
+    const beta = pane.getByRole("textbox", { name: "Code of beta" });
+    await page.route(/\/edits$/, () => {}, { times: 1 });
+    const pressed = page.waitForRequest(/\/edits$/);
+    await beta.fill("const beta = 20;");
+    await beta.press("Shift+Enter");
+    await pressed;
+    const theirs = (await open(peer, "overtaken")).getByRole("textbox", {
+      name: "Code of beta",
+    });
+    await theirs.fill("const beta = 99;");
+    await theirs.press("Shift+Enter");
+    const file = () =>
+      NodeFs.readFile(NodePath.join(directory, "overtaken.js"), "utf8");
+    await expect.poll(file, { timeout: 10_000 }).toContain("const beta = 99;");
+
+    await page.reload();
+    await expect
+      .poll(() => page.locator(".md-toast").allTextContents())
+      .toEqual([expect.stringContaining("Another client edited this cell first")]);
+    await pane.getByText("changed elsewhere").waitFor();
+    expect(await beta.inputValue()).toBe("const beta = 20;");
+    expect(await file()).toContain("const beta = 99;");
+  } finally {
+    await page.close();
+    await peer.close();
+  }
+}, 60_000);
+
+it("writes one cell after another while the stream is behind", async () => {
+  const page = await browser.newPage();
+  try {
+    // Holds back what the notebook's stream shows from `hold` on.
+    await page.addInitScript(`(() => {
+      const fetch = window.fetch;
+      let held = false;
+      const wake = [];
+      window.hold = () => { held = true; };
+      window.flow = () => { held = false; wake.splice(0).forEach((go) => go()); };
+      window.fetch = async (input, init) => {
+        const url = String(input instanceof Request ? input.url : input);
+        const response = await fetch(input, init);
+        if (!/\\/notebooks\\/[^/]+\\/events/.test(url)) return response;
+        const reader = response.body.getReader();
+        return new Response(new ReadableStream({
+          async pull(controller) {
+            const { done, value } = await reader.read();
+            if (held) await new Promise((go) => wake.push(go));
+            if (done) controller.close(); else controller.enqueue(value);
+          },
+          cancel: (reason) => reader.cancel(reason),
+        }), response);
+      };
+    })()`);
+    const pane = await open(page, "behind");
+    const file = () => NodeFs.readFile(NodePath.join(directory, "behind.js"), "utf8");
+    // Starting a runtime waits for the stream, so it runs before that falls behind.
+    await page.getByRole("button", { name: /^Run (document|stale)/ }).click();
+    await expect
+      .poll(() =>
+        pane
+          .getByRole("article", { name: "Cell 3: gamma" })
+          .getAttribute("data-status"),
+      )
+      .toBe("current");
+    await page.evaluate("window.hold()");
+    const increase = pane.getByRole("button", { name: "Increase alpha" });
+    for (let press = 0; press < 4; press++) {
+      await increase.click();
+      await page.waitForTimeout(100);
+    }
+    await expect.poll(file, { timeout: 10_000 }).toContain("const alpha = 5;");
+    expect(await pane.getByRole("spinbutton", { name: "alpha" }).inputValue()).toBe(
+      "5",
+    );
+    const beta = pane.getByRole("textbox", { name: "Code of beta" });
+    await beta.fill("const beta = 20;");
+    await beta.press("Shift+Enter");
+    await expect.poll(file, { timeout: 10_000 }).toContain("const beta = 20;");
+    // Changes on top of the page's own code need nothing from the stream either.
+    await beta.fill("const beta = 21;");
+    await beta.press("Shift+Enter");
+    await expect.poll(file, { timeout: 10_000 }).toContain("const beta = 21;");
+
+    await page.evaluate("window.flow()");
+    await expect
+      .poll(() =>
+        pane.getByRole("article", { name: "Cell 2: beta" }).getAttribute("data-status"),
+      )
+      .toBe("current");
+    expect(await beta.inputValue()).toBe("const beta = 21;");
+    expect(await page.locator(".md-toast").count()).toBe(0);
+    expect(await pane.getByRole("alert").count()).toBe(0);
+  } finally {
+    await page.close();
+  }
+}, 60_000);
 
 it("never brings back a draft someone discarded", async () => {
   const page = await browser.newPage();

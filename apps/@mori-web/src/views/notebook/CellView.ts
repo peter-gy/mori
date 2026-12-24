@@ -42,13 +42,12 @@ import {
   NotebookViewDef,
   NotebookViewMessage,
   activeRun,
-  aheadOf,
-  isSending,
   shownCode,
 } from "./NotebookViewDef.ts";
 import * as DraftEdits from "./DraftEdits.ts";
 import type { Draft } from "./Drafts.ts";
-import type { LivePreview, Submission } from "./NotebookViewDef.ts";
+import type { LivePreview } from "./NotebookViewDef.ts";
+import type { Submission } from "./Sent.ts";
 import { SqlEditor } from "./SqlEditor.ts";
 
 /** The keys a lifted handle answers: they move, drop or cancel the move. */
@@ -71,7 +70,7 @@ export function factsOf(
   snapshot: Snapshot.Snapshot,
   cell: Snapshot.Cell,
   view: {
-    readonly submission: Submission | undefined;
+    readonly sending: boolean;
     readonly selection: ScratchRequest | undefined;
     readonly folded: boolean;
     readonly expanded: boolean;
@@ -96,7 +95,7 @@ export function factsOf(
     expanded: view.expanded,
     cancellable:
       connected && snapshot.operations.includes("runtime.cancel") && run !== undefined,
-    sending: isSending(view.submission),
+    sending: view.sending,
     position: view.position,
   };
 }
@@ -210,6 +209,8 @@ export interface CellProps {
   readonly cell: Snapshot.Cell;
   readonly draft: Draft | undefined;
   readonly submission: Submission | undefined;
+  /** Whether a change of the cell is on its way, so its code waits. */
+  readonly sending: boolean;
   /** Whether the user may edit the cell's source and settings. */
   readonly editable: boolean;
   readonly runnable: boolean;
@@ -259,6 +260,7 @@ export const CellView = NotebookViewDef.fragment((h, props: CellProps) => {
     cell,
     draft,
     submission,
+    sending,
     editable,
     runnable,
     snapshot,
@@ -278,7 +280,6 @@ export const CellView = NotebookViewDef.fragment((h, props: CellProps) => {
     connected && operations.includes("runtime.cancel") ? active?.id : undefined;
   const dirty = draft !== undefined;
   const conflict = draft !== undefined && DraftEdits.conflicts(draft, cell);
-  const sending = isSending(submission);
   const took =
     cell.startedAt !== null && cell.completedAt !== null
       ? duration(cell.completedAt - cell.startedAt)
@@ -290,7 +291,7 @@ export const CellView = NotebookViewDef.fragment((h, props: CellProps) => {
     ...cell.inputs.map((input) => ({ seq: input.seq, entry: null, input })),
   ].sort((a, b) => a.seq - b.seq);
   const output = cell.output !== null || io.length > 0 || cell.error !== null;
-  const held = draft !== undefined || submission !== undefined;
+  const held = draft !== undefined || submission?.typed === true;
   const showsCode = CodeVisibility.codeShown(cell, {
     override: props.code,
     selected,
@@ -302,7 +303,7 @@ export const CellView = NotebookViewDef.fragment((h, props: CellProps) => {
     !showsCode && cell.code !== null && (props.code === false || cell.config.hideCode);
   const groups = cellActions(
     factsOf(snapshot, cell, {
-      submission,
+      sending,
       selection,
       folded: props.folded,
       expanded,
@@ -413,8 +414,18 @@ export const CellView = NotebookViewDef.fragment((h, props: CellProps) => {
         .class("nb-flag")
         .attr("title", "The host ended this run in a way this version does not know")
         .children(cell.ended),
-    dirty && !conflict && h.span.class("nb-flag").children("edited here"),
+    submission?._tag === "Sending" &&
+      submission.typed &&
+      h.span
+        .class("nb-flag")
+        .attr(
+          "title",
+          "Your code is on its way to the document, and can change once it is there",
+        )
+        .children("sending…"),
+    dirty && !conflict && !sending && h.span.class("nb-flag").children("edited here"),
     conflict &&
+      !sending &&
       h.span
         .class("nb-flag")
         .attr("data-tone", "outdated")
@@ -608,10 +619,7 @@ export const CellView = NotebookViewDef.fragment((h, props: CellProps) => {
               cell,
               parameter,
               // A source parameter waits while the code editor holds the cell.
-              writable:
-                props.inputActions.edit &&
-                !dirty &&
-                aheadOf(cell, submission) === undefined,
+              writable: props.inputActions.edit && !dirty,
               ready: props.inputActions.ready,
               run: props.inputActions.run,
               save: props.inputActions.save,

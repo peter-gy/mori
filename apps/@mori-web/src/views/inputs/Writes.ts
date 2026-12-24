@@ -1,6 +1,5 @@
 /**
- * What a control keeps in its model of the value it changes, as `ValueWrites.ts` moves it
- * on.
+ * The changes of a control as the tab keeps them, as `ValueWrites.ts` moves them on.
  *
  * @module
  */
@@ -13,11 +12,12 @@ export const Revision: Schema.Codec<ValueWrites.Revision> = Schema.Struct({
   version: Schema.Number,
 });
 
-/** A {@link ValueWrites.State}. */
-export const Writes: Schema.Codec<ValueWrites.State> = Schema.Struct({
-  sending: Schema.NullOr(Schema.Struct({ value: Schema.Json, base: Revision })),
-  next: Schema.NullOr(Schema.Struct({ value: Schema.Json, seen: Revision })),
-  taken: Schema.NullOr(
-    Schema.Struct({ value: Schema.Json, revision: Revision, since: Schema.Number }),
-  ),
-});
+/** A {@link ValueWrites.State} of values that `value` describes. */
+export const Writes = <A, I>(value: Schema.Codec<A, I>) =>
+  Schema.Struct({
+    sending: Schema.NullOr(Schema.Struct({ value, base: Revision })),
+    next: Schema.NullOr(Schema.Struct({ value, seen: Revision })),
+    taken: Schema.NullOr(
+      Schema.Struct({ value, revision: Revision, since: Schema.Number }),
+    ),
+  });
