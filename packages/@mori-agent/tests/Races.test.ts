@@ -15,6 +15,7 @@ import {
   everything,
   guide,
   open,
+  problem,
   replace,
 } from "./lab.ts";
 
@@ -175,6 +176,60 @@ describe("an edit while the agent's stream is behind", () => {
         "one",
         "two",
       ]);
+    }).pipe(Effect.scoped),
+  );
+});
+
+describe("a runtime someone else starts", () => {
+  it.live("at the same time is the one the call runs in", () =>
+    Effect.gen(function* () {
+      let meanwhile: (() => Promise<void>) | undefined;
+      const { call, person } = yield* open({
+        backend: { startDelay: 200 },
+        intercept: async (path) => {
+          if (path.endsWith("/runtime")) {
+            await meanwhile?.();
+          }
+          return undefined;
+        },
+      });
+      yield* call(Any, "notebook_read", everything);
+      meanwhile = async () => {
+        meanwhile = undefined;
+        await person.client.start();
+      };
+      const { run } = yield* call(Any, "notebook_run", { cells: ["price"] });
+      expect(run).toMatchObject({ status: "completed" });
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("first makes the host refuse the call's own start", () =>
+    Effect.gen(function* () {
+      const other = new Map<"start", () => Promise<Response>>();
+      const { call, person } = yield* open({
+        backend: { startDelay: 200 },
+        intercept: (path) =>
+          path.endsWith("/runtime") ? other.get("start")?.() : undefined,
+      });
+      yield* call(Any, "notebook_read", everything);
+      other.set("start", async () => {
+        await person.client.start();
+        return problem(409, "conflict", "The notebook has a runtime.");
+      });
+      const { run } = yield* call(Any, "notebook_run", { cells: ["price"] });
+      expect(run).toMatchObject({ status: "completed" });
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("after the one that is stopping is waited for", () =>
+    Effect.gen(function* () {
+      const { call, person, reaches } = yield* open({ backend: { stopDelay: 400 } });
+      yield* call(Any, "notebook_read", everything);
+      yield* call(Any, "notebook_run", { cells: ["price"] });
+      yield* Effect.promise(() => person.client.stop());
+      yield* reaches((state) => state.runtime?.state.status === "stopping");
+      const { run } = yield* call(Any, "notebook_run", { cells: ["price"] });
+      expect(run).toMatchObject({ status: "completed" });
     }).pipe(Effect.scoped),
   );
 });

@@ -347,6 +347,13 @@ export const guide = (person: Session.NotebookSession, text: string) =>
     await person.waitFor((state) => state.document?.app_config[Guide.key] === text);
   });
 
+/** A refusal as a host answers it. */
+export const problem = (status: number, kind: string, detail: string) =>
+  Response.json(
+    { type: `urn:marimo:problem:${kind}`, title: kind, status, detail },
+    { status, headers: { "content-type": "application/problem+json" } },
+  );
+
 /** Replaces the notebook's canvas as a person's page does. */
 export const draw = (person: Session.NotebookSession, drawn: Canvas.Canvas) =>
   Effect.promise(async () => {

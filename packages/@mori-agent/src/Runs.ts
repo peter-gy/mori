@@ -98,10 +98,7 @@ const asking = (state: NotebookState, runId: string) =>
 const settled = (state: NotebookState, runId: string) =>
   state.runs.get(runId)?.state.status === "completed" || asking(state, runId);
 
-/**
- * How long a runtime may take to follow the one that ended, and a run to follow the
- * snapshot of a stream that started over, in milliseconds.
- */
+/** How long a runtime may take to follow the one that ended, in milliseconds. */
 const succession = 500;
 
 /** Whether the notebook's stream starts over while the scope is open. */
@@ -175,41 +172,19 @@ const next = (state: NotebookState, run: ReturnType<typeof Digest.runs>) => {
     : null;
 };
 
-/** A run as the host answered it, or its id alone when that is all the call knows. */
-interface Started {
-  readonly id: string;
-  readonly runtime_id?: string;
-}
-
 /**
  * The run's results once it completes or asks for input, or how to follow it. With
  * `brief`, each result is a line and the values it bound.
  */
 export const finished = (
   opened: Hosts.Watched,
-  { id: runId, runtime_id: runtimeId }: Started,
+  runId: string,
   options: Digest.RunsOptions = {},
 ) =>
   Effect.gen(function* () {
     yield* Effect.annotateCurrentSpan("run_id", runId);
-    const over = yield* startingOver(opened);
-    let followed: Waits.Followed = {
-      id: runId,
-      runtime: runtimeId,
-      seen: false,
-      reached: false,
-      reset: false,
-    };
-    do {
-      yield* until(opened, (state) => {
-        followed = { ...Waits.following(state, followed), reset: over.happened() };
-        return Waits.runOver(state, followed) || asking(state, runId);
-      });
-    } while (
-      // A run the host took while it sent its snapshot comes right after it.
-      Waits.runLost(opened.session.state, followed) &&
-      (yield* until(opened, (state) => state.runs.has(runId), succession))
-    );
+    const isDropped = opened.session.dropped(runId);
+    yield* until(opened, (state) => settled(state, runId) || isDropped());
     const { state, cursor } = opened.session;
     const record = state.runs.get(runId);
     if (record === undefined) {
@@ -221,7 +196,7 @@ export const finished = (
     }
     const run = Digest.runs(state, [record], options);
     return { run, cursor, next: next(state, run) };
-  }).pipe(Effect.scoped);
+  });
 
 /** A change an agent made. */
 export interface Change {

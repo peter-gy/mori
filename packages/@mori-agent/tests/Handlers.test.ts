@@ -17,6 +17,7 @@ import {
   everything,
   guide,
   open,
+  problem,
   replace,
   shape,
 } from "./lab.ts";
@@ -334,12 +335,6 @@ const created = (id: string) =>
       operations: ["notebook.edit"],
     },
     { status: 201 },
-  );
-
-const problem = (status: number, kind: string, detail: string) =>
-  Response.json(
-    { type: `urn:marimo:problem:${kind}`, title: kind, status, detail },
-    { status, headers: { "content-type": "application/problem+json" } },
   );
 
 describe("notebook_create", () => {

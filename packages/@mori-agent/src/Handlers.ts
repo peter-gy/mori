@@ -555,10 +555,22 @@ const ready = (
 ) =>
   Effect.gen(function* () {
     let previous: string | undefined;
+    // A runtime that is stopping is on its way out, so the call needs the next one.
+    yield* Runs.until(opened, ({ runtime }) => runtime?.state.status !== "stopping");
     if (!live(opened)) {
       yield* allow(opened, "runtime.start");
       previous = opened.session.state.runtime?.id;
-      yield* operations["runtime.start"](decisions);
+      yield* operations["runtime.start"](decisions).pipe(
+        Effect.catchIf(
+          ({ problem }) => problem.type.endsWith(":conflict"),
+          // Someone else started one first, which the stream may show after the answer.
+          (failure) =>
+            Effect.flatMap(
+              Runs.until(opened, () => live(opened), catchUp),
+              (joined) => (joined ? Effect.void : Effect.fail(failure)),
+            ),
+        ),
+      );
     }
     const now = yield* Runs.runtime(opened, previous);
     if (now?.state.status === "ready") {
@@ -1072,7 +1084,7 @@ export const layer = Tools.toolkit.toLayer(
                   );
                 }).pipe(
                   Effect.mapError((failure) => landed(failure, json(applied))),
-                  Effect.flatMap((run) => Runs.finished(opened, run)),
+                  Effect.flatMap(({ id }) => Runs.finished(opened, id)),
                 )
             : yield* Runs.followups(opened, {
                 before,
@@ -1644,7 +1656,7 @@ export const layer = Tools.toolkit.toLayer(
                   ).pipe(
                     Effect.mapError((failure) => landed(failure, json(committed))),
                     Effect.flatMap((run) =>
-                      Runs.finished(opened, run, { brief: true }),
+                      Runs.finished(opened, run.id, { brief: true }),
                     ),
                   )
                 : yield* Runs.followups(
@@ -1677,7 +1689,7 @@ export const layer = Tools.toolkit.toLayer(
                 (state) => state.inputs.get(action.id)?.status !== "pending",
                 5000,
               );
-              return json({ input, ...(yield* Runs.finished(opened, { id: run })) });
+              return json({ input, ...(yield* Runs.finished(opened, run)) });
             }
             case "message": {
               const operations = yield* permit(Tools.jobOf(Tools.Interaction, action));
@@ -1722,8 +1734,8 @@ export const layer = Tools.toolkit.toLayer(
             });
           }
           yield* ready(opened, operations);
-          const run = yield* operations["runtime.run"](requested);
-          return json(yield* Runs.finished(opened, run));
+          const { id } = yield* operations["runtime.run"](requested);
+          return json(yield* Runs.finished(opened, id));
         }).pipe(called("notebook_run")),
 
       notebook_execute: ({ host, notebook: name, code }) =>
@@ -1731,8 +1743,8 @@ export const layer = Tools.toolkit.toLayer(
           const { opened, permit } = yield* open({ host, notebook: name });
           const operations = yield* permit(Tools.single.executing);
           yield* ready(opened, operations);
-          const run = yield* operations["runtime.execute"](code);
-          return json(yield* Runs.finished(opened, run));
+          const { id } = yield* operations["runtime.execute"](code);
+          return json(yield* Runs.finished(opened, id));
         }).pipe(called("notebook_execute")),
 
       runtime_control: ({ host, notebook: name, action }) =>
