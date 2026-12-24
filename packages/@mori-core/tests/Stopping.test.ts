@@ -109,6 +109,48 @@ group("a host that stops", () => {
     }).pipe(Effect.scoped),
   );
 
+  it.live("answers 503 to a read whose engine it released meanwhile", () =>
+    Effect.gen(function* () {
+      const { app, send, entered, release } = yield* serve;
+
+      yield* send("/notebooks/n1/runtime", { method: "PUT", body: "{}" });
+      const run = send("/notebooks/n1/runtime/runs", {
+        method: "POST",
+        body: JSON.stringify({ cells: [{ id: "a" }] }),
+      });
+      // The runtime becomes ready a moment after its start was accepted.
+      while ((yield* run).status !== 202) {
+        yield* Effect.sleep(1);
+      }
+      const stream = yield* send("/notebooks/n1/events");
+      const bound = yield* Effect.promise(async () => {
+        let text = "";
+        for await (const chunk of stream.body ?? []) {
+          text += new TextDecoder().decode(chunk);
+          const found = /"revision":\{"execution_id":"([^"]+)","update":0\}/.exec(text);
+          if (found !== null) {
+            return found[1];
+          }
+        }
+        return undefined;
+      });
+      const reading = yield* Effect.forkChild(
+        send(
+          `/extensions/mori.value/notebooks/n1/value?name=x&execution_id=${bound}&update=0`,
+        ),
+      );
+
+      yield* Deferred.await(entered);
+      const stopping = app.dispose();
+      yield* Deferred.succeed(release, undefined);
+
+      // The engine answers that it holds no such value, which is true only of a host that
+      // lets go of it.
+      expect(yield* read(yield* Fiber.join(reading))).toMatchObject(stopped);
+      yield* Effect.promise(() => stopping);
+    }).pipe(Effect.scoped),
+  );
+
   it.live("ends its streams before it waits for its engines", () =>
     Effect.gen(function* () {
       const { app, send, entered, release } = yield* serve;
