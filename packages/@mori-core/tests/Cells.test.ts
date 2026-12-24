@@ -35,6 +35,8 @@ const setup = Effect.fnUntraced(function* (
 ) {
   const reports: Array<Backend.Event> = [];
   const launches: Array<Cells.Launch<Cells.Cell>> = [];
+  /** The launches whose session has closed, counted from one. */
+  const closed: Array<number> = [];
   const notebookId = Schemas.NotebookId.make("n1");
   const backend = yield* Cells.backend(
     engine,
@@ -42,8 +44,10 @@ const setup = Effect.fnUntraced(function* (
       comment: "#",
       parse: () => ({ defs: [], reads: [], error: null, form: null }),
       launch: (context) =>
-        Effect.sync(() => {
-          launches.push(context);
+        Effect.gen(function* () {
+          const launch = launches.push(context);
+
+          yield* Effect.addFinalizer(() => Effect.sync(() => closed.push(launch)));
           launched(context);
 
           return session;
@@ -68,7 +72,7 @@ const setup = Effect.fnUntraced(function* (
     return id;
   });
 
-  return { reports, launches, start };
+  return { reports, launches, closed, start };
 });
 
 it.live("lets nothing a lost session says reach the runtime that replaced it", () =>
@@ -94,12 +98,14 @@ it.live("lets nothing a lost session says reach the runtime that replaced it", (
   }).pipe(Effect.scoped),
 );
 
-it.live("reports a session that ended as it launched as exited alone", () =>
+it.live("closes a session that ended as it launched, and reports it exited alone", () =>
   Effect.gen(function* () {
-    const { reports, start } = yield* setup((context) => context.exit("gone"));
+    const { reports, closed, start } = yield* setup((context) => context.exit("gone"));
 
     yield* start;
     expect(reports.map((event) => event._tag)).toEqual(["Exited"]);
+    // Nothing else holds the session, so its worker would live as long as the document.
+    expect(closed).toEqual([1]);
   }).pipe(Effect.scoped),
 );
 

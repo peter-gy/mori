@@ -117,6 +117,20 @@ it.live("ends a worker that ignores an interrupt however often it is asked", () 
   }).pipe(Effect.scoped),
 );
 
+it.live("leaves a worker alone when another run is cancelled", () =>
+  Effect.gen(function* () {
+    // Longer than a worker that ignores its own cancellation gets.
+    const { told, session } = yield* run(
+      `print("a"); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1500); done();`,
+    );
+
+    yield* Effect.promise(() => until(() => told.length > 0));
+    yield* session.cancel?.(2) ?? Effect.void;
+    yield* Effect.promise(() => until(() => told.includes("done")));
+    expect(joined(told)).toBe("stdout a|done");
+  }).pipe(Effect.scoped),
+);
+
 it.live.each([
   ["a message outside the protocol", `print("a"); post({ kind: "done" });`],
   [

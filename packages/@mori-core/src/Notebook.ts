@@ -957,12 +957,11 @@ export const make = Effect.fnUntraced(function* (options: Options) {
   /**
    * Reserves a queued run for the backend under the lock. Answers `send` once the
    * run is in flight, `drop` when it can no longer run, and `wait` while the backend is
-   * busy with another run, including one the runtime scheduled itself.
+   * busy with another run, including one the runtime scheduled itself. A stop and the
+   * end of a runtime complete every run it had not handed over, so a run that waits
+   * belongs to a runtime that is ready.
    */
   const reserve = (owner: Runner, next: QueuedRun): "send" | "drop" | "wait" => {
-    if (state._tag !== "Ready" || state.resources.runner !== owner) {
-      return "drop";
-    }
     const run = executions.run(next.runId);
 
     if (run === undefined || run.state.status === "completed") {
@@ -1483,11 +1482,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       return controlled(
         decide(
           Effect.sync(() => {
-            if (
-              state._tag !== "Starting" ||
-              !state.owed ||
-              state.runtime.id !== runtime.id
-            ) {
+            if (state._tag !== "Starting" || state.runtime.id !== runtime.id) {
               return false;
             }
             state = Lifecycle.claim(state);

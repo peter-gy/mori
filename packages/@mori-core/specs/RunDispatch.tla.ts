@@ -19,7 +19,7 @@
  *
  * @covers packages/@mori-core/src/Notebook.ts#whenIdle 451c23ab7a09edfc
  * @covers packages/@mori-core/src/Notebook.ts#make.landed 5901a66080c0c5a7
- * @covers packages/@mori-core/src/Notebook.ts#make.reserve bb819bfad099d4e1
+ * @covers packages/@mori-core/src/Notebook.ts#make.reserve 37c568c37ba661b3
  * @covers packages/@mori-core/src/Notebook.ts#make.reserveRuntime 64c717c7013ea9e8
  * @covers packages/@mori-core/src/Notebook.ts#make.cancelPending e34e07cf3d62b86c
  * @covers packages/@mori-core/src/Notebook.ts#make.finish 26490edc310be4e1
@@ -27,12 +27,12 @@
  * @covers packages/@mori-core/src/Notebook.ts#make.accept 4e50583c3c177948
  * @covers packages/@mori-core/src/internal/lifecycle.ts 1e6039aa5f01c798
  * @bounds two runs accepted at most once each, one run the runtime schedules, one restart or reset
- * @omits executions and what they show, which `CellResults` checks, and input replies, which only hold reports back
+ * @omits executions and what they show, which `CellResults` checks, input replies, which only hold reports back, and a hand-over that faults, which ends the runtime failed as `backendExits` does
  * @mutation sendsCompleted cancelledRunNeverReachesBackend the runner hands over a run without checking that it still waits
  * @mutation jumpsQueue backendReceivesRunsInOrder the runner takes the newest run first
  * @mutation skipsWait atMostOneRunInFlight the runner hands over a run while the backend works on another
  * @mutation keepsPending pendingAndInFlightAreDisjoint a run handed over still counts as waiting
- * @mutation forgetsEnd endedBackendGetsNoNewRuns the end of a runtime neither completes its runs nor stops its runner, which each keep them from the backend
+ * @mutation forgetsEnd endedBackendGetsNoNewRuns the end of a runtime leaves the runs it had not handed over waiting
  * @mutation startsOutsideControl replacementGetsNoEarlierRuns a replacement's start does not wait for a run on its way out
  * @mutation keepsEndedRuntime streamShowsTheState a runtime that was replaced stays on the stream
  * @mutation leaksResources resourcesAreHeldOrReleasedOnce a runtime that ended keeps its runner and preparation
@@ -229,10 +229,9 @@ export const reserve = () => {
   if (!commands() || runner !== "asks" || taken === "none") {
     return;
   }
-  const ended = state._tag !== "Ready" && variant !== "forgetsEnd";
   const gone = status.get(taken) === "completed" && variant !== "sendsCompleted";
-  // reserve(): "drop" once the runtime is not ready or the run completed.
-  if (ended || gone) {
+  // reserve(): "drop" once the run completed, as every run does that its runtime left.
+  if (gone) {
     taken = "none";
     runner = "free";
     return;

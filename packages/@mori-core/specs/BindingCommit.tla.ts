@@ -12,6 +12,7 @@
  * values with import Effect at runtime.
  *
  * @covers packages/@mori-core/src/Notebook.ts#make.handle.commitBinding d2c6772bf34f378f
+ * @covers packages/@mori-core/src/Notebook.ts#make.clearBindings 39833ec5f31df7bd
  * @covers packages/@mori-core/src/Notebook.ts#make.publish 870b10c5f0aa3976
  * @covers packages/@mori-core/src/internal/bindings.ts#prepare eb80defa30f2424b
  * @bounds two editors with one gesture each, one removal, one replacement of the runtime

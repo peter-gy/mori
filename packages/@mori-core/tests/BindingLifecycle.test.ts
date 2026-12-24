@@ -260,6 +260,31 @@ it.live("drops the binding when the engine exits before acknowledging a commit",
   }).pipe(Effect.scoped),
 );
 
+it.live("refuses a commit whose live value leaves while the engine takes it", () =>
+  Effect.gen(function* () {
+    const entered = yield* Deferred.make<void>();
+    const release = yield* Deferred.make<void>();
+    const { runtime, commit, snapshot, report } = yield* setup(
+      Effect.andThen(Deferred.succeed(entered, undefined), Deferred.await(release)),
+    );
+    const write = yield* Effect.forkChild(
+      Effect.flip(commit("change", { runtime_id: runtime.id, revision: 0, value: 1 })),
+    );
+
+    yield* Deferred.await(entered);
+    yield* report(
+      Backend.Event.BindingRemoved({ runtimeId: runtime.id, id: "gravity" }),
+    );
+    yield* Deferred.succeed(release, undefined);
+
+    expect(yield* Fiber.join(write)).toMatchObject({
+      _tag: "StaleBindingProblem",
+      binding: null,
+    });
+    expect(yield* snapshot).toEqual([]);
+  }).pipe(Effect.scoped),
+);
+
 it.live(
   "applies concurrent retries once and dispatches one dependent run for the winning writer",
   () =>

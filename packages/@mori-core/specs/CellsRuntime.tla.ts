@@ -15,9 +15,10 @@
  * @covers packages/@mori-core/src/internal/cells.ts#launch 6298be4275330d31
  * @covers packages/@mori-core/src/internal/cells.ts#accept 225f1bfdb01dfc8c
  * @covers packages/@mori-core/src/internal/cells.ts#runCells be8ba8538e61c772
- * @bounds two runtimes, one restart, one run of two cells whose first is a transfer
+ * @bounds two runtimes, one restart, one run of an import, which fetches its value before it loads it, and one more cell
  * @omits a reset, which the engine handles as an exit and the notebook as a restart, and the notebook's own states, which `RunDispatch` and `Preparation` check
- * @mutation sharesSession runStaysInItsRuntime a run evaluates in whichever session there is
+ * @mutation sharesSession runStaysInItsRuntime an import loads its value into whichever session there is once it has it
+ * @mutation keepsRunning endedRunStartsNothing a run is not asked to end with its runtime
  * @mutation sharesLive readyRuntimeKeepsItsLiveValues a stop forgets the live values of whichever runtime there is
  * @mutation keepsLateSession endedRuntimesHoldNoSession a launch that finishes after its runtime ended keeps its session
  * @mutation losesFailedLaunch startingRuntimeSettles a launch that throws reports nothing
@@ -27,6 +28,7 @@
 const variant = "none" as
   | "none"
   | "sharesSession"
+  | "keepsRunning"
   | "sharesLive"
   | "keepsLateSession"
   | "losesFailedLaunch"
@@ -65,9 +67,11 @@ let shown: "none" | "starting" | "ready" | "stopping" | "ended" = "none";
 let restarted = false;
 let reports: ReadonlyArray<Report> = [];
 
-// Observations for the rules: the session the run's second cell was evaluated in, and
-// whether a runtime was reported stopped while its run still worked.
+// Observations for the rules: the last session the run evaluated in, whether it started a
+// cell once its runtime had ended, and whether a runtime was reported stopped while its
+// run still worked.
 let evaluatedIn: Id | 0 = 0;
+let startedLate = false;
 let stoppedUnderWork = false;
 
 const report = (kind: Report["kind"], id: Id, declared = false) => {
@@ -82,7 +86,7 @@ const end = (id: Id) => {
   if (sessions.get(id) === "open") {
     sessions.set(id, "closed");
   }
-  if (variant !== "sharesSession") {
+  if (variant !== "keepsRunning") {
     aborted = aborted || run === "transfer" || run === "between";
   }
 };
@@ -151,22 +155,30 @@ export const runBegins = () => {
   aborted = false;
 };
 
-/** The spool answers the first cell's transfer. @fair */
+// A session evaluates for the run, and one that closed answers `cancelled`.
+const evaluate = (id: Id | 0) => {
+  if (id !== 0 && sessions.get(id) === "open") {
+    evaluatedIn = id;
+  }
+};
+
+/** transfer(): the spool has the import's value, which the session loads. @fair */
 export const transferEnds = () => {
   if (run !== "transfer") {
     return;
   }
+  evaluate(variant === "sharesSession" ? current : owner);
   run = "between";
 };
 
-/** runCells: the next cell is evaluated, unless the run was asked to end. @fair */
+/** runCells: the next cell starts, unless the run was asked to end. @fair */
 export const evaluates = () => {
   if (run !== "between") {
     return;
   }
-  const id = variant === "sharesSession" ? current : owner;
-  if (!aborted && id !== 0 && sessions.get(id) === "open") {
-    evaluatedIn = id;
+  if (!aborted) {
+    startedLate = startedLate || current !== owner;
+    evaluate(owner);
   }
   run = "done";
 };
@@ -227,6 +239,9 @@ const quiet = () =>
 
 /** A run evaluates nothing in the session of a runtime it was not handed to. */
 export const runStaysInItsRuntime = () => evaluatedIn === 0 || evaluatedIn === owner;
+
+/** A run starts no further cell once its runtime ended. */
+export const endedRunStartsNothing = () => !startedLate;
 
 /** A runtime that takes work holds the live values it declared. */
 export const readyRuntimeKeepsItsLiveValues = () =>

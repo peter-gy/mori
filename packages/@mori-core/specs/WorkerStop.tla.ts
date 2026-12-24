@@ -150,23 +150,13 @@ export const terminate = () => {
   settle();
 };
 
-/** The thread of a worker that was terminated ends. @fair */
-export const threadEnds = () => {
-  if (held || !alive) {
+// The worker's `exit` event, which the supervisor takes for news unless it let go of the
+// worker before.
+const exited = () => {
+  alive = false;
+  if ((!held || stopping) && variant !== "exitsTwice") {
     return;
   }
-  alive = false;
-  if (variant === "exitsTwice" && !stopping) {
-    told = [...told, "exit"];
-  }
-};
-
-// The worker's `exit` event, when nothing asked for it.
-export const exits = () => {
-  if (!held || !alive) {
-    return;
-  }
-  alive = false;
   held = false;
   if (variant !== "leavesReader") {
     reading = false;
@@ -175,6 +165,22 @@ export const exits = () => {
     settle();
   }
   told = [...told, "exit"];
+};
+
+/** The thread of a worker that was terminated ends. @fair */
+export const threadEnds = () => {
+  if (held || !alive) {
+    return;
+  }
+  exited();
+};
+
+// The worker ends though nothing asked it to.
+export const exits = () => {
+  if (!held || !alive) {
+    return;
+  }
+  exited();
 };
 
 export const stop = () => {

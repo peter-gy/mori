@@ -14,7 +14,7 @@
  *
  * @covers packages/@mori-core/src/Notebook.ts#make.release 0cd32f69828f418a
  * @covers packages/@mori-core/src/Notebook.ts#make.preparing 760097e685a169bc
- * @covers packages/@mori-core/src/Notebook.ts#make.launch ce4ba54c5f2c7d06
+ * @covers packages/@mori-core/src/Notebook.ts#make.launch bfede0dbe9d99b1b
  * @covers packages/@mori-core/src/Notebook.ts#make.prepare d207f0c8cac05fc3
  * @covers packages/@mori-core/src/Notebook.ts#make.giveUp ae6b00cc8f970f3a
  * @covers packages/@mori-core/src/Notebook.ts#make.handle.start 3e03ff6c0039a4a2
@@ -193,7 +193,7 @@ export const adopt = () => {
     return;
   }
   const id = state.preparation;
-  startedEarly = stages.get(id) !== "prepared";
+  startedEarly = startedEarly || stages.get(id) !== "prepared";
   advance(Lifecycle.adopt(state, reserved(id), undefined, null));
   waiting.clear();
   started.add(id);
@@ -243,13 +243,13 @@ export const sendOwedStart = () => {
   }
   const id = launching;
   launching = "none";
-  if (state._tag === "Starting" && state.owed && state.resources === id) {
-    started.add(id);
-    state = Lifecycle.claim(state);
+  const waits = state._tag === "Starting" && state.resources === id;
+  if (!waits && variant !== "startsWithdrawn") {
     return;
   }
-  if (variant === "startsWithdrawn") {
-    started.add(id);
+  started.add(id);
+  if (state._tag === "Starting" && waits) {
+    state = Lifecycle.claim(state);
   }
 };
 

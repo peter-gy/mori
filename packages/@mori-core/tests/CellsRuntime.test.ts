@@ -366,6 +366,43 @@ group("a runtime that ends on its own", () => {
   );
 });
 
+group("a runtime that is stopped", () => {
+  it.live("ends only once its run let go of a transfer", () =>
+    Effect.gen(function* () {
+      const held = gate();
+      const s = yield* setup(
+        { a: "x <-", b: "export x", c: "y <- x" },
+        {
+          spool: {
+            limit: 100,
+            load: () => Effect.die("Nothing is imported"),
+            capture: () =>
+              Effect.as(held.pass, { mimetype: "text/plain", data: "receipt" }),
+          },
+        },
+      );
+
+      yield* s.run("a");
+      yield* held.entered;
+      yield* s.host.stop({ key: null, notebookId: n1, body: {} });
+      yield* quiet;
+      expect((yield* s.notebook.runtime)?.state.status).toBe("stopping");
+      yield* held.open;
+      yield* quiet;
+      expect((yield* s.notebook.runtime)?.state.status).toBe("ended");
+      // The run was asked to end, so its next cell never started.
+      const last = records<Protocol.Execution>(yield* s.snapshot, "execution").find(
+        (item) => item.cell_id === "c",
+      );
+
+      expect(last?.state).toMatchObject({
+        started_at: null,
+        outcome: { kind: "cancelled" },
+      });
+    }).pipe(Effect.scoped),
+  );
+});
+
 group("a live value", () => {
   it.live("binds null once a client committed it", () =>
     Effect.gen(function* () {
