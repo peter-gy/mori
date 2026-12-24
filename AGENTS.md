@@ -235,8 +235,8 @@ sequences against the real host, its files, and real clients on one virtual cloc
 people edit, run, save, move and delete while replies get lost, streams break, the disk
 fills, another program writes the files, and the host's process dies. Each seed always
 plays out the same way. The pure tests play a few, so after a change to the core or the
-clients play many more. A failure names its seed and the shortest steps that still fail,
-with everything that happened.
+clients play many more. CI plays seeds 1 to 500. A failure names its seed and the
+shortest steps that still fail, with everything that happened.
 
 ```sh
 MORI_SIM_SEEDS=1-500 pixi run bunx vp test run --project pure packages/@mori-clients/tests/Simulation.test.ts

@@ -188,6 +188,14 @@ jobs:
           if [[ -n "$SHARD" ]]; then flags+=(--shard "$SHARD"); fi
           bunx vp test run "${flags[@]}"
 
+      # The pure tests play 20 seeds. These find mistakes that take a rarer order of
+      # events, and stay the same ones, so a failure always comes from the change.
+      - name: Play the simulation
+        if: matrix.suite == 'pure'
+        env:
+          MORI_SIM_SEEDS: 1-500
+        run: bunx vp test run --project pure packages/@mori-clients/tests/Simulation.test.ts
+
       - name: Run host conformance
         if: matrix.suite == 'conformance'
         run: |
