@@ -10,6 +10,7 @@ import {
   describe,
   expect,
   it,
+  vi,
 } from "@effect/vitest";
 import * as Verify from "./verify.ts";
 import * as Covers from "./verify/covers.ts";
@@ -613,6 +614,27 @@ describe("a pool", { timeout: 60_000 }, () => {
       message: "it needed more than the 320 MB of memory a check may use",
     });
     expect(next.message).toContain("declaration expected");
+  });
+
+  it("leaves nothing in the temporary folder", async () => {
+    copy(lamp);
+    const folder = NodePath.join(base, "tmp");
+    NodeFs.mkdirSync(folder);
+    vi.stubEnv("TMPDIR", folder);
+    try {
+      await using single = Pool.make(1, 50);
+      const path = NodePath.join(base, lamp);
+      const { status } = await single.check({
+        source: NodeFs.readFileSync(path, "utf8"),
+        path,
+        weight: 1,
+      });
+      expect(status).toBe("passed");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+
+    expect(NodeFs.readdirSync(folder)).toEqual([]);
   });
 
   it("has as many threads as three quarters of the memory hold, and one at least", () => {

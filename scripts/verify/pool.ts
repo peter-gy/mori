@@ -51,6 +51,9 @@ export const make = (size: number, limit: number, megabytes = heap): Pool => {
 
   const start = () => {
     const thread = new NodeWorker.Worker(new URL("./worker.ts", import.meta.url), {
+      // tla-ts would keep what it compiles in the temporary folder, about 200 MB for
+      // twenty specs and without a limit, and a second run is no faster for it.
+      env: { ...process.env, TLA_TS_NO_MODULE_UNITS: "1" },
       // Deep specs need the stack tla-ts gives its own threads.
       resourceLimits: { stackSizeMb: 8, maxOldGenerationSizeMb: megabytes },
     });
