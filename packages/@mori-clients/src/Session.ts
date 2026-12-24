@@ -249,9 +249,14 @@ function until<State, Event>(
         return reject(error.reason);
       }
 
-      if (predicate(state)) {
+      try {
+        if (predicate(state)) {
+          cleanup();
+          resolve(state);
+        }
+      } catch (error_) {
         cleanup();
-        resolve(state);
+        reject(error_);
       }
     });
 

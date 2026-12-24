@@ -487,3 +487,79 @@ describe("readyRuntime", () => {
     }),
   );
 });
+
+describe("a closed session", () => {
+  it.effect.each([
+    ["while it connects", 0],
+    ["while it waits to connect again", 0.1],
+  ] as const)("asks for nothing more when it closes %s", ([, seconds]) =>
+    Effect.gen(function* () {
+      let asked = 0;
+      const client = yield* clientOf(() => {
+        asked += 1;
+        return seconds === 0
+          ? new Promise(() => {})
+          : Promise.reject(new TypeError("fetch failed"));
+      });
+      const session = new Session.NotebookSession(client.notebook("n1"));
+      yield* flush;
+      yield* pass(seconds, 0.1);
+      const before = asked;
+      session.close();
+      yield* pass(60, 1);
+
+      assert.strictEqual(asked, before);
+      assert.strictEqual(session.state.status, "closed");
+      assert.isUndefined(session.error);
+    }),
+  );
+
+  it.effect(
+    "tells its listeners nothing of the events behind the one it closed at",
+    () =>
+      Effect.gen(function* () {
+        const { connections, session } = yield* open;
+        const seen: Array<string> = [];
+        session.subscribe((_state, event) => {
+          if (event !== null) {
+            seen.push(event.event);
+            session.close();
+          }
+        });
+        connections[0]?.send([...documentOf("a", "b"), ready("1")].join(""));
+        yield* flush;
+
+        assert.deepStrictEqual(seen, ["notebook"]);
+      }),
+  );
+});
+
+describe("a wait whose condition fails", () => {
+  it.effect("rejects with the condition's own error", () =>
+    Effect.gen(function* () {
+      const { connections, session } = yield* open;
+      const waited = yield* Effect.forkChild(
+        Effect.result(
+          Effect.tryPromise({
+            try: () =>
+              session.waitFor((state) => {
+                if (state.document !== null) {
+                  throw new RangeError("No such cell");
+                }
+                return false;
+              }, 200),
+            catch: String,
+          }),
+        ),
+      );
+      yield* flush;
+      connections[0]?.send(...documentOf("a"), ready("1"));
+      const result = yield* Fiber.join(waited);
+
+      assert.strictEqual(
+        result._tag === "Failure" ? result.failure : "",
+        "RangeError: No such cell",
+      );
+    }),
+  );
+});
