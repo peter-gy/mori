@@ -100,6 +100,8 @@ export const WireEvent = Schema.Union([
       Schema.NullOr(
         Schema.Struct({
           columns: Schema.Array(Schema.String),
+          /** The columns of numbers, whose text cells spell the ones that are not finite. */
+          numeric: Schema.Array(Schema.String),
           rows: Schema.Array(Schema.Record(Schema.String, Schema.Json)),
         }),
       ),

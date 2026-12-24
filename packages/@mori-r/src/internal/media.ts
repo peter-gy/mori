@@ -11,7 +11,7 @@ import { renderTable, unviewed } from "@mori/relations/Html";
 import type { Schema } from "effect";
 
 /** A JSON record, as one row of a data frame holds it. */
-export type Row = { readonly [column: string]: Schema.Json };
+type Row = { readonly [column: string]: Schema.Json };
 
 const escapeXml = (text: string) =>
   text.replaceAll(
@@ -178,11 +178,28 @@ export function themeSvg(raw: string, alt?: string): string {
   return svg;
 }
 
+/** A data frame as R sends it. */
+export interface Frame {
+  readonly columns: ReadonlyArray<string>;
+  /** The columns of numbers, where `NaN`, `Infinity`, and `-Infinity` arrive as text. */
+  readonly numeric: ReadonlyArray<string>;
+  readonly rows: ReadonlyArray<Row>;
+}
+
 /**
- * Builds a `@mori/relations` snapshot and HTML fallback from R data.frame columns and
- * rows. A table past the snapshot's limits shows the fallback alone, with the reason.
+ * Builds a `@mori/relations` snapshot and HTML fallback from an R data frame. A table past
+ * the snapshot's limits shows the fallback alone, with the reason.
  */
-export function relation(columns: ReadonlyArray<string>, records: ReadonlyArray<Row>) {
+export function relation({ columns, numeric, rows }: Frame) {
+  const numbers = new Set(numeric);
+  const records = rows.map((row) =>
+    Object.fromEntries(
+      Object.entries(row).map(([name, value]) => [
+        name,
+        numbers.has(name) && typeof value === "string" ? Number(value) : value,
+      ]),
+    ),
+  );
   const output = { mimetype: "text/html", data: renderTable(records, { columns }) };
 
   try {

@@ -600,7 +600,7 @@ export function spawn(
           data: Media.themeSvg(event.svg, event.alt ?? undefined),
         };
       } else if (event.table !== null && event.table !== undefined) {
-        const built = Media.relation(event.table.columns, event.table.rows);
+        const built = Media.relation(event.table);
 
         output = built.output;
         rows = built.rows;

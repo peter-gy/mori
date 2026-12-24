@@ -5,13 +5,13 @@
  * runs the engine's `turn.ts` against a model of `prelude.R`.
  *
  * @covers packages/@mori-r/src/internal/turn.ts 3a4f1f3fcd8e494e
- * @covers packages/@mori-r/src/internal/prelude.R db22fbf344eb44c2
+ * @covers packages/@mori-r/src/internal/prelude.R 44bbdacc15d61ef9
  * @covers packages/@mori-r/src/internal/engine.ts#commands 6bdc57c5dc0af162
  * @covers packages/@mori-r/src/internal/engine.ts#spawn.clearTimer d6067104aa21b339
  * @covers packages/@mori-r/src/internal/engine.ts#spawn.end c5c6035977c41831
  * @covers packages/@mori-r/src/internal/engine.ts#spawn.pump 0c740cbb4ea004fd
  * @covers packages/@mori-r/src/internal/engine.ts#spawn.armGrace 71061db265446dd2
- * @covers packages/@mori-r/src/internal/engine.ts#spawn.handleDone a774277e6b5dbfa5
+ * @covers packages/@mori-r/src/internal/engine.ts#spawn.handleDone d13df1c378006bb3
  * @covers packages/@mori-r/src/internal/engine.ts#spawn.settle 542b60eb369b3a9d
  * @covers packages/@mori-r/src/internal/engine.ts#spawn.handleLine 73461be33402e10c
  * @covers packages/@mori-r/src/internal/engine.ts#spawn.receive 241760dedbf41ca6

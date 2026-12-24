@@ -36,18 +36,23 @@ describe("R media", () => {
   });
 
   it("renders relation snapshots and HTML fallback tables", () => {
-    const built = Media.relation(
-      ["species", "mass_g"],
-      [
+    const built = Media.relation({
+      columns: ["species", "mass_g"],
+      numeric: ["mass_g"],
+      rows: [
+        { species: "NaN", mass_g: "NaN" },
         { species: "Adelie", mass_g: 3700 },
-        { species: "Gentoo", mass_g: 5076 },
       ],
-    );
+    });
 
     expect(built.output.mimetype).toBe("text/html");
     expect(built.output.data).toContain("Adelie");
     expect(built.output.data).toContain("2 rows × 2 columns");
     expect(built.rows?.columns.map((c) => c.name)).toEqual(["species", "mass_g"]);
-    expect(built.rows?.data).toHaveLength(2);
+    expect(built.rows?.columns.map((c) => c.type)).toEqual(["string", "number"]);
+    expect(built.rows?.data).toEqual([
+      ["NaN", "NaN"],
+      ["Adelie", "3700"],
+    ]);
   });
 });

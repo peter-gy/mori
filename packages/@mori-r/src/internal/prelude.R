@@ -441,30 +441,36 @@ scale_fill_mori <- function(...) {
       out[[col]] <- paste0("0x", as.character(v))
     } else if (inherits(v, "POSIXt") || inherits(v, "Date") || is.factor(v)) {
       out[[col]] <- .mori_normalize(v)
-    } else if (is.numeric(v)) {
-      v[!is.finite(v)] <- NA_real_
-      out[[col]] <- v
     }
   }
   out
+}
+
+# A cell for JSON, which has no form for a number that is not finite, so the host reads
+# its text back as a number. NA alone is a missing value.
+.mori_cell <- function(val) {
+  if (length(val) != 1L) return(val)
+  if (is.numeric(val)) {
+    if (is.nan(val)) return("NaN")
+    if (is.infinite(val)) return(if (val > 0) "Infinity" else "-Infinity")
+  }
+  if (is.na(val)) NULL else val
 }
 
 .mori_df_rows <- function(df) {
   norm <- .mori_normalize_df(df)
   cols <- names(norm)
   n <- nrow(norm)
+  numeric <- as.list(cols[vapply(norm, is.numeric, logical(1))])
   if (n == 0L) {
-    return(list(columns = as.list(cols), rows = list()))
+    return(list(columns = as.list(cols), numeric = numeric, rows = list()))
   }
   rows <- lapply(seq_len(n), function(i) {
-    row <- lapply(cols, function(col) {
-      val <- norm[[col]][[i]]
-      if (length(val) == 1L && is.na(val)) NULL else val
-    })
+    row <- lapply(cols, function(col) .mori_cell(norm[[col]][[i]]))
     names(row) <- cols
     row
   })
-  list(columns = as.list(cols), rows = rows)
+  list(columns = as.list(cols), numeric = numeric, rows = rows)
 }
 
 .mori_is_plot_object <- function(val) {
