@@ -6,12 +6,17 @@
  * over it, fail it, or never finish it, and an edit can replace the document meanwhile. The
  * notebook then declines a run for the document before the edit.
  *
+ * A reader in another engine reads what the cell of the value exported as the run began. A
+ * commit between the two changes the value and exports nothing, so the reader takes the
+ * export of the earlier value, shows outdated, and runs again.
+ *
  * The notebook takes one command at a time, so what a commit waits for holds up the stop
  * after it. Everything else the coordinator does here is fair, and so is an analysis,
  * unless the engine hangs.
  *
  * @covers packages/@mori-compose/src/Coordinator.ts#make.rerun 29fda89e9a280b64
  * @covers packages/@mori-compose/src/Coordinator.ts#make.backend 4d34a8935438a183
+ * @covers packages/@mori-compose/src/Coordinator.ts#newestCapture e0d431cf4fbee27f
  * @bounds two commits, two edits, one engine that hangs from any step on, a first edit whose analysis fails from any step on, one stop
  * @omits which cells read the value, because a run of all of them stands for each
  * @omits a commit the engine refuses, which changes nothing
@@ -19,6 +24,7 @@
  * @mutation asksOnce readersCatchUp a run the notebook declined for an edit is asked for again
  * @mutation forgetsFailed readersCatchUp an analysis that succeeds after a failed one asks for the run
  * @mutation asksTwice oneLooksAtATime a commit finds the fiber that already looks for the readers
+ * @mutation onlyNewest commitFailsNoReader a reader finds the export of an earlier value
  * @module
  */
 const variant = "none" as
@@ -26,7 +32,8 @@ const variant = "none" as
   | "commitWaits"
   | "asksOnce"
   | "forgetsFailed"
-  | "asksTwice";
+  | "asksTwice"
+  | "onlyNewest";
 
 // Whether the engine never finishes an analysis, and whether it fails that of document 1.
 let hangs = false;
@@ -38,6 +45,9 @@ let value = 0;
 let shown = 0;
 // Whether a run of the readers is queued, which reads the value as it begins.
 let queued = false;
+// The value the run under way exported, which its readers in other engines wait for.
+let exported: number | "none" = "none";
+let readerFailed = false;
 
 // Runtime.changed, and the fibers that look for readers, with the document each asked for.
 let changed = false;
@@ -144,13 +154,24 @@ export const asks = () => {
   stopsLooking();
 };
 
-/** The notebook runs the readers, which read the value it holds then. @fair */
+/** The notebook begins the run, whose first segment exports the value there is. @fair */
 export const runs = () => {
-  if (!queued) {
+  if (!queued || exported !== "none") {
     return;
   }
   queued = false;
-  shown = value;
+  exported = value;
+};
+
+/** evaluate: the readers' segment stages the newest export of the value. @fair */
+export const reads = () => {
+  if (exported === "none") {
+    return;
+  }
+  const staged = exported === value || variant !== "onlyNewest" ? exported : "none";
+  readerFailed = readerFailed || staged === "none";
+  shown = staged === "none" ? shown : staged;
+  exported = "none";
 };
 
 export const stop = () => {
@@ -167,6 +188,7 @@ export const stopTakesControl = () => {
   stopping = "answered";
   stopsLooking();
   queued = false;
+  exported = "none";
 };
 
 // Rules
@@ -182,6 +204,9 @@ const answered = () => stopping === "answered";
 /** @leadsTo answered */
 export const stopAnswers = () => stopping === "asked";
 
+/** A commit that lands during a run fails none of its cells. */
+export const commitFailsNoReader = () => !readerFailed;
+
 /** One fiber at a time looks for readers, so no commit asks for a run of its own. */
 export const oneLooksAtATime = () => looking <= 1;
 
@@ -189,7 +214,7 @@ export const settles = () => {
   if (
     stopping === "answered" ||
     hangs ||
-    (looking === 0 && !queued && analyzed === document)
+    (looking === 0 && !queued && exported === "none" && analyzed === document)
   ) {
     process.exit();
   }

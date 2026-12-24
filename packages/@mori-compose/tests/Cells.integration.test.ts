@@ -230,6 +230,60 @@ it.each(lives)(
   60_000,
 );
 
+it("runs the readers of other engines though a commit lands during their run", async () => {
+  const source = await open(
+    {
+      "scene.mori": document({
+        gravity: "%%js\nconst gravity = mori.live(9, { min: 0, max: 20, step: 1 });",
+        // Long enough for a commit to land between the export of `gravity` and `fall`.
+        slow: "%%lua\nlocal slow = gravity\nfor i = 1, 3e7 do slow = slow + 0 end",
+        fall: '%%sql\nfall = mo.sql(f"""SELECT {gravity} * 2 AS total, {slow} AS slow""")',
+      }),
+    },
+    { engines },
+  );
+  const notebook = await source.notebook("scene.mori");
+  const session = connect(source.client.url, notebook.id);
+  const outcomes = () =>
+    [...session.state.runs.values()].map(({ state }) =>
+      state.status === "completed" ? state.outcome.kind : state.status,
+    );
+
+  try {
+    await session.ready;
+    const runtime = await notebook.start();
+    await session.waitFor((state) => state.bindings.has("gravity"));
+    const run = data(await notebook.client.run({ cells: [{ id: "gravity" }] }));
+    await session.waitFor((state) =>
+      [...state.executions.values()].some(
+        (item) => item.cell_id === "slow" && item.state.status === "running",
+      ),
+    );
+    expect(
+      await session.client.commitBinding("gravity", {
+        runtime_id: runtime.id,
+        revision: 0,
+        value: 12,
+      }),
+    ).toMatchObject({ ok: true });
+
+    // The run reads the value it began with, and the commit's own run the new one.
+    expect((await notebook.finish(run.id)).state).toMatchObject({
+      outcome: { kind: "succeeded" },
+    });
+    await session.waitFor(
+      (state) =>
+        outcomes().every((outcome) => outcome === "succeeded") &&
+        Number(preview(state, "gravity")) === 12 &&
+        Freshness.compute(state).get("fall")?.status === "current",
+      20_000,
+    );
+  } finally {
+    session.close();
+    await source.close();
+  }
+}, 60_000);
+
 it.each(lives)(
   "withdraws a $engine live value when its cell is deleted, without a run",
   async (cells) => {

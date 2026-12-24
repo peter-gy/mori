@@ -242,6 +242,31 @@ export const make =
 
         return undefined;
       };
+      /**
+       * The newest capture of what `name` holds, with its revision. A commit or scratch
+       * code can change the value after its producer exported it, and only the next run
+       * captures the change. A cell that runs until then reads what was exported and
+       * records that revision, so it shows outdated.
+       */
+      const newestCapture = (name: string): Staged | undefined => {
+        const held = results.binding(name)?.revision;
+
+        for (
+          let update = held?.update ?? -1;
+          held !== undefined && update >= 0;
+          update--
+        ) {
+          const revision = { ...held, update };
+
+          if (results.capture(name, revision) !== undefined) {
+            const digest = capturedAt(name, revision)?.digest;
+
+            return digest === undefined ? undefined : { revision, digest };
+          }
+        }
+
+        return undefined;
+      };
       let runtime: Runtime | null = null;
       const live = () => (runtime?.phase === "live" ? runtime : null);
 
@@ -1104,12 +1129,10 @@ export const make =
               }
 
               const missing = foreignReads(run, cell).find((name) => {
-                const revision = results.binding(name)?.revision;
-                const held =
-                  revision === undefined ? undefined : capturedAt(name, revision);
+                const held = newestCapture(name);
 
-                if (revision !== undefined && held !== undefined) {
-                  staged.set(name, { revision, digest: held.digest });
+                if (held !== undefined) {
+                  staged.set(name, held);
                 }
 
                 return held === undefined;
