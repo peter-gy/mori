@@ -26,7 +26,7 @@
  * @module
  */
 import { Schemas } from "@mori/protocol/Schemas";
-import type { Change as ProtocolChange } from "@mori/protocol/Schemas";
+import type { CellOutput, Change as ProtocolChange } from "@mori/protocol/Schemas";
 import * as Syntax from "@mori/protocol/Syntax";
 import { Result, Schema } from "effect";
 import * as Session from "./Session.ts";
@@ -171,7 +171,8 @@ function refuse(reason: Reason, subject: string | null, message: string): never 
  * Every change names cells by their exact ids, so a change to a cell `state` no longer
  * holds fails with reason `unknown-cell` rather than reaching another cell. A
  * `set_order` passes its ids through as given, so the host answers an order that a
- * peer changed with `412`. A change's own `base_etag` wins over `read`, and a cell or
+ * peer changed with `412`. So does a replacement that leaves something out while `state`
+ * holds another revision of the cell than the one the caller read. A change's own `base_etag` wins over `read`, and a cell or
  * order that neither names fails with reason `unread`. A cell with withheld source can
  * be deleted or moved, and replaced only with new code. Without an id, a created cell
  * gets one from {@link cellId}, so a caller that retries a request resends the planned
@@ -236,6 +237,27 @@ function compile(
       cell,
       `Cell ${cell} was not read, so the edit could replace a change no one saw.`,
     );
+
+  /**
+   * Plans a replacement, of which `filled` says whether `current` supplied a part.
+   *
+   * `current` can be older or newer than the revision the base names, since a reply
+   * and the stream bring an edit at different times. What it supplies then belongs to
+   * another revision. The request names both, which no document satisfies, so the host
+   * refuses it with the cell as it is now.
+   */
+  const replace = (
+    current: CellOutput,
+    named: string | undefined,
+    cell: Extract<ProtocolChange, { readonly kind: "replace_cell" }>["cell"],
+    filled: boolean,
+  ) => {
+    const base_etag = base(current.id, named);
+    planned.push({ kind: "replace_cell", base_etag, cell });
+    if (filled && base_etag !== "*" && base_etag !== current.etag) {
+      planned.push({ kind: "replace_cell", base_etag: current.etag, cell });
+    }
+  };
 
   const orderBase = (given: string | undefined) =>
     given ??
@@ -311,16 +333,22 @@ function compile(
             `The host withholds the code of cell ${current.id}, so a replacement needs new code.`,
           );
         }
-        planned.push({
-          kind: "replace_cell",
-          base_etag: base(current.id, change.base_etag),
-          cell: {
+        const { name, config } = change.cell;
+        replace(
+          current,
+          change.base_etag,
+          {
             id: current.id,
             code,
-            name: change.cell.name ?? current.name,
-            config: { ...current.config, ...change.cell.config },
+            name: name ?? current.name,
+            config: { ...current.config, ...config },
           },
-        });
+          change.cell.code === undefined ||
+            name === undefined ||
+            Object.keys(current.config).some(
+              (key) => config === undefined || !Object.hasOwn(config, key),
+            ),
+        );
         break;
       }
       case "set_parameter": {
@@ -349,11 +377,12 @@ function compile(
             `${change.name} is a ${parameter.literal.kind}, and ${JSON.stringify(change.value)} is not.`,
           );
         }
-        planned.push({
-          kind: "replace_cell",
-          base_etag: base(current.id, change.base_etag),
-          cell: { id: current.id, code, name: current.name, config: current.config },
-        });
+        replace(
+          current,
+          change.base_etag,
+          { id: current.id, code, name: current.name, config: current.config },
+          true,
+        );
         break;
       }
       case "delete_cell": {

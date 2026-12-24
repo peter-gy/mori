@@ -1,4 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
+import * as Document from "@mori/core/Document";
+import { Schemas } from "@mori/protocol/Schemas";
 import type { CellOutput, DocumentOutput } from "@mori/protocol/Schemas";
 import { Arbitrary, Result, Schema } from "effect";
 import * as Edit from "../src/Edit.ts";
@@ -63,6 +65,53 @@ const refusal = (
   const result = Edit.plan(on, observed, changes);
   return Result.isFailure(result) ? result.failure.reason : null;
 };
+
+/** What a client that follows a host holds of a document. */
+const observed = (at: Document.State): Edit.Observed => ({
+  cells: new Map(
+    [...at.cells].map(([key, entry]) => [key, Document.cellRecord(at, entry)]),
+  ),
+  document: Document.record(at),
+  syntax: null,
+});
+
+describe("Edit.plan from a state and a read of two revisions", () => {
+  const id = Schemas.CellId.make("a");
+  const first = Document.make({
+    notebookId: Schemas.NotebookId.make("n1"),
+    cells: [{ id, code: "a = 1" }],
+  });
+  const edited = Document.apply(first, [
+    {
+      kind: "replace_cell",
+      base_etag: Schemas.Etag.make("*"),
+      cell: { id, code: "a = 2" },
+    },
+  ]);
+  const second = edited._tag === "Applied" ? edited.state : first;
+  const sent = (on: Document.State, read: Document.State, change: Edit.Change) =>
+    Document.apply(
+      second,
+      Schema.decodeUnknownSync(Schemas.EditRequest)({
+        changes: planned([change], Edit.read(observed(read)), observed(on)),
+      }).changes,
+    );
+  const renames = { kind: "replace_cell", cell: { id: "a", name: "total" } } as const;
+
+  it.each([
+    ["the read is newer, as after an accepted edit", first, second],
+    ["the read is older, as for a draft", second, first],
+  ])("never writes back what a change left out when %s", (_, on, read) => {
+    expect(sent(on, read, renames)._tag).toBe("Stale");
+  });
+
+  it("writes a whole cell over the revision the caller read", () => {
+    const whole = { id: "a", code: "a = 3", name: "total", config };
+    expect(sent(first, second, { kind: "replace_cell", cell: whole })._tag).toBe(
+      "Applied",
+    );
+  });
+});
 
 describe("Edit.plan", () => {
   it("keeps the code, name, and settings a replacement leaves out", () => {
