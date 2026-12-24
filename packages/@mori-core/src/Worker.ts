@@ -138,6 +138,7 @@ async function spawn(url: URL, handlers: Handlers): Promise<Supervisor> {
     readers.clear();
   };
   let stopping = false;
+  /** Runs from the first request to stop the pending execution until it ends. */
   let timer: NodeJS.Timeout | undefined;
   let current: Launched | null = null;
 
@@ -146,6 +147,7 @@ async function spawn(url: URL, handlers: Handlers): Promise<Supervisor> {
 
     pending = null;
     clearTimeout(timer);
+    timer = undefined;
     waiting?.resolve(done);
   };
 
@@ -251,10 +253,12 @@ async function spawn(url: URL, handlers: Handlers): Promise<Supervisor> {
     settle(cancelled);
   };
 
-  /** Ends the worker when the execution in progress has not ended in time. */
+  /**
+   * Ends the worker when the execution in progress has not ended in time, counted from
+   * the first request, so asking again never gives a stuck worker longer.
+   */
   const escalate = (launched: Launched) => {
-    clearTimeout(timer);
-    timer = setTimeout(() => terminate(launched), grace);
+    timer ??= setTimeout(() => terminate(launched), grace);
   };
 
   return {

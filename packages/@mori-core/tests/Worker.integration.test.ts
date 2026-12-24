@@ -100,6 +100,23 @@ it.live("delivers the text of a worker it terminates, and nothing afterwards", (
   }).pipe(Effect.scoped),
 );
 
+it.live("ends a worker that ignores an interrupt however often it is asked", () =>
+  Effect.gen(function* () {
+    const { told, session } = yield* run(
+      `for (;;) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);`,
+    );
+
+    // Someone who sees nothing happen asks again, sooner than the worker's time is up.
+    yield* Effect.forkChild(
+      Effect.forever(
+        Effect.andThen(session.interrupt ?? Effect.void, Effect.sleep(200)),
+      ),
+    );
+    yield* Effect.promise(() => until(() => told.includes("done")));
+    expect(told).toEqual(["reset", "done"]);
+  }).pipe(Effect.scoped),
+);
+
 it.live.each([
   ["a message outside the protocol", `print("a"); post({ kind: "done" });`],
   [
