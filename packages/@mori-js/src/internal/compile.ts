@@ -6,9 +6,10 @@
  * the cell assigns without declaring become locals of the function, starting from
  * the value the namespace passes in when it holds one. The value of a final
  * expression statement becomes the execution's output, and a cell that is only a
- * string keeps it as a directive and shows it too. Every loop iteration and function
- * call first checks for an interrupt, which lets the worker stop a synchronous
- * infinite loop and keep its namespace.
+ * string keeps it as a directive and shows it too. Every loop iteration, function call,
+ * and `catch` first checks for an interrupt, which lets the worker stop a synchronous
+ * infinite loop and keep its namespace. So does the code after an `await`, which would
+ * otherwise go on changing shared values once its execution was abandoned.
  *
  * The handle's parameter name does not occur in the cell's source, so it never
  * collides with the cell's own names. The prologue shares the cell's first line, and
@@ -84,7 +85,18 @@ function guard(
       ];
 }
 
-/** The insertions that make loops and functions interruptible. */
+/** Passes the value of an expression through the handle's `method`. */
+const through = (
+  handle: string,
+  method: "resumed" | "each",
+  node: Acorn.Expression,
+  depth: number,
+): Array<Insertion> => [
+  { at: node.start, text: handle + "." + method + "(", closes: false, depth },
+  { at: node.end, text: ")", closes: true, depth },
+];
+
+/** The insertions that make loops, functions, and what follows an `await` interruptible. */
 function interruptible(handle: string, program: Acorn.Program): Array<Insertion> {
   const insertions: Array<Insertion> = [];
 
@@ -99,6 +111,14 @@ function interruptible(handle: string, program: Acorn.Program): Array<Insertion>
       node.type === "DoWhileStatement"
     ) {
       insertions.push(...guard(handle, node.body, depth, false));
+
+      if (node.type === "ForOfStatement" && node.await) {
+        insertions.push(...through(handle, "each", node.right, depth));
+      }
+    } else if (node.type === "CatchClause") {
+      insertions.push(...guard(handle, node.body, depth, false));
+    } else if (node.type === "AwaitExpression") {
+      insertions.push(...through(handle, "resumed", node, depth));
     } else if (
       node.type === "FunctionDeclaration" ||
       node.type === "FunctionExpression" ||

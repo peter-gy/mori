@@ -441,3 +441,51 @@ it.live("skips nothing of a run cancelled as soon as the notebook hands it over"
     });
   }).pipe(Effect.scoped),
 );
+
+it("runs none of an interrupted cell's code after its await", async () => {
+  const s = await open(implementation, {
+    "late.js": notebookFile({
+      log: "const log = [];",
+      awaits: `await new Promise((resolve) => setTimeout(resolve, 300));
+log.push("await");`,
+      catches: `try {
+  await new Promise((_, reject) => setTimeout(reject, 300));
+} catch {
+  log.push("catch");
+}`,
+      iterates: `for await (const _ of (async function* () {
+  await new Promise((resolve) => setTimeout(resolve, 300));
+})()) {}
+log.push("for await");`,
+      count: "log.join()",
+    }),
+  });
+
+  try {
+    const notebook = await s.notebook("late.js");
+
+    await notebook.start();
+    for (const cell of ["awaits", "catches", "iterates"]) {
+      const submitted = data(await notebook.client.run({ cells: [{ id: cell }] }));
+
+      await until(async () =>
+        (await notebook.state()).executions.some(
+          (item) => item.cell_id === cell && item.state.status === "running",
+        ),
+      );
+      data(await notebook.client.interrupt());
+      expect((await notebook.finish(submitted.id)).state).toMatchObject({
+        outcome: { kind: "cancelled" },
+      });
+    }
+    await NodeTimers.setTimeout(500);
+    expect(await notebook.execute("console.log('left:' + log.join())")).toMatchObject({
+      state: { outcome: { kind: "succeeded" } },
+    });
+    expect((await notebook.state()).consoles.map((item) => item.content)).toEqual([
+      { kind: "text", stream: "stdout", text: "left:\n" },
+    ]);
+  } finally {
+    await s.close();
+  }
+});

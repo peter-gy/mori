@@ -11,8 +11,8 @@
  * arrives while a loop or a library call keeps this thread.
  *
  * Shared memory holds an interrupt counter and the last cancelled run. The checks
- * compiled into every loop and function compare them with the context's own
- * generation, even while synchronous code runs, so an interrupt stops every
+ * compiled into every loop and function, and behind every `await`, compare them with the
+ * context's own generation, even while synchronous code runs, so an interrupt stops every
  * execution started before it, including work it left running, and a cancellation
  * stops the work of one run. Later executions start at the new generation. An
  * interrupt also abandons an execution that is awaiting. Values a successful cell
@@ -93,9 +93,13 @@ const stopped = (context: Pick<Context, "run" | "epoch">) =>
   Atomics.load(signals, 1) === context.run ||
   cancelled.has(context.run);
 
-/** What compiled code receives first: the interrupt check and its output slot. */
+/** What compiled code receives first: the interrupt checks and its output slot. */
 interface Handle {
   readonly check: () => void;
+  /** Checks as code goes on after an `await`, whose value it answers. */
+  readonly resumed: <A>(value: A) => A;
+  /** The items of a `for await` loop, with a check once each one and the end arrived. */
+  readonly each: <A>(items: AsyncIterable<A> | Iterable<A>) => AsyncIterable<A>;
   value: unknown;
 }
 
@@ -118,6 +122,20 @@ function check() {
   if (context !== undefined && stopped(context)) {
     throw new Interrupted();
   }
+}
+
+function resumed<A>(value: A): A {
+  check();
+
+  return value;
+}
+
+async function* each<A>(items: AsyncIterable<A> | Iterable<A>) {
+  for await (const item of items) {
+    check();
+    yield item;
+  }
+  check();
 }
 
 /** Joins template parts, inserting markup as is and other values as `text` makes them. */
@@ -281,7 +299,7 @@ async function evaluate(
   context: Context,
   abandoned: Promise<never>,
 ): Promise<Messages.Result> {
-  const handle: Handle = { check, value: undefined };
+  const handle: Handle = { check, resumed, each, value: undefined };
 
   try {
     const compiled: unknown = NodeVm.runInThisContext(request.source, {
