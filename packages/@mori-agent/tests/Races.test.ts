@@ -216,6 +216,36 @@ describe("an edit whose answer was lost", () => {
   }
 });
 
+describe("a name given while the agent's own is on its way", () => {
+  it.live("is what the undo puts back", () =>
+    Effect.gen(function* () {
+      let meanwhile: (() => Promise<void>) | undefined;
+      const { call, person } = yield* open({
+        intercept: async () => {
+          await meanwhile?.();
+          return undefined;
+        },
+      });
+      yield* call(Any, "notebook_read", {});
+      meanwhile = async () => {
+        meanwhile = undefined;
+        await person.client.update({ name: "Theirs" });
+      };
+      const renamed = yield* call(
+        Schema.Struct({ undo: Any, next: Schema.String }),
+        "notebook_manage",
+        { action: { kind: "rename", name: "Mine" } },
+      );
+      expect(renamed.undo).toMatchObject({ name: "Theirs" });
+      expect(renamed.next).toContain("undo");
+      yield* call(Any, "notebook_manage", { action: renamed.undo });
+      yield* Effect.promise(() =>
+        person.waitFor((state) => state.notebook?.name === "Theirs"),
+      );
+    }).pipe(Effect.scoped),
+  );
+});
+
 describe("a runtime someone else starts", () => {
   it.live("at the same time is the one the call runs in", () =>
     Effect.gen(function* () {

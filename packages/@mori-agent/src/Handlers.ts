@@ -420,6 +420,42 @@ const isDone = (state: Session.NotebookState, change: CellEdit.Change) => {
   );
 };
 
+/**
+ * Follows what `view` shows on the notebook's stream until the call ends, to say what a
+ * change without a precondition replaced. `digest` tells two values apart.
+ */
+const watching = <A>(
+  { session }: Hosts.Watched,
+  view: (state: Session.NotebookState) => A,
+  digest: (value: A) => string,
+) =>
+  Effect.acquireRelease(
+    Effect.sync(() => {
+      const first = view(session.state);
+      const values = [first];
+      const digests = [digest(first)];
+      const stop = session.subscribe((state) => {
+        const value = view(state);
+        if (digest(value) !== digests.at(-1)) {
+          values.push(value);
+          digests.push(digest(value));
+        }
+      });
+      return {
+        stop,
+        /** What came right before `made`, and whether the call never saw it. */
+        replacedBy: (made: string) => {
+          const at = Revisions.replacedBy(digests, made);
+          return { before: values[at] ?? first, unseen: at > 0 };
+        },
+      };
+    }),
+    ({ stop }) => Effect.sync(stop),
+  );
+
+const replacedTheirs =
+  "Someone changed this while your edit was on its way, and your edit replaced what they set. `undo` puts theirs back. Tell the person.";
+
 /** What the app config a stream shows holds under `keys`. */
 const heldIn = ({ document }: Session.NotebookState, keys: ReadonlyArray<string>) =>
   Undo.held(document?.app_config ?? {}, keys);
@@ -1572,6 +1608,11 @@ export const layer = Tools.toolkit.toLayer(
               for (const [reference, wanted] of Object.entries(edit.lines)) {
                 lines[(yield* cellOf(opened, reference)).id] = wanted;
               }
+              const lists = yield* watching(
+                opened,
+                ({ breakpoints }) => breakpoints?.cells ?? {},
+                (list) => Reads.digest(json(list)),
+              );
               const { cells } =
                 yield* operations["notebook.extensions.breakpoints.replace"](lines);
               const set = Reads.digest(json(cells));
@@ -1583,9 +1624,11 @@ export const layer = Tools.toolkit.toLayer(
                   Reads.digest(json(breakpoints?.cells ?? {})) === set,
                 2000,
               );
+              const replaced = lists.replacedBy(set);
               return json({
                 breakpoints: cells,
-                undo: { kind: "breakpoints", lines: before, base: set },
+                undo: { kind: "breakpoints", lines: replaced.before, base: set },
+                ...(replaced.unseen && { next: replacedTheirs }),
               });
             }
             case "host_config": {
@@ -1609,8 +1652,11 @@ export const layer = Tools.toolkit.toLayer(
                   ),
                 );
               }
-              const before =
-                opened.session.state.configuration?.source_values[source_id];
+              const values = yield* watching(
+                opened,
+                ({ configuration }) => configuration?.source_values[source_id] ?? {},
+                (held) => Reads.digest(Undo.configured(held, paths)),
+              );
               const { source_values: after } = yield* operations[
                 "notebook.extensions.configuration.set"
               ]({
@@ -1620,16 +1666,21 @@ export const layer = Tools.toolkit.toLayer(
               const base = holding(after);
               // An undo that follows at once compares with what the stream shows.
               yield* Runs.until(opened, holds(base), catchUp);
-              const { undo, lost } = Undo.configuration(before ?? {}, paths);
+              const { before, unseen } = values.replacedBy(base);
+              const { undo, lost } = Undo.configuration(before, paths);
+              const next = advice(
+                unseen ? replacedTheirs : null,
+                lost.length === 0
+                  ? null
+                  : `\`undo\` cannot put back the ${lost.length === 1 ? "secret" : "secrets"} at ${lost.join(", ")}, because the host never shows ${lost.length === 1 ? "it" : "them"}. Tell the person that the old value is gone.`,
+              );
               return json({
                 undo:
                   Object.keys(undo).length === 0
                     ? null
                     : { kind, source_id, ...undo, base },
-                ...(lost.length > 0 && {
-                  lost,
-                  next: `\`undo\` cannot put back the ${lost.length === 1 ? "secret" : "secrets"} at ${lost.join(", ")}, because the host never shows ${lost.length === 1 ? "it" : "them"}. Tell the person that the old value is gone.`,
-                }),
+                ...(lost.length > 0 && { lost }),
+                ...(next !== null && { next }),
               });
             }
           }
@@ -1976,14 +2027,20 @@ export const layer = Tools.toolkit.toLayer(
                   undoOutdated(`The notebook's ${field}`, brief(now())),
                 );
               }
-              const before = now()[field];
+              const values = yield* watching(
+                opened,
+                (state) => (state.notebook ?? opened.record)[field],
+                String,
+              );
               const made = yield* operations["notebook.update"](
                 field === "name" ? { name: value } : { path: value },
               );
               // The next change's undo puts back what the stream shows by then.
               yield* Runs.until(opened, () => now()[field] === made[field], catchUp);
+              const { before, unseen } = values.replacedBy(String(made[field]));
               return json({
                 notebook: brief(made),
+                ...(unseen && { next: replacedTheirs }),
                 undo:
                   before === null || made[field] === null
                     ? null

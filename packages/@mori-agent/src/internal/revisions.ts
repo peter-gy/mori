@@ -103,6 +103,17 @@ export const moved = (state: Shown, changes: ReadonlyArray<Edit.Change>) =>
     return !holds(state, change) && (cell === undefined || state.cells.has(cell));
   });
 
+/**
+ * Which of `shown` a change replaced that made `made`, or -1 when the stream has not
+ * shown it. `shown` holds what the stream showed from the change's check on. A list or a
+ * name that someone set while the request was on its way comes right before the change's
+ * own.
+ */
+export const replacedBy = (shown: ReadonlyArray<string>, made: string): number => {
+  const at = shown.findIndex((value, index) => index > 0 && value === made);
+  return at > 0 ? at - 1 : shown[0] === made ? 0 : -1;
+};
+
 const same = (a: ReadonlyArray<string>, b: ReadonlyArray<string>) =>
   a.length === b.length && a.every((id, index) => id === b[index]);
 
