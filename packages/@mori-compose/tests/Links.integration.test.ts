@@ -2,7 +2,8 @@ import * as Fs from "node:fs/promises";
 import * as Os from "node:os";
 import * as Path from "node:path";
 import * as Session from "@mori/clients/Session";
-import { expect, it } from "vite-plus/test";
+import { Effect } from "effect";
+import { expect, it, vi } from "vite-plus/test";
 import { implementation as js } from "@mori/js/host";
 import { cellFile, open as serve } from "@mori/core/testing/Served";
 import { document, open } from "./host.ts";
@@ -270,6 +271,55 @@ it("waits for a linked composite's run in progress before a subset run reads it"
     const read = await reader.run("total");
     expect(read.state).toMatchObject({ outcome: { kind: "succeeded" } });
     expect((await source).state).toMatchObject({ outcome: { kind: "succeeded" } });
+  } finally {
+    await compose.close();
+  }
+});
+
+it("runs a source once when two composites need the same name from it", async () => {
+  const reader = document({ link: "%%link ./rates.mori\nrate = rate" });
+  const compose = await open({
+    "rates.mori": document({ rate: slow("rate", "2", 500) }),
+    "left.mori": reader,
+    "right.mori": reader,
+  });
+  try {
+    const rates = await compose.notebook("rates.mori");
+    const left = await compose.notebook("left.mori");
+    const right = await compose.notebook("right.mori");
+    await rates.start();
+    await left.start();
+    await right.start();
+    const session = new Session.NotebookSession(
+      Session.connect({ url: compose.client.url, token: "compose" }).notebook(rates.id),
+    );
+    const admitted = new Set<string>();
+    session.subscribe((state) => {
+      for (const id of state.runs.keys()) {
+        admitted.add(id);
+      }
+    });
+    // The source takes a while to admit a run, so both readers find it idle.
+    const admit = compose.host.run;
+    const admissions = vi
+      .spyOn(compose.host, "run")
+      .mockImplementation((request) =>
+        request.notebookId === rates.id
+          ? Effect.delay(admit(request), "500 millis")
+          : admit(request),
+      );
+    try {
+      await session.ready;
+      const runs = await Promise.all([left.run("link"), right.run("link")]);
+      expect(runs.map((run) => run.state)).toMatchObject([
+        { outcome: { kind: "succeeded" } },
+        { outcome: { kind: "succeeded" } },
+      ]);
+      expect(admitted.size).toBe(1);
+    } finally {
+      admissions.mockRestore();
+      session.close();
+    }
   } finally {
     await compose.close();
   }

@@ -48,7 +48,7 @@ import { Features } from "@mori/sql/host";
 import type { Duration } from "effect";
 import { Effect, Layer, Predicate, Schema } from "effect";
 import type { Grant } from "./Sources.ts";
-import type * as Sources from "./Sources.ts";
+import * as Sources from "./Sources.ts";
 import * as Coordinator from "./Coordinator.ts";
 import type * as Engine from "@mori/core/Engine";
 import * as Engines from "./internal/engines.ts";
@@ -251,7 +251,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
   );
   const own: Sources.Own = {
     name: "mori-compose",
-    waits: { current: [] },
+    waits: Sources.waitList(),
     url: "http://127.0.0.1/api/marimo/v1",
     token,
     root,

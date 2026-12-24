@@ -11,11 +11,22 @@
  * state without a next action, other than {@link settled}, shows that every link ends.
  *
  * @covers packages/@mori-compose/src/internal/waits.ts 977d645c90e79872
- * @covers packages/@mori-compose/src/Sources.ts 10b72d1fc7aee80d
+ * @covers packages/@mori-compose/src/Sources.ts#waiting bf1e766c0a5b1767
  * @bounds three notebooks, one link each, any source per link
+ * @omits a source that never ends its run, which the reader's patience bounds, and the
+ * requests links share, which `SourceRuns` checks
+ * @mutation joinsAnyway neverWaitsForItself a wait joins without asking whether its source leads back to it
+ * @mutation keepsTheWait waitsMatchLinks a link that stops waiting leaves its wait behind
+ * @mutation refusalKeepsRunning deadlock a refused link does not fail, so its notebook's run goes on
  * @module
  */
 import * as Waits from "../src/internal/waits.ts";
+
+const variant = "none" as
+  | "none"
+  | "joinsAnyway"
+  | "keepsTheWait"
+  | "refusalKeepsRunning";
 
 type Notebook = "a" | "b" | "c";
 
@@ -50,13 +61,13 @@ export const waitsFor = (notebook: Notebook) => {
     return;
   }
   const cycle = Waits.path(waits, source, notebook);
-  if (cycle === null) {
+  if (cycle === null || variant === "joinsAnyway") {
     waits = [
       ...waits,
       { waiter: notebook, source, label: source, names: ["x"], cycle: null },
     ];
     runs.set(notebook, "waiting");
-  } else {
+  } else if (variant !== "refusalKeepsRunning") {
     // The refused link fails, which ends its notebook's run.
     waits = Waits.mark(waits, cycle, "refused");
     runs.set(notebook, "ended");
@@ -76,7 +87,9 @@ export const stopsWaiting = (notebook: Notebook) => {
   ) {
     return;
   }
-  waits = Waits.leave(waits, notebook);
+  if (variant !== "keepsTheWait") {
+    waits = Waits.leave(waits, notebook);
+  }
   runs.set(notebook, "ended");
 };
 

@@ -9,7 +9,7 @@ import * as Session from "@mori/clients/Session";
 import { expect, it } from "vite-plus/test";
 import { implementation as js } from "@mori/js/host";
 import { cellFile, open as serve } from "@mori/core/testing/Served";
-import { Sources } from "../src/Sources.ts";
+import { Sources, waitList } from "../src/Sources.ts";
 import { document, open } from "./host.ts";
 
 const notebookFile = cellFile("//");
@@ -26,7 +26,7 @@ it("reconnects to a source catalog after its stream gave up on a failing host", 
     url: source.url,
     token: source.token,
     root,
-    waits: { current: [] },
+    waits: waitList(),
     fetch: async (url, init) => {
       requests += 1;
       return refusing ? new Response(null, { status: 500 }) : fetch(url, init);
@@ -73,7 +73,7 @@ async function interrupted() {
     url: source.url,
     token: source.token,
     root,
-    waits: { current: [] },
+    waits: waitList(),
     fetch: async (url, init) => {
       if (!/\/notebooks\/[^/]+\/events/.test(String(url))) {
         return fetch(url, init);

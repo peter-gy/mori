@@ -31,7 +31,7 @@ import type * as Protocol from "@mori/core/Protocol";
 import type { VariableOutput } from "@mori/protocol/Schemas";
 import * as Trace from "@mori/core/Trace";
 import * as Value from "@mori/core/Value";
-import { Data, Duration, Effect, Predicate, Schema } from "effect";
+import { Data, Deferred, Duration, Effect, Exit, Predicate, Schema } from "effect";
 import * as Waits from "./internal/waits.ts";
 import * as Python from "./Python.ts";
 import type * as Spool from "./Spool.ts";
@@ -88,10 +88,30 @@ export interface Own {
   readonly waits: WaitList;
 }
 
-/** The waits between one host's notebooks, as they stand now. */
+/** What one host's notebooks wait for from each other, as it stands now. */
 interface WaitList {
   current: Waits.Waits;
+  /** The last run a link asked each notebook for, so others wait for it and ask for none. */
+  readonly asked: Map<string, Asked>;
 }
+
+/** A run a link asked another notebook of its host for. */
+interface Asked {
+  /** The run, once the notebook admitted it. */
+  run: string | null;
+  /** When the link that asked saw it end, or gave up on it. */
+  ended: number | null;
+  readonly done: Deferred.Deferred<void>;
+}
+
+/**
+ * The longest a link waits for its own stream to show a run another link saw end. It
+ * ends the wait for a run whose record the notebook has since retired.
+ */
+const lag = 1000;
+
+/** The waits of a host none of whose notebooks waits. */
+export const waitList = (): WaitList => ({ current: [], asked: new Map() });
 
 /** The notebook whose link waits on a source, and how long each of its waits may last. */
 export interface Reader {
@@ -671,10 +691,10 @@ const bounded = <A>(
  * Runs the cells of a composite on the link's own host that bind any of `names` it does
  * not bind yet, starting its runtime first, so a link can read a notebook nobody has
  * run. A source with a run in progress may be about to bind them, so the link waits for
- * that run first. A source that already waits, directly or through others, for the
- * reader's own run can do neither, so a name it lacks fails the link at once, with which
- * notebook waits for which. Whatever the runs leave unbound, the link reports when it
- * reads the name.
+ * that run first, and for one another link of the host asked for. A source that already
+ * waits, directly or through others, for the reader's own run can do neither, so a name
+ * it lacks fails the link at once, with which notebook waits for which. Whatever the runs
+ * leave unbound, the link reports when it reads the name.
  */
 export const prepare = (
   binding: Binding,
@@ -683,91 +703,136 @@ export const prepare = (
 ): Effect.Effect<void, SourceError> => {
   const session = binding.session;
   const label = labelOf(binding);
-  /** Why the source could not finish its own links, once another link found out. */
-  const cycle = () =>
-    binding.own?.current.find((wait) => wait.waiter === reader.notebook)?.cycle ?? null;
+  const own = binding.own;
   const missing = () => names.filter((name) => variable(binding, name) === undefined);
   let owed = "finish its run";
 
-  if (
-    binding.own === undefined ||
-    (missing().length === 0 && !running(session.state))
-  ) {
+  if (own === undefined || (missing().length === 0 && !running(session.state))) {
     return Effect.void;
   }
 
-  return waiting(
-    binding,
-    names,
-    reader,
-    () => owed,
-    Effect.gen(function* () {
-      yield* until(binding, (state) => !running(state));
-      if (missing().length === 0) {
-        return;
-      }
-      owed = "start its runtime";
-      const runtime = yield* Session.readyRuntime(session, { timeout: 30_000 }).pipe(
-        Effect.mapError((error) =>
-          unavailable(`${label} has no runtime to run in: ${error.message}`),
-        ),
-      );
-      owed = "analyze its cells";
-      yield* until(binding, (state) => Session.analysis(state) !== null);
-      const state = session.state;
-      const analysis = Session.analysis(state);
-      const defs = missing();
-      if (runtime === null || analysis === null) {
-        return;
-      }
-      // A manual cell changes something outside the notebook, so a link never runs it,
-      // nor a cell it holds, which a run could only skip.
-      const manual = (id: string) => state.syntax?.cells[id]?.manual === true;
-      const freshness = Freshness.compute(state);
-      const residency = Freshness.residency(state);
-      const held = Freshness.held(
-        Object.entries(analysis.cells).map(([id, cell]) => {
-          const fresh = freshness.get(id) ?? { status: "unexecuted" as const };
-          return {
-            id,
-            parents: cell.parents ?? [],
-            manual: manual(id),
-            needsRun: Freshness.needsRun(fresh, residency.get(id)),
-            failed: Freshness.isFailed(fresh),
-          };
+  /** Has the source run `cells`, which other links wait for instead of asking too. */
+  const ask = (cells: ReadonlyArray<{ readonly id: string }>, defs: string) =>
+    Effect.acquireUseRelease(
+      Effect.sync(() => {
+        const asked: Asked = { run: null, ended: null, done: Deferred.makeUnsafe() };
+
+        own.asked.set(binding.notebook.id, asked);
+
+        return asked;
+      }),
+      (asked) =>
+        Effect.gen(function* () {
+          const submitted = yield* Effect.tryPromise({
+            try: (signal) => session.client.run({ cells, signal }),
+            catch: failed,
+          });
+          if (!submitted.ok) {
+            return yield* Effect.fail(
+              unavailable(
+                `${label} refused to run the cells that bind ${defs}: ${submitted.problem.title}`,
+              ),
+            );
+          }
+          asked.run = submitted.data.id;
+          yield* until(binding, completed(submitted.data.id));
         }),
-      );
-      const cells = Object.entries(analysis.cells)
-        .filter(
-          ([id, cell]) =>
-            cell.defs.some((def) => defs.includes(def)) && !manual(id) && !held.has(id),
-        )
-        .map(([id]) => ({ id }));
-      if (cells.length === 0) {
-        return;
-      }
-      owed = `run the cells that bind ${defs.join(", ")}`;
-      const submitted = yield* Effect.tryPromise({
-        try: (signal) => session.client.run({ cells, signal }),
-        catch: failed,
-      });
-      if (!submitted.ok) {
-        return yield* Effect.fail(
-          unavailable(
-            `${label} refused to run the cells that bind ${defs.join(", ")}: ${submitted.problem.title}`,
-          ),
-        );
-      }
-      yield* until(
-        binding,
-        (current) => current.runs.get(submitted.data.id)?.state.status === "completed",
-      );
-      const refused = cycle();
-      if (refused !== null && missing().length > 0) {
-        return yield* Effect.fail(unavailable(refused));
-      }
-    }),
-  ).pipe(
+      (asked) =>
+        Effect.sync(() => {
+          asked.ended = Date.now();
+          Deferred.doneUnsafe(asked.done, Exit.void);
+        }),
+    );
+
+  /**
+   * Waits for the run another link asked for, until this link's stream shows its end as
+   * well. Answers whether there was one to wait for.
+   */
+  const joined = Effect.gen(function* () {
+    const asked = own.asked.get(binding.notebook.id);
+
+    if (asked === undefined) {
+      return false;
+    }
+    if (asked.ended === null) {
+      yield* Deferred.await(asked.done);
+      return true;
+    }
+    const left = asked.ended + lag - Date.now();
+
+    if (asked.run === null || left <= 0 || completed(asked.run)(session.state)) {
+      return false;
+    }
+    yield* until(binding, completed(asked.run)).pipe(Effect.timeoutOption(left));
+    return true;
+  });
+
+  const bind: Effect.Effect<void, SourceError> = Effect.gen(function* () {
+    owed = "finish its run";
+    yield* until(binding, (state) => !running(state));
+    if (missing().length === 0) {
+      return;
+    }
+    owed = "start its runtime";
+    const runtime = yield* Session.readyRuntime(session, { timeout: 30_000 }).pipe(
+      Effect.mapError((error) =>
+        unavailable(`${label} has no runtime to run in: ${error.message}`),
+      ),
+    );
+    owed = "analyze its cells";
+    yield* until(binding, (state) => Session.analysis(state) !== null);
+    const state = session.state;
+    const analysis = Session.analysis(state);
+    const defs = missing();
+    if (runtime === null || analysis === null) {
+      return;
+    }
+    // A manual cell changes something outside the notebook, so a link never runs it,
+    // nor a cell it holds, which a run could only skip.
+    const manual = (id: string) => state.syntax?.cells[id]?.manual === true;
+    const freshness = Freshness.compute(state);
+    const residency = Freshness.residency(state);
+    const held = Freshness.held(
+      Object.entries(analysis.cells).map(([id, cell]) => {
+        const fresh = freshness.get(id) ?? { status: "unexecuted" as const };
+        return {
+          id,
+          parents: cell.parents ?? [],
+          manual: manual(id),
+          needsRun: Freshness.needsRun(fresh, residency.get(id)),
+          failed: Freshness.isFailed(fresh),
+        };
+      }),
+    );
+    const cells = Object.entries(analysis.cells)
+      .filter(
+        ([id, cell]) =>
+          cell.defs.some((def) => defs.includes(def)) && !manual(id) && !held.has(id),
+      )
+      .map(([id]) => ({ id }));
+    if (cells.length === 0) {
+      return;
+    }
+    owed = `run the cells that bind ${defs.join(", ")}`;
+    const waited = yield* joined;
+    if (!waited) {
+      yield* ask(cells, defs.join(", "));
+    }
+    if (missing().length === 0) {
+      return;
+    }
+    /** Why the source could not finish its own links, once another link found out. */
+    const refused = own.current.find((wait) => wait.waiter === reader.notebook)?.cycle;
+    if (typeof refused === "string") {
+      return yield* Effect.fail(unavailable(refused));
+    }
+    // The other link's run was for its own names, so this one looks again.
+    if (waited) {
+      return yield* bind;
+    }
+  });
+
+  return waiting(binding, names, reader, () => owed, bind).pipe(
     // The source holds every name, so the link can read it whatever else the source does.
     Effect.catch((error) =>
       missing().length === 0 ? Effect.void : Effect.fail(error),
