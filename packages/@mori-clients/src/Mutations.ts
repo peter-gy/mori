@@ -93,6 +93,17 @@ export const Intents = Context.Reference<keyof typeof intents>(
   { defaultValue: () => "work" },
 );
 
+/**
+ * Hears the key each request goes out under, before it leaves.
+ *
+ * An identical request in doubt gives its key to the next one, which then goes out under
+ * a key its caller did not name.
+ */
+export const Sent = Context.Reference<(key: string) => void>(
+  "@mori/clients/Mutations/Sent",
+  { defaultValue: () => () => {} },
+);
+
 /** The notebook a request's address names, or null for a request of the whole host. */
 const notebookOf = ({ url }: HttpClientRequest.HttpClientRequest) =>
   /\/notebooks\/([^/]+)/.exec(url)?.[1] ?? null;
@@ -215,6 +226,7 @@ export function make(http: HttpClient.HttpClient): Mutations {
     );
     const { entry } = claimed;
     keys = claimed.keys;
+    (yield* Sent)(entry.key);
     /** Whether an earlier try may have reached the host. */
     let doubtful = entry.key !== key;
 

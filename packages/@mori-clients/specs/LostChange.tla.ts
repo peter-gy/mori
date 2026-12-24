@@ -15,8 +15,8 @@
  * @covers packages/@mori-clients/src/internal/shown.ts#see af57d27b8bb4821c
  * @covers packages/@mori-clients/src/internal/already.ts d00b0f46bbf6d924
  * @covers packages/@mori-clients/src/Client.ts#already a4bd61ef678de04e
- * @covers packages/@mori-clients/src/Mutations.ts#make.mutate d31e5c51c27f0f80
- * @covers packages/@mori-clients/src/Client.ts#Client.#anew 2792a1311bc9e77f
+ * @covers packages/@mori-clients/src/Mutations.ts#make.mutate 79b1aa5bfb20cc1a
+ * @covers packages/@mori-clients/src/Client.ts#Client.#anew b83881974bd2753b
  * @covers packages/@mori-core/src/Document.ts#apply 76dfb9da20e686f7
  * @bounds one cell, two changes by another client, two calls, one lost answer, one restart
  * @omits The order, created and deleted cells, and the app config, which Retries.integration.test.ts sends to a real host.

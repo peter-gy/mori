@@ -20,7 +20,7 @@
  * @covers packages/@mori-core/src/Host.ts#make.standing eb12620d0639f122
  * @covers packages/@mori-core/src/Host.ts#make.mutate 37d32f11a2a87f59
  * @covers packages/@mori-core/src/Host.ts#make.host.create 5afaca06d6d2f351
- * @covers packages/@mori-clients/src/Mutations.ts#make.mutate d31e5c51c27f0f80
+ * @covers packages/@mori-clients/src/Mutations.ts#make.mutate 79b1aa5bfb20cc1a
  * @covers packages/@mori-core/src/Idempotency.ts#make.sweep d3d506b17c107acf
  * @covers packages/@mori-core/src/Idempotency.ts#make.settle 50760cc3ddee1600
  * @covers packages/@mori-core/src/Http.ts#security d6b4650583532965

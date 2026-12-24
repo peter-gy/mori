@@ -69,10 +69,16 @@ interface Mutation {
   /**
    * The `Idempotency-Key` to send the request under. A caller that outlives this client,
    * such as a page that reloads, keeps it with the request to send both again, which the
-   * host answers as it did the first time. Edits, runs, saves and configurations take
-   * one. Defaults to a key of the client's own.
+   * host answers as it did the first time. Edits, runs, saves, configurations and binding
+   * commits take one. Defaults to a key of the client's own.
    */
   readonly key?: string | undefined;
+  /**
+   * Hears which key the request really goes out under, before it leaves. An identical
+   * request that got no answer gives its key to this one, and a request that comes again
+   * after this client is gone needs that key.
+   */
+  readonly onKey?: ((key: string) => void) | undefined;
   /**
    * The marimo session a run belongs to, sent as `Marimo-Session-Id`. The reference
    * host reads it to decide whether the run may prompt for input.
@@ -96,12 +102,15 @@ interface Follow {
   readonly onRefused?: ((refusal: StreamRefused) => void) | undefined;
 }
 
+/** The key a caller gives a request. */
+type Named = Pick<Mutation, "key" | "onKey">;
+
 /** The caller's key, for the first request only: what is left of one is another request. */
-const firstOf = ({ key }: Mutation) => {
-  let first = key;
+const firstOf = ({ key, onKey }: Mutation) => {
+  let first: Named = { key, onKey };
   return () => {
     const taken = first;
-    first = undefined;
+    first = {};
     return taken;
   };
 };
@@ -501,16 +510,17 @@ export class Client {
       idempotencyKey: string,
     ) => Effect.Effect<[A, HttpClientResponse.HttpClientResponse], E>,
     ended: (reply: A) => boolean,
-    named?: string,
+    named: Named = {},
   ) {
     return Effect.suspend(() => {
-      const key = named ?? this.#key();
+      const key = named.key ?? this.#key();
       return send(key).pipe(
         Effect.flatMap((answer) =>
           answer[1].request.headers["idempotency-key"] !== key && ended(answer[0])
             ? send(this.#key())
             : Effect.succeed(answer),
         ),
+        Effect.provideService(Mutations.Sent, (sent) => named.onKey?.(sent)),
       );
     });
   }
@@ -753,14 +763,14 @@ export class Client {
         key: string,
       ) => Effect.Effect<[A, HttpClientResponse.HttpClientResponse], E>,
       ended: (shown: Shown.Shown, reply: A) => boolean,
-      key?: string,
+      named?: Named,
     ) =>
       Effect.suspend(() => {
         const views = this.#views(id);
         return this.#anew(
           send,
           (reply) => views.some((shown) => ended(shown, reply)),
-          key,
+          named,
         );
       });
     return {
@@ -837,7 +847,7 @@ export class Client {
                   payload: Schema.decodeUnknownSync(Schemas.RunRequest)({ cells }),
                 }),
               Shown.knownRun,
-              options.key,
+              options,
             ),
           ),
           options,
@@ -926,7 +936,7 @@ export class Client {
                       : { decisions: options.decisions },
                 }),
               Shown.replacedSave,
-              options.key,
+              options,
             ),
           ),
           options,
@@ -1003,11 +1013,13 @@ export class Client {
         options: Mutation = {},
       ) =>
         this.#reply(
-          this.#api["mori.binding"].commit({
-            ...call(),
-            params: { ...params, id },
-            payload: Schema.decodeUnknownSync(Commit)(payload),
-          }),
+          this.#api["mori.binding"]
+            .commit({
+              ...(options.key === undefined ? call() : keyed(options.key)),
+              params: { ...params, id },
+              payload: Schema.decodeUnknownSync(Commit)(payload),
+            })
+            .pipe(Effect.provideService(Mutations.Sent, (key) => options.onKey?.(key))),
           options,
           Schema.is(StaleBindingProblem),
         ),
