@@ -308,11 +308,10 @@ export const endCell = (outcome: "succeeded" | "failed" | "cancelled") => {
     return;
   }
   if (outcome !== "succeeded" && transaction.length > 0 && opened) {
-    if (variant === "leavesOpen") {
-      leftOpen = true;
-    } else {
+    if (variant !== "leavesOpen") {
       undoAll();
     }
+    leftOpen = leftOpen || snapshots.length > 0;
   }
   if (outcome === "cancelled" && variant === "forgetsCancelled") {
     endCellState();

@@ -333,17 +333,27 @@ describe("a SQLite reader", () => {
 
   it.live("keeps what came before the savepoint a cell returns to", () =>
     Effect.gen(function* () {
-      const s = yield* start("sqlite", cells);
-      yield* s.run("made");
-      yield* runs(s, "opening", "BEGIN; INSERT INTO t VALUES (1)");
-      yield* runs(s, "mark", "SAVEPOINT here");
-      yield* runs(s, "writer", "INSERT INTO t VALUES (2)");
-      expect(yield* count(s)).toBe("2");
-      yield* runs(s, "back", "ROLLBACK TO here");
+      const s = yield* start("sqlite", {
+        ...cells,
+        opening: "BEGIN; INSERT INTO t VALUES (1)",
+        mark: "SAVEPOINT here",
+        writer: "INSERT INTO t VALUES (2)",
+        back: "ROLLBACK TO here",
+      });
+      yield* s.run("made", "reader");
+      // Running the cell that makes the table ran its writers, and here they run in turn.
+      yield* s.execute("ROLLBACK; DELETE FROM t");
+      for (const id of ["opening", "mark", "writer", "reader"]) {
+        expect((yield* s.run(id)).outcome).toBe("succeeded");
+      }
+      expect((yield* s.read("reader"))?.first).toBe("2");
+      const before = s.unbound().length;
+      yield* s.run("back");
 
       expect(s.current("reader")).toBe(false);
-      expect(s.unbound()).toEqual(["mark", "writer", "reader"]);
-      expect(yield* count(s)).toBe("1");
+      expect(s.unbound().slice(before)).toEqual(["mark", "writer", "reader"]);
+      yield* s.run("reader");
+      expect((yield* s.read("reader"))?.first).toBe("1");
     }).pipe(Effect.scoped),
   );
 
