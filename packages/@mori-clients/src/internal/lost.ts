@@ -4,7 +4,8 @@
  * A run a caller waits for may not have arrived yet, since a reply can overtake the
  * run's events, so its absence alone says nothing. It is lost once the stream removed
  * it, once a snapshot left out a run the stream had shown, or once the records are
- * complete on a connection that was requested after the host had accepted the run.
+ * complete on a connection that was requested after the host had accepted the run. A
+ * session that hears nothing asks for the run, and notes the host's answer as a removal.
  *
  * @module
  */

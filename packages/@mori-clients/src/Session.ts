@@ -44,6 +44,7 @@ import type {
   Problem,
 } from "./Client.ts";
 import * as Freshness from "./Freshness.ts";
+import * as Executions from "./internal/executions.ts";
 import * as Lost from "./internal/lost.ts";
 import * as Records from "./internal/records.ts";
 import * as MarimoSyntax from "./MarimoSyntax.ts";
@@ -749,7 +750,7 @@ function reduceNotebook(
         requests: drop(s.requests, e.data.id),
       };
     case "execution":
-      return { ...s, executions: put(s.executions, e.data.execution) };
+      return { ...s, executions: Executions.publish(s.executions, e.data.execution) };
     case "execution.removed": {
       const belongs = (item: { readonly execution_id: string }) =>
         item.execution_id === e.data.id;
@@ -776,6 +777,9 @@ function reduceNotebook(
       return s;
   }
 }
+
+/** How soon after a reply its events follow on the stream, in milliseconds. */
+const overtaken = 1000;
 
 /**
  * One notebook's state, followed until {@link NotebookSession.close}.
@@ -804,6 +808,8 @@ export class NotebookSession {
   #ledger = Lost.empty;
   /** Whether the stream carries runs, so that a missing one says something. */
   readonly #followsRuns: boolean;
+  /** Ends each question about a run that {@link NotebookSession.dropped} may ask. */
+  readonly #questions = new Map<string, () => void>();
 
   constructor(client: NotebookClient, options: NotebookSessionOptions = {}) {
     this.client = client;
@@ -935,15 +941,60 @@ export class NotebookSession {
    * A check of whether the host dropped a run that it had accepted by this call.
    *
    * A reply can overtake the run's own events, so a run {@link NotebookState.runs}
-   * does not hold may still arrive. Once this holds, it never will.
+   * does not hold may still arrive. Once this holds, it never will. A run that nothing
+   * was heard of for a second is asked for, on a stream of that run alone.
    */
   dropped(runId: string): () => boolean {
     const asked = this.#ledger.requested;
+    this.#ask(runId);
 
     return () =>
       this.#followsRuns &&
       !Records.shown(this.#records).runs.has(runId) &&
       Lost.lost(this.#ledger, runId, asked);
+  }
+
+  /**
+   * Asks the host for a run the session does not show a second from now. A stream of the
+   * run that is complete without it says that the host no longer keeps it.
+   *
+   * It asks while the session is live, since only then does an answer that the host
+   * keeps the run mean that the run's events, or its removal, are still to come.
+   */
+  #ask(runId: string): void {
+    const known = () => Records.shown(this.#records).runs.has(runId);
+
+    if (!this.#followsRuns || this.#questions.has(runId) || known()) {
+      return;
+    }
+    const timer = setInterval(() => {
+      if (!known() && this.#stopped() === undefined && !observed(this.#state)) {
+        return;
+      }
+      clearInterval(timer);
+      this.#questions.delete(runId);
+      if (known() || this.#stopped() !== undefined) {
+        return;
+      }
+      const stream = this.client.events({ kinds: ["run"], runId });
+      let kept = false;
+      this.#questions.set(runId, stream.close);
+      stream.subscribe(
+        (event) => {
+          kept ||= event.event === "run";
+          if (event.event !== "ready") {
+            return;
+          }
+          stream.close();
+          if (!kept) {
+            this.#ledger = Lost.drop(this.#ledger, [runId]);
+            this.#publish(null);
+          }
+        },
+        () => this.#questions.delete(runId),
+      );
+    }, overtaken);
+    this.#questions.set(runId, () => clearInterval(timer));
   }
 
   /** Whether `event` was echoed from a mutation sent by this session's client. */
@@ -955,6 +1006,10 @@ export class NotebookSession {
   close(): void {
     this.#closed = true;
     this.#events.close();
+    for (const end of this.#questions.values()) {
+      end();
+    }
+    this.#questions.clear();
     this.#status = "closed";
     this.#publish(null);
   }
@@ -1260,9 +1315,6 @@ const changing = (state: NotebookState) =>
   (state.runtime?.state.status === "starting" ||
     state.runtime?.state.status === "stopping");
 
-/** How long after a reply its event may still arrive on the stream, in milliseconds. */
-const overtaken = 2000;
-
 /**
  * Waits for a ready runtime, starting one when permitted by the caller and host.
  *
@@ -1363,7 +1415,7 @@ export const readyRuntime = Effect.fnUntraced(function* (
       const joined = yield* wait(
         ({ runtime }) =>
           runtime?.state.status === "starting" || runtime?.state.status === "ready",
-        Math.min(timeout, overtaken),
+        Math.min(timeout, 2 * overtaken),
       ).pipe(Effect.mapError(() => requested.failure));
       runtimeId = joined.runtime?.id;
     }

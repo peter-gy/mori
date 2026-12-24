@@ -764,3 +764,30 @@ describe("readyRuntime", () => {
     expect(after._tag).toBe("Failure");
   });
 });
+
+describe("a run that came and went", () => {
+  it("ends the wait of a client that never saw it", async () => {
+    const served = await host([["a", "let x = 1"]]);
+    const worker = follow(served);
+    await Effect.runPromise(Session.readyRuntime(worker));
+    const runs = [];
+    for (let count = 0; count < 2; count += 1) {
+      const run = await worker.client.run({ cells: [{ id: "a" }] });
+      if (!run.ok) {
+        throw new Error(run.problem.title);
+      }
+      await worker.settled(run.data.id);
+      runs.push(run.data.id);
+    }
+    const [replaced = "", kept = ""] = runs;
+    const late = follow(served);
+    await late.ready;
+
+    await expect(late.settled(replaced, 10_000)).rejects.toBeInstanceOf(
+      Session.RunLost,
+    );
+    expect((await late.settled(kept)).id).toBe(kept);
+    // The question left no attachment behind.
+    await late.waitFor(({ attachments }) => attachments.size === 2);
+  });
+});

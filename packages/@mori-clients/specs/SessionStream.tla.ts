@@ -12,7 +12,7 @@
  * the edit. A run leaves the host, or is lost with the process that had it.
  *
  * @covers packages/@mori-clients/src/internal/records.ts 7c8c68c10edb4b6a
- * @covers packages/@mori-clients/src/Session.ts#NotebookSession 33dfde2c38ebee11
+ * @covers packages/@mori-clients/src/Session.ts#NotebookSession 94275e1a37fe235b
  * @covers packages/@mori-clients/src/Client.ts#follow 51e9f107810d5ed1
  * @covers packages/@mori-core/src/Records.ts#make f628f63badf7e6e8
  * @bounds two cells, one edit, one run, one restart, one dropped connection

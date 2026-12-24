@@ -4,19 +4,23 @@
  * A client asks the host for a run and waits for it to complete on the session's
  * stream. The reply travels beside the stream, so it can overtake the run's events or
  * come long after them. The run completes and later leaves the host, or is lost with
- * the process that had it, and the stream drops, resumes or starts over meanwhile. The
+ * the process that had it, and the stream drops, resumes or starts over meanwhile. When
+ * nothing on the stream explains a missing run, the session asks the host for it. The
  * decision that the run is lost is the shipped code.
  *
- * @covers packages/@mori-clients/src/internal/lost.ts 5c0441ff13b7a226
+ * @covers packages/@mori-clients/src/internal/lost.ts e2d39b4e98005a44
+ * @covers packages/@mori-clients/src/Session.ts#NotebookSession.constructor 8a07fae9ed45c012
  * @covers packages/@mori-clients/src/Session.ts#NotebookSession.settled 4ae8e8c7e1f1eabb
- * @covers packages/@mori-clients/src/Session.ts#NotebookSession.dropped 62b1046151591227
+ * @covers packages/@mori-clients/src/Session.ts#NotebookSession.dropped 8c72026d11613096
+ * @covers packages/@mori-clients/src/Session.ts#NotebookSession.#ask 0d6b5e004452aa4a
  * @bounds one run, one restart, one dropped connection
  * @omits The caller's timeout, which ends a wait for a run that never completes.
+ * @omits How soon a wait ends. A removal the stream showed ends it at once, which Session.test.ts checks, and without it the question would a second later.
  * @omits The rest of the notebook, which `SessionStream` covers.
  * @mutation trustsAnyReady lostRunsAreGone A resync that predates the run would count as proof that it is gone.
  * @mutation waitsForTheRunOnly waitEnds A wait for a run the host dropped would go on.
- * @mutation forgetsRemovals waitEnds A run that left before its reply arrived would be waited for.
- * @finding leavesUnseen waitEnds A run that completes and leaves before the client first follows its host, or follows it again after a restart, is waited for until the caller's timeout, since nothing on the stream tells it from a run still to come.
+ * @mutation asksNobody waitEnds A run that came and went before the client followed its host would be waited for.
+ * @mutation asksTooSoon waitEnds The host would be asked before the stream is complete, and the run could leave between its answer and the snapshot.
  * @module
  */
 import * as Lost from "../src/internal/lost.ts";
@@ -25,8 +29,8 @@ const variant = "none" as
   | "none"
   | "trustsAnyReady"
   | "waitsForTheRunOnly"
-  | "forgetsRemovals"
-  | "leavesUnseen";
+  | "asksNobody"
+  | "asksTooSoon";
 
 type Run = "none" | "queued" | "completed";
 type Frame = "queued" | "completed" | "removed" | "reset" | "ready";
@@ -52,6 +56,8 @@ let ledger = Lost.empty;
 // The reply, then the wait with the number of connections requested when it began.
 let wait: "idle" | "replied" | "unanswered" | "waiting" | "completed" | "lost" = "idle";
 let asked = 0;
+// What the host said of the run on a stream of that run alone.
+let question: "unasked" | "kept" | "gone" | "answered" = "unasked";
 
 const send = (frame: Frame) => {
   if (link === "open") {
@@ -78,12 +84,9 @@ export const complete = () => {
   send("completed");
 };
 
-/**
- * A later run of the cell takes the completed one's place. A host keeps a run for
- * longer than a client that has not followed its process takes to do so.
- */
+/** A later run of the cell takes the completed one's place, however soon. */
 export const release = () => {
-  if (run !== "completed" || (variant !== "leavesUnseen" && followed !== restarted)) {
+  if (run !== "completed") {
     return;
   }
   run = "none";
@@ -183,9 +186,7 @@ export const deliver = () => {
       break;
     case "removed":
       shown = "none";
-      if (variant !== "forgetsRemovals") {
-        ledger = Lost.drop(ledger, ["r1"]);
-      }
+      ledger = Lost.drop(ledger, ["r1"]);
       break;
     case "reset":
       held = resyncing ? held : shown;
@@ -207,6 +208,36 @@ export const deliver = () => {
   judge();
 };
 
+/**
+ * #ask(): the host's answer, as of when it opens the stream of the run.
+ *
+ * @fair The session asks once it heard nothing for a second.
+ */
+export const ask = () => {
+  const live = link === "open" && ledger.complete === ledger.requested && !resyncing;
+  if (
+    wait !== "waiting" ||
+    question !== "unasked" ||
+    (!live && variant !== "asksTooSoon") ||
+    variant === "asksNobody"
+  ) {
+    return;
+  }
+  question = run === "none" ? "gone" : "kept";
+};
+
+/** @fair The answer arrives, on a connection the stream makes again when it breaks. */
+export const hear = () => {
+  if (question !== "kept" && question !== "gone") {
+    return;
+  }
+  if (question === "gone") {
+    ledger = Lost.drop(ledger, ["r1"]);
+  }
+  question = "answered";
+  judge();
+};
+
 // Rules
 
 /** A run is called lost only when the host does not keep it. */
@@ -223,7 +254,8 @@ const over = () => ended() || wait === "unanswered";
 export const waitEnds = () => wait === "waiting";
 
 export const stops = () => {
-  if (over() || (link === "open" && wire.length === 0)) {
+  const heard = question === "answered" || variant === "asksNobody";
+  if (over() || (link === "open" && wire.length === 0 && wait === "waiting" && heard)) {
     process.exit();
   }
 };

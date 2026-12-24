@@ -12,8 +12,11 @@
  * runtime and publishes its replacement `starting`. So does a reset, which an engine
  * reports when it terminated a worker that ignored an interrupt and so lost every
  * value the runtime held, as `Worker.ts` does.
+ *
  * A cell's previous result stays published while its next execution runs and until the
- * host drops it, one event after the next one completed.
+ * host drops it, one event after the next one completed. The protocol lets the host
+ * publish that result again meanwhile, when the cell's code updates a value it read. No
+ * known host does, but a client that resumes then holds the new execution before it.
  *
  * Cell `a` binds `x` and cell `b` reads it. Two sets of rules hold the shipped code.
  * Freshness is the protocol's: a result is current exactly when its fingerprint matches
@@ -27,8 +30,11 @@
  * @covers packages/@mori-clients/src/Freshness.ts#boundSince d8655b309989dee2
  * @covers packages/@mori-clients/src/Freshness.ts#residency c972689d3ecbf1c1
  * @covers packages/@mori-clients/src/Freshness.ts#needsRun 7a246a7768412c62
+ * @covers packages/@mori-clients/src/internal/executions.ts a667314c96d9e4f9
+ * @covers packages/@mori-clients/src/Session.ts#reduceNotebook fd72a3f09368b5fb
  * @covers packages/@mori-core/src/internal/executions.ts#Executions.plan d7e050ba46a51517
  * @covers packages/@mori-core/src/internal/executions.ts#Executions.complete 402ed7dbef8a5d76
+ * @covers packages/@mori-core/src/internal/executions.ts#Executions.bind cfc7f1e0c38493eb
  * @covers packages/@mori-core/src/internal/executions.ts#Executions.interrupt dcd3f7799f77cf65
  * @covers packages/@mori-core/src/internal/executions.ts#Executions.forgetBindings f9edafdbbcbc6195
  * @covers packages/@mori-core/src/internal/executions.ts#Executions.#clearVariables 4c981fad7493de58
@@ -39,18 +45,19 @@
  * @bounds two cells, two runtimes, three executions, one edit of `a`
  * @omits Updates of a value without a new execution, skipped and failed executions, and cycles, which Freshness.test.ts takes from marimo's own table.
  * @mutation ignoresEdits currentIsTheProtocolsVerdict A result would stay current after an edit of its cell.
+ * @mutation keepsItsPlace currentIsTheProtocolsVerdict A new result that arrived before the one it replaces would keep its place before it.
  * @mutation missesTheEnd upToDateOnlyFromTheLiveRuntime Results of a runtime that stopped would need no run.
  * @mutation keepsTheRuntime upToDateHoldsItsBindings A runtime that lost its values would keep its id instead of being replaced.
  * @mutation keepsTheRevision upToDateReadsWhatTheRuntimeHolds A cell's new value would be published under the revision of its old one.
- * @finding arrivesLast currentIsTheProtocolsVerdict After a resume, a result the host published again meanwhile can arrive after the one that replaces it, and then stands for the cell until the next event removes it. Creation times do not help, since a host's clock may go back.
  * @module
  */
 import * as Freshness from "../src/Freshness.ts";
+import * as Executions from "../src/internal/executions.ts";
 
 const variant = "none" as
   | "none"
   | "ignoresEdits"
-  | "arrivesLast"
+  | "keepsItsPlace"
   | "missesTheEnd"
   | "keepsTheRuntime"
   | "keepsTheRevision";
@@ -86,6 +93,8 @@ const latest = new Map<CellId, Execution | null>([
 ]);
 // A cell's completed result that the host has not dropped yet.
 let retained: { readonly cell: CellId; readonly execution: Execution } | null = null;
+// The executions a client holds, in the order they arrived.
+let held: ReadonlyMap<string, Freshness.Execution> = new Map();
 let executions = 0;
 // A clock that every start and completion of an execution advances.
 let clock = 0;
@@ -103,12 +112,39 @@ let namespace: string | "none" = "none";
 
 const running = () => cells.find((cell) => latest.get(cell)?.status === "running");
 
+const record = (cell: CellId, execution: Execution): Freshness.Execution => ({
+  id: execution.id,
+  cell_id: cell,
+  runtime_id: execution.runtime,
+  code_fingerprint: "f" + String(execution.fingerprint),
+  state:
+    execution.status === "running"
+      ? { status: "running", started_at: timestamp(execution.startedAt) }
+      : {
+          status: "completed",
+          started_at: timestamp(execution.startedAt),
+          completed_at: timestamp(execution.completedAt),
+          outcome: { kind: "succeeded" },
+          depends_on: execution.dependsOn,
+        },
+});
+
+/** The host publishes a cell's latest execution, and the client folds it in. */
+const publish = (cell: CellId, execution: Execution) => {
+  latest.set(cell, execution);
+  const published = record(cell, execution);
+  held =
+    variant === "keepsItsPlace"
+      ? new Map(held).set(published.id, published)
+      : Executions.publish(held, published);
+};
+
 /** endRuntime(): completes the unfinished execution and forgets every binding. */
 const end = () => {
   const cell = running();
   const execution = cell === undefined ? null : (latest.get(cell) ?? null);
   if (cell !== undefined && execution !== null) {
-    latest.set(cell, { ...execution, status: "completed", completedAt: tick() });
+    publish(cell, { ...execution, status: "completed", completedAt: tick() });
   }
   namespace = "none";
   status = "ended";
@@ -204,7 +240,7 @@ export const run = (cell: CellId) => {
   }
   retained =
     previous === null || previous === undefined ? null : { cell, execution: previous };
-  latest.set(cell, {
+  publish(cell, {
     id,
     runtime,
     fingerprint: fingerprint.get(cell) ?? 0,
@@ -228,10 +264,10 @@ export const finish = () => {
         ? retained.execution.id
         : execution.id;
     namespace = execution.id;
-    latest.set(cell, { ...execution, status: "completed", completedAt: tick() });
+    publish(cell, { ...execution, status: "completed", completedAt: tick() });
     return;
   }
-  latest.set(cell, {
+  publish(cell, {
     ...execution,
     status: "completed",
     completedAt: tick(),
@@ -246,7 +282,25 @@ export const retire = () => {
   if (retained === null || running() !== undefined) {
     return;
   }
+  const dropped = retained.execution.id;
+  held = new Map([...held].filter(([id]) => id !== dropped));
   retained = null;
+};
+
+/**
+ * The host publishes the retained result again while the next execution runs, and a
+ * client that missed both resumes: each arrives in the order it was last published.
+ */
+export const republish = () => {
+  const again = retained?.execution.id;
+  if (running() === undefined || again === undefined) {
+    return;
+  }
+  const result = held.get(again);
+  if (result === undefined || [...held.keys()].at(-1) === again) {
+    return;
+  }
+  held = new Map([...held].filter(([id]) => id !== again)).set(again, result);
 };
 
 /** An edit changes the code of `a` once, which outdates `b` through `x`. */
@@ -257,46 +311,8 @@ export const edit = () => {
   fingerprint.set("a", 1);
 };
 
-const record = (cell: CellId, execution: Execution): Freshness.Execution => ({
-  id: execution.id,
-  cell_id: cell,
-  runtime_id: execution.runtime,
-  code_fingerprint:
-    "f" +
-    String(variant === "ignoresEdits" ? fingerprint.get(cell) : execution.fingerprint),
-  state:
-    execution.status === "running"
-      ? { status: "running", started_at: timestamp(execution.startedAt) }
-      : {
-          status: "completed",
-          started_at: timestamp(execution.startedAt),
-          completed_at: timestamp(execution.completedAt),
-          outcome: { kind: "succeeded" },
-          depends_on: execution.dependsOn,
-        },
-});
-
-/**
- * What a client's stream holds, as `Freshness.compute` reads it. A cell's retained
- * result arrived before the execution that replaces it.
- */
+/** What a client's stream holds, as `Freshness.compute` reads it. */
 const inputs = (): Freshness.Inputs => {
-  const records = new Map<string, Freshness.Execution>();
-  const keep = () => {
-    if (retained !== null) {
-      records.set(retained.execution.id, record(retained.cell, retained.execution));
-    }
-  };
-  if (variant !== "arrivesLast") {
-    keep();
-  }
-  for (const cell of cells) {
-    const execution = latest.get(cell);
-    if (execution !== null && execution !== undefined) {
-      records.set(execution.id, record(cell, execution));
-    }
-  }
-  keep();
   return {
     runtime:
       runtime === "none"
@@ -308,10 +324,15 @@ const inputs = (): Freshness.Inputs => {
     cells: new Map(
       cells.map((cell) => [
         cell,
-        { id: cell, name: cell, code_fingerprint: "f" + String(fingerprint.get(cell)) },
+        {
+          id: cell,
+          name: cell,
+          code_fingerprint:
+            "f" + String(variant === "ignoresEdits" ? 0 : fingerprint.get(cell)),
+        },
       ]),
     ),
-    executions: records,
+    executions: held,
     variables:
       variable === "none"
         ? new Map()

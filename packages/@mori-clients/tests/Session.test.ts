@@ -1,6 +1,12 @@
 import { assert, describe, it } from "@effect/vitest";
 import { Effect, Fiber, Schema } from "effect";
-import { EventUnreadable, NotebookRemoved, StreamRefused } from "../src/Client.ts";
+import {
+  Client,
+  EventUnreadable,
+  NotebookRemoved,
+  StreamRefused,
+} from "../src/Client.ts";
+import * as Freshness from "../src/Freshness.ts";
 import * as Session from "../src/Session.ts";
 import {
   clientOf,
@@ -513,6 +519,44 @@ describe("a wait for a run", () => {
     }),
   );
 
+  it.live("asks the host about a run that nothing on the stream explains", () =>
+    Effect.gen(function* () {
+      const asked: Array<string | null> = [];
+      const client = new Client("http://127.0.0.1:2718/api/marimo/v1", {
+        fetch: (input, init) => {
+          const { url } = new Request(input, init);
+          const id = new URL(url).searchParams.get("run_id");
+          asked.push(id);
+          const frames =
+            id === "r2"
+              ? [created("r2"), ready("1")]
+              : [...documentOf("a"), ready("1")];
+          return Promise.resolve(
+            new Response(
+              new ReadableStream<Uint8Array>({
+                start: (controller) =>
+                  controller.enqueue(new TextEncoder().encode(frames.join(""))),
+              }),
+              { headers: { "content-type": "text/event-stream" } },
+            ),
+          );
+        },
+      });
+      const session = new Session.NotebookSession(client.notebook("n1"));
+      yield* Effect.promise(() => session.ready);
+      const waits = [outcome(session, "r1"), outcome(session, "r2")];
+      yield* Effect.sleep("1500 millis");
+
+      // The host still keeps the second run, whose events are on their way.
+      assert.deepStrictEqual(
+        waits.map(({ current }) => current),
+        ["lost", "waiting"],
+      );
+      assert.deepStrictEqual(asked, [null, "r1", "r2"]);
+      session.close();
+    }),
+  );
+
   it.effect("says nothing of a run the session does not follow", () =>
     Effect.gen(function* () {
       const { client, connections } = yield* streaming;
@@ -629,6 +673,34 @@ describe("a wait whose condition fails", () => {
         result._tag === "Failure" ? result.failure : "",
         "RangeError: No such cell",
       );
+    }),
+  );
+});
+
+/** An execution of cell `a` in `state`. */
+const executed = (id: string, state: unknown) =>
+  frame("execution", {
+    execution: { ...ended(id, { kind: "succeeded" }), state },
+  });
+
+describe("a cell's old result published again behind the new one", () => {
+  it.effect("gives way once the new one completes", () =>
+    Effect.gen(function* () {
+      const { connections, session } = yield* open;
+      const { state } = ended("e1", { kind: "succeeded" });
+      connections[0]?.send(
+        ...documentOf("a"),
+        executed("e2", { status: "running", started_at: "2026-12-23T12:00:00Z" }),
+        executed("e1", state),
+        ready("1"),
+      );
+      yield* flush;
+      const latest = () => Freshness.compute(session.state).get("a");
+      assert.include(latest(), { status: "running", executionId: "e2" });
+      connections[0]?.send(executed("e2", state));
+      yield* flush;
+
+      assert.include(latest(), { status: "current", executionId: "e2" });
     }),
   );
 });
