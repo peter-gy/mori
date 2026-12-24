@@ -16,6 +16,6 @@
       "entry": ["specs/*.tla.ts", "tests/*.worker.ts"],
       "ignore": ["examples/**"],
     },
-    "scripts": { "entry": ["fixtures/*.tla.ts"] },
+    "scripts": { "entry": ["fixtures/*.ts", "verify/worker.ts"] },
   },
 }

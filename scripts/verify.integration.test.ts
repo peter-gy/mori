@@ -1,107 +1,418 @@
+import * as NodeChildProcess from "node:child_process";
 import * as NodeFs from "node:fs";
 import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "@effect/vitest";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+} from "@effect/vitest";
 import * as Verify from "./verify.ts";
+import * as Covers from "./verify/covers.ts";
+import * as Pool from "./verify/pool.ts";
+import * as Spec from "./verify/spec.ts";
 
-describe("header", () => {
-  it("reads each covered file with its recorded fingerprint", () => {
+const lamp = "scripts/fixtures/Lamp.tla.ts";
+const code = "scripts/fixtures/lamp.ts";
+
+let base: string;
+
+const write = (file: string, text: string) => {
+  const path = NodePath.join(base, file);
+  NodeFs.mkdirSync(NodePath.dirname(path), { recursive: true });
+  NodeFs.writeFileSync(path, text);
+};
+
+/** Copies a file of the repository into `base`, with each text replaced by the other. */
+const copy = (file: string, ...changes: ReadonlyArray<readonly [string, string]>) => {
+  const source = NodeFs.readFileSync(file, "utf8");
+  write(
+    file,
+    changes.reduce((text, [from, to]) => {
+      expect(text).toContain(from);
+      return text.replace(from, to);
+    }, source),
+  );
+};
+
+beforeEach(() => {
+  base = NodeFs.mkdtempSync(NodePath.join(NodeOs.tmpdir(), "mori-verify-"));
+});
+
+afterEach(() => {
+  NodeFs.rmSync(base, { recursive: true, force: true });
+});
+
+const header = (...lines: ReadonlyArray<string>) =>
+  Spec.read(["/**", ...lines.map((line) => ` * ${line}`), " */"].join("\n"));
+
+/** The fingerprint of a declaration in `machine.ts`, or why it has none. */
+const cover = (symbol: string) => {
+  const result = Covers.fingerprint({ file: "machine.ts", symbol }, base);
+  return result.found ? result.value : result.reason;
+};
+
+let pool: Pool.Pool;
+
+beforeAll(() => {
+  pool = Pool.make(2, 50);
+});
+
+afterAll(() => pool[Symbol.asyncDispose]());
+
+/** Checks the lamp in `base`. */
+const run = async (options: Partial<Verify.Options> = {}) => {
+  const lines: Array<string> = [];
+  const [result] = await Verify.verify({
+    files: [lamp],
+    full: false,
+    variant: undefined,
+    pool,
+    base,
+    write: (line) => lines.push(line),
+    ...options,
+  });
+  const problems = result?.problems ?? [];
+  return {
+    result,
+    output: lines.join("\n"),
+    messages: problems.map(({ message }) => message),
+    status: Verify.status(problems),
+  };
+};
+
+const command = (...args: ReadonlyArray<string>) =>
+  NodeChildProcess.spawnSync("node", ["scripts/verify.ts", ...args], {
+    encoding: "utf8",
+  });
+
+describe("a spec's module comment", () => {
+  it("names the covered code, the bounds and what the model leaves out", () => {
+    const read = header(
+      "Run dispatch.",
+      "",
+      "@covers src/Notebook.ts#make.dispatch 0123456789abcdef",
+      "@covers src/executions.ts",
+      "@bounds two runs",
+      "@omits the document",
+      "@tier full",
+      "@module",
+    );
+
+    expect(read).toEqual({
+      covers: [
+        {
+          file: "src/Notebook.ts",
+          symbol: "make.dispatch",
+          fingerprint: "0123456789abcdef",
+        },
+        { file: "src/executions.ts", symbol: undefined, fingerprint: undefined },
+      ],
+      variants: [],
+      full: true,
+      problems: [],
+    });
+  });
+
+  it("reads a variant whose reason runs over two lines", () => {
     const source = [
       "/**",
-      " * Run dispatch.",
-      " *",
-      " * @covers packages/@mori-core/src/Notebook.ts 0123456789abcdef",
-      " * @covers packages/@mori-core/src/internal/executions.ts",
-      " * @module",
+      " * @mutation dropsFence cancelledRunNeverStarts the check that a run",
+      " *   was cancelled",
       " */",
+      'const variant = "none" as',
+      '  | "none"',
+      '  | "dropsFence";',
     ].join("\n");
 
-    expect(Verify.header(source)).toEqual([
-      { file: "packages/@mori-core/src/Notebook.ts", fingerprint: "0123456789abcdef" },
+    expect(Spec.read(source).variants).toEqual([
       {
-        file: "packages/@mori-core/src/internal/executions.ts",
-        fingerprint: undefined,
+        kind: "mutation",
+        name: "dropsFence",
+        rule: "cancelledRunNeverStarts",
+        why: "the check that a run was cancelled",
       },
     ]);
+    expect(Spec.swap(source, "variant", "dropsFence")).toContain(
+      'const variant = "dropsFence" as',
+    );
+  });
+
+  it("reports a misspelled tag and the ones that are missing", () => {
+    expect(header("@mutaton a b c").problems).toEqual([
+      "`@mutaton` is no tag of a spec's module comment",
+      "the module comment has no @covers: name the code the spec describes",
+      "the module comment has no @bounds: say how far the check looks",
+      "the module comment has no @omits: say what the model leaves out and why that is safe",
+    ]);
   });
 });
 
-describe("drift", () => {
-  let base: string;
+describe("covered code", () => {
+  const machine = [
+    "export class Queue {",
+    "  take() { return 1; }",
+    "}",
+    "export const make = () => {",
+    "  // Takes one.",
+    "  const take = () => { return 2; };",
+    "  const limit = 3;",
+    "  return { take, limit };",
+    "};",
+    "export const other = () => { const limit = 4; return limit; };",
+    "",
+  ].join("\n");
+  it("changes its fingerprint with its tokens, not with layout or comments", () => {
+    write("machine.ts", machine);
+    const before = cover("make");
 
-  beforeEach(() => {
-    base = NodeFs.mkdtempSync(NodePath.join(NodeOs.tmpdir(), "mori-drift-"));
-    NodeFs.writeFileSync(
-      NodePath.join(base, "machine.ts"),
-      "export const state = 1;\n",
+    write(
+      "machine.ts",
+      machine
+        .replace("  // Takes one.\n", "")
+        .replace("{ return 2; }", "{\n    return 2;\n  }"),
     );
-    NodeFs.writeFileSync(
-      NodePath.join(base, "Machine.tla.ts"),
-      "/**\n * A machine.\n *\n * @covers machine.ts\n * @module\n */\n",
+    expect(cover("make")).toBe(before);
+
+    write("machine.ts", machine.replace("return 2", "return 5"));
+    expect(cover("make")).not.toBe(before);
+  });
+
+  it("is one declaration, so a change beside it leaves its fingerprint alone", () => {
+    write("machine.ts", machine);
+    const before = [cover("make.take"), cover("Queue.take"), cover("make.limit")];
+
+    write("machine.ts", machine.replace("return 2", "return 5"));
+    const after = [cover("make.take"), cover("Queue.take"), cover("make.limit")];
+
+    expect(after[0]).not.toBe(before[0]);
+    expect(after.slice(1)).toEqual(before.slice(1));
+  });
+
+  it("can't be a name that is missing or that several declarations have", () => {
+    write("machine.ts", machine);
+
+    expect(cover("give")).toBe("machine.ts has no declaration named give");
+    expect(cover("limit")).toBe(
+      "machine.ts has 2 declarations named limit: make.limit on line 7, other.limit on line 10",
     );
   });
 
-  afterEach(() => {
-    NodeFs.rmSync(base, { recursive: true, force: true });
-  });
+  it("asks for a fresh look at the spec once it changed, until someone syncs", () => {
+    copy(lamp);
+    copy(code, ["on = true", "on = !on"]);
 
-  it("asks for a fingerprint the spec does not record yet", () => {
-    expect(Verify.drift("Machine.tla.ts", base)).toEqual([
-      "machine.ts has no fingerprint. Check the spec against it, then run --sync.",
+    expect(Covers.drift(lamp, base)).toEqual([
+      {
+        kind: "changed",
+        message: `make.press in ${code} changed since the spec was checked against it. Read it against the spec, update the spec, then run \`node scripts/verify.ts --sync ${lamp}\`.`,
+      },
     ]);
+    Covers.sync(lamp, base);
+    expect(Covers.drift(lamp, base)).toEqual([]);
   });
 
-  it("finds nothing once the spec records the covered file as it is", () => {
-    Verify.sync("Machine.tla.ts", base);
+  it("is unresolved once it is gone, and syncing then changes nothing", () => {
+    copy(lamp);
+    copy(code, ["const unplug", "const pull"], ["unplug,", "unplug: pull,"]);
+    const before = NodeFs.readFileSync(NodePath.join(base, lamp), "utf8");
 
-    expect(NodeFs.readFileSync(NodePath.join(base, "Machine.tla.ts"), "utf8")).toMatch(
-      /@covers machine\.ts [0-9a-f]{16}\n/,
+    // The field that is left under the name is not the function the spec covers.
+    write(
+      code,
+      NodeFs.readFileSync(NodePath.join(base, code), "utf8").replace(
+        "unplug: pull,",
+        "",
+      ),
     );
-    expect(Verify.drift("Machine.tla.ts", base)).toEqual([]);
-  });
-
-  it("names a covered file that changed since the spec was checked against it", () => {
-    Verify.sync("Machine.tla.ts", base);
-    NodeFs.writeFileSync(
-      NodePath.join(base, "machine.ts"),
-      "export const state = 2;\n",
-    );
-
-    expect(Verify.drift("Machine.tla.ts", base)).toEqual([
-      "machine.ts changed since the spec was checked against it. Check the spec, then run --sync.",
+    expect(Covers.drift(lamp, base)).toEqual([
+      { kind: "unresolved", message: `${code} has no declaration named unplug` },
     ]);
-  });
-
-  it("names a covered file that is gone", () => {
-    Verify.sync("Machine.tla.ts", base);
-    NodeFs.rmSync(NodePath.join(base, "machine.ts"));
-
-    expect(Verify.drift("Machine.tla.ts", base)).toEqual(["machine.ts is gone"]);
+    expect(Covers.sync(lamp, base)).toEqual([
+      `${code} has no declaration named unplug`,
+    ]);
+    expect(NodeFs.readFileSync(NodePath.join(base, lamp), "utf8")).toBe(before);
   });
 });
 
-// tla-ts compiles each spec with the TypeScript compiler, which takes seconds on a
-// loaded machine.
-describe("check", { timeout: 60_000 }, () => {
-  it("passes a spec whose every reachable state keeps its rules", async () => {
-    const outcome = await Verify.check("scripts/fixtures/Lamp.tla.ts");
+// Each run prepares tla-ts's runtime once, which takes seconds on a loaded machine.
+describe("verify", { timeout: 60_000 }, () => {
+  it("passes a spec whose rules hold and whose variants each break their own", async () => {
+    copy(code);
+    copy(lamp);
+    const { result, messages, status } = await run();
 
-    expect(outcome).toMatchObject({ status: "success", rule: undefined, steps: [] });
-    expect(outcome.distinct).toBe(3);
+    expect(messages).toEqual([]);
+    expect(status).toBe(0);
+    expect(result).toMatchObject({ mutations: 4, findings: 1, run: { states: 3 } });
+    expect(result?.run?.rules).toEqual([
+      "onlyLitWhilePlugged",
+      "lightsUp",
+      "litUntilUnplugged",
+    ]);
   });
 
-  it("reports the rule a spec breaks with the steps that break it", async () => {
-    const outcome = await Verify.check("scripts/fixtures/LooseLamp.tla.ts");
+  it("tells a broken rule as the calls that lead to it", async () => {
+    copy(code);
+    copy(lamp, ['variant !== "staysLit"', 'variant === "staysLit"']);
+    const { output, messages, status } = await run();
 
-    expect(outcome.status).toBe("invariant-violation");
-    expect(outcome.rule).toBe("onlyLitWhilePlugged");
-    expect(outcome.steps.map((step) => step.action)).toEqual([
-      "init",
-      "plug",
-      "press",
-      "unplug",
+    expect(messages).toEqual(["the spec breaks onlyLitWhilePlugged"]);
+    expect(status).toBe(1);
+    expect(output).toContain(
+      [
+        "     1. plug",
+        "          plugged = true",
+        "     2. press",
+        "          on = true",
+        "     3. unplug",
+        "          plugged = false",
+      ].join("\n"),
+    );
+  });
+
+  it("fails variants that break nothing or another rule, and stale findings", async () => {
+    copy(code);
+    copy(
+      lamp,
+      ["staysLit onlyLitWhilePlugged", "staysLit litUntilUnplugged"],
+      ["jams deadlock", "jams onlyLitWhilePlugged"],
+      ['variant === "losesPress"', "false"],
+      ['  if (variant === "replugs") {\n    on = false;\n  }\n', ""],
+    );
+    const { messages, status } = await run();
+
+    expect(status).toBe(1);
+    expect(messages.toSorted()).toEqual([
+      "jams breaks deadlock instead of onlyLitWhilePlugged, so the spec no longer catches the loss of: a lit lamp can be unplugged",
+      "losesPress breaks nothing instead of lightsUp, so the spec no longer catches the loss of: a press reaches the lamp",
+      'replugs no longer reproduces the limit "plugging it in again cuts the power for a moment". Make litUntilUnplugged permanent: let the spec take this path without the variant, and drop the @finding',
+      "staysLit breaks onlyLitWhilePlugged instead of litUntilUnplugged, so the spec no longer catches the loss of: unplugging turns the lamp off",
     ]);
-    expect(outcome.steps.at(-1)?.changed).toEqual(["plugged = FALSE"]);
+  });
+
+  it("fails rules no mutation breaks, actions that never happen and skipped exports", async () => {
+    copy(code);
+    copy(lamp, [
+      "export const onlyLitWhilePlugged",
+      [
+        "export const melt = () => {",
+        "  if (on && !plugged) {",
+        "    on = false;",
+        "  }",
+        "};",
+        "export const describe = (what: any) => {",
+        "  on = what === 1;",
+        "};",
+        "export const observe = () => ({ on });",
+        "export const alwaysTrue = () => true;",
+        "export const onlyLitWhilePlugged",
+      ].join("\n"),
+    ]);
+    const { messages, status } = await run({ variant: "staysLit" });
+
+    expect(status).toBe(1);
+    expect(messages).toEqual([
+      expect.stringContaining("the check left something out: tla-ts calls no describe"),
+      "melt never happens, so the spec says nothing about what follows it",
+      "no @mutation breaks alwaysTrue, so nothing shows it can fail",
+    ]);
+  });
+
+  it("could not run a spec that doesn't compile or takes too long", async () => {
+    copy(code);
+    copy(lamp, ["let on = false;", "let on = ;"]);
+    expect(await run()).toMatchObject({
+      status: 2,
+      messages: [expect.stringContaining("did not finish")],
+    });
+
+    copy(lamp);
+    write("scripts/fixtures/Endless.tla.ts", endless);
+    await using impatient = Pool.make(1, 2);
+    const stopped = await run({
+      files: ["scripts/fixtures/Endless.tla.ts"],
+      pool: impatient,
+    });
+    expect(stopped).toMatchObject({
+      status: 2,
+      messages: [
+        "the check did not finish: it took longer than 2 s, which --limit sets",
+      ],
+    });
+  });
+
+  it("leaves full specs and full bounds for a full run", async () => {
+    copy(code);
+    copy(lamp, ["@bounds", "@tier full\n * @bounds"]);
+    const skipped = await run();
+    expect(skipped.output).toBe(`skip ${lamp}  checked with --full`);
+    expect(skipped.status).toBe(0);
+
+    copy(
+      lamp,
+      [
+        "let plugged = false;",
+        'const tier = "quick" as "quick" | "full";\nlet plugged = false;\nlet plugs = 0;',
+      ],
+      [
+        "  plugged = true;",
+        '  plugged = true;\n  plugs = Math.min(plugs + 1, tier === "full" ? 3 : 1);',
+      ],
+    );
+    const quick = await run({ variant: "staysLit" });
+    const full = await run({ variant: "staysLit", full: true });
+    expect(quick.status).toBe(0);
+    expect(full.status).toBe(0);
+    expect(full.result?.run?.states).toBeGreaterThan(quick.result?.run?.states ?? 0);
+  });
+});
+
+/** Counts through far more states than a check visits in the time it gets. */
+const endless = [
+  "/**",
+  ` * @covers ${code}#unplug d4edf1ccc649d792`,
+  " * @bounds none",
+  " * @omits nothing",
+  " * @module",
+  " */",
+  "let a = 0;",
+  "let b = 0;",
+  "export const left = () => {",
+  "  a = (a + 1) % 100000;",
+  "};",
+  "export const right = () => {",
+  "  b = (b + 1) % 100000;",
+  "};",
+  "export const small = () => a < 100000 && b < 100000;",
+  "",
+].join("\n");
+
+describe("the command", { timeout: 60_000 }, () => {
+  it("exits with 2 when it could not run", () => {
+    const { status, stderr } = command("scripts/fixtures/Missing.tla.ts");
+
+    expect(status).toBe(2);
+    expect(stderr).toBe("could not run: no spec at scripts/fixtures/Missing.tla.ts\n");
+  });
+
+  it("exits with 0 when covered code is as recorded", () => {
+    expect(command("--drift", lamp)).toMatchObject({ status: 0, stdout: "" });
+  });
+});
+
+describe("status", () => {
+  it("lets a proven fault outweigh an open question", () => {
+    const failed = { kind: "failed", message: "" } as const;
+    const unrunnable = { kind: "unrunnable", message: "" } as const;
+
+    expect(Verify.status([])).toBe(0);
+    expect(Verify.status([unrunnable])).toBe(2);
+    expect(Verify.status([unrunnable, failed])).toBe(1);
   });
 });
 

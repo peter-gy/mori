@@ -291,6 +291,7 @@
     "scripts": {
       "name": "@mori/scripts",
       "devDependencies": {
+        "@typescript/typescript6": "6.0.2",
         "tla": "0.0.24",
       },
     },

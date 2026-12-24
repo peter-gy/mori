@@ -1,22 +1,36 @@
 /**
- * Model-checks the repository's `*.tla.ts` specs with tla-ts, or with `--drift` lists
- * the covered files whose contents changed since someone last checked a spec against
- * them.
+ * Model-checks the repository's `*.tla.ts` specs with tla-ts, and checks that each spec
+ * would still notice the faults it is there for and still describes the code it covers.
  *
- * A spec names each file it describes in its module comment, with the fingerprint of
- * that file's contents when the spec was last checked against it:
+ * A spec says all of that in its module comment:
  *
  * ```ts
  * /**
  *  * Run dispatch in @mori/core's Notebook.
  *  *
- *  * @covers packages/@mori-core/src/Notebook.ts 3f2a9c1e5b7d0a4e
+ *  * @covers packages/@mori-core/src/Notebook.ts#make.dispatch 3f2a9c1e5b7d0a4e
+ *  * @bounds two runs, one restart
+ *  * @omits the document, which dispatch only passes on
+ *  * @mutation dropsFence cancelledRunNeverStarts the check that a run was cancelled
+ *  * @finding slowStop everyRunEnds an engine that never stops keeps its run open
  *  * @module
  *  *\/
+ * const variant = "none" as "none" | "dropsFence" | "slowStop";
  * ```
  *
- * After checking a spec against its covered files, `--sync` records their current
- * fingerprints in it. It changes only the specs named on the command line.
+ * The run checks the spec as it is, and once more for each `@mutation` and `@finding`
+ * with `variant` set to its name, which must break exactly the rule it names. The rule
+ * `deadlock` is a state where nothing can happen that is not an end. Every rule needs a
+ * mutation, and every action has to happen at least once. A spec tagged `@tier full`,
+ * and the bounds behind `const tier = "quick" as "quick" | "full"`, wait for `--full`.
+ *
+ * `@covers` names a declaration by its name, or by the names around it where that is not
+ * unique, and its fingerprint ignores comments and layout. Without `#`, it covers the
+ * whole file. Once you have read a changed declaration against the spec, `--sync`
+ * records its fingerprint. It changes only the specs named on the command line.
+ *
+ * The exit status is 0 if everything passed, 1 if a check, a variant or a fingerprint
+ * failed, and 2 if something could not run and nothing failed.
  *
  * tla-ts runs on Node only, so run this file with `node`, never `bun`.
  *
@@ -24,6 +38,8 @@
  * ```sh
  * node scripts/verify.ts
  * node scripts/verify.ts packages/@mori-core/specs/RunDispatch.tla.ts
+ * node scripts/verify.ts --variant dropsFence packages/@mori-core/specs/RunDispatch.tla.ts
+ * node scripts/verify.ts --full --jobs 4 --limit 600
  * node scripts/verify.ts --drift
  * node scripts/verify.ts --sync packages/@mori-core/specs/RunDispatch.tla.ts
  * ```
@@ -31,39 +47,17 @@
  * @module
  */
 import * as NodeChildProcess from "node:child_process";
-import * as NodeCrypto from "node:crypto";
 import * as NodeFs from "node:fs";
+import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
 import * as NodeUrl from "node:url";
-import * as Tla from "tla";
+import * as NodeUtil from "node:util";
+import * as Covers from "./verify/covers.ts";
+import type * as Model from "./verify/model.ts";
+import * as Pool from "./verify/pool.ts";
+import * as Spec from "./verify/spec.ts";
 
 const root = NodeUrl.fileURLToPath(new URL("../", import.meta.url));
-
-const git = (...args: Array<string>) =>
-  NodeChildProcess.execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
-
-/** A file a spec describes, with the fingerprint it had when the spec was checked. */
-export interface Covered {
-  /** The file's path from the repository root. */
-  readonly file: string;
-  /** Undefined until someone records it with `--sync`. */
-  readonly fingerprint: string | undefined;
-}
-
-const covers = /@covers[ \t]+(\S+)(?:[ \t]+([0-9a-f]{16}))?/g;
-
-/** Reads the `@covers` tags of a spec's source. */
-export const header = (source: string): ReadonlyArray<Covered> =>
-  [...source.matchAll(covers)].flatMap((match) =>
-    match[1] === undefined ? [] : [{ file: match[1], fingerprint: match[2] }],
-  );
-
-/** The first 16 hex digits of the SHA-256 of the file at `path`. */
-export const fingerprint = (path: string) =>
-  NodeCrypto.createHash("sha256")
-    .update(NodeFs.readFileSync(path))
-    .digest("hex")
-    .slice(0, 16);
 
 /**
  * The specs named on the command line, or every tracked `*.tla.ts` file, as paths from
@@ -72,192 +66,339 @@ export const fingerprint = (path: string) =>
 export const specs = (named: ReadonlyArray<string>): ReadonlyArray<string> =>
   named.length > 0
     ? named.map((file) => NodePath.relative(root, NodePath.resolve(file)))
-    : git("ls-files", "*.tla.ts")
+    : NodeChildProcess.execFileSync("git", ["ls-files", "*.tla.ts"], {
+        cwd: root,
+        encoding: "utf8",
+      })
         .split("\n")
         .filter((file) => file !== "" && !file.startsWith("scripts/fixtures/"));
 
-/** How one spec's check ended. */
-export interface Outcome {
+/** Something that keeps a run from passing. */
+export interface Problem {
+  /** `failed` proves a fault, and `unrunnable` leaves the question open. */
+  readonly kind: "failed" | "unrunnable";
+  readonly message: string;
+}
+
+const failed = (message: string): Problem => ({ kind: "failed", message });
+const unrunnable = (message: string): Problem => ({ kind: "unrunnable", message });
+
+const outcome = (run: Model.Run) => {
+  switch (run.status) {
+    case "passed":
+      return "breaks nothing";
+    case "broke":
+      return `breaks ${run.broke.join(" and ")}`;
+    case "threw":
+      return `throws ${run.message}`;
+    case "unfinished":
+      return `did not finish: ${run.message}`;
+  }
+};
+
+/** What is wrong with a spec, given how the check of it as written ended. */
+export const judge = (header: Spec.Header, run: Model.Run): ReadonlyArray<Problem> => {
+  if (run.status === "unfinished") {
+    return [unrunnable(`the check ${outcome(run)}`)];
+  }
+  if (run.status !== "passed") {
+    return [failed(`the spec ${outcome(run)}`)];
+  }
+  return [
+    ...run.skipped.map((note) => failed(`the check left something out: ${note}`)),
+    ...run.idle.map((action) =>
+      failed(`${action} never happens, so the spec says nothing about what follows it`),
+    ),
+    ...(run.rules.length === 0 ? [failed("the spec exports no rule")] : []),
+    ...run.rules
+      .filter(
+        (rule) =>
+          !header.variants.some(
+            (variant) => variant.kind === "mutation" && variant.rule === rule,
+          ),
+      )
+      .map((rule) =>
+        failed(`no @mutation breaks ${rule}, so nothing shows it can fail`),
+      ),
+    ...header.variants
+      .filter(({ rule }) => rule !== "deadlock" && !run.rules.includes(rule))
+      .map(({ name, rule }) =>
+        failed(`${name} names ${rule}, which is no rule of the spec`),
+      ),
+  ];
+};
+
+/** Why a variant did not do what its tag says, or undefined when it did. */
+export const judgeVariant = (
+  { kind, name, rule, why }: Spec.Variant,
+  run: Model.Run,
+): Problem | undefined => {
+  if (run.status === "unfinished") {
+    return unrunnable(`${name} ${outcome(run)}`);
+  }
+  if (run.status === "broke" && run.broke.includes(rule)) {
+    return undefined;
+  }
+  return failed(
+    kind === "mutation"
+      ? `${name} ${outcome(run)} instead of ${rule}, so the spec no longer catches the loss of: ${why}`
+      : run.status === "passed"
+        ? `${name} no longer reproduces the limit "${why}". Make ${rule} permanent: let the spec take this path without the variant, and drop the @finding`
+        : `${name} ${outcome(run)} instead of ${rule}, so it no longer shows the limit: ${why}`,
+  );
+};
+
+/** What {@link verify} checks and how. */
+export interface Options {
+  /** Paths from `base`. */
+  readonly files: ReadonlyArray<string>;
+  /** Whether to check `@tier full` specs and full bounds too. */
+  readonly full: boolean;
+  /** Checks only this variant of each spec. */
+  readonly variant: string | undefined;
+  /** Runs the checks. */
+  readonly pool: Pool.Pool;
+  /** The directory that specs and the code they cover resolve against. */
+  readonly base: string;
+  readonly write: (line: string) => void;
+}
+
+/** What a run found out about one spec. */
+export interface Result {
   readonly file: string;
-  readonly status: Tla.CheckStatus;
-  readonly distinct: number;
-  readonly depth: number;
-  readonly milliseconds: number;
-  /** The rule that failed, when one did. */
-  readonly rule: string | undefined;
-  /** Each step of the counterexample as its action with arguments, then what changed. */
-  readonly steps: ReadonlyArray<Step>;
-  /** The evaluation error, when the check failed with one. */
-  readonly message: string | undefined;
+  /** Undefined when the spec waits for `--full`. */
+  readonly run: Model.Run | undefined;
+  readonly mutations: number;
+  readonly findings: number;
+  readonly problems: ReadonlyArray<Problem>;
 }
 
-/** One step of a counterexample. */
-export interface Step {
-  /** The action and its arguments, such as `cancel("r2")`, or `init` for the first. */
-  readonly action: string;
-  /** The variables the step changed, each as `name = value`. */
-  readonly changed: ReadonlyArray<string>;
-}
+const seconds = (run: Model.Run) => `${(run.milliseconds / 1000).toFixed(1)} s`;
 
-// A label reads `accept("r2") line 1031, col 16 to ... of module ProgramCode`. The
-// location points into the generated module, so only the call is kept.
-const action = (label: string | undefined) =>
-  label === undefined ? "init" : label.replace(/ line \d+, col \d+ to .*$/, "");
+/** The counterexample as numbered calls, each with the variables it changed. */
+const story = (run: Model.Run): ReadonlyArray<string> => [
+  ...run.steps.flatMap(({ action, changed }, index) => [
+    `     ${index}. ${action}`,
+    ...changed.map((change) => `          ${change}`),
+  ]),
+  ...(run.ending === undefined ? [] : [`     ${run.ending}`]),
+];
 
-const trace = (steps: ReadonlyArray<Tla.TraceStep>): ReadonlyArray<Step> =>
-  steps.map((step, index) => {
-    const before = steps[index - 1]?.state ?? {};
-    const changed = Object.entries(step.state).flatMap(([name, value]) => {
-      const shown = Tla.formatValue(value);
-      const previous = before[name];
+/** Checks the specs with their variants, and compares them with the code they cover. */
+export const verify = (options: Options): Promise<ReadonlyArray<Result>> => {
+  const { base, pool, write } = options;
+  const report = (
+    ok: boolean,
+    line: string,
+    problems: ReadonlyArray<Problem>,
+    run: Model.Run,
+  ) => {
+    write(`${ok ? "ok  " : "FAIL"} ${line}`);
+    for (const { message } of problems) {
+      write(`     ${message}`);
+    }
+    if (!ok) {
+      story(run).forEach((step) => write(step));
+    }
+  };
 
-      return previous !== undefined && Tla.formatValue(previous) === shown
-        ? []
-        : [`${name} = ${shown}`];
+  const one = async (file: string): Promise<Result> => {
+    const path = NodePath.resolve(base, file);
+    const source = NodeFs.readFileSync(path, "utf8");
+    const header = Spec.read(source);
+    const problems: Array<Problem> = [
+      ...header.problems.map(failed),
+      ...Covers.drift(file, base).map(({ kind, message }) =>
+        kind === "changed" ? failed(message) : unrunnable(message),
+      ),
+    ];
+    const chosen = header.variants.filter(
+      ({ name }) => options.variant === undefined || name === options.variant,
+    );
+    const result = (
+      run: Model.Run | undefined,
+      variants: ReadonlyArray<Spec.Variant>,
+    ) => ({
+      file,
+      run,
+      mutations: variants.filter(({ kind }) => kind === "mutation").length,
+      findings: variants.filter(({ kind }) => kind === "finding").length,
+      problems,
     });
 
-    return { action: index === 0 ? "init" : action(step.label), changed };
-  });
-
-/** Compiles the spec at `file` from TypeScript and checks every state it can reach. */
-export const check = async (file: string): Promise<Outcome> => {
-  const started = performance.now();
-  const path = NodePath.resolve(root, file);
-  const spec = await Tla.compile({
-    source: NodeFs.readFileSync(path, "utf8"),
-    fileName: path,
-  });
-  // tla-ts leaves deadlocks out of a TypeScript check unless asked. A spec ends where one
-  // of its actions calls `process.exit()`, and any other state without a next one is a
-  // fault.
-  const config = Tla.parseConfig(spec.config);
-  config.checkDeadlock = true;
-  const result = await Tla.check({ ...spec, config });
-
-  return {
-    file,
-    status: result.status,
-    distinct: result.distinctStates,
-    depth: result.depth,
-    milliseconds: Math.round(performance.now() - started),
-    rule: result.violation?.name,
-    steps: trace(result.violation?.trace ?? result.failure?.trace ?? []),
-    message: result.failure?.message,
-  };
-};
-
-/**
- * Why the spec at `file` may no longer describe its covered files: one line for each
- * covered file that changed since the spec was checked against it, has no fingerprint,
- * or is gone. Paths resolve against `base`, the repository root by default.
- */
-export const drift = (file: string, base = root): ReadonlyArray<string> => {
-  const covered = header(NodeFs.readFileSync(NodePath.resolve(base, file), "utf8"));
-
-  if (covered.length === 0) {
-    return ["the spec names no @covers file"];
-  }
-
-  return covered.flatMap(({ file: path, fingerprint: recorded }) => {
-    const full = NodePath.resolve(base, path);
-
-    if (!NodeFs.existsSync(full)) {
-      return [`${path} is gone`];
+    if (problems.length > 0) {
+      write(`FAIL ${file}`);
+      problems.forEach(({ message }) => write(`     ${message}`));
     }
-    if (recorded === undefined) {
-      return [
-        `${path} has no fingerprint. Check the spec against it, then run --sync.`,
-      ];
+    if (header.full && !options.full) {
+      write(`skip ${file}  checked with --full`);
+      return result(undefined, []);
     }
-    return recorded === fingerprint(full)
-      ? []
-      : [
-          `${path} changed since the spec was checked against it. Check the spec, then run --sync.`,
-        ];
-  });
-};
 
-/**
- * Records the current fingerprint of every file the spec at `file` covers, once someone
- * checked the spec against them. Paths resolve against `base`.
- */
-export const sync = (file: string, base = root) => {
-  const path = NodePath.resolve(base, file);
-  const source = NodeFs.readFileSync(path, "utf8");
-
-  NodeFs.writeFileSync(
-    path,
-    source.replaceAll(
-      covers,
-      (_, covered: string) =>
-        `@covers ${covered} ${fingerprint(NodePath.resolve(base, covered))}`,
-    ),
-  );
-};
-
-const print = (outcome: Outcome) => {
-  const seconds = (outcome.milliseconds / 1000).toFixed(1);
-  process.stdout.write(
-    `${outcome.status === "success" ? "ok  " : "FAIL"} ${outcome.file}  ${outcome.status}, ` +
-      `${outcome.distinct} states, depth ${outcome.depth}, ${seconds} s\n`,
-  );
-
-  if (outcome.rule !== undefined) {
-    process.stdout.write(`     ${outcome.rule} is violated:\n`);
-  }
-
-  if (outcome.message !== undefined) {
-    process.stdout.write(`     ${outcome.message}\n`);
-  }
-
-  outcome.steps.forEach((step, index) => {
-    process.stdout.write(`     ${index}. ${step.action}\n`);
-
-    for (const change of step.changed) {
-      process.stdout.write(`          ${change}\n`);
+    const asWritten = await pool.check({
+      source:
+        options.full && Spec.hasFullBounds(source)
+          ? Spec.swap(source, "tier", "full")
+          : source,
+      path,
+      weight: Number.MAX_SAFE_INTEGER - source.length,
+    });
+    const found = judge(header, asWritten);
+    problems.push(...found);
+    report(
+      found.length === 0,
+      `${file}  ${asWritten.states} states, depth ${asWritten.depth}, ${asWritten.rules.length} rules, ${seconds(asWritten)}`,
+      found,
+      asWritten,
+    );
+    // A spec that fails as written fails the same way in most of its variants.
+    if (asWritten.status !== "passed") {
+      return result(asWritten, []);
     }
-  });
-};
 
-const main = async (args: ReadonlyArray<string>) => {
-  const named = args.filter((arg) => !arg.startsWith("--"));
-
-  if (args.includes("--drift")) {
-    for (const file of specs(named)) {
-      for (const reason of drift(file)) {
-        process.stdout.write(
-          `::warning file=${file}::${file} may be out of date: ${reason}\n`,
+    await Promise.all(
+      chosen.map(async (variant) => {
+        const run = await pool.check({
+          source: Spec.swap(source, "variant", variant.name),
+          path,
+          weight: asWritten.milliseconds,
+        });
+        const problem = judgeVariant(variant, run);
+        if (problem !== undefined) {
+          problems.push(problem);
+        }
+        report(
+          problem === undefined,
+          `${file}  ${variant.kind} ${variant.name} ${outcome(run)}, ${seconds(run)}`,
+          problem === undefined ? [] : [problem],
+          run,
         );
+      }),
+    );
+    return result(asWritten, chosen);
+  };
+
+  return Promise.all(options.files.map(one));
+};
+
+/** The exit status for what a run found. A proven fault outweighs an open question. */
+export const status = (problems: ReadonlyArray<Problem>) => {
+  if (problems.some(({ kind }) => kind === "failed")) {
+    return 1;
+  }
+  return problems.length > 0 ? 2 : 0;
+};
+
+/** The results as a Markdown table. */
+export const table = (results: ReadonlyArray<Result>) =>
+  [
+    "## Models",
+    "",
+    "| Spec | States | Rules | Mutations | Findings | Time | Result |",
+    "| --- | ---: | ---: | ---: | ---: | ---: | --- |",
+    ...results.map(({ file, run, mutations, findings, problems }) => {
+      const name = NodePath.basename(file, ".tla.ts");
+      const verdict = ["passed", "failed", "could not run"][status(problems)];
+      return run === undefined
+        ? `| ${name} | | | | | | ${problems.length > 0 ? verdict : "waits for a full run"} |`
+        : `| ${name} | ${run.states} | ${run.rules.length} | ${mutations} | ${findings} | ${seconds(run)} | ${verdict} |`;
+    }),
+    "",
+  ].join("\n");
+
+/** Reports only what changed in covered code, without checking a model. */
+const drift = (files: ReadonlyArray<string>) => {
+  const problems = files.flatMap((file) =>
+    Covers.drift(file, root).map(({ kind, message }) => {
+      process.stdout.write(`FAIL ${file}\n     ${message}\n`);
+      return kind === "changed" ? failed(message) : unrunnable(message);
+    }),
+  );
+  return status(problems);
+};
+
+const positive = (value: string, flag: string) => {
+  const number = Number(value);
+  if (!Number.isInteger(number) || number < 1) {
+    throw new Error(`${flag} takes a whole number above 0`);
+  }
+  return number;
+};
+
+const main = async (args: Array<string>) => {
+  const { values, positionals } = NodeUtil.parseArgs({
+    args,
+    allowPositionals: true,
+    options: {
+      drift: { type: "boolean", default: false },
+      sync: { type: "boolean", default: false },
+      full: { type: "boolean", default: false },
+      variant: { type: "string" },
+      jobs: { type: "string" },
+      limit: { type: "string", default: "300" },
+    },
+  });
+  const files = specs(positionals);
+  const missing = files.filter((file) => !NodeFs.existsSync(NodePath.join(root, file)));
+
+  if (missing.length > 0) {
+    throw new Error(`no spec at ${missing.join(", ")}`);
+  }
+  if (values.sync) {
+    if (positionals.length === 0) {
+      throw new Error("name each spec you checked against its covered code");
+    }
+    const reasons = files.flatMap((file) => {
+      const found = Covers.sync(file, root);
+      if (found.length === 0) {
+        process.stdout.write(`synced ${file}\n`);
       }
+      return found.map((reason) => `${file} is as it was: ${reason}`);
+    });
+    if (reasons.length > 0) {
+      throw new Error(reasons.join("\n"));
     }
-
     return 0;
   }
-
-  if (args.includes("--sync")) {
-    if (named.length === 0) {
-      process.stderr.write("Name each spec you checked against its covered files.\n");
-      return 2;
-    }
-    for (const file of specs(named)) {
-      sync(file);
-      process.stdout.write(`synced ${file}\n`);
-    }
-
-    return 0;
+  if (values.drift) {
+    return drift(files);
   }
 
-  let failed = false;
+  // A developer's machine has other work, and a CI runner has only this.
+  const cores = NodeOs.availableParallelism();
+  const usual =
+    process.env["CI"] === undefined ? Math.max(1, Math.floor(cores / 4)) : cores;
+  await using pool = Pool.make(
+    values.jobs === undefined ? usual : positive(values.jobs, "--jobs"),
+    positive(values.limit, "--limit"),
+  );
+  const results = await verify({
+    files,
+    full: values.full,
+    variant: values.variant,
+    pool,
+    base: root,
+    write: (text) => process.stdout.write(`${text}\n`),
+  });
+  const problems = results.flatMap((result) => result.problems);
+  const summary = process.env["GITHUB_STEP_SUMMARY"];
 
-  for (const file of specs(named)) {
-    const outcome = await check(file);
-    print(outcome);
-    failed ||= outcome.status !== "success";
+  if (summary !== undefined) {
+    NodeFs.appendFileSync(summary, table(results));
   }
-
-  return failed ? 1 : 0;
+  process.stdout.write(
+    problems.length === 0
+      ? `${results.length} specs passed\n`
+      : `${problems.length} problems in ${results.filter((result) => result.problems.length > 0).length} of ${results.length} specs\n`,
+  );
+  return status(problems);
 };
 
 if (import.meta.main) {
-  process.exitCode = await main(process.argv.slice(2));
+  process.exitCode = await main(process.argv.slice(2)).catch((error: unknown) => {
+    process.stderr.write(
+      `could not run: ${error instanceof Error ? error.message : String(error)}\n`,
+    );
+    return 2;
+  });
 }
