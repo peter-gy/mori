@@ -47,6 +47,8 @@ Running a cell also runs every cell that reads from it, and first runs any ances
 
 Each execution receives the values of the names it reads and binds the names it defines, with their type and a short preview. Top-level `await` works, and a final expression that is a promise shows its resolved value. Strings and other primitives display as plain text. Plain objects and arrays display as JSON unless the result is an array of records.
 
+Cells evaluate in UTC. `new Date("2026-03-29 02:30:00")`, which reads the text of a SQL `TIMESTAMP`, is therefore the same moment on every server. Threads share the time zone of their process, so the host sets `TZ` to `UTC` for its whole process when the first runtime starts.
+
 A result containing records or an Apache Arrow table opens in the document’s table viewer. The viewer can page, sort, filter, and profile the snapshot recorded when the cell ran. Plain records infer types across all rows. Apache Arrow stores column types with the data. The `Arrow` global exposes its [JavaScript API](https://arrow.apache.org/js/main/).
 
 ```js

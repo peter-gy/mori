@@ -275,6 +275,8 @@ export function spawn(
           MORI_CHART_THEME: JSON.stringify(Chart.light),
           MORI_R_ATTACH: packages.join("\n"),
           MORI_R_MARK: mark,
+          // A clock time without a zone reads as the same moment on every server.
+          TZ: "UTC",
           // R translates its messages, and documents show them, so they read the same
           // on every machine.
           LANGUAGE: "en",

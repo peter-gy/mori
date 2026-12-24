@@ -62,6 +62,8 @@ export const make = (options: Options) => {
     const child = Child.fork(new URL("sqliteWorker.ts", import.meta.url), [], {
       execPath: node,
       execArgv: [],
+      // SQLite's `localtime` follows the process.
+      env: { ...process.env, TZ: "UTC" },
       // Bun and Node.js share only the JSON wire format.
       serialization: "json",
       stdio: ["ignore", "ignore", "inherit", "ipc"],

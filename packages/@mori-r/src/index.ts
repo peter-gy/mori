@@ -24,7 +24,7 @@ export const engine: Engine.Engine = {
   guides: {
     host: {
       title: "R notebooks with live bindings and ggplot2 charts",
-      body: `Each runtime keeps one R process. A top-level \`<-\`, \`=\`, or \`->\` assignment defines a variable other cells read, and a name that starts with \`.\` stays private to its cell. A cell depends on the cells that define the variables it reads and the functions it calls. Column names inside dplyr verbs and \`aes()\` count as reads, so give a value a name no column uses.
+      body: `Each runtime keeps one R process. A top-level \`<-\`, \`=\`, or \`->\` assignment defines a variable other cells read, and a name that starts with \`.\` stays private to its cell. A cell depends on the cells that define the variables it reads and the functions it calls. Column names inside dplyr verbs and \`aes()\` count as reads, so give a value a name no column uses. Cells run in UTC.
 
 Attach packages in a setup cell with \`library(dplyr, warn.conflicts = FALSE)\`: the runtime attaches every package the document's \`library()\` calls name when it starts. ggplot2, dplyr, tidyr, tibble, broom, and scales are installed.
 

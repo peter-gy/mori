@@ -182,10 +182,12 @@ const spawned = Effect.fnUntraced(function* (options: ServeOptions) {
         {
           detached: true,
           stdio: ["pipe", "ignore", "pipe"],
-          env:
-            options.state === undefined
-              ? process.env
-              : { ...process.env, XDG_STATE_HOME: options.state },
+          env: {
+            ...process.env,
+            // A clock time without a zone reads as the same moment on every server.
+            TZ: "UTC",
+            ...(options.state !== undefined && { XDG_STATE_HOME: options.state }),
+          },
         },
       );
       const ended = new Promise<void>((resolve) => {

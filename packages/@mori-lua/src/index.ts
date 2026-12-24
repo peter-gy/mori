@@ -24,7 +24,7 @@ export const engine: Engine.Engine = {
   guides: {
     host: {
       title: "Lua notebooks with live bindings and drawings",
-      body: `Each runtime keeps one Lua state. A top-level \`local\` is a variable later cells read, and a name that starts with \`_\` stays private to its cell.
+      body: `Each runtime keeps one Lua state. A top-level \`local\` is a variable later cells read, and a name that starts with \`_\` stays private to its cell. Cells run in UTC.
 
 \`local balls, restitution = 7, 0.86\` declares source parameters: change one with notebook_edit set_parameter. \`local gravity = mori.live(240, { min = 40, max = 800, step = 10 })\` declares a runtime binding, which shows under \`bindings\` while the runtime runs: change it with notebook_interact (\`binding\`), which starts the runtime when none runs, reruns the cells that read it, and keeps the source's starting value. A value outside the binding's range or off its step is refused, so read its \`control\` first. To change the starting value for everyone, rewrite the literal in the source instead.
 

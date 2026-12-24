@@ -299,6 +299,47 @@ _TypedTable()`,
     120_000,
   );
 
+  it("reads a clock time as UTC, wherever the server runs", async () => {
+    const zone = process.env["TZ"];
+    process.env["TZ"] = "Europe/Vienna";
+    const s = await open(
+      {
+        "clock.mori": document({
+          night:
+            "%%sql\nSELECT TIMESTAMP '2026-03-29 02:30:00' AS ts, 1e300::DOUBLE AS far",
+          seconds:
+            '%%python\nfrom datetime import datetime\nseconds = [datetime.fromisoformat(night[0]["ts"]).timestamp(), night[0]["far"]]',
+        }),
+      },
+      // A JavaScript or Lua cell would put the whole process in UTC.
+      { ...engines(), engines: [Engines.sql, Engines.python] },
+    );
+
+    try {
+      const notebook = await s.notebook("clock.mori");
+      const stream = follow(notebook.client);
+
+      await until(() => stream.state.ready);
+      await notebook.start();
+      await notebook.run("night");
+      await until(() => latest(stream.state, "seconds").outcome !== undefined, 30_000);
+      expect(latest(stream.state, "seconds").variables).toContainEqual(
+        expect.objectContaining({
+          name: "seconds",
+          preview: `[${Date.UTC(2026, 2, 29, 2, 30) / 1000}.0, 1e+300]`,
+        }),
+      );
+      stream.close();
+    } finally {
+      await s.close();
+      if (zone === undefined) {
+        delete process.env["TZ"];
+      } else {
+        process.env["TZ"] = zone;
+      }
+    }
+  }, 120_000);
+
   it("keeps the revision of a module an edited import cell carries forward", async () => {
     const s = await open(
       {

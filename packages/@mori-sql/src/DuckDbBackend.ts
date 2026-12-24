@@ -185,6 +185,8 @@ export const open = Effect.fnUntraced(function* (
     attempt(() => instance.connect()),
     (c) => Effect.sync(() => c.closeSync()),
   );
+  // Every session starts in UTC, whatever the server's zone. A cell may set another.
+  yield* settled(() => analysis.run("SET GLOBAL TimeZone = 'UTC'"));
 
   if (attachments.length) {
     yield* settled(async () => {

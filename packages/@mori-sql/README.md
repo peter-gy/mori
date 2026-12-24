@@ -115,7 +115,9 @@ imported into SQLite keeps integers, reals, text, and blobs. Its dates,
 timestamps, decimals, and integers past 64 signed bits arrive as text.
 
 A `TIMESTAMP` transfers as a clock time without a zone and a `TIMESTAMP WITH TIME ZONE`
-as an instant, which reads in UTC whatever the session's zone is.
+as an instant, which reads in UTC whatever the session's zone is. A DuckDB session starts
+in UTC, so casts between the two do not depend on the server, and `SET TimeZone` changes
+it. SQLite's `localtime` is UTC as well.
 
 ```sql
 SELECT CAST(large_id AS VARCHAR) AS large_id, CAST(observed_at AS VARCHAR) AS observed_at

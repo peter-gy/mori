@@ -216,6 +216,7 @@ export async function read(
   try {
     const db = await instance.connect();
     try {
+      await db.run("SET TimeZone = 'UTC'");
       return await withRead(db, signal, (read) =>
         query("duckdb", relation, request, read),
       );

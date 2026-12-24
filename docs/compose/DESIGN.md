@@ -1381,6 +1381,9 @@ the versioned policy `records-v2`:
 | nulls, including nested nulls                                    | null                                                                                                    |
 | zero rows                                                        | `[]`, which carries no schema                                                                           |
 
+Every engine runs in UTC, so a cell that parses a clock time gets the same instant on every
+server. JavaScript and Lua workers share the zone of their process, which the host sets.
+
 A converted blob is a separate artifact keyed by the producer blob's digest and the policy
 version, so a policy change never serves an old conversion.
 

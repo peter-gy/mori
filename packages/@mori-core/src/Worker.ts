@@ -20,6 +20,10 @@
  * supervisor reads it before it handles any other message and before it reports the
  * worker's end, so text an execution printed always comes before its result.
  *
+ * Cells evaluate in UTC, so a clock time without a zone, such as the `TIMESTAMP` of a SQL
+ * table, reads as the same moment on every server. Threads share the zone of their
+ * process, so starting a worker sets `TZ` to `UTC` for the whole process.
+ *
  * @example
  * ```ts
  * import * as Worker from "@mori/core/Worker";
@@ -124,6 +128,8 @@ interface Launched {
 
 /** Starts the worker at `url` and resolves once it is ready to evaluate. */
 async function spawn(url: URL, handlers: Handlers): Promise<Supervisor> {
+  // Neither Node.js nor Bun follows the `TZ` of a worker's own environment.
+  process.env.TZ = "UTC";
   let pending: {
     executionId: string;
     run: number;

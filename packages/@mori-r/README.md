@@ -49,7 +49,7 @@ Two cells defining the same name, cells that read from each other, and code that
 
 ## Values and outputs
 
-Each cell runs in its own environment, which holds the values it reads, and the values it defines are bound for the cells that read them. The cell's last visible value is its output.
+Each cell runs in its own environment, which holds the values it reads, and the values it defines are bound for the cells that read them. The cell's last visible value is its output. The R process runs with `TZ` set to `UTC`, so `as.POSIXct("2026-03-29 02:30:00")` is the same moment on every server.
 
 - A `data.frame` or tibble opens in the document's table viewer, which pages, sorts, filters, and profiles the snapshot recorded when the cell ran. One past the [limits](../@mori-js/README.md#values-and-outputs) of a snapshot shows its first rows, with a line below that gives the reason.
 - A `ggplot` object, or what base R graphics draw, renders through `svglite` as SVG. A chart's title, or the `alt` of `labs()`, becomes its accessible title.

@@ -1,7 +1,8 @@
 /**
  * One value reads the same wherever it is met: every engine binds the same row, and its
  * drawn table, its table's rows, its variable's value, and its CSV export all spell it as
- * `@mori/relations/Text` says.
+ * `@mori/relations/Text` says. Every engine also reads a clock time as the same moment,
+ * and takes a large double of a SQL table, on a server whose own zone is not UTC.
  */
 import * as NodeChild from "node:child_process";
 import * as NodeFs from "node:fs/promises";
@@ -86,6 +87,63 @@ const engines = {
   { readonly code: string; readonly has: ReadonlyArray<string> }
 >;
 
+/** The hours around the night when clocks in Vienna skip from 02:00 to 03:00. */
+const night = [0, 1, 2, 3].map((hour) => String(Date.UTC(2026, 2, 29, hour) / 1000));
+
+/** Cells that read a clock time in their own language, as seconds since 1970. */
+const clocks = {
+  clock_sql: "%%sql\nSELECT epoch(ts::TIMESTAMPTZ)::BIGINT AS n FROM night ORDER BY n",
+  clock_js:
+    "%%js\nconst clock_js = night.map(({ ts }) => ({ n: new Date(ts).getTime() / 1000 }));\nclock_js",
+  clock_lua: [
+    "%%lua",
+    "clock_lua = {}",
+    "for i, row in ipairs(night) do",
+    '  local y, m, d, h = row.ts:match("(%d+)-(%d+)-(%d+) (%d+)")',
+    "  clock_lua[i] = { n = os.time({ year = y, month = m, day = d, hour = h }) }",
+    '  assert(os.date("%H", clock_lua[i].n) == h)',
+    "end",
+    "return clock_lua",
+  ].join("\n"),
+  clock_r:
+    "%%r\nclock_r <- data.frame(n = as.numeric(as.POSIXct(night$ts)))\nstopifnot(format(as.POSIXct(night$ts[3]), '%H') == '02')\nclock_r",
+  clock_malloy:
+    "%%malloy\nquery: clock_malloy is night -> { select: n is seconds(@1970-01-01 00:00:00 to ts); order_by: n }",
+};
+
+/** Cells that read the two large doubles of the SQL table `far`. */
+const far = {
+  far_js: "%%js\nconst far_js = far.map((row) => ({ ...row }));\nfar_js",
+  far_lua:
+    '%%lua\nassert(math.type(far[1].b) == "float")\nfar_lua = { { a = far[1].a, b = far[1].b } }\nreturn far_lua',
+  far_r: "%%r\nfar_r <- data.frame(a = far$a, b = far$b)\nfar_r",
+  // Through a scalar of each engine, back into a column of SQL.
+  far_sql: `%%sql\nfar_sql = mo.sql(f"""SELECT {js_far} AS a, {r_far} AS b""")`,
+};
+
+const crossings = {
+  night:
+    "%%sql\nSELECT TIMESTAMP '2026-03-29 00:00:00' + INTERVAL (i) HOUR AS ts FROM range(4) t(i) ORDER BY ts",
+  ...clocks,
+  moments: "%%sql\nSELECT ts::TIMESTAMPTZ AS at FROM night",
+  clock_chart:
+    "%%js\nchart.line(night.map(({ ts }, v) => ({ ts: new Date(ts), v })), { x: 'ts', y: 'v' })",
+  far: "%%sql\nSELECT 1e300::DOUBLE AS a, 1e17::DOUBLE AS b",
+  js_far: "%%js\nconst js_far = far[0].a;",
+  r_far: "%%r\nr_far <- far$b",
+  ...far,
+};
+
+/** A composite document of these cells, by name. */
+const encode = (cells: Readonly<Record<string, string>>) =>
+  Format.encode({
+    cells: Object.entries(cells).map(([id, code]) => ({
+      id: Schemas.CellId.make(id),
+      name: id,
+      code,
+    })),
+  });
+
 let state: string;
 let hosts: ReadonlyArray<NodeChild.ChildProcess> = [];
 let session: NodeChild.ChildProcessByStdio<Writable, Readable, null>;
@@ -156,16 +214,8 @@ beforeAll(async () => {
   };
   const root = NodePath.join(state, "root");
   await NodeFs.mkdir(root);
-  await NodeFs.writeFile(
-    NodePath.join(root, "readings.mori"),
-    Format.encode({
-      cells: Object.entries(cells).map(([id, code]) => ({
-        id: Schemas.CellId.make(id),
-        name: id,
-        code,
-      })),
-    }),
-  );
+  await NodeFs.writeFile(NodePath.join(root, "readings.mori"), encode(cells));
+  await NodeFs.writeFile(NodePath.join(root, "crossings.mori"), encode(crossings));
   const file = NodePath.join(state, "readings.db");
   const db = new DatabaseSync(file);
   db.exec(
@@ -341,19 +391,19 @@ async function csv(args: Omit<Parameters<typeof Table.Deliver.make>[0], "format"
     .map((line) => line.split(","));
 }
 
-/** The hosts once both answer, with the notebook each serves. */
-async function targets() {
+/** The notebooks called `name`, once `count` hosts serve one. */
+async function targets(name: string, count: number) {
   for (let attempt = 0; attempt < 200; attempt++) {
     const found = (await call(Hosts, "catalog", {})).hosts.flatMap(
       ({ id, notebooks }) =>
         notebooks.flatMap((notebook) =>
-          (notebook.name ?? notebook.path)?.startsWith("readings.")
+          (notebook.name ?? notebook.path)?.startsWith(name + ".")
             ? [{ host: id, notebook: notebook.id }]
             : [],
         ),
     );
 
-    if (found.length === 2) {
+    if (found.length === count) {
       return found;
     }
     await NodeTimers.setTimeout(100);
@@ -377,7 +427,7 @@ it("reads the same from every engine, in every place", async () => {
   ]);
   const seen = new Set<string>();
 
-  for (const target of await targets()) {
+  for (const target of await targets("readings", 2)) {
     const { run } = await call(Ran, "notebook_run", target);
 
     for (const { cell, output, table } of run.executions) {
@@ -514,3 +564,94 @@ it("reads the same from every engine, in every place", async () => {
     [...has.keys(), "endless_js", "endless_lua", "endless_r", "endless_sql"].toSorted(),
   );
 }, 120_000);
+
+it("reads a clock time as one moment, and a double of any size, in every engine", async () => {
+  const [target] = await targets("crossings", 1);
+  const doubles = [Text.number(1e300), Text.number(1e17)];
+  const wanted = new Map<string, ReadonlyArray<ReadonlyArray<string>>>([
+    ["moments", [["2026-03-29T02:00:00Z"]]],
+    [
+      "clock_chart",
+      [["2026-03-29 00:00", "00:30", "01:00", "01:30", "02:00", "02:30", "03:00"]],
+    ],
+    ...Object.keys(clocks).map(
+      (cell) => [cell, night.map((seconds) => [seconds])] as const,
+    ),
+    ...Object.keys(far).map((cell) => [cell, [doubles]] as const),
+  ]);
+  const found = new Map<string, unknown>();
+
+  // Few cells at a time, whose results the reply then shows in full.
+  for (const cells of [
+    Object.keys(clocks),
+    Object.keys(far),
+    ["clock_chart", "moments"],
+  ]) {
+    const { run } = await call(Ran, "notebook_run", { ...target, cells });
+
+    for (const { cell, error, output, table } of run.executions) {
+      if (cell === "clock_chart") {
+        // The axis starts with the first hour's date, and names no hour twice.
+        found.set(cell, [output?.text.match(/\d{4}-\d\d-\d\d \d\d:\d\d|\d\d:\d\d/g)]);
+      } else if (cell === "moments") {
+        // A viewer's filter without a zone means UTC, as the column shows it.
+        const { rows } = await call(Page, "data_query", {
+          ...target,
+          source: {
+            kind: "table",
+            execution_id: table?.execution_id ?? "",
+            revision: table?.revision ?? "",
+            query: {
+              kind: "page",
+              offset: 0,
+              limit: 10,
+              filters: [{ column: 0, op: "eq", value: "2026-03-29 02:00:00" }],
+            },
+          },
+        });
+
+        found.set(cell, rows);
+      } else if (wanted.has(cell)) {
+        if (cell in far) {
+          // Neither double turned into an integer on its way.
+          expect(table?.columns).toEqual([
+            expect.stringMatching(/^a: (?:DOUBLE|number)$/),
+            expect.stringMatching(/^b: (?:DOUBLE|number)$/),
+          ]);
+        }
+        found.set(
+          cell,
+          table === undefined
+            ? error
+            : (
+                await call(Page, "data_query", {
+                  ...target,
+                  source: {
+                    kind: "table",
+                    execution_id: table.execution_id,
+                    revision: table.revision,
+                  },
+                })
+              ).rows,
+        );
+      }
+    }
+  }
+  expect(found).toEqual(wanted);
+}, 120_000);
+
+it("reads the local time of a SQLite cell as UTC", async () => {
+  const [composite] = await targets("crossings", 1);
+  const target = (await targets("readings", 2)).find(
+    ({ host }) => host !== composite?.host,
+  );
+  const reply = await request("tools/call", {
+    name: "notebook_execute",
+    arguments: {
+      ...target,
+      code: "SELECT strftime('%s', '2026-03-29 02:30:00', 'utc') AS n",
+    },
+  });
+
+  expect(reply).toContain(String(Date.UTC(2026, 2, 29, 2, 30) / 1000));
+}, 60_000);
