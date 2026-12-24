@@ -162,13 +162,21 @@ interface Ended {
 
 /**
  * Runs a command to its end, collecting its output and the end of its log. Interruption
- * ends the process.
+ * ends the process. `running` receives its id, and null once it ended.
  */
-const execute = (command: ChildProcess.Command) =>
+const execute = (
+  command: ChildProcess.Command,
+  running: (pid: number | null) => void = () => undefined,
+) =>
   Effect.scoped(
     Effect.gen(function* () {
       const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+
+      // Added before the process, so it runs after the process was ended.
+      yield* Effect.addFinalizer(() => Effect.sync(() => running(null)));
       const handle = yield* spawner.spawn(command);
+
+      running(Number(handle.pid));
       const [stdout, stderr, code] = yield* Effect.all(
         [
           Stream.mkString(Stream.decodeText(handle.stdout)),
@@ -403,6 +411,8 @@ export interface Request {
   readonly secrets: ReadonlyMap<string, string>;
   /** The longest a request may take, which an entry's `max-time` option overrides. */
   readonly timeout: Duration.Duration;
+  /** Receives the id of the process that runs, which leads a group, then null. */
+  readonly running: (pid: number | null) => void;
 }
 
 /** How a run ended, with the body of the last response it received. */
@@ -505,6 +515,7 @@ export const run = (binaries: Binaries, request: Request) =>
             forceKillAfter,
           },
         ),
+        request.running,
       );
 
       if (yield* fs.exists(written)) {

@@ -126,10 +126,12 @@ describe("a hurl that misbehaves", () => {
 
   it("stops a runtime whose hurl never answers", async () => {
     const directory = await binaries("[]");
+    const report = NodePath.join(directory, "pid");
+    let pid = 0;
 
     await NodeFs.writeFile(
       NodePath.join(directory, "hurl"),
-      "#!/bin/sh\nexec sleep 60\n",
+      `#!/bin/sh\necho $$ > "${report}"\nexec sleep 60\n`,
     );
     const s = await open(
       { "hangs.hurl": notebookFile({ repo: `${repository}\nHTTP 200` }) },
@@ -140,10 +142,23 @@ describe("a hurl that misbehaves", () => {
       const notebook = await s.notebook("hangs.hurl");
 
       data(await notebook.client.start());
+      await until(async () => {
+        pid = Number(await NodeFs.readFile(report, "utf8").catch(() => ""));
+
+        return pid > 0;
+      });
       data(await notebook.client.stop());
       await until(async () => (await notebook.runtime())?.state.status === "ended");
       expect((await notebook.runtime())?.state).toMatchObject({
         outcome: { kind: "stopped" },
+      });
+      // Nothing goes on that could start the runtime after all.
+      await until(() => {
+        try {
+          return !process.kill(pid, 0);
+        } catch {
+          return true;
+        }
       });
     } finally {
       await s.close();

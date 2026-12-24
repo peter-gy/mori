@@ -41,6 +41,7 @@ import { marked } from "marked";
 import * as Graph from "@mori/core/Graph";
 import * as Analysis from "../Analysis.ts";
 import * as Hurl from "../Hurl.ts";
+import * as Guard from "./guard.ts";
 import * as Policy from "./policy.ts";
 import * as Response from "./response.ts";
 
@@ -252,6 +253,7 @@ export const make = (options: Options): Backend.Make =>
     let runtime: {
       readonly id: Protocol.RuntimeId;
       readonly directory: string;
+      readonly guard: Guard.Guard;
     } | null = null;
     /** Starts the runtime, until it runs or its start ends another way. */
     let launching: Fiber.Fiber<void> | null = null;
@@ -447,7 +449,7 @@ export const make = (options: Options): Backend.Make =>
       parsed: Analysis.Cell,
       graph: Graph.Graph<Analysis.Cell>,
       execution: Execution,
-      directory: string,
+      { directory, guard }: Pick<NonNullable<typeof runtime>, "directory" | "guard">,
     ) {
       const { executionId } = execution;
 
@@ -461,6 +463,7 @@ export const make = (options: Options): Backend.Make =>
           variables,
           secrets: options.secrets,
           timeout: options.timeout,
+          running: guard.running,
         }),
       ).pipe(
         Effect.mapError((error) =>
@@ -647,9 +650,9 @@ export const make = (options: Options): Backend.Make =>
       CellFailure
     > => {
       const { executionId } = execution;
-      const directory = runtime?.directory;
+      const open = runtime;
 
-      if (directory === undefined) {
+      if (open === null) {
         return Effect.fail(
           fail("RuntimeError", "exception", "The runtime has stopped"),
         );
@@ -672,7 +675,7 @@ export const make = (options: Options): Backend.Make =>
       if (parsed.entries.length === 0) {
         return Effect.succeed([]);
       }
-      return request(cell, parsed, graph, execution, directory);
+      return request(cell, parsed, graph, execution, open);
     };
 
     const runCells = Effect.fnUntraced(function* (run: Backend.CellRun) {
@@ -857,6 +860,7 @@ export const make = (options: Options): Backend.Make =>
             Effect.gen(function* () {
               const fs = yield* FileSystem.FileSystem;
 
+              yield* Effect.promise(open.guard.end);
               yield* fs.remove(open.directory, { recursive: true, force: true });
             }),
           ).pipe(Effect.ignore({ log: "Warn", message: "mori.hurl.cleanup_failed" }));
@@ -888,7 +892,7 @@ export const make = (options: Options): Backend.Make =>
                 prefix: "mori-hurl-",
               }),
               (directory) => {
-                runtime = { id: runtimeId, directory };
+                runtime = { id: runtimeId, directory, guard: Guard.make(directory) };
               },
             ),
           );

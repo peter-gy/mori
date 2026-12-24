@@ -2,28 +2,34 @@
  * One Hurl runtime: its start waits for a binary, its cells are processes that share a
  * cookie jar, and a cancel or a stop may end a process at any moment.
  *
- * @covers packages/@mori-hurl/src/internal/runtime.ts#make.request f6d9b8d2866b0ebe
- * @covers packages/@mori-hurl/src/internal/runtime.ts#make.close 3b153bd189e4f65b
+ * @covers packages/@mori-hurl/src/internal/runtime.ts#make.request 90f0dc9f2ac5863a
+ * @covers packages/@mori-hurl/src/internal/runtime.ts#make.close afc4ce960f574503
  * @covers packages/@mori-hurl/src/internal/runtime.ts#make.giveUp 25db13d2e61968f5
- * @covers packages/@mori-hurl/src/internal/runtime.ts#make.backend c9ca72611f2a9aa6
- * @covers packages/@mori-hurl/src/Hurl.ts#execute 08f9a4dc1b860e42
+ * @covers packages/@mori-hurl/src/internal/runtime.ts#make.backend 7aa28228f488db4e
+ * @covers packages/@mori-hurl/src/internal/guard.ts 2227c7cc25c9314b
+ * @covers packages/@mori-hurl/src/Hurl.ts#execute fed42a6871fc90b8
  * @covers packages/@mori-hurl/src/Hurl.ts#version 4524868ef359fd8e
- * @covers packages/@mori-hurl/src/Hurl.ts#run 02bbcb20a7fa378b
- * @bounds One runtime, two cell runs, one of which may be cancelled, and one stop.
+ * @covers packages/@mori-hurl/src/Hurl.ts#run c4270a972714f108
+ * @bounds One runtime, two cell runs, one of which may be cancelled, one stop, and a host that is killed at any moment.
  * @omits What a process sends: a request that left before the process ended reached its server.
  * @omits Runner's bookkeeping: a halt waits until the process ended, as `Runner.halt` promises.
- * @mutation blocksOnStart stopEnds The notebook's next command waits until the binary answered.
- * @mutation writesInPlace jarStaysWhole Hurl writes the runtime's jar itself.
- * @mutation closesEarly runsInItsDirectory A stop removes the directory while a process runs.
- * @mutation bindsCancelled cancelledBindsNothing A cancelled run keeps what its process captured.
- * @mutation keepsDirectory stoppedLeavesNothing A stop during the start leaves the directory.
+ * @omits The instant between the spawn of a process and the guard hearing of it, in which a kill leaves the process until its `max-time`.
+ * @mutation unguarded killedLeavesNothing A guard outlives the host and ends what the runtime left.
+ * @mutation blocksOnStart stopEnds A stop does not wait until the binary answered.
+ * @mutation keepsStarting stoppedLeavesNothing A stop ends the start, which would make a directory for a runtime that ended.
+ * @mutation writesInPlace jarStaysWhole Hurl writes a jar of its own, which replaces the runtime's once whole.
+ * @mutation closesEarly runsInItsDirectory A stop waits for the process before it removes the directory.
+ * @mutation bindsCancelled cancelledBindsNothing A cancelled run drops what its process captured.
+ * @mutation keepsDirectory stoppedLeavesNothing A stop during the start removes the directory.
  *
  * @module
  */
 
 const variant = "none" as
   | "none"
+  | "unguarded"
   | "blocksOnStart"
+  | "keepsStarting"
   | "writesInPlace"
   | "closesEarly"
   | "bindsCancelled"
@@ -32,25 +38,40 @@ const variant = "none" as
 let runtime: "none" | "starting" | "ready" | "ended" = "none";
 let binary: "asked" | "hangs" | "answered" = "asked";
 let directory = false;
+/** Whether the fiber that starts the runtime goes on. */
+let launching = false;
 let stopping = false;
+/** Whether the process that runs mori was killed. */
+let dead = false;
 
 let child: "none" | "requesting" | "writing" | "written" = "none";
 let runs = 0;
 let cancelling = false;
 let jar: "whole" | "part" = "whole";
+/** The jar that the process writes. */
+let written: "whole" | "part" = "whole";
+/** Whether the run reads what its process reported. */
+let reading = false;
 /** How the last run ended, and whether its captures were bound. */
 let last: "none" | "succeeded" | "cancelled" = "none";
 let bound = false;
 
 /** `start` */
 export const start = () => {
+  if (dead) {
+    return;
+  }
   if (runtime === "none") {
     runtime = "starting";
+    launching = true;
   }
 };
 
 export const hangs = () => {
-  if (runtime === "starting" && binary === "asked") {
+  if (dead) {
+    return;
+  }
+  if (launching && binary === "asked") {
     binary = "hangs";
   }
 };
@@ -61,7 +82,10 @@ export const hangs = () => {
  * @fair
  */
 export const answers = () => {
-  if (runtime !== "starting" || binary !== "asked") {
+  if (dead) {
+    return;
+  }
+  if (!launching || binary !== "asked") {
     return;
   }
   binary = "answered";
@@ -74,14 +98,21 @@ export const answers = () => {
  * @fair
  */
 export const running = () => {
+  if (dead) {
+    return;
+  }
   if (runtime === "starting" && binary === "answered" && !stopping) {
     runtime = "ready";
+    launching = false;
   }
 };
 
 /** `request`, which runs one process */
 export const run = () => {
-  if (runtime !== "ready" || stopping || child !== "none" || runs === 2) {
+  if (dead) {
+    return;
+  }
+  if (runtime !== "ready" || stopping || child !== "none" || reading || runs === 2) {
     return;
   }
   runs += 1;
@@ -96,8 +127,9 @@ export const writes = () => {
     return;
   }
   child = "writing";
+  written = "part";
   if (variant === "writesInPlace") {
-    jar = "part";
+    jar = written;
   }
 };
 
@@ -107,23 +139,43 @@ export const wrote = () => {
     return;
   }
   child = "written";
+  written = "whole";
   if (variant === "writesInPlace") {
-    jar = "whole";
+    jar = written;
   }
 };
 
-/** The process ended, its jar replaces the runtime's, and its captures are bound. */
+/** The process ended, and its jar replaces the runtime's. */
 export const ended = () => {
-  if (child !== "written" || cancelling || stopping) {
+  if (dead) {
+    return;
+  }
+  if (child !== "written") {
     return;
   }
   child = "none";
-  last = "succeeded";
+  jar = written;
+  reading = true;
+};
+
+/** The run binds the captures. A cancel may still come too late for that. */
+export const binds = () => {
+  if (dead || !reading) {
+    return;
+  }
+  reading = false;
+  cancelling = false;
   bound = true;
+  if (last !== "cancelled") {
+    last = "succeeded";
+  }
 };
 
 export const cancel = () => {
-  if (child !== "none") {
+  if (dead) {
+    return;
+  }
+  if (child !== "none" || reading) {
     cancelling = true;
   }
 };
@@ -134,16 +186,22 @@ export const cancel = () => {
  * @fair
  */
 export const halted = () => {
-  if (child === "none" || (!cancelling && !stopping)) {
+  if (dead) {
     return;
   }
-  bound = variant === "bindsCancelled" && child === "written";
+  if ((child === "none" && !reading) || (!cancelling && !stopping)) {
+    return;
+  }
   child = "none";
+  reading = variant === "bindsCancelled" && reading;
   cancelling = false;
   last = "cancelled";
 };
 
 export const stop = () => {
+  if (dead) {
+    return;
+  }
   if (runtime === "starting" || runtime === "ready") {
     stopping = true;
   }
@@ -155,28 +213,63 @@ export const stop = () => {
  * @fair
  */
 export const close = () => {
+  if (dead) {
+    return;
+  }
   if (!stopping || runtime === "ended") {
     return;
   }
   if (variant === "blocksOnStart" && runtime === "starting" && binary !== "answered") {
     return;
   }
-  if (variant !== "closesEarly" && child !== "none") {
+  if (variant !== "closesEarly" && (child !== "none" || reading)) {
     return;
   }
-  directory = variant === "keepsDirectory" && runtime === "starting" && directory;
+  if (variant !== "keepsDirectory" || runtime !== "starting") {
+    directory = false;
+  }
+  launching = variant === "keepsStarting" && launching;
   runtime = "ended";
 };
 
 export const rests = () => {
-  if (runtime === "ended" || (runtime === "ready" && runs === 2)) {
+  if (dead || runtime === "ended" || (runtime === "ready" && runs === 2)) {
     process.exit();
   }
 };
 
+/** The host is killed. */
+export const kill = () => {
+  if (runtime !== "ended") {
+    dead = true;
+  }
+};
+
+/**
+ * `guard.ts` sees its stdin close
+ *
+ * @fair
+ */
+export const cleans = () => {
+  if (!dead || variant === "unguarded" || (child === "none" && !directory)) {
+    return;
+  }
+  child = "none";
+  directory = false;
+};
+
 // Rules
 
-const isEnded = () => runtime === "ended";
+const clean = () => child === "none" && !directory;
+
+/**
+ * No process and no secret of a runtime outlives a killed host for long.
+ *
+ * @leadsTo clean
+ */
+export const killedLeavesNothing = () => dead && !clean();
+
+const isEnded = () => dead || runtime === "ended";
 
 /**
  * A stop ends the runtime, also while its binary hangs.
@@ -186,7 +279,7 @@ const isEnded = () => runtime === "ended";
 export const stopEnds = () => stopping && !isEnded();
 
 /** No process that was ended leaves part of a jar to later cells. */
-export const jarStaysWhole = () => child !== "none" || jar === "whole";
+export const jarStaysWhole = () => dead || child !== "none" || jar === "whole";
 
 export const runsInItsDirectory = () => child === "none" || directory;
 
