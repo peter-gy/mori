@@ -112,11 +112,12 @@ let refused = 0;
 // Each render's step and the browser it asked for.
 const step = { r1: "idle" as Step, r2: "idle" as Step, r3: "idle" as Step };
 const held = { r1: 0, r2: 0, r3: 0 };
+/** Whether each render's caller left and the render did not let go yet. */
+const left = { r1: false, r2: false, r3: false };
 
 // Observations for the rules.
 let idleClosedAHeldBrowser = false;
 let heardAnOldFailure = false;
-let stuck = false;
 
 const holds = (render: Render) => step[render] !== "idle" && step[render] !== "done";
 
@@ -231,16 +232,17 @@ export const leave = (render: Render) => {
   if (variant === "neverAnswers" && scopeClosed) {
     return;
   }
+  if (!left[render]) {
+    left[render] = true;
+  }
   if (variant === "waitsForLaunch" && phase === "opening") {
-    if (!stuck) {
-      stuck = true;
-    }
     return;
   }
   if (step[render] === "capturing" && variant !== "keepsPage") {
     pages -= 1;
   }
   step[render] = "captured";
+  left[render] = false;
 };
 
 // release(): the last render out of an open browser arms its idle timer. depart() then
@@ -366,7 +368,11 @@ export const usersCountHolders = () =>
     renders.filter((render) => holds(render) && held[render] === generation).length;
 
 /** A render whose caller left gives up its place, also while the browser installs. */
-export const leaverHoldsNoPlace = () => !stuck;
+export const leaverHoldsNoPlace = () =>
+  renders.every(
+    (render) =>
+      !left[render] || (step[render] !== "holding" && step[render] !== "capturing"),
+  );
 
 /** At most as many renders capture at once as there are pages. */
 export const capturesBounded = () => pages >= 0 && pages <= pageLimit;
