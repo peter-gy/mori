@@ -148,6 +148,10 @@ const Nudge = Schema.Struct({
   version: Schema.NullOr(Schema.Number),
 });
 
+/** The cells of an open notebook, as its unsent code finds them. */
+const seenOf = ({ cells }: Snapshot.Snapshot) =>
+  cells.map(({ id, name, etag, code }) => ({ id, name, etag, code }));
+
 const snapshotOf = (
   result: AsyncResult.AsyncResult<Snapshot.Snapshot, Notebook.Disconnected>,
 ) => (AsyncResult.isSuccess(result) ? result.value : Snapshot.empty);
@@ -1157,7 +1161,7 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
                 Drafts,
                 DraftsMessage.ReopenedNotebook({
                   target: $.props.target,
-                  cells: live.cells.map(({ id, name, etag }) => ({ id, name, etag })),
+                  cells: seenOf(live),
                 }),
               );
         const lost =
@@ -1407,6 +1411,11 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
             featured.parameter,
             live === undefined || nudging(model.nudge, featured.cell),
           ),
+        live !== undefined &&
+          KeptDrafts(h, {
+            key: "closed-tabs",
+            props: { address: target, open: { target, cells: seenOf(live) } },
+          }),
         AsyncResult.isFailure(result)
           ? h.div
               .class("ws-ended")

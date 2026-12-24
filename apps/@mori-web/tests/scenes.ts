@@ -5,6 +5,7 @@
  *
  * @module
  */
+import { Component } from "effect/ui";
 import { HtmlScene } from "effect/ui/html/testing";
 import { Story } from "effect/ui/testing";
 import type * as View from "@mori/view/View";
@@ -14,19 +15,34 @@ import { NotebookView } from "../src/views/notebook/NotebookView.ts";
 
 const decode = Schema.decodeUnknownSync(Drafts.DraftsMessage);
 
-const drafting = () => Story.make(Drafts.Drafts, {});
+/** A story of `Drafts` in a browser that stores every change. */
+export const drafting = Effect.map(Story.make(Drafts.Drafts, {}), (story) =>
+  story.resolve(Drafts.StoreDrafts, true),
+);
 
-/** Sends `message` to a story of `Drafts`, whose browser stores every change. */
+/**
+ * Sends `message` to a story of `Drafts`, whose browser stores every change, and where
+ * closed tabs `left` these drafts.
+ */
 export const deliver = (
-  provider: Effect.Success<ReturnType<typeof drafting>>,
+  provider: Effect.Success<typeof drafting>,
   message: typeof Drafts.DraftsMessage.Type,
+  left: ReadonlyArray<Drafts.Shared["offers"][number]> = [],
 ) => {
   provider.send(message);
-  if (provider.pending.length > 0) {
-    provider.resolve(Drafts.StoreDrafts, true);
+  for (;;) {
+    const command = provider.pending[0]?.command;
+    if (command === undefined) {
+      return provider;
+    }
+    if (command.name === "web/notebook/StoreDrafts") {
+      provider.resolve(Drafts.StoreDrafts, true);
+    } else if (command.name === "web/notebook/TakeOffers") {
+      provider.resolve(Drafts.TakeOffers, left);
+    } else {
+      provider.resolve(Drafts.SettleOffers, Component.noop);
+    }
   }
-
-  return provider;
 };
 
 /** Opens the notebook view with no drafts, or with those `kept` earlier. */
@@ -34,7 +50,7 @@ export const openNotebook = Effect.fnUntraced(function* (
   props: View.Props,
   kept: Drafts.CellDrafts = new Map(),
 ) {
-  const provider = yield* drafting();
+  const provider = yield* drafting;
   const target = { host: props.host, notebook: props.notebook };
   for (const [cell, draft] of kept) {
     deliver(provider, Drafts.DraftsMessage.KeptDraft({ target, cell, draft }));
@@ -52,7 +68,7 @@ export const openNotebook = Effect.fnUntraced(function* (
           return scene.shared(Drafts.Drafts, provider.model);
         }
         const message = decode(send.message);
-        if (message._tag === "StoredDrafts") {
+        if (message._tag === "StoredDrafts" || message._tag === "TookOffers") {
           throw new Error("The provider sends itself what became of its storage");
         }
         scene.sent(Drafts.Drafts, message);

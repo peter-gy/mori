@@ -103,6 +103,19 @@
   gap: 8px;
 }
 
+.kept-draft-actions {
+  display: flex;
+  gap: 4px;
+}
+
+/* What closed tabs left sits above the panes and scrolls on its own. */
+.workspace > .kept-drafts {
+  max-height: 40vh;
+  padding: 12px 24px;
+  overflow: auto;
+  border-bottom: 1px solid var(--hairline);
+}
+
 .kept-draft-code {
   max-height: 16rem;
   margin: 4px 0 0;

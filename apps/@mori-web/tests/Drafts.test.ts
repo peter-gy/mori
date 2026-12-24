@@ -1,11 +1,10 @@
 /** Which cell a draft belongs to after its notebook opens under new ids, and where it is stored. */
-import { Story } from "effect/ui/testing";
 import { assert, describe, it } from "@effect/vitest";
 import { Effect } from "effect";
 import * as Drafts from "../src/views/notebook/Drafts.ts";
-import { deliver } from "./scenes.ts";
+import { deliver, drafting } from "./scenes.ts";
 
-const { DroppedDrafts, KeptDraft, PlacedNotebook, ReopenedNotebook } =
+const { DiscardedOffer, KeptDraft, PlacedNotebook, ReopenedNotebook, RestoredOffer } =
   Drafts.DraftsMessage;
 const before = { host: "h1", notebook: "n1" };
 const after = { host: "h2", notebook: "n9" };
@@ -24,10 +23,10 @@ const draft = (name: string, base: string): Drafts.Draft => ({
 const reopen = (
   typed: Drafts.Draft,
   id: string,
-  cells: ReadonlyArray<{ id: string; name: string; etag: string }>,
+  cells: ReadonlyArray<typeof Drafts.Seen.Type>,
 ) =>
   Effect.gen(function* () {
-    const story = yield* Story.make(Drafts.Drafts, {});
+    const story = yield* drafting;
     deliver(story, PlacedNotebook({ target: before, source }));
     deliver(story, KeptDraft({ target: before, cell: id, draft: typed }));
     deliver(story, PlacedNotebook({ target: after, source }));
@@ -46,8 +45,8 @@ describe("a draft whose host restarted", () => {
   it.effect("stays with its cell", () =>
     Effect.gen(function* () {
       const found = yield* reopen(draft("growth", "e1"), "growth", [
-        { id: "growth", name: "growth", etag: "e1" },
-        { id: "copy", name: "_", etag: "e1" },
+        { id: "growth", name: "growth", etag: "e1", code: null },
+        { id: "copy", name: "_", etag: "e1", code: null },
       ]);
       assert.deepStrictEqual(found, [{ cell: "growth", code: "typed over e1" }]);
     }),
@@ -56,8 +55,8 @@ describe("a draft whose host restarted", () => {
   it.effect("follows a cell without a name to its new id", () =>
     Effect.gen(function* () {
       const found = yield* reopen(draft("_", "e2"), "cell-2", [
-        { id: "cell-2", name: "_", etag: "other" },
-        { id: "cell-3", name: "_", etag: "e2" },
+        { id: "cell-2", name: "_", etag: "other", code: null },
+        { id: "cell-3", name: "_", etag: "e2", code: null },
       ]);
       assert.deepStrictEqual(found, [{ cell: "cell-3", code: "typed over e2" }]);
     }),
@@ -66,7 +65,7 @@ describe("a draft whose host restarted", () => {
   it.effect("stays with a named cell whose file changed", () =>
     Effect.gen(function* () {
       const found = yield* reopen(draft("growth", "e1"), "growth", [
-        { id: "growth", name: "growth", etag: "changed" },
+        { id: "growth", name: "growth", etag: "changed", code: null },
       ]);
       assert.deepStrictEqual(found, [{ cell: "growth", code: "typed over e1" }]);
     }),
@@ -75,7 +74,7 @@ describe("a draft whose host restarted", () => {
   it.effect("never lands on another cell that took its id", () =>
     Effect.gen(function* () {
       const found = yield* reopen(draft("_", "gone"), "cell-2", [
-        { id: "cell-2", name: "_", etag: "other" },
+        { id: "cell-2", name: "_", etag: "other", code: null },
       ]);
       assert.strictEqual(found.length, 1);
       assert.notStrictEqual(found[0]?.cell, "cell-2");
@@ -86,7 +85,7 @@ describe("a draft whose host restarted", () => {
 describe("a draft typed before the restarted notebook's cells arrived", () => {
   it.effect("keeps the earlier draft that waits under its cell's id", () =>
     Effect.gen(function* () {
-      const story = yield* Story.make(Drafts.Drafts, {});
+      const story = yield* drafting;
       const later = { ...draft("_", "e5"), code: "typed later" };
       for (const message of [
         PlacedNotebook({ target: before, source }),
@@ -96,8 +95,8 @@ describe("a draft typed before the restarted notebook's cells arrived", () => {
         ReopenedNotebook({
           target: after,
           cells: [
-            { id: "cell-2", name: "_", etag: "e5" },
-            { id: "cell-3", name: "_", etag: "e2" },
+            { id: "cell-2", name: "_", etag: "e5", code: null },
+            { id: "cell-3", name: "_", etag: "e2", code: null },
           ],
         }),
       ]) {
@@ -110,54 +109,10 @@ describe("a draft typed before the restarted notebook's cells arrived", () => {
   );
 });
 
-const story = (initial?: Drafts.Shared) => Story.make(Drafts.Drafts, { initial });
-
-/** Stores `drafts` as the app does, and answers whether `storage` took them. */
-const store = (
-  storage: Pick<Storage, "getItem" | "setItem" | "removeItem"> | undefined,
-  drafts: Drafts.Shared,
-) =>
-  Drafts.StoreDrafts.make({ drafts }).effect.pipe(
-    Effect.provide(Drafts.StoreDrafts.layer),
-    Effect.provideService(Drafts.TabStorage, storage),
-  );
-
-describe("the tab's storage", () => {
-  it.effect("gives a new page the drafts, their places and their cells", () =>
+describe("a browser that would lose the drafts", () => {
+  it.effect("is noticed while there is code to lose", () =>
     Effect.gen(function* () {
-      const kept = new Map<string, string>();
-      const storage = {
-        getItem: (key: string) => kept.get(key) ?? null,
-        setItem: (key: string, value: string) => void kept.set(key, value),
-        removeItem: (key: string) => void kept.delete(key),
-      };
-      const first = yield* story();
-      deliver(first, PlacedNotebook({ target: before, source }));
-      deliver(
-        first,
-        KeptDraft({ target: before, cell: "constructor", draft: draft("a", "e1") }),
-      );
-      assert.isTrue(yield* store(storage, first.model));
-
-      const read = Drafts.stored.pipe(
-        Effect.provideService(Drafts.TabStorage, storage),
-      );
-      const second = yield* story(yield* read);
-      assert.deepStrictEqual(
-        [...Drafts.of(second.model, before)],
-        [...Drafts.of(first.model, before)],
-      );
-
-      deliver(second, DroppedDrafts({ target: before, cells: ["constructor"] }));
-      yield* store(storage, second.model);
-      assert.strictEqual(kept.size, 0);
-      assert.strictEqual((yield* read).notebooks.size, 0);
-    }),
-  );
-
-  it.effect("that takes nothing is noticed while there is code to lose", () =>
-    Effect.gen(function* () {
-      const typing = yield* story();
+      const typing = yield* drafting;
       const keep = (code: string) =>
         typing.send(
           KeptDraft({
@@ -166,18 +121,7 @@ describe("the tab's storage", () => {
             draft: { ...draft("a", "e1"), code },
           }),
         );
-      const full = {
-        getItem: () => null,
-        removeItem: () => {},
-        setItem: () => {
-          throw new Error("QuotaExceededError");
-        },
-      };
-      keep("one");
-      for (const storage of [full, undefined]) {
-        assert.isFalse(yield* store(storage, typing.model));
-      }
-      typing.resolve(Drafts.StoreDrafts, false);
+      keep("one").resolve(Drafts.StoreDrafts, false);
       assert.isFalse(typing.model.stored);
       keep("two").resolve(Drafts.StoreDrafts, true);
       assert.isTrue(typing.model.stored);
@@ -185,10 +129,69 @@ describe("the tab's storage", () => {
   );
 });
 
+/** What a closed tab typed over `base` into the cell called `name`. */
+const offer = (name: string, base: string, typedIn = before) => ({
+  id: `offer-${name}`,
+  place: source,
+  cell: name,
+  draft: {
+    ...draft(name, base),
+    typedIn: JSON.stringify([typedIn.host, typedIn.notebook]),
+  },
+});
+
+describe("the drafts of a closed tab", () => {
+  const cells = [
+    { id: "a", name: "a", etag: "e1", code: "before" },
+    { id: "b", name: "b", etag: "e9", code: "typed over e2" },
+  ];
+  /** An open notebook where closed tabs `left` drafts. */
+  const opened = Effect.fnUntraced(function* (
+    left: ReadonlyArray<ReturnType<typeof offer>>,
+  ) {
+    const story = yield* drafting;
+    deliver(story, PlacedNotebook({ target: after, source }));
+    return deliver(story, ReopenedNotebook({ target: after, cells }), left);
+  });
+
+  it.effect("are offered, apart from code the document has by now", () =>
+    Effect.gen(function* () {
+      const story = yield* opened([offer("a", "e1"), offer("b", "e2")]);
+      assert.deepStrictEqual(
+        Drafts.offersAt(story.model, after).map(({ cell }) => cell),
+        ["a"],
+      );
+      assert.strictEqual(Drafts.of(story.model, after).size, 0);
+    }),
+  );
+
+  it.effect("go back into their cell, whatever its host calls it now", () =>
+    Effect.gen(function* () {
+      const story = yield* opened([offer("a", "e1")]);
+      deliver(story, RestoredOffer({ target: after, offer: "offer-a", cells }));
+      assert.strictEqual(Drafts.of(story.model, after).get("a")?.code, "typed over e1");
+      assert.deepStrictEqual(story.model.offers, []);
+    }),
+  );
+
+  it.effect("never replace code typed in this tab", () =>
+    Effect.gen(function* () {
+      const story = yield* opened([offer("a", "e1")]);
+      const mine = { ...draft("a", "e1"), code: "typed here" };
+      deliver(story, KeptDraft({ target: after, cell: "a", draft: mine }));
+      deliver(story, RestoredOffer({ target: after, offer: "offer-a", cells }));
+      assert.strictEqual(Drafts.of(story.model, after).get("a")?.code, "typed here");
+      assert.strictEqual(story.model.offers.length, 1);
+      deliver(story, DiscardedOffer({ offer: "offer-a" }));
+      assert.strictEqual(story.model.offers.length, 0);
+    }),
+  );
+});
+
 describe("a notebook that gets a file", () => {
   it.effect("keeps the drafts typed before it had one", () =>
     Effect.gen(function* () {
-      const story = yield* Story.make(Drafts.Drafts, {});
+      const story = yield* drafting;
       deliver(story, KeptDraft({ target: before, cell: "a", draft: draft("a", "e1") }));
       deliver(story, PlacedNotebook({ target: before, source }));
 

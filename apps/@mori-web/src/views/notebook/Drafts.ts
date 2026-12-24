@@ -7,11 +7,12 @@
  * host or someone discards it. The draft of a cell another client deleted stays until
  * the person adds it back as a new cell or discards it.
  *
- * The provider stores every change in the tab's session storage and starts from what is
- * there, so a reload or a crash of the tab brings the drafts back, and each tab has its
- * own. The router saves none of them with its history entries, whose copy would bring
- * back a draft that was sent or discarded since. While the browser refuses to store
- * them, closing the page asks first.
+ * The provider keeps every change with `DraftTabs.ts` and starts from what the tab kept, so
+ * a reload or a crash of the tab brings the drafts back, and each tab has its own. The
+ * drafts of a tab that closed are offered in the next one that opens their notebook. The
+ * router saves none of them with its history entries, whose copy would bring back a draft
+ * that was sent or discarded since. While closing the page would lose them, the browser
+ * asks first.
  *
  * A draft also outlives the process that served its notebook. A host that starts again
  * gives the notebook a new id, so a notebook's drafts are kept under the source locator
@@ -22,29 +23,17 @@
  *
  * @module
  */
-import { Command, Component, Subscription, UiSchema } from "effect/ui";
+import { Command, Component, UiSchema } from "effect/ui";
 import * as EditPlan from "@mori/clients/Edit";
 import * as Notebook from "@mori/view/Notebook";
-import { Context, Effect, Option, Schema, Stream } from "effect";
+import { Effect, Schema } from "effect";
+import { askBeforeUnload } from "../../components/BeforeUnload.ts";
+import { Draft, Offer, Stored, none } from "./Draft.ts";
+import type { Kept } from "./Draft.ts";
 import * as DraftEdits from "./DraftEdits.ts";
+import { DraftTabs } from "./DraftTabs.ts";
 
-/** Code typed into a cell and not sent yet. */
-export const Draft = Schema.Struct({
-  code: Schema.String,
-  /** The code the draft was typed over, or null when the host withheld it. */
-  from: Schema.NullOr(Schema.String),
-  /** The cell's etag when the draft began, or the one the host held as it refused it. */
-  base: Schema.String,
-  /** Set when another client's change made the draft's edit fail. */
-  conflict: Schema.Boolean,
-  /** The cell when the draft began, whose name and settings it gets when it is added back. */
-  was: EditPlan.NewCell,
-  /** How the cell was labelled, to name the draft once the cell is gone. */
-  label: Schema.String,
-  /** The cell above this one, below which it goes when it is added back. */
-  after: Schema.NullOr(Schema.String),
-});
-export type Draft = typeof Draft.Type;
+export { Draft, Stored } from "./Draft.ts";
 
 /** One notebook's drafts by cell id. A `Map`, so an id such as `constructor` is just a key. */
 export type CellDrafts = ReadonlyMap<string, Draft>;
@@ -56,99 +45,70 @@ export const Address = Schema.Union([
 ]);
 export type Address = typeof Address.Type;
 
-/** A draft with the notebook it was typed in, as {@link keyOf} names it. */
-const Kept = Schema.Struct({ ...Draft.fields, typedIn: Schema.String });
-
-/** The drafts of every notebook, as the tab stores them. */
-export const Stored = Schema.Struct({
-  /** Drafts by the locator of their notebook, or by its target while it has none. */
-  notebooks: Schema.ReadonlyMap(Schema.String, Schema.ReadonlyMap(Schema.String, Kept)),
-  /** The locator of each open notebook's file, by target. */
-  sources: Schema.ReadonlyMap(Schema.String, Schema.String),
-});
 /** What {@link Drafts} shares. Read it with {@link of} and {@link at}. */
-export type Shared = typeof Stored.Type;
+export interface Shared extends Stored {
+  /** Drafts of closed tabs that this one offers to bring back. */
+  readonly offers: ReadonlyArray<Offer>;
+}
 
-const none: Shared = { notebooks: new Map(), sources: new Map() };
-
-/** The storage that outlives the page but not the tab, or undefined where it is blocked. */
-export const TabStorage = Context.Reference<
-  Pick<Storage, "getItem" | "setItem" | "removeItem"> | undefined
->("web/notebook/TabStorage", {
-  defaultValue: () => {
-    try {
-      return globalThis.sessionStorage;
-    } catch {
-      return undefined;
-    }
-  },
-});
-
-const storageKey = "mori-web-drafts";
-const StoredJson = Schema.fromJsonString(Schema.toCodecJson(Stored));
-
-/** The drafts the tab stored before the page loaded. */
-export const stored = Effect.map(TabStorage, (storage): Shared => {
-  try {
-    return Option.getOrElse(
-      Schema.decodeUnknownOption(StoredJson)(storage?.getItem(storageKey)),
-      () => none,
-    );
-  } catch {
-    return none;
-  }
-});
-
-/** Stores the drafts for the tab, and answers whether the browser took them. */
+/** Keeps the drafts for the tab, and answers whether they outlive it. */
 export class StoreDrafts extends Command.Service<StoreDrafts>()(
   "web/notebook/StoreDrafts",
   { args: { drafts: Stored }, success: Schema.Boolean },
 ) {
   static readonly layer = this.toLayer(
     Effect.map(
-      TabStorage,
-      (storage) =>
+      DraftTabs,
+      (tabs) =>
         ({ drafts }) =>
-          Effect.sync(() => {
-            try {
-              if (drafts.notebooks.size === 0) {
-                storage?.removeItem(storageKey);
-              } else {
-                storage?.setItem(storageKey, Schema.encodeSync(StoredJson)(drafts));
-              }
-              return drafts.notebooks.size === 0 || storage !== undefined;
-            } catch {
-              return false;
-            }
-          }),
+          tabs.keep(drafts),
     ),
   );
 }
 
-const ask = (event: BeforeUnloadEvent) => event.preventDefault();
-
-/** Makes the browser ask before the page goes, for as long as it runs. */
-const askBeforeUnload = Subscription.make(
-  "ask-before-unload",
-  Stream.callback<never>(() =>
-    Effect.acquireRelease(
-      Effect.sync(() => globalThis.addEventListener("beforeunload", ask)),
-      () => Effect.sync(() => globalThis.removeEventListener("beforeunload", ask)),
+/** Takes over the drafts that closed tabs left at a notebook's places. */
+export class TakeOffers extends Command.Service<TakeOffers>()(
+  "web/notebook/TakeOffers",
+  { args: { places: Schema.Array(Schema.String) }, success: Schema.Array(Offer) },
+) {
+  static readonly layer = this.toLayer(
+    Effect.map(
+      DraftTabs,
+      (tabs) =>
+        ({ places }) =>
+          tabs.take(places),
     ),
-  ),
-);
+  );
+}
+
+/** Drops the offers someone dealt with. */
+export class SettleOffers extends Command.Service<SettleOffers>()(
+  "web/notebook/SettleOffers",
+  { args: { ids: Schema.Array(Schema.String) } },
+) {
+  static readonly layer = this.toLayer(
+    Effect.map(
+      DraftTabs,
+      (tabs) =>
+        ({ ids }) =>
+          tabs.settle(ids),
+    ),
+  );
+}
 
 const keyOf = ({ host, notebook }: Notebook.Target) => JSON.stringify([host, notebook]);
 
-const placeOf = ({ sources }: Shared, target: Notebook.Target) =>
+const placeOf = ({ sources }: Stored, target: Notebook.Target) =>
   sources.get(keyOf(target)) ?? keyOf(target);
 
-/** A cell of a reopened notebook, as much as it takes to know it again. */
-const Seen = Schema.Struct({
+/** A cell of an open notebook, as much as it takes to know it again. */
+export const Seen = Schema.Struct({
   id: Schema.String,
   name: Schema.String,
   etag: Schema.String,
+  code: Schema.NullOr(Schema.String),
 });
+type Seen = typeof Seen.Type;
 
 export const DraftsMessage = UiSchema.TaggedEnum({
   /** Someone typed `draft` into a cell, or its edit was refused and it was rebased. */
@@ -161,6 +121,22 @@ export const DraftsMessage = UiSchema.TaggedEnum({
   ReopenedNotebook: { target: Notebook.Target, cells: Schema.Array(Seen) },
   /** The browser took the drafts to store, or refused them. */
   StoredDrafts: { stored: Schema.Boolean },
+  /** A notebook that opens no more shows what is left of it. */
+  LookedForOffers: { address: Address },
+  /** What closed tabs left at a notebook's places is here. */
+  TookOffers: {
+    places: Schema.Array(Schema.String),
+    offers: Schema.Array(Offer),
+    /** The code the notebook's cells hold, which nobody needs to bring back. */
+    codes: Schema.Array(Schema.String),
+  },
+  /** Someone wants a closed tab's draft back in its cell. */
+  RestoredOffer: {
+    target: Notebook.Target,
+    offer: Schema.String,
+    cells: Schema.Array(Seen),
+  },
+  DiscardedOffer: { offer: Schema.String },
 });
 type DraftsMessage = typeof DraftsMessage.Type;
 
@@ -170,9 +146,9 @@ type DraftsMessage = typeof DraftsMessage.Type;
  * replaces a cell that took the old one.
  */
 const reopened = (
-  drafts: ReadonlyMap<string, typeof Kept.Type>,
+  drafts: ReadonlyMap<string, Kept>,
   typedIn: string,
-  cells: ReadonlyArray<typeof Seen.Type>,
+  cells: ReadonlyArray<Seen>,
 ) => {
   const next = new Map([...drafts].filter(([, draft]) => draft.typedIn === typedIn));
   const earlier = [...drafts].filter(([, draft]) => draft.typedIn !== typedIn);
@@ -195,9 +171,9 @@ const reopened = (
  * waits under this id moves to an id of its own, since the two may be different cells.
  */
 const put = (
-  drafts: ReadonlyMap<string, typeof Kept.Type> | undefined,
+  drafts: ReadonlyMap<string, Kept> | undefined,
   cell: string,
-  draft: typeof Kept.Type,
+  draft: Kept,
 ) => {
   const next = new Map(drafts);
   const waiting = next.get(cell);
@@ -209,7 +185,7 @@ const put = (
 };
 
 /** What a reload needs: every draft, and the places that have one. */
-const toStore = ({ notebooks, sources }: Shared): Shared => ({
+const toStore = ({ notebooks, sources }: Stored): Stored => ({
   notebooks,
   sources: new Map([...sources].filter(([, source]) => notebooks.has(source))),
 });
@@ -222,29 +198,51 @@ const DraftsDef = Component.define({
   }),
   model: Schema.Struct({
     ...Stored.fields,
-    /** Whether the browser took the latest drafts to store. */
+    offers: Schema.Array(Offer),
+    /** Whether the latest drafts outlive the tab. */
     stored: Schema.Boolean,
   }),
   message: DraftsMessage,
   restore: false,
   shares: {
-    value: ({ model: { notebooks, sources } }): Shared => ({ notebooks, sources }),
-    receives: ["KeptDraft", "DroppedDrafts", "PlacedNotebook", "ReopenedNotebook"],
+    value: ({ model: { notebooks, sources, offers } }): Shared => ({
+      notebooks,
+      sources,
+      offers,
+    }),
+    receives: [
+      "KeptDraft",
+      "DroppedDrafts",
+      "PlacedNotebook",
+      "ReopenedNotebook",
+      "LookedForOffers",
+      "RestoredOffer",
+      "DiscardedOffer",
+    ],
   },
 });
 
 /** The drafts after a message, apart from storing them. */
 const next = (
-  { notebooks, sources }: Shared,
-  message: Exclude<DraftsMessage, { readonly _tag: "StoredDrafts" }>,
-): Shared => {
+  { notebooks, sources }: Stored,
+  message: Extract<
+    DraftsMessage,
+    {
+      readonly _tag:
+        | "KeptDraft"
+        | "DroppedDrafts"
+        | "PlacedNotebook"
+        | "ReopenedNotebook";
+    }
+  >,
+): Stored => {
   const { target } = message;
   const key = keyOf(target);
   const place = placeOf({ notebooks, sources }, target);
   const drafts = notebooks.get(place);
   const withDrafts = (
     at: string,
-    kept: ReadonlyMap<string, typeof Kept.Type>,
+    kept: ReadonlyMap<string, Kept>,
     from = notebooks,
   ) => {
     const changed = new Map(from);
@@ -292,7 +290,7 @@ const next = (
         sources: placed,
         notebooks: withDrafts(
           source,
-          [...typed].reduce<ReadonlyMap<string, typeof Kept.Type>>(
+          [...typed].reduce<ReadonlyMap<string, Kept>>(
             (kept, [cell, draft]) => put(kept, cell, draft),
             notebooks.get(source) ?? new Map(),
           ),
@@ -310,28 +308,103 @@ const next = (
   }
 };
 
+/** The cell of an open notebook that an offer was typed in, if it is there. */
+const homeOf = (target: Notebook.Target, offer: Offer, cells: ReadonlyArray<Seen>) => {
+  const { cell, draft } = offer;
+  return draft.typedIn === keyOf(target) && cells.some(({ id }) => id === cell)
+    ? cell
+    : DraftEdits.homes(
+        new Map([[cell, { base: draft.base, name: draft.was.name ?? "_" }]]),
+        cells,
+        new Set(),
+      ).get(cell);
+};
+
+const settle = (ids: ReadonlyArray<string>) =>
+  SettleOffers.make({ ids }).pipe(Command.asNoop);
+
+const stored = Command.map((taken: boolean) =>
+  DraftsMessage.StoredDrafts({ stored: taken }),
+);
+
+/** Takes over what closed tabs left at `places` of a notebook that holds `codes`. */
+const take = (places: ReadonlyArray<string>, codes: ReadonlyArray<string> = []) =>
+  TakeOffers.make({ places }).pipe(
+    Command.map((offers) => DraftsMessage.TookOffers({ places, offers, codes })),
+  );
+
 /** Holds every notebook's drafts for the views below the app. */
 export const Drafts = DraftsDef.make({
-  init: ($) => ({ ...($.props.initial ?? none), stored: true }),
+  init: ($) => {
+    const drafts = $.props.initial ?? none;
+    return $.set({ ...drafts, offers: [], stored: false }).run(
+      StoreDrafts.make({ drafts }).pipe(stored),
+    );
+  },
   update: ($, message) => {
-    if (message._tag === "StoredDrafts") {
-      return $.evolve({ stored: message.stored });
-    }
-    const { notebooks, stored } = $.model;
-    const drafts = next($.model, message);
-    const step = $.evolve(drafts);
-
-    return drafts.notebooks === notebooks
-      ? step
-      : step.run(
-          StoreDrafts.make({ drafts: toStore(drafts) }).pipe(
-            Command.map((taken) =>
-              taken === stored
-                ? Component.noop
-                : DraftsMessage.StoredDrafts({ stored: taken }),
-            ),
+    const { notebooks, offers } = $.model;
+    const keep = (drafts: Stored) => {
+      const step = $.evolve(drafts);
+      return drafts.notebooks === notebooks
+        ? step
+        : step.run(StoreDrafts.make({ drafts: toStore(drafts) }).pipe(stored));
+    };
+    switch (message._tag) {
+      case "StoredDrafts":
+        return $.evolve({ stored: message.stored });
+      case "LookedForOffers": {
+        const { address } = message;
+        return $.run(
+          take(
+            "source" in address
+              ? [address.source]
+              : [...new Set([placeOf($.model, address), keyOf(address)])],
           ),
         );
+      }
+      case "TookOffers": {
+        const { places, codes } = message;
+        const landed = message.offers.filter(({ draft }) => codes.includes(draft.code));
+        const step = $.evolve({
+          offers: [
+            ...offers.filter(({ place }) => !places.includes(place)),
+            ...message.offers.filter((offer) => !landed.includes(offer)),
+          ],
+        });
+        return landed.length === 0
+          ? step
+          : step.run(settle(landed.map(({ id }) => id)));
+      }
+      case "DiscardedOffer":
+        return $.evolve({
+          offers: offers.filter(({ id }) => id !== message.offer),
+        }).run(settle([message.offer]));
+      case "RestoredOffer": {
+        const { target, cells } = message;
+        const offer = offers.find(({ id }) => id === message.offer);
+        if (offer === undefined || !hasRoom($.model, target, offer, cells)) {
+          return $.model;
+        }
+        // A draft whose cell is gone gets an id of its own, and the notebook offers it.
+        const cell = homeOf(target, offer, cells) ?? EditPlan.cellId();
+        return keep(
+          next($.model, DraftsMessage.KeptDraft({ target, cell, draft: offer.draft })),
+        )
+          .evolve({ offers: offers.filter(({ id }) => id !== offer.id) })
+          .run(settle([offer.id]));
+      }
+      case "ReopenedNotebook": {
+        const { target, cells } = message;
+        return keep(next($.model, message)).run(
+          take(
+            [...new Set([placeOf($.model, target), keyOf(target)])],
+            cells.flatMap(({ code }) => (code === null ? [] : [code])),
+          ),
+        );
+      }
+      default:
+        return keep(next($.model, message));
+    }
   },
   subscriptions: ({ model }) => [
     !model.stored && model.notebooks.size > 0 && askBeforeUnload,
@@ -356,3 +429,24 @@ export const at = (shared: Shared, address: Address): CellDrafts =>
   shared.notebooks.get(
     "source" in address ? address.source : placeOf(shared, address),
   ) ?? new Map();
+
+/** The drafts of closed tabs that belong to the notebook at `address`. */
+export const offersAt = (
+  { offers, ...shared }: Shared,
+  address: Address,
+): ReadonlyArray<Offer> => {
+  const places =
+    "source" in address ? [address.source] : [placeOf(shared, address), keyOf(address)];
+  return offers.filter(({ place }) => places.includes(place));
+};
+
+/** Whether the cell an offer was typed in has no other unsent code. */
+export function hasRoom(
+  shared: Shared,
+  target: Notebook.Target,
+  offer: Offer,
+  cells: ReadonlyArray<Seen>,
+): boolean {
+  const home = homeOf(target, offer, cells);
+  return home === undefined || !of(shared, target).has(home);
+}

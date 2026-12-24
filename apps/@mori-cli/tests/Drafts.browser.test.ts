@@ -20,6 +20,14 @@ const scope = Scope.makeUnsafe();
 const source = ["alpha", "beta", "gamma"]
   .map((name, index) => `// @cell ${name}\nconst ${name} = ${index + 1};\n`)
   .join("\n");
+/** Reloads that end a request of a run: before it gets to the host, or before its answer. */
+const cuts = [
+  { name: "cut-edit", path: /\/edits$/, taken: false },
+  { name: "cut-edit-answer", path: /\/edits$/, taken: true },
+  { name: "cut-run", path: /\/runtime\/runs$/, taken: false },
+  { name: "cut-run-answer", path: /\/runtime\/runs$/, taken: true },
+  { name: "cut-save", path: /\/save$/, taken: false },
+];
 let browser: Playwright.Browser;
 let directory: string;
 let launch: string;
@@ -29,9 +37,18 @@ beforeAll(async () => {
   directory = await NodeFs.mkdtemp(NodePath.join(NodeOs.tmpdir(), "mori-drafts-"));
   const web = inject("web");
   await Promise.all(
-    ["reset", "deleted", "unanswered", "reloaded", "crashed", "returned", "left"].map(
-      (name) => NodeFs.writeFile(NodePath.join(directory, `${name}.js`), source),
-    ),
+    [
+      "reset",
+      "deleted",
+      "unanswered",
+      "reloaded",
+      "crashed",
+      "closed",
+      "refused",
+      "returned",
+      "left",
+      ...cuts.map(({ name }) => name),
+    ].map((name) => NodeFs.writeFile(NodePath.join(directory, `${name}.js`), source)),
   );
   const served = await Effect.runPromise(
     Effect.gen(function* () {
@@ -312,6 +329,190 @@ it("brings typed code back after the tab crashed", async () => {
     await page.close();
   }
 }, 60_000);
+
+/** The notice that offers code from tabs that closed. */
+const offered = (page: Playwright.Page) =>
+  page.getByRole("region", { name: "Code you have not sent" });
+
+it("offers the code of a closed tab in one other tab, and puts it back", async () => {
+  const context = await browser.newContext();
+  try {
+    const first = await context.newPage();
+    const dialogs: Array<string> = [];
+    first.on("dialog", (dialog) => {
+      dialogs.push(dialog.type());
+      void dialog.accept();
+    });
+    const typed = (await open(first, "closed")).getByRole("textbox", {
+      name: "Code of beta",
+    });
+    await typed.click();
+    await typed.fill("const beta = 20;");
+    // An open tab keeps its code to itself.
+    const second = await context.newPage();
+    await open(second, "closed");
+    await second.waitForTimeout(300);
+    expect(await offered(second).count()).toBe(0);
+    await first.goto("about:blank");
+    await first.close();
+    expect(dialogs).toEqual([]);
+
+    await second.reload();
+    const draft = offered(second).getByRole("article", { name: "beta" });
+    await expect.poll(() => draft.textContent()).toContain("const beta = 20;");
+    const third = await context.newPage();
+    await open(third, "closed");
+    await third.waitForTimeout(300);
+    expect(await offered(third).count()).toBe(0);
+
+    // The offer outlives a reload until someone deals with it.
+    await second.reload();
+    await draft.getByRole("button", { name: "Put the code of beta back" }).click();
+    await offered(second).waitFor({ state: "detached" });
+    const beta = second.getByRole("textbox", { name: "Code of beta" });
+    expect(await beta.inputValue()).toBe("const beta = 20;");
+    await beta.press("Shift+Enter");
+    await expect
+      .poll(() => NodeFs.readFile(NodePath.join(directory, "closed.js"), "utf8"), {
+        timeout: 10_000,
+      })
+      .toContain("const beta = 20;");
+  } finally {
+    await context.close();
+  }
+}, 60_000);
+
+it("offers the code of a tab that crashed and never came back once", async () => {
+  const context = await browser.newContext();
+  try {
+    const first = await context.newPage();
+    await (
+      await open(first, "crashed")
+    )
+      .getByRole("textbox", { name: "Code of gamma" })
+      .fill("const gamma = 30;");
+    const devtools = await context.newCDPSession(first);
+    const crashed = first.waitForEvent("crash");
+    devtools.send("Page.crash").catch(() => {});
+    await crashed;
+
+    const second = await context.newPage();
+    await open(second, "crashed");
+    const draft = offered(second).getByRole("article", { name: "gamma" });
+    await expect.poll(() => draft.textContent()).toContain("const gamma = 30;");
+    await draft.getByRole("button", { name: "Discard the code of gamma" }).click();
+    await offered(second).waitFor({ state: "detached" });
+    await second.close();
+
+    const third = await context.newPage();
+    await open(third, "crashed");
+    await third.waitForTimeout(300);
+    expect(await offered(third).count()).toBe(0);
+  } finally {
+    await context.close();
+  }
+}, 60_000);
+
+it("asks before the page goes with code the browser refused to store", async () => {
+  const page = await browser.newPage();
+  try {
+    const beta = (await open(page, "refused")).getByRole("textbox", {
+      name: "Code of beta",
+    });
+    await page.evaluate(() => {
+      Storage.prototype.setItem = () => {
+        throw new DOMException("Full", "QuotaExceededError");
+      };
+    });
+    // Browsers ask only after someone used the page.
+    await beta.click();
+    await beta.fill("const beta = 20;");
+    // The page starts to ask a frame after the browser refused.
+    await page.waitForTimeout(300);
+    const asked = page.waitForEvent("dialog");
+    const leaving = page.reload({ timeout: 1000 }).catch(() => null);
+    const dialog = await asked;
+    expect(dialog.type()).toBe("beforeunload");
+    await dialog.dismiss();
+    expect(await leaving).toBeNull();
+    expect(await beta.inputValue()).toBe("const beta = 20;");
+
+    // Without code to lose the page goes at once.
+    await beta.press("Escape");
+    await expect.poll(() => beta.inputValue()).toBe("const beta = 2;");
+    await page.waitForTimeout(300);
+    const dialogs: Array<string> = [];
+    page.on("dialog", (late) => {
+      dialogs.push(late.type());
+      void late.accept();
+    });
+    await page.reload();
+    expect(dialogs).toEqual([]);
+  } finally {
+    await page.close();
+  }
+}, 60_000);
+
+it.each(cuts)(
+  "runs and saves once when a reload cuts a request off: $name",
+  async ({ name, path, taken }) => {
+    const page = await browser.newPage();
+    const catalog = new Session.HostSession(Session.connect(connection));
+    let peer: Session.NotebookSession | undefined;
+    try {
+      const pane = await open(page, name);
+      const { notebooks } = await catalog.waitFor((state) =>
+        [...state.notebooks.values()].some((entry) =>
+          entry.name.startsWith(`${name}.`),
+        ),
+      );
+      const id = [...notebooks.values()].find((entry) =>
+        entry.name.startsWith(`${name}.`),
+      )?.id;
+      peer = catalog.notebook(id ?? "");
+      await peer.ready;
+      const beta = pane.getByRole("textbox", { name: "Code of beta" });
+      const reached = Promise.withResolvers<void>();
+      await page.route(
+        path,
+        async (route) => {
+          if (taken) {
+            await route.fetch();
+          }
+          // The request stays without an answer until the reload ends it.
+          reached.resolve();
+        },
+        { times: 1 },
+      );
+      await beta.fill("const beta = 20;");
+      await beta.press("Shift+Enter");
+      await reached.promise;
+      await page.reload();
+
+      await expect
+        .poll(() => NodeFs.readFile(NodePath.join(directory, `${name}.js`), "utf8"), {
+          timeout: 10_000,
+        })
+        .toContain("const beta = 20;");
+      await expect
+        .poll(() =>
+          pane
+            .getByRole("article", { name: "Cell 2: beta" })
+            .getAttribute("data-status"),
+        )
+        .toBe("current");
+      expect(await beta.inputValue()).toBe("const beta = 20;");
+      await expect.poll(() => pane.getByText("edited here").count()).toBe(0);
+      const { runs } = await peer.waitFor((state) => state.runs.size > 0);
+      expect(runs.size).toBe(1);
+    } finally {
+      peer?.close();
+      catalog.close();
+      await page.close();
+    }
+  },
+  60_000,
+);
 
 it("never brings back a draft someone discarded", async () => {
   const page = await browser.newPage();

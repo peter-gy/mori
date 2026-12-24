@@ -15,6 +15,7 @@ import { Effect, Layer, Stream } from "effect";
 import * as Agent from "../src/agent/Agent.ts";
 import * as App from "../src/App.ts";
 import { AppRoute } from "../src/routes.ts";
+import { tab } from "./browser.ts";
 import { forecast } from "./notebooks.ts";
 
 const NoopHtmlHost = Layer.succeed(Html.Host, {
@@ -177,6 +178,7 @@ export const host = (
     Layout.Live.toLayer(() => Stream.never),
     Layout.Write.toLayer(() => Effect.die("This test changes no canvas")),
     NoopHtmlHost,
+    tab(),
     // Node has no WebMCP, so the agent registers no tools and reaches no gateway.
     Agent.layer.pipe(Layer.provide(Gateway.layer({ origin: "http://127.0.0.1:9" }))),
   ).pipe(

@@ -21,11 +21,14 @@ import { Effect, Layer, Match, Schema, Stream } from "effect";
 import * as Agent from "./agent/Agent.ts";
 import { AppRoute, WorkspaceRoute } from "./routes.ts";
 import { CanvasChanges } from "./views/canvas/CanvasChanges.ts";
+import { DraftTabs } from "./views/notebook/DraftTabs.ts";
 import {
   Drafts,
   DraftsMessage,
+  SettleOffers,
   StoreDrafts,
   Stored as StoredDrafts,
+  TakeOffers,
 } from "./views/notebook/Drafts.ts";
 
 export const AppMessage = UiSchema.TaggedEnum({
@@ -456,7 +459,9 @@ const root = <R, Services>(
   // Unsent code and canvas changes outlive the views they were made in.
   return Component.provide(App, [
     { provider: Drafts, props: (props) => ({ initial: props.initialDrafts }) },
-    StoreDrafts.layer,
+    Layer.mergeAll(StoreDrafts.layer, TakeOffers.layer, SettleOffers.layer).pipe(
+      Layer.provide(DraftTabs.layer),
+    ),
     CanvasChanges,
   ]);
 };

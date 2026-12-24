@@ -13,7 +13,14 @@ import { Deferred, Effect, Layer, Queue, Schema, Stream } from "effect";
 import * as Calls from "@mori/agent/Calls";
 import * as Bridge from "../src/agent/Bridge.ts";
 import { SaveDecisionProvider } from "../src/components/SaveDecision.ts";
-import { Drafts, StoreDrafts } from "../src/views/notebook/Drafts.ts";
+import {
+  Drafts,
+  SettleOffers,
+  StoreDrafts,
+  TakeOffers,
+} from "../src/views/notebook/Drafts.ts";
+import { DraftTabs } from "../src/views/notebook/DraftTabs.ts";
+import { tab } from "./browser.ts";
 import { NotebookView } from "../src/views/notebook/NotebookView.ts";
 import { forecast } from "./notebooks.ts";
 
@@ -92,7 +99,14 @@ const Workspace = Html.component({
           }),
       }),
   })
-  .pipe(Component.provide([Drafts, StoreDrafts.layer]));
+  .pipe(
+    Component.provide([
+      Drafts,
+      Layer.mergeAll(StoreDrafts.layer, TakeOffers.layer, SettleOffers.layer).pipe(
+        Layer.provide(DraftTabs.layer),
+      ),
+    ]),
+  );
 
 const unused = () => Effect.die("This test sends no commands");
 
@@ -149,6 +163,7 @@ it.effect("keeps SQL completions open while a finished run refreshes the catalog
         fetch: () => Promise.reject(new Error("This test reaches no host")),
       }),
       NoopHtmlHost,
+      tab(),
     ).pipe(Layer.provideMerge(TestHost.layer()));
 
     yield* Effect.gen(function* () {
