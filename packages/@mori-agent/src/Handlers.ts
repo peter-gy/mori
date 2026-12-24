@@ -386,6 +386,40 @@ const undoOutdated = (what: string, current: Schema.Json): Failure.Failure => ({
   next: "Someone changed it after the call this undoes, so nothing was put back. `current` has what is there now. Tell the person, or make the edit you want after a notebook_read.",
 });
 
+/** `change` against the revision `state` shows, which it replaces with the same. */
+const rebased = (state: Session.NotebookState, change: CellEdit.Change) => {
+  const etag =
+    change.kind === "set_order"
+      ? state.document?.order_etag
+      : state.cells.get(Revisions.cellOf(change) ?? "")?.etag;
+  return etag === undefined || change.kind === "create_cell"
+    ? change
+    : { ...change, base_etag: etag };
+};
+
+/**
+ * Whether the notebook already is what `change` makes of it, though at another revision
+ * than the change names. An agent sends such a change again when the first answer was lost.
+ */
+const isDone = (state: Session.NotebookState, change: CellEdit.Change) => {
+  if (change.kind === "set_order") {
+    return change.order.join("\n") === state.document?.order.join("\n");
+  }
+  const cell = state.cells.get(Revisions.cellOf(change) ?? "");
+  const planned =
+    cell === undefined
+      ? undefined
+      : Result.getOrUndefined(
+          CellEdit.plan(state, CellEdit.read(state), [rebased(state, change)]),
+        )?.changes[0];
+  return (
+    planned?.kind === "replace_cell" &&
+    planned.cell.code === cell?.code &&
+    planned.cell.name === cell.name &&
+    Reads.digest(json(planned.cell.config)) === Reads.digest(json(cell.config))
+  );
+};
+
 /** What the app config a stream shows holds under `keys`. */
 const heldIn = ({ document }: Session.NotebookState, keys: ReadonlyArray<string>) =>
   Undo.held(document?.app_config ?? {}, keys);
@@ -918,10 +952,18 @@ export const layer = Tools.toolkit.toLayer(
             ),
           );
         }
-        const fits = (state: Session.NotebookState) =>
-          expected === undefined
-            ? state.document?.app_config_etag === read
-            : Reads.digest(heldIn(state, keys)) === expected;
+        const { set = {} } = change;
+        const wanted = Reads.digest(Undo.held(set, keys));
+        /** Whether the keys are as this edit expects them, or already as it sets them. */
+        const fits = (state: Session.NotebookState) => {
+          const held = Reads.digest(heldIn(state, keys));
+          return (
+            held === wanted ||
+            (expected === undefined
+              ? state.document?.app_config_etag === read
+              : held === expected)
+          );
+        };
         for (let attempt = 0; ; attempt++) {
           yield* caughtUp(notebook);
           const { state } = opened.session;
@@ -976,7 +1018,12 @@ export const layer = Tools.toolkit.toLayer(
       Effect.gen(function* () {
         const { opened, key } = notebook;
         yield* caughtUp(notebook);
-        const changes = Revisions.pinned(yield* reads.get(key), asked);
+        const shownNow = opened.session.state;
+        const changes = Revisions.pinned(yield* reads.get(key), asked).map((change) =>
+          Revisions.moved(shownNow, [change]) !== undefined && isDone(shownNow, change)
+            ? rebased(shownNow, change)
+            : change,
+        );
         const ordering = changes.some((change) => change.kind === "set_order");
         for (let attempt = 0; ; attempt++) {
           const { state } = opened.session;
@@ -1135,7 +1182,9 @@ export const layer = Tools.toolkit.toLayer(
             return Result.fail(wrong);
           }
           const conflict = conflictIn(current);
-          return conflict === null
+          // A patch that is there already, as after an answer that was lost, changes nothing.
+          const isThere = Reads.digest(json(next)) === Reads.digest(json(current));
+          return conflict === null || isThere
             ? Result.succeed(next)
             : Result.fail(
                 edit.base === undefined

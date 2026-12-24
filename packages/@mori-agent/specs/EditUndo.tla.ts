@@ -10,15 +10,16 @@
  *
  * `pinned`, `moved`, `reached` and `after` are the shipped functions.
  *
- * @covers packages/@mori-agent/src/internal/revisions.ts 89779fea6ec48ae3
- * @covers packages/@mori-agent/src/Handlers.ts#applyCells cba6f12ce3eb2893
+ * @covers packages/@mori-agent/src/internal/revisions.ts a060895c184b2283
+ * @covers packages/@mori-agent/src/Handlers.ts#applyCells 2dac124c4dd53b3f
  * @covers packages/@mori-agent/src/Handlers.ts#caughtUp 5fc3edffaeec60a7
  * @covers packages/@mori-agent/src/Undo.ts#cells 68b615c27c60b54d
  * @bounds two overlapping calls, two edits of the agent, one edit of a person
  * @omits the cell order, whose etag follows the same rule, and creating or deleting the
  *   cell, which the host refuses by its id
  * @mutation dropsUndoBase undoPutsBackWhatItsCallReplaced An undo names what its call left, so it does not replace what a person wrote since.
- * @mutation dropsRevisionCheck keepsWhatItLeavesOut A call refuses a cell the stream shows at another revision, so it fills in nothing older.
+ * @mutation dropsRevisionCheck undoPutsBackWhatItsCallReplaced A call refuses a cell the stream shows at another revision, so its undo gives back nothing older.
+ * @mutation fillsInAnyRevision keepsWhatItLeavesOut The planner refuses to fill in what a change leaves out from another revision, also without that check.
  * @mutation pinsWhatTheStreamShows replacesOnlyWhatTheAgentKnew A change names the revision the agent read, not the one on show.
  * @mutation dropsCatchUp refusesOnlyForSomeoneElse A call waits for the version the agent knows of, so its own edit is no conflict.
  * @mutation dropsReadCatchUp readShowsTheAgentsOwnEdits A read waits for the version the agent knows of, so it never shows a notebook from before the agent's edit.
@@ -32,12 +33,13 @@ const variant = "none" as
   | "none"
   | "dropsUndoBase"
   | "dropsRevisionCheck"
+  | "fillsInAnyRevision"
   | "pinsWhatTheStreamShows"
   | "dropsCatchUp"
   | "dropsReadCatchUp";
 
 type Call = "a" | "b";
-type Part = "code" | "name";
+type Part = "whole" | "name";
 type Kind = Part | "undo";
 
 const editLimit = 2;
@@ -69,8 +71,8 @@ interface Sent {
   readonly taken: number;
 }
 const none: Sent = {
-  kind: "code",
-  part: "code",
+  kind: "whole",
+  part: "whole",
   base: "",
   was: "",
   content: "",
@@ -88,7 +90,7 @@ interface Undo {
   readonly was: string;
   readonly left: string;
 }
-let undo: Undo = { part: "code", was: "", left: "" };
+let undo: Undo = { part: "whole", was: "", left: "" };
 
 // Observations for the rules.
 /** Whether the agent lost track of an edit: its call was cut off, or its stream stalled. */
@@ -117,16 +119,19 @@ const known = (): Known => ({
 
 /** The change a call asks for, with the parts it names. */
 const changeOf = (kind: Kind): Change => {
-  if (kind === "code") {
-    return { kind: "replace_cell", cell: { id: "tax", code: "c1" } };
+  if (kind === "whole") {
+    return {
+      kind: "replace_cell",
+      cell: { id: "tax", code: `c${edits + 1}`, name: "n1" },
+    };
   }
   if (kind === "name") {
-    return { kind: "replace_cell", cell: { id: "tax", name: "n1" } };
+    return { kind: "replace_cell", cell: { id: "tax", name: "n2" } };
   }
   // Undo.cells: the parts the change named, under the etag the host answered.
   const cell =
-    undo.part === "code"
-      ? { id: "tax", code: codeOf(undo.was) }
+    undo.part === "whole"
+      ? { id: "tax", code: codeOf(undo.was), name: nameOf(undo.was) }
       : { id: "tax", name: nameOf(undo.was) };
   return variant === "dropsUndoBase"
     ? { kind: "replace_cell", cell }
@@ -198,18 +203,30 @@ export const send = (call: Call, kind: Kind, inTime: boolean) => {
   if (change?.kind !== "replace_cell" || change.base_etag === undefined) {
     return;
   }
-  if (variant !== "dropsRevisionCheck" && moved(state, changes) !== undefined) {
+  // CellEdit.plan: a replacement keeps what the change leaves out.
+  const { code, name } = change.cell;
+  const content = `${code ?? codeOf(onShow())}/${name ?? nameOf(onShow())}`;
+  // isDone: a cell that already is as the change makes it is replaced with the same.
+  const isMoved = moved(state, changes) !== undefined;
+  const isDone = isMoved && content === onShow();
+  const isFilledIn = code === undefined || name === undefined;
+  const isChecked =
+    variant !== "dropsRevisionCheck" &&
+    !(variant === "fillsInAnyRevision" && isFilledIn);
+  if (isMoved && !isDone && isChecked) {
     const others = personEdited || unheard || !settled() || kind === "undo";
     broken = broken === "" && inTime && !others ? "itself" : broken;
     return;
   }
+  // CellEdit.plan names both revisions when it filled something in, which no host takes.
+  if (isMoved && !isDone && isFilledIn && variant !== "fillsInAnyRevision") {
+    return;
+  }
   edits += 1;
-  // CellEdit.plan: a replacement keeps what the change leaves out.
-  const content = `${change.cell.code ?? codeOf(onShow())}/${change.cell.name ?? nameOf(onShow())}`;
   calls = put(call, {
     kind,
     part: kind === "undo" ? undo.part : kind,
-    base: change.base_etag,
+    base: isDone ? onShow() : change.base_etag,
     was: onShow(),
     content,
     taken: 0,
@@ -217,18 +234,22 @@ export const send = (call: Call, kind: Kind, inTime: boolean) => {
 };
 
 /** What taking `sent` breaks, which replaces the current content. */
-const breaks = ({ kind, content }: Sent) => {
+const breaks = ({ kind, was, content }: Sent) => {
+  // Replacing a cell with the same takes nothing from anyone.
+  if (content === current()) {
+    return "";
+  }
   if (kind === "undo") {
     return current() === undo.left && content === undo.was ? "" : "undo";
   }
   if (!knew.includes(current())) {
     return "unknown";
   }
-  const isKept =
-    kind === "name"
-      ? codeOf(content) === codeOf(current())
-      : nameOf(content) === nameOf(current());
-  return isKept ? "" : "older";
+  if (kind === "name" && codeOf(content) !== codeOf(current())) {
+    return "older";
+  }
+  // The call's own undo would put back `was`.
+  return was === current() ? "" : "undo";
 };
 
 /** The host answers. Document.apply takes the cell at the revision a change names. */
@@ -237,7 +258,8 @@ export const take = (call: Call) => {
   if (idle(call) || sent.taken !== 0) {
     return;
   }
-  if (current() !== sent.base) {
+  // The client goes on with an edit that is already there, whatever it names.
+  if (current() !== sent.base && current() !== sent.content) {
     calls = put(call, none);
     return;
   }

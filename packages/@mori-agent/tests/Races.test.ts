@@ -180,6 +180,42 @@ describe("an edit while the agent's stream is behind", () => {
   );
 });
 
+/** Drops the answer to the first request of each kind, once the host has done it. */
+const losing = () => {
+  const lost = new Set<string>();
+  return (path: string) => {
+    if (lost.has(path)) {
+      return undefined;
+    }
+    lost.add(path);
+    return new Promise<void>(() => {});
+  };
+};
+
+describe("an edit whose answer was lost", () => {
+  for (const [what, input] of [
+    ["a cell", cells(replace("tax", "let tax = 3"))],
+    ["the canvas", canvas({ arrangement: "across" })],
+    ["the guide", { edit: { kind: "guide", text: "Mine." } }],
+  ] as const) {
+    it.live(`of ${what} can be sent again`, () =>
+      Effect.gen(function* () {
+        const { call, refused, reaches } = yield* open({
+          patience: 300,
+          answered: losing(),
+        });
+        yield* call(Any, "notebook_read", {});
+        yield* call(Any, "notebook_read", everything);
+        const failure = yield* refused("notebook_edit", input);
+        expect(failure.outcome).toBe("unknown");
+        yield* reaches((state) => (state.document?.version ?? 0) > 1);
+
+        yield* call(Any, "notebook_edit", input);
+      }).pipe(Effect.scoped),
+    );
+  }
+});
+
 describe("a runtime someone else starts", () => {
   it.live("at the same time is the one the call runs in", () =>
     Effect.gen(function* () {
