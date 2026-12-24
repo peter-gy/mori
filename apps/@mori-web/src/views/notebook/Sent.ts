@@ -124,7 +124,7 @@ export const Work = Schema.Struct({
 export type Work = typeof Work.Type;
 
 /** Nothing on its way. */
-export const none: Work = { entries: new Map(), following: [] };
+const none: Work = { entries: new Map(), following: [] };
 
 const kept = TabStorage.slot("mori-web-sent", Work);
 
