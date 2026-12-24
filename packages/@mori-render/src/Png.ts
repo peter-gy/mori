@@ -9,7 +9,11 @@ import * as NodeZlib from "node:zlib";
 /** The longest edge of an image, in device pixels, that a model reads without scaling it down. */
 export const longEdge = 1568;
 
-/** The band of `total` device rows an image shows from `offset`, at most {@link longEdge} tall. */
+/**
+ * The band of `total` device rows an image shows from `offset`, at most {@link longEdge}
+ * tall. `next` is a whole CSS pixel, so it rounds down: the next band repeats less than a
+ * CSS pixel of this one and leaves no row out.
+ */
 export function cut(total: number, scale: number, offset: number) {
   const top = Math.min(Math.round(offset * scale), Math.max(0, total - 1));
   const height = Math.max(1, Math.min(longEdge, total - top));
@@ -18,7 +22,7 @@ export function cut(total: number, scale: number, offset: number) {
     top,
     height,
     clipped,
-    next: clipped ? Math.round((top + height) / scale) : null,
+    next: clipped ? Math.floor((top + height) / scale) : null,
   };
 }
 

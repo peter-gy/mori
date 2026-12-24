@@ -68,3 +68,32 @@ it.effect("gives the process and the place of a caller that leaves to the next",
     expect(yield* Fiber.join(next)).toMatchObject({ width: 40, height: 40 });
   }),
 );
+
+it.effect("draws an SVG at the width it declares, in any absolute unit", () =>
+  Effect.gen(function* () {
+    const raster = yield* Raster.make({
+      page: () => Effect.die(new Error("No page draws here")),
+      build: Effect.succeed("test"),
+    });
+    const widthOf = (width: string) =>
+      Effect.map(
+        raster.svg(
+          square.replace('width="40"', `width="${width}" viewBox="0 0 40 40"`),
+          {
+            width: 600,
+            scale: 1,
+            theme: "light",
+            offset: 0,
+          },
+        ),
+        (image) => image.width,
+      );
+
+    // matplotlib writes points, and a relative width fills the layout.
+    expect(
+      yield* Effect.all(["72pt", "1in", "96", "96px", "100%", "2000"].map(widthOf), {
+        concurrency: 3,
+      }),
+    ).toEqual([96, 96, 96, 96, 600, 600]);
+  }),
+);

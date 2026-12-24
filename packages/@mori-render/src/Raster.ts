@@ -140,13 +140,26 @@ export const fontFiles = [
   "JetBrainsMono-Bold.ttf",
 ].map((file) => NodePath.join(fonts, file));
 
-/** The width an SVG's root declares in pixels, from `width` or else its view box. */
+/** CSS pixels in each absolute unit. */
+const pixelsIn = new Map([
+  ["px", 1],
+  ["pt", 96 / 72],
+  ["pc", 16],
+  ["in", 96],
+  ["cm", 96 / 2.54],
+  ["mm", 96 / 25.4],
+]);
+
+/**
+ * The width an SVG's root declares, in CSS pixels, or undefined without an absolute one.
+ * matplotlib declares points.
+ */
 function declaredWidth(svg: string): number | undefined {
   const root = /<svg\b[^>]*>/i.exec(svg)?.[0] ?? "";
-  const width = /\swidth\s*=\s*["']\s*(\d+(?:\.\d+)?)\s*(?:px)?\s*["']/i.exec(
-    root,
-  )?.[1];
-  return width === undefined ? undefined : Number.parseFloat(width);
+  const width =
+    /\swidth\s*=\s*["']\s*(\d+(?:\.\d+)?)\s*(px|pt|pc|in|cm|mm)?\s*["']/i.exec(root);
+  const unit = pixelsIn.get(width?.[2]?.toLowerCase() ?? "px");
+  return width === null || unit === undefined ? undefined : Number(width[1]) * unit;
 }
 
 /** How long resvg may take to draw one SVG. */
