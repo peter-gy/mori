@@ -12,8 +12,9 @@ function inline(text: string, depth = 0): string {
     return escapeHtml(text);
   }
 
+  // An underscore inside a word, as in `order_id`, and a mark beside a space are text.
   const spans =
-    /(`+)([\s\S]*?)\1|\[([^\]\n]+)\]\(([^\s()]+)\)|(\*\*|__)(.+?)\5|(\*|_)([^\n]+?)\7/g;
+    /(`+)([\s\S]*?)\1|\[([^\]\n]+)\]\(([^\s()]+)\)|\*\*(?=\S)(.+?)(?<=\S)\*\*(?!\*)|(?<![\p{L}\p{N}_])__(?=\S)(.+?)(?<=\S)__(?![\p{L}\p{N}_])|(?<!\*)\*(?![\s*])([^\n]+?)(?<![\s*])\*(?!\*)|(?<![\p{L}\p{N}_])_(?=\S)([^\n]+?)(?<=\S)_(?![\p{L}\p{N}_])/gu;
 
   let html = "",
     end = 0;
@@ -43,10 +44,11 @@ function inline(text: string, depth = 0): string {
       html += allowed
         ? '<a href="' + escapeHtml(match[4]) + '">' + label + "</a>"
         : label;
-    } else if (match[5]) {
-      html += "<strong>" + inline(match[6], depth + 1) + "</strong>";
     } else {
-      html += "<em>" + inline(match[8], depth + 1) + "</em>";
+      const strong = match[5] ?? match[6];
+      const tag = strong === undefined ? "em" : "strong";
+      const marked = strong ?? match[7] ?? match[8] ?? "";
+      html += "<" + tag + ">" + inline(marked, depth + 1) + "</" + tag + ">";
     }
   }
 
