@@ -121,11 +121,14 @@ jobs:
         # here and nowhere else.
         include:
           - { suite: pure, minutes: 15 }
-          - { suite: integration, shard: 1, shards: 3, minutes: 20 }
-          - { suite: integration, shard: 2, shards: 3, minutes: 20 }
-          - { suite: integration, shard: 3, shards: 3, minutes: 20 }
-          - { suite: browser, shard: 1, shards: 2, minutes: 20 }
-          - { suite: browser, shard: 2, shards: 2, minutes: 20 }
+          - { suite: integration, shard: 1, shards: 5, minutes: 20 }
+          - { suite: integration, shard: 2, shards: 5, minutes: 20 }
+          - { suite: integration, shard: 3, shards: 5, minutes: 20 }
+          - { suite: integration, shard: 4, shards: 5, minutes: 20 }
+          - { suite: integration, shard: 5, shards: 5, minutes: 20 }
+          - { suite: browser, shard: 1, shards: 3, minutes: 20 }
+          - { suite: browser, shard: 2, shards: 3, minutes: 20 }
+          - { suite: browser, shard: 3, shards: 3, minutes: 20 }
           - { suite: conformance, minutes: 35 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7

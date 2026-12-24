@@ -212,13 +212,13 @@ own root directory, notebook, and runtime, and stop what it started in a finaliz
 that also runs when an assertion fails. Assert on the output the contract names,
 such as a table's cells or a run's outcome, rather than on text anywhere on the page.
 
-CI runs Check, three shards of the models, the pure tests, host conformance, three
-integration shards and two browser shards on separate runners, and the `CI passed` job, which needs every other
-job, is the one status to require. It also checks across the integration shards that
-the live Python suite ran. `--shard` splits a project by the per-file durations in
-[durations.json](scripts/durations.json), so each shard gets about the same work.
-Run one shard locally the way CI does, and refresh the durations from a CI run's
-reports after adding a slow file or when the shards drift apart:
+CI runs Check, the pure tests, host conformance, and shards of the models, the
+integration tests and the browser tests on separate runners. The `CI passed` job, which
+needs every other job, is the one status to require. It also checks across the
+integration shards that the live Python suite ran. `--shard` splits a project by the
+per-file durations in [durations.json](scripts/durations.json), so each shard gets about
+the same work. Run one shard locally the way CI does, and refresh the durations from a
+CI run's reports after adding a slow file or when the shards drift apart:
 
 ```sh
 pixi run bunx vp test run --project integration --shard 2/3
