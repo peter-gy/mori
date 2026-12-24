@@ -6,6 +6,7 @@ import { Schemas } from "@mori/protocol/Schemas";
 import { expect, it } from "@effect/vitest";
 import { Result } from "effect";
 import * as Undo from "../src/Undo.ts";
+import * as Revisions from "../src/internal/revisions.ts";
 
 it("names a secret the host masks in place of sending the mask back", () => {
   const before = {
@@ -182,5 +183,18 @@ it("puts back the frames and places a patch changed", () => {
     const after = Canvas.apply(before, patch);
 
     expect(Canvas.apply(after, Undo.canvas(before, patch))).toEqual(before);
+  }
+});
+
+it("asks for a read of a cell named like an inherited property", () => {
+  const known = { cells: {}, parameters: {}, order: null, version: 1 };
+
+  for (const id of ["constructor", "toString", "__proto__"]) {
+    for (const change of [
+      { kind: "delete_cell", id },
+      { kind: "set_parameter", cell: id, name: "n", value: 1 },
+    ] as const) {
+      expect(Revisions.pinned(known, [change])).toEqual([change]);
+    }
   }
 });

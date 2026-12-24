@@ -45,6 +45,12 @@ type Sent =
   | { readonly kind: "delete_cell"; readonly id: string }
   | { readonly kind: "set_order"; readonly order: ReadonlyArray<string> };
 
+/** The etag recorded for a cell, whose id can be `constructor` or another inherited name. */
+export const recorded = (
+  etags: Readonly<Record<string, string>>,
+  cell: string,
+): string | undefined => (Object.hasOwn(etags, cell) ? etags[cell] : undefined);
+
 /** Whether `state` shows everything the agent knows of, its own edits included. */
 export const reached = (state: Pick<Shown, "document">, { version }: Known) =>
   (state.document?.version ?? 0) >= version;
@@ -79,8 +85,9 @@ export const pinned = (
     const base =
       cell === undefined
         ? (known.order ?? undefined)
-        : ((change.kind === "set_parameter" ? known.parameters[cell] : undefined) ??
-          known.cells[cell]);
+        : ((change.kind === "set_parameter"
+            ? recorded(known.parameters, cell)
+            : undefined) ?? recorded(known.cells, cell));
     return base === undefined ? change : { ...change, base_etag: base };
   });
 

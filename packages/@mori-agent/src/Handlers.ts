@@ -1436,7 +1436,7 @@ export const layer = Tools.toolkit.toLayer(
                     const etag = state.cells.get(id)?.etag;
                     return etag === undefined ||
                       parameters.length === 0 ||
-                      read.cells[id] === etag
+                      Revisions.recorded(read.cells, id) === etag
                       ? []
                       : [[id, etag]];
                   }),
@@ -1823,7 +1823,7 @@ export const layer = Tools.toolkit.toLayer(
             cells ?? Digest.stale(opened.session.state),
             (reference) =>
               Effect.map(cellOf(opened, reference), ({ id }) => {
-                const etag = read.cells[id];
+                const etag = Revisions.recorded(read.cells, id);
                 return etag === undefined ? { id } : { id, etag };
               }),
           );
