@@ -25,6 +25,7 @@ const cell = (shows: Shows, index = 0): Snapshot.Cell => ({
   engine: null,
   config: { column: null, disabled: false, hideCode: false, expandOutput: false },
   etag: `etag-${shows.id}`,
+  version: 1,
   label: shows.id,
   defs: shows.defs ?? [shows.id],
   refs: [],

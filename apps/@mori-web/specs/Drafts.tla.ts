@@ -15,7 +15,7 @@
  * @covers apps/@mori-web/src/views/notebook/DraftEdits.ts#landed f2d5c2bac887c008
  * @covers apps/@mori-web/src/views/notebook/Drafts.ts#StoreDrafts 87a94c4ead70ce72
  * @covers apps/@mori-web/src/views/notebook/Drafts.ts#Drafts a7e3338934e5c930
- * @covers apps/@mori-web/src/views/notebook/NotebookView.ts#NotebookViewUpdate.run 69a1fa7de9d8d79d
+ * @covers apps/@mori-web/src/views/notebook/NotebookView.ts#NotebookViewUpdate.run 1fc550937d460e25
  * @bounds one tab, one cell, two texts typed, the second while an edit is out, one edit and one change of settings by a peer, one reload
  * @omits A crash between a keystroke and its storage, which run in one task. A host's restart, which gives cells new ids: `Drafts.test.ts` checks which cell each draft finds. Deleting the cell, which keeps the draft and offers it back.
  * @mutation forgetsOnReload typedCodeIsKept the tab's storage, so a reload starts without drafts

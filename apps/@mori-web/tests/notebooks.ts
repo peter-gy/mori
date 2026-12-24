@@ -27,6 +27,8 @@ const cell = (
   engine: /^%%(\S+)/.exec(code)?.[1] ?? null,
   config: { column: null, disabled: false, hideCode: false, expandOutput: false },
   etag: `etag-${code}`,
+  // Code that a test passes in place of its first is a later revision.
+  version: id === "growth" && code !== "growth = 0.08" ? 2 : 1,
   label: id,
   defs: [id],
   refs: links.parents,
@@ -128,6 +130,7 @@ export const forecast = (
     ],
     document: {
       etag: "doc-1",
+      version: growth === "growth = 0.08" ? 1 : 2,
       order: ["growth", "forecast", "summary"],
       orderEtag: "order-1",
       savedEtag: "doc-1",

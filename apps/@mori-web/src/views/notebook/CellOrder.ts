@@ -7,7 +7,7 @@
  * reorder during the gesture fails the edit with `412` instead of being overwritten.
  *
  * The view shows a move at once. Its {@link Pending} order stays on screen until the
- * stream reports a new order etag. A move made while one is in flight joins its queue
+ * stream shows the revision the host gave the move. A move made while one is in flight joins its queue
  * as "place this cell after that one", and is replayed on the host's next order, so a
  * peer's reorder that lands in between is kept.
  *
@@ -46,19 +46,23 @@ export const Pending = Schema.Struct({
   /** The cell moved last, which a failure names. */
   cell: Schema.String,
   order: Schema.Array(Schema.String),
-  /** The order etag the edit in flight was sent against. */
-  base: Schema.String,
-  /** Set until the edit in flight answers. */
-  sending: Schema.Boolean,
+  /**
+   * The document version the host gave the move, or null until it answers. An order etag
+   * would not do, since a peer who moves the cell back brings the earlier one back.
+   */
+  accepted: Schema.NullOr(Schema.Number),
   /** Moves made while the edit was in flight. */
   queue: Schema.Array(Placement),
 });
 export type Pending = typeof Pending.Type;
 
-/** What the host has: its order and order etag, when the notebook can be reordered. */
+/** What the host has, when the notebook can be reordered. */
 export interface Host {
   readonly order: ReadonlyArray<string>;
+  /** The order's etag, which a move names as its precondition. */
   readonly base: string;
+  /** The document version the order was read at. */
+  readonly version: number;
 }
 
 /** The host's order, once its snapshot is complete and when the user may edit it. */
@@ -67,7 +71,11 @@ export function host(snapshot: Snapshot.Snapshot): Host | undefined {
     snapshot.document !== null &&
     snapshot.operations.includes("notebook.edit") &&
     snapshot.document.order.length === snapshot.cells.length
-    ? { order: snapshot.document.order, base: snapshot.document.orderEtag }
+    ? {
+        order: snapshot.document.order,
+        base: snapshot.document.orderEtag,
+        version: snapshot.document.version,
+      }
     : undefined;
 }
 
@@ -208,8 +216,7 @@ export function drop(
         pending: {
           cell: lift.cell,
           order: change.order,
-          base: change.base_etag,
-          sending: true,
+          accepted: null,
           queue: [],
         },
         change,
@@ -224,8 +231,14 @@ export function settle(
   pending: Pending,
   known: Host | undefined,
 ): Pending | null | { readonly pending: Pending; readonly change: SetOrder } {
-  if (pending.sending || known === undefined || known.base === pending.base) {
-    return known === undefined && !pending.sending ? null : pending;
+  if (pending.accepted === null) {
+    return pending;
+  }
+  if (known === undefined) {
+    return null;
+  }
+  if (known.version < pending.accepted) {
+    return pending;
   }
   const order = pending.queue.reduce(placed, known.order);
   if (pending.queue.length === 0 || same(order, known.order)) {
@@ -233,7 +246,7 @@ export function settle(
   }
 
   return {
-    pending: { ...pending, order, base: known.base, sending: true, queue: [] },
+    pending: { ...pending, order, accepted: null, queue: [] },
     change: { kind: "set_order", order, base_etag: known.base },
   };
 }

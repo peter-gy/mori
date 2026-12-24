@@ -86,7 +86,8 @@ const Options = Schema.Struct({
 });
 type Options = typeof Options.Type;
 
-const Events = UiSchema.TaggedEnum({
+/** What the control asks of its owner once a gesture settles on a value. */
+export const NumberControlEvents = UiSchema.TaggedEnum({
   Committed: { value: Schema.Finite, version: Schema.String },
 });
 
@@ -174,7 +175,7 @@ export const NumberField = Mount.makeStream(
   "NumberField",
   { args: Options },
   (input: HTMLInputElement, initial, changes) =>
-    Stream.callback<typeof Events.Type>(
+    Stream.callback<typeof NumberControlEvents.Type>(
       Effect.fnUntraced(function* (queue) {
         const signal = yield* Effect.acquireRelease(
           Effect.sync(() => new AbortController()),
@@ -207,11 +208,15 @@ export const NumberField = Mount.makeStream(
           show(input, current.value);
         };
         const commit = (value: number, base: Options) => {
-          cancel();
-          if (!blocked(current) && Number.isFinite(value) && value !== base.value) {
+          if (blocked(current) || !Number.isFinite(value) || value === base.value) {
+            cancel();
+          } else {
+            // The field keeps the value, which the control's owner shows from now on.
+            edit = undefined;
+            show(input, value);
             Queue.offerUnsafe(
               queue,
-              Events.Committed({ value, version: base.version }),
+              NumberControlEvents.Committed({ value, version: base.version }),
             );
           }
         };
@@ -355,12 +360,12 @@ export const NumberControl = Html.component({
   name: "NotebookNumberControl",
   props: Options,
   model: Schema.Struct({}),
-  message: Events,
-  events: Events,
+  message: NumberControlEvents,
+  events: NumberControlEvents,
 }).make({
   init: () => ({}),
   update: {
-    Committed: ($, value) => $.emit(Events.Committed(value)),
+    Committed: ($, value) => $.emit(NumberControlEvents.Committed(value)),
   },
   view: (h) =>
     sx(

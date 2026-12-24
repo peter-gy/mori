@@ -3,6 +3,10 @@
  * the cell runs on an edit as `Snapshot.runsOnEdit` says. A manual cell, such as an
  * HTTP POST, keeps its edit and waits for someone to run it.
  *
+ * The control shows the person's latest value at once and sends one edit at a time, as
+ * `ValueWrites.ts` describes. A value they moved past while its edit was out is neither
+ * run nor saved, since the edit that follows replaces it.
+ *
  * @module
  */
 import { Command, Component, UiSchema } from "effect/ui";
@@ -14,19 +18,40 @@ import * as Snapshot from "@mori/view/Snapshot";
 import { Schema } from "effect";
 import { failure, notice } from "../../components/Notice.ts";
 import { NumberControl } from "../../components/NumberControl.ts";
-import { SaveDecisionProvider, decide } from "../../components/SaveDecision.ts";
+import {
+  SaveDecisionProvider,
+  decide,
+  overtaken,
+} from "../../components/SaveDecision.ts";
+import * as ValueWrites from "./ValueWrites.ts";
+import { Writes } from "./Writes.ts";
 import "./inputs.css";
 
 const Scalar = Schema.Union([Schema.Finite, Schema.Boolean, Schema.String]);
 
+/** Typed text that is not sent yet. */
+const Draft = Schema.Struct({
+  text: Schema.String,
+  /** The literal it was typed over. */
+  from: Schema.String,
+  /** The cell's etag then, or null once the host refused that one. */
+  seen: Schema.NullOr(Schema.String),
+});
+
 const Message = UiSchema.TaggedEnum({
   Committed: { value: Scalar, version: Schema.String },
-  EditedText: { text: Schema.String, version: Schema.String },
+  EditedText: { text: Schema.String },
   SubmittedText: {},
-  SucceededEdit: { version: Schema.String, accepted: Notebook.Accepted },
-  FailedEdit: { version: Schema.String, error: Notebook.OperationFailed },
-  AdmittedRun: { etag: Schema.String },
-  FailedRun: { etag: Schema.String, error: Notebook.OperationFailed },
+  DiscardedText: {},
+  SucceededEdit: { accepted: Notebook.Accepted },
+  FailedEdit: { error: Notebook.OperationFailed },
+  AdmittedRun: { document: Schema.String },
+  FailedRun: {
+    document: Schema.String,
+    /** The cell's etag the run asked for. */
+    etag: Schema.String,
+    error: Notebook.OperationFailed,
+  },
   FailedSave: { etag: Schema.String, error: Notebook.OperationFailed },
 });
 
@@ -48,50 +73,66 @@ export const SourceParameter = Html.component({
     save: Schema.Boolean,
   }),
   model: Schema.Struct({
-    sending: Schema.Boolean,
-    awaitingStream: Schema.NullOr(Schema.String),
-    draft: Schema.NullOr(
-      Schema.Struct({ version: Schema.String, text: Schema.String }),
-    ),
+    writes: Writes,
+    draft: Schema.NullOr(Draft),
+    /** The text on its way, which goes back to the field if the host refuses it. */
+    submitted: Schema.NullOr(Schema.String),
     error: Schema.NullOr(Schema.String),
   }),
   message: Message,
   restore: false,
 }).make({
-  init: () => ({ sending: false, awaitingStream: null, draft: null, error: null }),
+  init: () => ({
+    writes: ValueWrites.initial,
+    draft: null,
+    submitted: null,
+    error: null,
+  }),
   update: ($, message) => {
     const { target, cell, parameter } = $.props;
-    const commit = (value: typeof Scalar.Type, version: string) => {
-      if (
-        !$.props.writable ||
-        !$.props.ready ||
-        $.model.sending ||
-        $.model.awaitingStream === cell.etag ||
-        cell.code === null
-      ) {
-        return $.model;
-      }
-      const code = Snapshot.withParameter(cell.code, parameter, value);
-      if (code === undefined) {
-        return $.evolve({ error: "This value does not fit the literal." });
-      }
-      if (code === cell.code) {
-        return $.evolve({ draft: null, error: null });
-      }
-      return $.evolve({ sending: true, error: null }).run(
-        Notebook.Edit.make({
-          target,
-          read: { cells: { [cell.id]: version }, order: null, appConfig: null },
-          changes: [
-            { kind: "set_parameter", cell: cell.id, name: parameter.name, value },
-          ],
-        }).pipe(
-          Command.match({
-            onSuccess: (accepted) => Message.SucceededEdit({ version, accepted }),
-            onFailure: (error) => Message.FailedEdit({ version, error }),
-          }),
-        ),
-      );
+    const { writes, draft, submitted } = $.model;
+    const value = ValueWrites.shown(writes, {
+      value: parameter.literal.value,
+      version: cell.version,
+    });
+
+    /** Sends the edit a step asks for. */
+    const follow = ({ state, write }: ValueWrites.Step) => {
+      const step = $.evolve({ writes: state, error: null });
+      return write === null
+        ? step
+        : step.run(
+            Notebook.Edit.make({
+              target,
+              read: { cells: { [cell.id]: write.base }, order: null, appConfig: null },
+              changes: [
+                {
+                  kind: "set_parameter",
+                  cell: cell.id,
+                  name: parameter.name,
+                  value: Schema.decodeUnknownSync(Scalar)(write.value),
+                },
+              ],
+            }).pipe(
+              Command.match({
+                onSuccess: (accepted) => Message.SucceededEdit({ accepted }),
+                onFailure: (error) => Message.FailedEdit({ error }),
+              }),
+            ),
+          );
+    };
+    /** Whether a control may send `value` now, and what to say when it may not. */
+    const refusal = (value: typeof Scalar.Type) =>
+      !$.props.writable || !$.props.ready || cell.code === null
+        ? { error: null }
+        : Snapshot.withParameter(cell.code, parameter, value) === undefined
+          ? { error: "This value does not fit the literal." }
+          : null;
+    const commit = (value: typeof Scalar.Type, seen: string) => {
+      const refused = refusal(value);
+      return refused === null
+        ? follow(ValueWrites.change(writes, value, seen))
+        : $.evolve(refused);
     };
 
     const save = (etag: string) =>
@@ -108,78 +149,120 @@ export const SourceParameter = Html.component({
 
     return Message.match(message, {
       Committed: ({ value, version }) => commit(value, version),
-      EditedText: ({ text, version }) =>
+      EditedText: ({ text }) =>
         $.evolve({
-          draft: { version: $.model.draft?.version ?? version, text },
+          draft:
+            draft === null
+              ? { text, from: String(value), seen: cell.etag }
+              : { ...draft, text },
           error: null,
         }),
       SubmittedText: () => {
-        const draft = $.model.draft;
         if (draft === null) {
           return $.model;
         }
-        return commit(draft.text, draft.version);
+        const refused = refusal(draft.text);
+        // An etag covers the whole cell, so it may move while the literal stays.
+        const seen = draft.from === value ? cell.etag : (draft.seen ?? cell.etag);
+        return refused === null
+          ? commit(draft.text, seen).evolve({
+              draft: null,
+              submitted: draft.text,
+            })
+          : $.evolve(refused);
       },
-      SucceededEdit: ({ version, accepted }) => {
-        const etag = Notebook.acceptedEtag(accepted, cell.id);
-        const next = $.evolve({
-          sending: false,
-          awaitingStream: etag === version ? null : version,
-          draft: null,
-        });
+      DiscardedText: () => $.evolve({ draft: null, error: null }),
+      SucceededEdit: ({ accepted }) => {
+        const { document } = accepted;
+        const revision = Notebook.revisionOf(accepted, cell.id);
+        if (revision === undefined || writes.sending === null) {
+          return $.evolve({ writes: ValueWrites.failed(writes) }).run(
+            ...save(document),
+          );
+        }
+        const { etag, version } = revision;
+        const next = follow(
+          ValueWrites.succeeded(writes, {
+            value: writes.sending.value,
+            revision: etag,
+            version,
+          }),
+        );
+        if (writes.next !== null) {
+          return next;
+        }
+        const step = next.evolve({ submitted: null });
         // The host admits the run before the save, which can change cell revisions.
-        return $.props.run && Snapshot.runsOnEdit(cell) && etag !== undefined
-          ? next.run(
+        return $.props.run && Snapshot.runsOnEdit(cell)
+          ? step.run(
               Notebook.Run.make({ target, cells: [{ id: cell.id, etag }] }).pipe(
                 Command.match({
-                  onSuccess: () => Message.AdmittedRun({ etag: accepted.document }),
-                  onFailure: (error) =>
-                    Message.FailedRun({ etag: accepted.document, error }),
+                  onSuccess: () => Message.AdmittedRun({ document }),
+                  onFailure: (error) => Message.FailedRun({ document, etag, error }),
                 }),
               ),
             )
-          : next.run(...save(accepted.document));
+          : step.run(...save(document));
       },
-      AdmittedRun: ({ etag }) => $.run(...save(etag)),
-      FailedEdit: ({ version, error }) =>
-        $.evolve({
-          sending: false,
-          awaitingStream: error.status === 412 ? version : null,
-          draft: error.status === 412 ? null : $.model.draft,
-          error:
-            error.status === 412
-              ? "This cell changed. Try again using its latest value."
-              : (error.detail ?? error.title),
-        }),
-      FailedRun: ({ etag, error }) =>
-        $.send(ToastProvider, notice(failure(error))).run(...save(etag)),
+      AdmittedRun: ({ document }) => $.run(...save(document)),
+      FailedEdit: ({ error }) => {
+        const stale = error.status === 412;
+        const typed = draft !== null || submitted !== null;
+        return $.evolve({
+          writes: ValueWrites.failed(writes),
+          // Text typed since the refused one went out is newer than it.
+          draft:
+            draft !== null
+              ? { ...draft, seen: stale ? null : draft.seen }
+              : submitted === null
+                ? null
+                : { seen: null, from: String(value), text: submitted },
+          submitted: null,
+          error: stale
+            ? typed
+              ? "Someone else changed this cell. Apply again to replace their value, or press Escape to see it."
+              : "This cell changed. Try again using its latest value."
+            : (error.detail ?? error.title),
+        });
+      },
+      FailedRun: ({ document, etag, error }) =>
+        // A later value of this control replaced the revision, and runs in its place.
+        error.status === 412 &&
+        (writes.sending !== null || writes.taken?.revision !== etag)
+          ? $.model
+          : $.send(ToastProvider, notice(failure(error))).run(...save(document)),
       FailedSave: ({ etag, error }) =>
-        $.send(SaveDecisionProvider, decide(target, etag, error)),
+        overtaken(error)
+          ? $.model
+          : $.send(SaveDecisionProvider, decide(target, etag, error)),
     });
   },
   view: (h, model) => {
     const { parameter, cell, writable, ready } = h.props;
     const { name, literal } = parameter;
-    const version = cell.etag;
-    const disabled = !writable || model.sending || model.awaitingStream === version;
+    const seen = cell.etag;
+    const value = ValueWrites.shown(model.writes, {
+      value: literal.value,
+      version: cell.version,
+    });
     const field = () => {
       if (!writable) {
         return h.output
           .class("md-mono")
           .attr("aria-label", name)
-          .children(literal.kind === "text" ? literal.value : String(literal.value));
+          .children(String(value));
       }
-      if (literal.kind === "number") {
+      if (literal.kind === "number" && typeof value === "number") {
         const nudge = (direction: 1 | -1) => {
-          const stepped = Snapshot.step(literal, direction);
+          const stepped = Snapshot.step({ ...literal, value }, direction);
           return h.button
             .class("nudge")
             .attrs({
               type: "button",
               "aria-label": (direction === 1 ? "Increase " : "Decrease ") + name,
             })
-            .disabled(disabled || !ready || stepped === literal.value)
-            .on("click", Message.Committed({ version, value: stepped }))
+            .disabled(!ready || stepped === value)
+            .on("click", Message.Committed({ version: seen, value: stepped }))
             .children(direction === 1 ? "+" : "−");
         };
         return h.span.class("nudge-group").children(
@@ -188,13 +271,13 @@ export const SourceParameter = Html.component({
             NumberControl(h, {
               props: {
                 label: name,
-                value: literal.value,
-                version,
+                value,
+                version: seen,
                 disabled: !writable,
-                pending: !ready || model.sending || model.awaitingStream === version,
+                pending: !ready,
                 step: literal.integer
                   ? 1
-                  : Number((Math.abs(literal.value) * 0.01 || 0.01).toPrecision(2)),
+                  : Number((Math.abs(value) * 0.01 || 0.01).toPrecision(2)),
                 variant: "nudge",
               },
               onEmit: { Committed: Message.Committed },
@@ -206,10 +289,10 @@ export const SourceParameter = Html.component({
       if (literal.kind === "boolean") {
         return h.input
           .attrs({ type: "checkbox", "aria-label": name })
-          .checked(literal.value)
-          .disabled(disabled || !ready)
+          .checked(value === true)
+          .disabled(!ready)
           .on("change", ({ checked }) =>
-            Message.Committed({ value: checked, version }),
+            Message.Committed({ value: checked, version: seen }),
           );
       }
       return h.form
@@ -218,18 +301,21 @@ export const SourceParameter = Html.component({
         .children(
           h.textarea
             .attrs({ rows: "1", "aria-label": name })
-            .value(model.draft?.text ?? literal.value)
-            .disabled(disabled)
-            .on("input", ({ value: text }) => Message.EditedText({ text, version }))
+            .value(model.draft?.text ?? String(value))
+            .on("input", ({ value: text }) => Message.EditedText({ text }))
             .on(
               "keydown",
               ({ key, ctrl, meta }) =>
-                key === "Enter" && (ctrl || meta) ? Message.SubmittedText() : undefined,
+                key === "Enter" && (ctrl || meta)
+                  ? Message.SubmittedText()
+                  : key === "Escape" && model.draft !== null
+                    ? Message.DiscardedText()
+                    : undefined,
               { preventDefault: true },
             ),
           Button(h, { variant: "secondary", size: "sm" })
             .attr("type", "submit")
-            .disabled(disabled || !ready || model.draft === null)
+            .disabled(!ready || model.draft === null)
             .children("Apply"),
         );
     };

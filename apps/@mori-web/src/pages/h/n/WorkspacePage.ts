@@ -39,6 +39,7 @@ import {
   SaveDecisionDialog,
   SaveDecisionProvider,
   decide,
+  overtaken,
   withdraw,
 } from "../../../components/SaveDecision.ts";
 import { Presence, RuntimeBadge } from "../../../components/Status.ts";
@@ -90,7 +91,12 @@ const WorkspacePageMessage = UiSchema.TaggedEnum({
   SucceededRun: { run: Schema.String },
   SucceededSave: { etag: Schema.String },
   SucceededControl: { action: Schema.String },
-  FailedSave: { etag: Schema.String, error: Notebook.OperationFailed },
+  FailedSave: {
+    etag: Schema.String,
+    error: Notebook.OperationFailed,
+    /** Whether the person asked for the save, or it followed an edit. */
+    asked: Schema.Boolean,
+  },
   FailedEditNudge: { error: Notebook.OperationFailed },
   FailedOperation: { error: Notebook.OperationFailed },
   AgentAsked: { asked: Bridge.Asked },
@@ -137,12 +143,10 @@ const saveFailure = (failure: Bridge.Question & { readonly _tag: "Save" }) =>
 
 const Popup = Schema.Literals(["host", "notebook", "runtime"]);
 
-/** A nudge from the hint: its cell and the etag its edit started from. */
+/** A nudge from the hint: its cell, and the cell's version once the host took the edit. */
 const Nudge = Schema.Struct({
   cell: Schema.String,
-  base: Schema.String,
-  /** Set once its run is sent. */
-  sent: Schema.Boolean,
+  version: Schema.NullOr(Schema.Number),
 });
 
 const snapshotOf = (
@@ -278,22 +282,22 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
   const failed = (error: Notebook.OperationFailed) =>
     WorkspacePageMessage.FailedOperation({ error });
 
-  const save = (target: Notebook.Target, etag: string) =>
+  const save = (target: Notebook.Target, etag: string, asked: boolean) =>
     Notebook.Save.make({ target, etag }).pipe(
       Command.match({
         onSuccess: (saved) => WorkspacePageMessage.SucceededSave({ etag: saved }),
-        onFailure: (error) => WorkspacePageMessage.FailedSave({ etag, error }),
+        onFailure: (error) => WorkspacePageMessage.FailedSave({ etag, error, asked }),
       }),
     );
 
   /**
-   * Whether a nudge of `cell` must wait for the last one: its edit or run is still on
-   * the way, or the stream doesn't show its edit yet, so the literal on screen is old.
+   * Whether a nudge of `cell` must wait for the last one: its edit is still on the way,
+   * or the stream doesn't show it yet, so the literal on screen is old.
    */
   const nudging = (nudge: typeof Nudge.Type | null, cell: Snapshot.Cell) =>
     nudge !== null &&
     nudge.cell === cell.id &&
-    (!nudge.sent || cell.etag === nudge.base);
+    (nudge.version === null || cell.version < nudge.version);
 
   const HostSwitcher = WorkspacePageDef.fragment(
     (
@@ -952,7 +956,7 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
           return $.model;
         }
 
-        return $.evolve({ nudge: { cell, base: found.etag, sent: false } }).run(
+        return $.evolve({ nudge: { cell, version: null } }).run(
           Notebook.Edit.make({
             target: $.props.target,
             read: Snapshot.read(live),
@@ -976,33 +980,33 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
         const document = notebook.document;
         return document === null || document.saved
           ? $.model
-          : $.run(save($.props.target, document.etag));
+          : $.run(save($.props.target, document.etag, true));
       },
       SucceededEditNudge: ($, { cell, accepted }) => {
-        const etag = Notebook.acceptedEtag(accepted, cell);
+        const revision = Notebook.revisionOf(accepted, cell);
         const live = Notebook.ready($.queries.notebook);
         const found = live === undefined ? undefined : Snapshot.cell(live, cell);
         const saving =
           live !== undefined && View.permits(live, "notebook.save")
-            ? [save($.props.target, accepted.document)]
+            ? [save($.props.target, accepted.document, false)]
             : [];
 
         if (
-          etag === undefined ||
+          revision === undefined ||
           live === undefined ||
           found === undefined ||
           !Snapshot.runsOnEdit(found) ||
           !Snapshot.canRun(live)
         ) {
-          return $.evolve({ nudge: null }).run(...saving);
+          return $.evolve({
+            nudge: revision === undefined ? null : { cell, version: revision.version },
+          }).run(...saving);
         }
 
-        return $.evolve({
-          nudge: (nudge) => (nudge === null ? null : { ...nudge, sent: true }),
-        }).run(
+        return $.evolve({ nudge: { cell, version: revision.version } }).run(
           Notebook.Run.make({
             target: $.props.target,
-            cells: [{ id: cell, etag }],
+            cells: [{ id: cell, etag: revision.etag }],
           }).pipe(
             Command.match({
               onSuccess: (run) => WorkspacePageMessage.SucceededRun({ run }),
@@ -1015,8 +1019,10 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
       SucceededRun: ($) => $.model,
       SucceededSave: ($) => $.model,
       SucceededControl: ($) => $.model,
-      FailedSave: ($, { etag, error }) =>
-        $.send(SaveDecisionProvider, decide($.props.target, etag, error)),
+      FailedSave: ($, { etag, error, asked }) =>
+        !asked && overtaken(error)
+          ? $.model
+          : $.send(SaveDecisionProvider, decide($.props.target, etag, error)),
       FailedEditNudge: ($, { error }) =>
         $.evolve({ nudge: null }).send(ToastProvider, notice(failure(error))),
       FailedOperation: ($, { error }) => $.send(ToastProvider, notice(failure(error))),

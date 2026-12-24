@@ -35,12 +35,17 @@ const sent = Schema.decodeUnknownSync(
     changes: Schema.Array(EditPlan.Change),
   }),
 );
-const moved = { document: "doc-moved", cells: [] };
+const moved = { document: "doc-moved", version: 2, cells: [] };
 
 /** The notebook as the host has it after a reorder to `order`, read at `etag`. */
 const reordered = (order: ReadonlyArray<string>, etag: string): Snapshot.Snapshot => ({
   ...live,
-  document: live.document && { ...live.document, order, orderEtag: etag },
+  document: live.document && {
+    ...live.document,
+    version: Number(etag.slice(-1)),
+    order,
+    orderEtag: etag,
+  },
   cells: order.flatMap((id, index) => {
     const cell = live.cells.find((candidate) => candidate.id === id);
     return cell === undefined ? [] : [{ ...cell, index }];
@@ -269,7 +274,7 @@ describe("cell actions", () => {
       const deleted = sent(s.pending[0]?.command.args);
       assert.deepStrictEqual(deleted.changes, [{ kind: "delete_cell", id: "growth" }]);
       assert.strictEqual(deleted.read.cells.growth, "etag-growth = 0.08");
-      s.resolve(Notebook.Edit, { document: "doc-2", cells: [] })
+      s.resolve(Notebook.Edit, { document: "doc-2", version: 2, cells: [] })
         .keepPending(WaitBeforeNoticeExpires)
         .resolve(Notebook.Save, "doc-2")
         .loaded("notebook", reordered(["forecast", "summary"], "order-2"))
@@ -298,7 +303,7 @@ describe("cell actions", () => {
       assert.strictEqual(restored.read.order, "order-2");
       s.expect(Locator.text("Deleted growth."))
         .toBeAbsent()
-        .resolve(Notebook.Edit, { document: "doc-3", cells: [] })
+        .resolve(Notebook.Edit, { document: "doc-3", version: 3, cells: [] })
         .emitted(View.Events.Selected({ cell: "growth" }))
         .resolve(Notebook.Save, "doc-3")
         .resolve(WaitBeforeNoticeExpires, undefined);
@@ -320,7 +325,7 @@ describe("cell actions", () => {
         hidden.read.cells.forecast,
         "etag-forecast = [growth * month for month in range(12)]",
       );
-      s.resolve(Notebook.Edit, { document: "doc-2", cells: [] })
+      s.resolve(Notebook.Edit, { document: "doc-2", version: 2, cells: [] })
         .resolve(Notebook.Save, "doc-2")
         .childEmit(Menu, "menu-summary", MenuEvents.Picked({ value: "rename" }))
         .resolve(HtmlCommand.Focus, { found: true })
@@ -331,7 +336,7 @@ describe("cell actions", () => {
         { kind: "replace_cell", cell: { id: "summary", name: "peak" } },
       ]);
       s.resolve(HtmlCommand.Focus, { found: true })
-        .resolve(Notebook.Edit, { document: "doc-3", cells: [] })
+        .resolve(Notebook.Edit, { document: "doc-3", version: 3, cells: [] })
         .resolve(Notebook.Save, "doc-3");
     }),
   );

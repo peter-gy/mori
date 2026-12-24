@@ -460,20 +460,33 @@ export class SqlCatalog extends Query.Service<SqlCatalog>()(
   );
 }
 
-/** The etags a host gave an accepted edit, before its events reach the stream. */
+/** A cell as an accepted edit left it. */
+export const Revision = Schema.Struct({
+  id: Schema.String,
+  etag: Schema.String,
+  /** The document version that last changed the cell. */
+  version: Schema.Number,
+});
+export type Revision = typeof Revision.Type;
+
+/** What a host answered an accepted edit with, before its events reach the stream. */
 export const Accepted = Schema.Struct({
   /** The document's etag at the edit's revision or a later one. */
   document: Schema.String,
-  /** Each cell the edit touched, with its new etag, or null for a deleted cell. */
-  cells: Schema.Array(
-    Schema.Struct({ id: Schema.String, etag: Schema.NullOr(Schema.String) }),
-  ),
+  /**
+   * The document's version then. The stream shows the edit once its document has this
+   * version or a later one. An etag cannot tell, since it names content and someone may
+   * take the edit back before the page draws it.
+   */
+  version: Schema.Number,
+  /** Each cell the edit touched and kept. */
+  cells: Schema.Array(Revision),
 });
 export type Accepted = typeof Accepted.Type;
 
-/** The etag an accepted edit gave `cell`, or undefined when it didn't keep the cell. */
-export const acceptedEtag = (accepted: Accepted, cell: string): string | undefined =>
-  accepted.cells.find((entry) => entry.id === cell)?.etag ?? undefined;
+/** `cell` as an accepted edit left it, or undefined when it didn't keep the cell. */
+export const revisionOf = (accepted: Accepted, cell: string): Revision | undefined =>
+  accepted.cells.find((entry) => entry.id === cell);
 
 /**
  * Applies a group of changes to the document as one unit.
@@ -529,10 +542,10 @@ export class Edit extends Command.Service<Edit>()("@mori/view/Notebook/Edit", {
           );
           return {
             document: receipt.document.etag,
-            cells: Object.entries(receipt.cells).map(([id, cell]) => ({
-              id,
-              etag: cell?.etag ?? null,
-            })),
+            version: receipt.document.version,
+            cells: Object.entries(receipt.cells).flatMap(([id, cell]) =>
+              cell === null ? [] : [{ id, etag: cell.etag, version: cell.version }],
+            ),
           };
         }).pipe(Effect.scoped);
     }),

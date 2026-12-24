@@ -161,7 +161,10 @@ export const Cell = Schema.Struct({
    */
   engine: Schema.NullOr(Schema.String),
   config: CellConfig,
+  /** Names the cell's code, name and settings, so a change taken back brings it back. */
   etag: Schema.String,
+  /** The document version that last changed the cell. */
+  version: Schema.Number,
   /** The cell's name, its definitions, its visible first line, or its document position. */
   label: Schema.String,
   defs: Schema.Array(Schema.String),
@@ -360,7 +363,10 @@ export type CustomEvent = typeof CustomEvent.Type;
 
 /** The notebook's document identity, for edit preconditions. */
 export const Document = Schema.Struct({
+  /** Names the document's content, so a change taken back brings it back. */
   etag: Schema.String,
+  /** Counts the document's revisions, which tells whether the page shows an edit yet. */
+  version: Schema.Number,
   /** The complete cell order covered by `orderEtag`, including cells still arriving on the stream. */
   order: Schema.Array(Schema.String),
   orderEtag: Schema.String,
@@ -1083,6 +1089,7 @@ export function projector() {
           expandOutput: cell.config.expand_output,
         },
         etag: cell.etag,
+        version: cell.version,
         label: labelOf(cell, defs, index),
         defs,
         refs: node?.refs ?? [],
@@ -1170,6 +1177,7 @@ export function projector() {
           ? null
           : {
               etag: document.etag,
+              version: document.version,
               order: document.order,
               orderEtag: document.order_etag,
               savedEtag: document.saved_etag,

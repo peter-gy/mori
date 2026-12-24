@@ -2,7 +2,8 @@ import { HtmlLocator, HtmlScene } from "effect/ui/html/testing";
 import { assert, describe, it } from "@effect/vitest";
 import * as Notebook from "@mori/view/Notebook";
 import type * as Snapshot from "@mori/view/Snapshot";
-import { Effect } from "effect";
+import { Effect, Schema } from "effect";
+import { NumberControl, NumberControlEvents } from "../src/components/NumberControl.ts";
 import { BindingEditor } from "../src/views/inputs/BindingEditor.ts";
 
 const target = { host: "engine", notebook: "game" };
@@ -17,6 +18,10 @@ const editor = (
     writable,
     ready: true,
   });
+
+/** The commit a control sent. */
+const sent = (args: unknown) =>
+  Schema.decodeUnknownSync(Schema.Struct({ commit: Schema.Json }))(args).commit;
 
 describe("Runtime inputs", () => {
   it.effect("validates the JSON draft and applies one revision-checked commit", () =>
@@ -50,7 +55,7 @@ describe("Runtime inputs", () => {
     }),
   );
   it.effect(
-    "keeps the first-keystroke revision when another client changes a text input",
+    "keeps the first-keystroke revision and the text when another client changes it",
     () =>
       Effect.gen(function* () {
         const initial: Snapshot.Binding = {
@@ -96,8 +101,63 @@ describe("Runtime inputs", () => {
             }),
           )
           .expect(field)
-          .toHaveValue("Their edit");
+          .toHaveValue("My edit")
+          .submit(field)
+          .expectExact(Notebook.CommitBinding);
+        assert.deepStrictEqual(sent(scene.pending[0]?.command.args), {
+          runtime_id: "rt1",
+          revision: 4,
+          value: "My edit",
+        });
+        scene
+          .keepPending(Notebook.CommitBinding)
+          .type(field, "Later")
+          .keydown(field, "Escape")
+          .expect(field)
+          .toHaveValue("My edit")
+          .resolve(Notebook.CommitBinding, {
+            ...initial,
+            revision: 5,
+            value: "My edit",
+          });
       }),
+  );
+  it.effect("shows the last of several quick changes and commits it last", () =>
+    Effect.gen(function* () {
+      const control = { kind: "number" as const, min: 0, max: 10, step: 1 };
+      const scene = yield* editor(control, 5);
+      const settle = (value: number, version: string) =>
+        scene
+          .childEmit(
+            NumberControl,
+            "level",
+            NumberControlEvents.Committed({ value, version }),
+          )
+          .keepPending(Notebook.CommitBinding);
+      const commit = () => sent(scene.pending[0]?.command.args);
+      const taken = (revision: number, value: number): Snapshot.Binding => ({
+        id: "level",
+        runtime_id: "rt1",
+        revision,
+        control,
+        value,
+      });
+
+      settle(6, "3");
+      settle(7, "3");
+      settle(8, "3").expectExact(Notebook.CommitBinding);
+      assert.deepStrictEqual(commit(), { runtime_id: "rt1", revision: 3, value: 6 });
+      scene
+        .resolve(Notebook.CommitBinding, taken(4, 6))
+        .expectExact(Notebook.CommitBinding);
+      assert.deepStrictEqual(commit(), { runtime_id: "rt1", revision: 4, value: 8 });
+      scene.resolve(Notebook.CommitBinding, taken(5, 8)).expectNone();
+
+      // A gesture that began before the last answer goes on from the control's own work.
+      settle(9, "4");
+      assert.deepStrictEqual(commit(), { runtime_id: "rt1", revision: 5, value: 9 });
+      scene.resolve(Notebook.CommitBinding, taken(6, 9));
+    }),
   );
   it.effect("commits a boolean directly and keeps read-only inputs visible", () =>
     Effect.gen(function* () {

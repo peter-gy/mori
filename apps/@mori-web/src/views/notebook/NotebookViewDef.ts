@@ -24,22 +24,24 @@ import * as CellOrder from "./CellOrder.ts";
 import { Drafts } from "./Drafts.ts";
 import type { Draft } from "./Drafts.ts";
 
-const sent = {
+/** The code, and the revision its edit wrote. */
+const wrote = {
   code: Schema.String,
-  /** The cell's etag before the edit. */
-  base: Schema.String,
+  etag: Schema.String,
+  version: Schema.Number,
 };
 
 /**
  * Code this view sent for a cell, from the edit until the stream shows it.
  *
  * `Editing` waits for the host to accept the edit, `Running` for it to admit the run
- * that follows, and `Accepted` for the stream to catch up with the etag the edit got.
+ * that follows, and `Accepted` for the stream to catch up with the revision the edit
+ * wrote.
  */
 export const Submission = Schema.Union([
-  Schema.TaggedStruct("Editing", sent),
-  Schema.TaggedStruct("Running", { ...sent, etag: Schema.String }),
-  Schema.TaggedStruct("Accepted", { ...sent, etag: Schema.String }),
+  Schema.TaggedStruct("Editing", { code: Schema.String }),
+  Schema.TaggedStruct("Running", wrote),
+  Schema.TaggedStruct("Accepted", wrote),
 ]);
 export type Submission = typeof Submission.Type;
 
@@ -243,12 +245,11 @@ export const snapshotOf = (
 export const isSending = (submission: Submission | undefined) =>
   submission !== undefined && submission._tag !== "Accepted";
 
-/** The etag of the revision an edit wrote, while the stream still shows the one before. */
+/** The etag of the revision an edit wrote, while the stream still shows an earlier one. */
 export const aheadOf = (cell: Snapshot.Cell, submission: Submission | undefined) =>
   submission === undefined ||
   submission._tag === "Editing" ||
-  cell.etag === submission.etag ||
-  cell.etag !== submission.base
+  cell.version >= submission.version
     ? undefined
     : submission.etag;
 

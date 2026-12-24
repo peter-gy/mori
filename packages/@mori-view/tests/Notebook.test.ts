@@ -476,7 +476,8 @@ describe("Notebook.Edit", () => {
 
         assert.deepStrictEqual(accepted, {
           document: "doc-2",
-          cells: [{ id: "growth", etag: "etag-2" }],
+          version: 2,
+          cells: [{ id: "growth", etag: "etag-2", version: 2 }],
         });
         assert.deepStrictEqual(JSON.parse(host.requests[1]?.body ?? "{}"), {
           changes: [

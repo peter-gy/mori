@@ -4,7 +4,7 @@ import * as CellOrder from "../src/views/notebook/CellOrder.ts";
 import { forecast } from "./notebooks.ts";
 
 const live = forecast(["current", "current", "current"]);
-const host = { order: ["growth", "forecast", "summary"], base: "order-1" };
+const host = { order: ["growth", "forecast", "summary"], base: "order-1", version: 1 };
 
 function permutations(ids: ReadonlyArray<string>): Array<Array<string>> {
   if (ids.length === 0) {
@@ -90,8 +90,7 @@ describe("drop", () => {
       pending: {
         cell: "growth",
         order: ["forecast", "summary", "growth"],
-        base: "order-1",
-        sending: true,
+        accepted: null,
         queue: [],
       },
       change: {
@@ -126,8 +125,7 @@ describe("drop", () => {
       pending: {
         cell: "summary",
         order: ["summary", "forecast", "growth"],
-        base: "order-1",
-        sending: true,
+        accepted: null,
         queue: [{ cell: "summary", after: null }],
       },
     });
@@ -138,27 +136,50 @@ describe("settle", () => {
   const pending: CellOrder.Pending = {
     cell: "growth",
     order: ["forecast", "summary", "growth"],
-    base: "order-1",
-    sending: false,
+    accepted: 2,
     queue: [],
   };
 
   it("keeps the order on screen until the host reports a new order", () => {
     assert.strictEqual(CellOrder.settle(pending, host), pending);
-    const sending = { ...pending, sending: true };
+    const sending = { ...pending, accepted: null };
     assert.strictEqual(
-      CellOrder.settle(sending, { ...host, base: "order-2" }),
+      CellOrder.settle(sending, { ...host, base: "order-2", version: 2 }),
       sending,
     );
   });
 
   it("finishes once the host's order moves on", () => {
-    assert.isNull(CellOrder.settle(pending, { order: pending.order, base: "order-2" }));
+    assert.isNull(
+      CellOrder.settle(pending, { order: pending.order, base: "order-2", version: 2 }),
+    );
+  });
+
+  it("finishes when a peer moved the cell back before the page drew the move", () => {
+    // An order's etag names the order, so the host's is the one the move started from.
+    assert.isNull(CellOrder.settle(pending, { ...host, version: 3 }));
+    const queued = { ...pending, queue: [{ cell: "summary", after: null }] };
+    assert.deepStrictEqual(CellOrder.settle(queued, { ...host, version: 3 }), {
+      pending: {
+        ...pending,
+        order: ["summary", "growth", "forecast"],
+        accepted: null,
+      },
+      change: {
+        kind: "set_order",
+        order: ["summary", "growth", "forecast"],
+        base_etag: "order-1",
+      },
+    });
   });
 
   it("replays queued moves on the host's order, keeping a peer's move", () => {
     // A peer moved summary to the top while our move of growth was in flight.
-    const peer = { order: ["summary", "forecast", "growth"], base: "order-3" };
+    const peer = {
+      order: ["summary", "forecast", "growth"],
+      base: "order-3",
+      version: 3,
+    };
     const next = CellOrder.settle(
       { ...pending, queue: [{ cell: "growth", after: "summary" }] },
       peer,
@@ -168,8 +189,7 @@ describe("settle", () => {
       pending: {
         ...pending,
         order: ["summary", "growth", "forecast"],
-        base: "order-3",
-        sending: true,
+        accepted: null,
         queue: [],
       },
       change: {
@@ -186,8 +206,7 @@ describe("shown", () => {
     const pending: CellOrder.Pending = {
       cell: "summary",
       order: ["summary", "growth"],
-      base: "order-1",
-      sending: true,
+      accepted: null,
       queue: [],
     };
 

@@ -15,7 +15,11 @@ import { Schema } from "effect";
 import { AsyncResult } from "effect/reactivity";
 import { failure, notice } from "../../components/Notice.ts";
 import { RelationTable } from "@mori/render/RelationTable";
-import { decide, SaveDecisionProvider } from "../../components/SaveDecision.ts";
+import {
+  decide,
+  overtaken,
+  SaveDecisionProvider,
+} from "../../components/SaveDecision.ts";
 import { AppRoute } from "../../routes.ts";
 import { ScratchRequest, ScratchResult, scratchObservation } from "./ScratchResult.ts";
 import "./database.css";
@@ -241,7 +245,9 @@ export const DatabaseView = Def.make({
           ).pipe(Command.asNoop),
         ),
       FailedSave: ({ etag, error }) =>
-        $.send(SaveDecisionProvider, decide(target, etag, error)),
+        overtaken(error)
+          ? $.model
+          : $.send(SaveDecisionProvider, decide(target, etag, error)),
       Failed: ({ error }) => $.send(ToastProvider, notice(failure(error))),
     });
   },

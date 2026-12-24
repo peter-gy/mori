@@ -159,7 +159,7 @@ describe("showing and hiding code in the notebook", () => {
           { kind: "replace_cell", cell: { id: "growth", config: { hide_code: true } } },
         ],
       });
-      s.resolve(Notebook.Edit, { document: "doc-2", cells: [] })
+      s.resolve(Notebook.Edit, { document: "doc-2", version: 2, cells: [] })
         .resolve(Notebook.Save, "doc-2")
         .loaded(
           "notebook",
@@ -181,7 +181,7 @@ describe("showing and hiding code in the notebook", () => {
           },
         ],
       });
-      s.resolve(Notebook.Edit, { document: "doc-3", cells: [] }).resolve(
+      s.resolve(Notebook.Edit, { document: "doc-3", version: 3, cells: [] }).resolve(
         Notebook.Save,
         "doc-3",
       );

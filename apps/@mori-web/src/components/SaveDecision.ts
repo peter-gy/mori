@@ -88,6 +88,15 @@ export const decide = (
 ) => SaveDecisionProviderMessage.RequestedSaveDecision({ target, etag, error, agent });
 
 /**
+ * Whether the document moved on before a save that followed an edit reached the host, as
+ * when someone changes a cell while the last edit's run starts the runtime. The page has
+ * nothing to say: the later edit comes with a save of its own, and without one the header
+ * goes on showing unsaved changes.
+ */
+export const overtaken = (error: Notebook.OperationFailed) =>
+  error.status === 412 && error.decisions.length === 0;
+
+/**
  * A request to the {@link SaveDecisionProvider} above the sender to stop waiting for the
  * person on the agent's question `agent`, which no call waits on anymore.
  */

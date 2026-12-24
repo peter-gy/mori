@@ -62,7 +62,11 @@ import {
 } from "../../components/Afterglow.ts";
 import { TrackNear } from "@mori/render/Approach";
 import { failure, notice as toast } from "../../components/Notice.ts";
-import { SaveDecisionProvider, decide } from "../../components/SaveDecision.ts";
+import {
+  SaveDecisionProvider,
+  decide,
+  overtaken,
+} from "../../components/SaveDecision.ts";
 import type { ScratchRequest } from "../database/ScratchResult.ts";
 import { BindingEditor } from "../inputs/BindingEditor.ts";
 import { InputPrompt } from "../inputs/InputPrompt.ts";
@@ -287,7 +291,7 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
     return step
       .evolve({
         submissions: (submissions) =>
-          withSubmission(submissions, id, { _tag: "Editing", code, base }),
+          withSubmission(submissions, id, { _tag: "Editing", code }),
       })
       .run(
         change([
@@ -774,7 +778,7 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
     AcceptedMove: ({ accepted }) => {
       const pending = $.model.pending;
       const next = followPending(
-        pending === null ? null : { ...pending, sending: false },
+        pending === null ? null : { ...pending, accepted: accepted.version },
       );
       return $.evolve({ pending: next.pending }).run(
         ...saving(accepted),
@@ -811,8 +815,7 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
             pending: {
               cell: notice.cell,
               order: change.order,
-              base: change.base_etag,
-              sending: true,
+              accepted: null,
               queue: [],
             },
             announcement: `Moved ${notice.label}.`,
@@ -967,19 +970,20 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
         }),
       ),
     SucceededEdit: ({ cell, accepted }) => {
-      const etag = Notebook.acceptedEtag(accepted, cell);
+      const revision = Notebook.revisionOf(accepted, cell);
       const submission = $.model.submissions.get(cell);
       const draft = drafts.get(cell);
 
-      if (submission === undefined || etag === undefined) {
+      if (submission === undefined || revision === undefined) {
         return $.evolve({
           submissions: (submissions) => withoutSubmission(submissions, cell),
         }).run(...saving(accepted));
       }
-      const { code, base } = submission;
+      const { code } = submission;
+      const { etag, version } = revision;
       const step = $.evolve({
         submissions: (submissions) =>
-          withSubmission(submissions, cell, { _tag: "Running", code, base, etag }),
+          withSubmission(submissions, cell, { _tag: "Running", code, etag, version }),
       }).run(runCell(cell, etag, accepted));
 
       // Another pane may have typed on while this one sent the code.
@@ -1085,7 +1089,9 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
           );
     },
     FailedSave: ({ etag, error }) =>
-      $.send(SaveDecisionProvider, decide(target, etag, error)),
+      overtaken(error)
+        ? $.model
+        : $.send(SaveDecisionProvider, decide(target, etag, error)),
     FailedOperation: ({ error }) => $.send(ToastProvider, toast(failure(error))),
   });
 });

@@ -126,9 +126,10 @@ const host = (
 
         return {
           document: "doc-2",
+          version: 2,
           cells: changes.flatMap((change) =>
             change.kind === "set_parameter" && change.cell !== undefined
-              ? [{ id: change.cell, etag: "etag-2" }]
+              ? [{ id: change.cell, etag: "etag-2", version: 2 }]
               : [],
           ),
         };
@@ -835,6 +836,7 @@ const unsavedIdle = (): Snapshot.Snapshot => ({
   runtime: { id: "rt1", status: "ready", message: null, failed: false },
   document: {
     etag: "doc-3",
+    version: 3,
     order: ["growth", "forecast", "summary"],
     orderEtag: "order-1",
     savedEtag: "doc-1",
@@ -874,6 +876,7 @@ const conflicted = host("/h/py/n/n1?panes=graph", {
   ...unsavedIdle(),
   document: {
     etag: "doc-disk",
+    version: 3,
     order: ["growth", "forecast", "summary"],
     orderEtag: "order-1",
     savedEtag: "doc-1",

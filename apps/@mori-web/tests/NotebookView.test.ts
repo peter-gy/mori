@@ -33,7 +33,8 @@ const sent = (args: unknown) =>
 /** What a host answers an edit of `growth` with. */
 const accepted = (etag: string): Notebook.Accepted => ({
   document: "doc-2",
-  cells: [{ id: "growth", etag }],
+  version: 2,
+  cells: [{ id: "growth", etag, version: 2 }],
 });
 
 /** The edit of `growth` to `growth = 0.125`, against `base`. */
@@ -333,6 +334,52 @@ describe("NotebookView", () => {
         .sent(ToastProvider, notice(failure(error)))
         .expect(code("growth"))
         .toHaveValue("growth = 0.1");
+    }),
+  );
+
+  it.effect("shows the host's code when a peer took the sent code back at once", () =>
+    Effect.gen(function* () {
+      const { scene: s, keep } = yield* openNotebook(props);
+      const live = forecast(["current", "current", "current"]);
+
+      s.loaded("notebook", live)
+        .expectMount(sorting)
+        .type(code("growth"), "growth = 0.12");
+      keep()
+        .keydown(code("growth"), "Enter", { shift: true })
+        .resolve(Notebook.Edit, accepted("etag-2"));
+      keep()
+        .resolve(Notebook.Run, "r1")
+        .resolve(Notebook.Save, "doc-2")
+        .expect(code("growth"))
+        .toHaveValue("growth = 0.12")
+        // Both changes reached the page in one frame, and the cell has its first etag.
+        .loaded("notebook", {
+          ...live,
+          cells: live.cells.map((cell) =>
+            cell.id === "growth" ? { ...cell, version: 3 } : cell,
+          ),
+        })
+        .expect(code("growth"))
+        .toHaveValue("growth = 0.08");
+    }),
+  );
+
+  it.effect("says nothing when a later edit overtook the save after a run", () =>
+    Effect.gen(function* () {
+      const { scene: s, keep } = yield* openNotebook(props);
+
+      s.loaded("notebook", forecast(["current", "current", "current"]))
+        .expectMount(sorting)
+        .type(code("growth"), "growth = 0.12");
+      keep()
+        .keydown(code("growth"), "Enter", { shift: true })
+        .resolve(Notebook.Edit, accepted("etag-2"));
+      // The runtime took a while to start, and someone moved a cell meanwhile.
+      keep()
+        .resolve(Notebook.Run, "r1")
+        .fail(Notebook.Save, stale("doc-3", "notebook.save"))
+        .expectExact();
     }),
   );
 

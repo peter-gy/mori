@@ -1,4 +1,12 @@
-/** Edits an input declared by the current runtime. @module */
+/**
+ * Edits an input declared by the current runtime.
+ *
+ * The control shows the person's latest value at once and sends one commit at a time, as
+ * `ValueWrites.ts` describes, so moving it on while a commit is out keeps the last value.
+ * Text the host refused stays in its field.
+ *
+ * @module
+ */
 import { Command, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { Button } from "@mori/design";
@@ -6,14 +14,21 @@ import * as Notebook from "@mori/view/Notebook";
 import * as Snapshot from "@mori/view/Snapshot";
 import { Option, Schema } from "effect";
 import { NumberControl } from "../../components/NumberControl.ts";
+import * as ValueWrites from "./ValueWrites.ts";
+import { Writes } from "./Writes.ts";
 import "./inputs.css";
 
-const Draft = Schema.Struct({ revision: Schema.Number, text: Schema.String });
+/** Typed text and the revision it was typed over, or null once the host refused that one. */
+const Draft = Schema.Struct({
+  seen: Schema.NullOr(Schema.String),
+  text: Schema.String,
+});
 
 const Message = UiSchema.TaggedEnum({
   Edited: { text: Schema.String },
   Submitted: {},
-  Committed: { revision: Schema.Number, value: Schema.Json },
+  Discarded: {},
+  Committed: { seen: Schema.String, value: Schema.Json },
   Accepted: { binding: Snapshot.Binding },
   Failed: { error: Notebook.OperationFailed },
 });
@@ -32,8 +47,11 @@ const Editor = Html.component({
   }),
   model: Schema.Struct({
     draft: Schema.NullOr(Draft),
-    sending: Schema.Boolean,
-    accepted: Schema.NullOr(Snapshot.Binding),
+    /** The text on its way, which goes back to the field if the host refuses it. */
+    submitted: Schema.NullOr(Schema.String),
+    writes: Writes,
+    /** The binding as the last commit found it, which the stream may not show yet. */
+    receipt: Schema.NullOr(Snapshot.Binding),
     error: Schema.NullOr(Schema.String),
     retired: Schema.Boolean,
   }),
@@ -54,21 +72,29 @@ const latest = (binding: Snapshot.Binding, receipt: Snapshot.Binding | null) =>
 export const BindingEditor = Editor.make({
   init: () => ({
     draft: null,
-    sending: false,
-    accepted: null,
+    submitted: null,
+    writes: ValueWrites.initial,
+    receipt: null,
     error: null,
     retired: false,
   }),
   update: ($, message) => {
-    const binding = latest($.props.binding, $.model.accepted);
-    const commit = (revision: number, value: Schema.Json) =>
-      !$.props.writable || !$.props.ready || $.model.sending || $.model.retired
-        ? $.model
-        : $.evolve({ sending: true, error: null }).run(
+    const { draft, writes, submitted } = $.model;
+    const binding = latest($.props.binding, $.model.receipt);
+    /** Sends the change a step asks for. */
+    const follow = ({ state, write }: ValueWrites.Step) => {
+      const step = $.evolve({ writes: state, error: null });
+      return write === null
+        ? step
+        : step.run(
             Notebook.CommitBinding.make({
               target: $.props.target,
               id: binding.id,
-              commit: { runtime_id: binding.runtime_id, revision, value },
+              commit: {
+                runtime_id: binding.runtime_id,
+                revision: Number(write.base),
+                value: write.value,
+              },
             }).pipe(
               Command.match({
                 onSuccess: (result) => Message.Accepted({ binding: result }),
@@ -76,48 +102,81 @@ export const BindingEditor = Editor.make({
               }),
             ),
           );
+    };
+    const commit = (value: Schema.Json, seen: string) =>
+      follow(ValueWrites.change(writes, value, seen));
+    const takes = $.props.writable && $.props.ready && !$.model.retired;
+
     return Message.match(message, {
       Edited: ({ text }) =>
         $.evolve({
-          draft: { revision: $.model.draft?.revision ?? binding.revision, text },
+          draft: { seen: draft?.seen ?? String(binding.revision), text },
           error: null,
         }),
       Submitted: () => {
-        const draft = $.model.draft;
-        if (draft === null) {
+        if (draft === null || !takes) {
           return $.model;
         }
-        if (binding.control.kind === "json") {
-          const parsed = parseJson(draft.text);
-          return Option.isSome(parsed)
-            ? commit(draft.revision, parsed.value)
-            : $.evolve({ error: "Enter a valid JSON value." });
-        }
-        return commit(draft.revision, draft.text);
+        const value =
+          binding.control.kind === "json"
+            ? parseJson(draft.text)
+            : Option.some(draft.text);
+        return Option.isNone(value)
+          ? $.evolve({ error: "Enter a valid JSON value." })
+          : commit(value.value, draft.seen ?? String(binding.revision)).evolve({
+              draft: null,
+              submitted: draft.text,
+            });
       },
-      Committed: ({ revision, value }) => commit(revision, value),
-      Accepted: ({ binding: accepted }) =>
-        $.evolve({ accepted, draft: null, sending: false, error: null }),
-      Failed: ({ error }) =>
-        $.evolve({
-          draft: error.status === 412 ? null : $.model.draft,
-          accepted: error.binding ? latest(binding, error.binding) : $.model.accepted,
+      Discarded: () => $.evolve({ draft: null, error: null }),
+      Committed: ({ seen, value }) => (takes ? commit(value, seen) : $.model),
+      Accepted: ({ binding: receipt }) =>
+        follow(
+          ValueWrites.succeeded(writes, {
+            value: receipt.value,
+            revision: String(receipt.revision),
+            version: receipt.revision,
+          }),
+        ).evolve({
+          receipt,
+          submitted: writes.next === null ? null : submitted,
+        }),
+      Failed: ({ error }) => {
+        const stale = error.status === 412;
+        const typed = draft !== null || submitted !== null;
+        return $.evolve({
+          writes: ValueWrites.failed(writes),
+          receipt: error.binding ? latest(binding, error.binding) : $.model.receipt,
+          // Text typed since the refused one went out is newer than it.
+          draft:
+            draft !== null
+              ? { ...draft, seen: stale ? null : draft.seen }
+              : submitted === null
+                ? null
+                : { seen: null, text: submitted },
+          submitted: null,
           retired:
             error.binding === null ||
             (error.binding !== undefined &&
               error.binding.runtime_id !== binding.runtime_id),
-          sending: false,
-          error:
-            error.status === 412
-              ? "This input changed. Try again using its latest value."
-              : (error.detail ?? error.title),
-        }),
+          error: stale
+            ? typed
+              ? "Someone else changed this input. Apply again to replace their value, or press Escape to see it."
+              : "This input changed. Try again using its latest value."
+            : (error.detail ?? error.title),
+        });
+      },
     });
   },
   view: (h, model) => {
-    const binding = latest(h.props.binding, model.accepted);
-    const disabled = !h.props.writable || model.sending || model.retired;
-    const { control, id, revision, value } = binding;
+    const binding = latest(h.props.binding, model.receipt);
+    const disabled = !h.props.writable || model.retired;
+    const { control, id, revision } = binding;
+    const seen = String(revision);
+    const value = ValueWrites.shown(model.writes, {
+      value: binding.value,
+      version: revision,
+    });
     const field = () => {
       switch (control.kind) {
         case "number":
@@ -134,14 +193,14 @@ export const BindingEditor = Editor.make({
                 min: control.min,
                 max: control.max,
                 step: control.step,
-                version: String(revision),
+                version: seen,
                 disabled: model.retired,
-                pending: !h.props.ready || model.sending,
+                pending: !h.props.ready,
                 variant: "binding",
               },
               onEmit: {
                 Committed: ({ version, value: next }) =>
-                  Message.Committed({ revision: Number(version), value: next }),
+                  Message.Committed({ seen: version, value: next }),
               },
             })
           );
@@ -150,9 +209,7 @@ export const BindingEditor = Editor.make({
             .attrs({ type: "checkbox", "aria-label": id })
             .checked(value === true)
             .disabled(disabled || !h.props.ready)
-            .on("change", ({ checked }) =>
-              Message.Committed({ revision, value: checked }),
-            );
+            .on("change", ({ checked }) => Message.Committed({ seen, value: checked }));
         default: {
           const text =
             model.draft?.text ??
@@ -169,7 +226,11 @@ export const BindingEditor = Editor.make({
             .on(
               "keydown",
               ({ key, ctrl, meta }) =>
-                key === "Enter" && (ctrl || meta) ? Message.Submitted() : undefined,
+                key === "Enter" && (ctrl || meta)
+                  ? Message.Submitted()
+                  : key === "Escape" && model.draft !== null
+                    ? Message.Discarded()
+                    : undefined,
               { preventDefault: true },
             );
           return h.form

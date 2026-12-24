@@ -102,6 +102,7 @@ const notebooks = {
   "conflict.js": notebook,
   "slider.js": notebook,
   "slider-conflict.js": notebook,
+  "slider-quick.js": notebook,
   "live.js": [
     "// @cell rate",
     "const rate = 2;",
@@ -2212,6 +2213,52 @@ it("previews the parameter while dragging and commits a drag or typed value once
     await expect.poll(() => slider.inputValue()).toBe("3.125");
     expect(writes.filter((path) => path.endsWith("/runtime/runs"))).toHaveLength(2);
     expect(errors).toEqual([]);
+  } finally {
+    await page.close();
+  }
+}, 60_000);
+
+it("shows and keeps the last of several quick changes while the host is slow", async () => {
+  const site = await serve({ js: ["slider-quick.js"] });
+  const page = await browser.newPage();
+  try {
+    await page.goto(site.open);
+    await page.getByRole("link", { name: /^slider-quick\.js/ }).click();
+    const slider = page.getByRole("spinbutton", { name: "rate" });
+    const doubled = page
+      .getByRole("article", { name: /doubled/ })
+      .locator(".media-text");
+    await page.getByRole("button", { name: /^Run (document|stale)/ }).click();
+    await doubled.filter({ hasText: /^4$/ }).waitFor();
+    let edits = 0;
+    await page.route(/\/edits$/, async (route) => {
+      edits += 1;
+      await page.waitForTimeout(300);
+      await route.continue();
+    });
+    // Every value the field shows, one per frame.
+    await slider.evaluate((field: HTMLInputElement) => {
+      const seen: Array<string> = [field.value];
+      Object.assign(window, { seen });
+      const look = () => {
+        if (seen.at(-1) !== field.value) {
+          seen.push(field.value);
+        }
+        requestAnimationFrame(look);
+      };
+      requestAnimationFrame(look);
+    });
+    for (let press = 0; press < 5; press++) {
+      await slider.press("ArrowUp");
+      await page.waitForTimeout(50);
+    }
+
+    await expect.poll(() => doubled.textContent(), { timeout: 10_000 }).toBe("14");
+    expect(await page.evaluate("window.seen")).toEqual(["2", "3", "4", "5", "6", "7"]);
+    expect(await slider.inputValue()).toBe("7");
+    // The first change went out at once and the last one followed it.
+    expect(edits).toBe(2);
+    expect(await page.locator(".md-toast").count()).toBe(0);
   } finally {
     await page.close();
   }
