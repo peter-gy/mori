@@ -11,16 +11,29 @@
  * `prepare` and `commitBinding` are copied from the code, because the schemas they check
  * values with import Effect at runtime.
  *
- * @covers packages/@mori-core/src/Notebook.ts 4cd06c06d932d699
- * @covers packages/@mori-core/src/internal/bindings.ts f4f15c2642a490ca
+ * @covers packages/@mori-core/src/Notebook.ts#make.handle.commitBinding d2c6772bf34f378f
+ * @covers packages/@mori-core/src/Notebook.ts#make.publish 870b10c5f0aa3976
+ * @covers packages/@mori-core/src/internal/bindings.ts#prepare eb80defa30f2424b
  * @bounds two editors with one gesture each, one removal, one replacement of the runtime
+ * @omits the readers of a value, which `LiveValue` checks, and an engine that refuses a value, which changes nothing
+ * @mutation ignoresRevision commitsAreCompareAndSet a commit is taken whatever revision its editor saw
+ * @mutation keepsRevision bindingShowsAcceptedCommits an accepted commit does not advance the revision
+ * @mutation answersCurrent retryAnswersTheReceipt a retry answers with the binding as it is now
+ * @mutation publishesUnchecked removedBindingTakesNoCommit a commit is published without checking that its binding is still there
+ * @mutation keepsBindings bindingBelongsToTheReadyRuntime a runtime that ends leaves its bindings on the stream
  * @module
  */
+const variant = "none" as
+  | "none"
+  | "ignoresRevision"
+  | "keepsRevision"
+  | "answersCurrent"
+  | "publishesUnchecked"
+  | "keepsBindings";
+
 type Editor = "left" | "right";
 type Value = 0 | 1 | 2;
 type Generation = 1 | 2;
-
-const editors: ReadonlyArray<Editor> = ["left", "right"];
 
 /** A `mori.binding` record. */
 interface Binding {
@@ -82,7 +95,7 @@ export const dispatch = (editor: Editor) => {
     !ready ||
     binding === "none" ||
     commit.runtime !== generation ||
-    commit.revision !== binding.revision
+    (commit.revision !== binding.revision && variant !== "ignoresRevision")
   ) {
     return;
   }
@@ -102,18 +115,16 @@ export const publish = () => {
   const { editor, before } = applying;
   const commit = commits.get(editor);
   applying = "none";
-  if (
-    commit === undefined ||
-    !ready ||
-    binding === "none" ||
-    binding.runtime !== before.runtime ||
-    binding.revision !== before.revision
-  ) {
+  const same =
+    binding !== "none" &&
+    binding.runtime === before.runtime &&
+    binding.revision === before.revision;
+  if (commit === undefined || !ready || (!same && variant !== "publishesUnchecked")) {
     return;
   }
   const after: Binding = {
     runtime: before.runtime,
-    revision: before.revision + 1,
+    revision: before.revision + (variant === "keepsRevision" ? 0 : 1),
     value: commit.value,
   };
   acceptedAfterRemoval = acceptedAfterRemoval || (removed && before.runtime === 1);
@@ -129,7 +140,9 @@ export const retry = (editor: Editor) => {
   if (receipt === undefined || first === undefined) {
     return;
   }
-  changedReceipt = changedReceipt || receipt.revision !== first.after.revision;
+  const answer = variant === "answersCurrent" ? binding : receipt;
+  changedReceipt =
+    changedReceipt || answer === "none" || answer.revision !== first.after.revision;
 };
 
 // The engine's BindingRemoved report, as when the binding's cell is deleted.
@@ -147,7 +160,9 @@ export const endRuntime = () => {
     return;
   }
   ready = false;
-  binding = "none";
+  if (variant !== "keepsBindings") {
+    binding = "none";
+  }
 };
 
 // A replacement declares the binding again at revision zero. It becomes ready only after
@@ -165,7 +180,10 @@ const settled = () => applying === "none";
 
 // Rules
 
-/** An accepted commit replaced exactly the revision its editor saw. */
+/**
+ * An accepted commit replaced exactly the revision its editor saw. A revision is replaced
+ * once, so a gesture is written at most once, however often it is sent.
+ */
 export const commitsAreCompareAndSet = () =>
   accepted.every(({ editor, before }) => {
     const commit = commits.get(editor);
@@ -176,12 +194,6 @@ export const commitsAreCompareAndSet = () =>
       commit.revision === before.revision
     );
   });
-
-/** Each gesture is written at most once, however often it is sent. */
-export const gestureIsWrittenOnce = () =>
-  editors.every(
-    (editor) => accepted.filter((commit) => commit.editor === editor).length <= 1,
-  );
 
 /** The revision counts the commits accepted in this runtime, and the last one set the value. */
 export const bindingShowsAcceptedCommits = () => {

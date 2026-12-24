@@ -25,13 +25,26 @@
  * group's syntax and cell in either order, the cell reruns once, and the rerun displays
  * tables and media before the first execution retires.
  *
- * @covers packages/@mori-core/src/internal/executions.ts c7296973e490587b
- * @covers packages/@mori-core/src/Notebook.ts 4cd06c06d932d699
- * @covers packages/@mori-clients/src/Session.ts 3f60b55ca61c4171
- * @covers packages/@mori-view/src/Snapshot.ts 29d56fc2d8411b89
+ * @covers packages/@mori-core/src/internal/executions.ts#Executions.display c68bb56d74468feb
+ * @covers packages/@mori-core/src/internal/executions.ts#Executions.#retire fe6864b0333ff004
+ * @covers packages/@mori-core/src/Notebook.ts#make.publishChanged d5129422c93bb1c9
+ * @covers packages/@mori-clients/src/Session.ts#NotebookSession.#view 13508a974ef3d7e3
+ * @covers packages/@mori-clients/src/Session.ts#describe afa821c538a86397
  * @bounds one edit in either order, one rerun that displays tables r2 and r3 and media at most once each, then retires the first execution
+ * @omits removed cells and other kinds of records, which a client draws on their own, and resumes, whose events are the same ones
+ * @mutation exposesEachRecord clientShowsOnlyHostViews a client draws a cell and its syntax before the document that ends their group
+ * @mutation sendsNoSyntax cellKeepsItsParameters an edit is published without the syntax of its revision
+ * @mutation waitsForDocument filteredClientExposesWhatItApplied a client of one kind waits for a document it did not ask for
+ * @mutation skipsSelected filteredClientCatchesUp the host leaves out records the client selected
  * @module
  */
+const variant = "none" as
+  | "none"
+  | "exposesEachRecord"
+  | "sendsNoSyntax"
+  | "waitsForDocument"
+  | "skipsSelected";
+
 type Execution = "x1" | "x2";
 type Etag = "e1" | "e2";
 type Revision = "r1" | "r2" | "r3";
@@ -70,7 +83,8 @@ const caughtUp: Known = {
 
 // The kinds the client subscribed to, and whether that subscription selects `document`.
 let filter: Filter = "all";
-const selects = (event: Event) => filter === "all" || event.kind === filter;
+const selects = (event: Event) =>
+  filter === "all" || (event.kind === filter && variant !== "skipsSelected");
 // The events the host appended, and how many of them the client has applied.
 const log: Array<Event> = [];
 let delivered = 0;
@@ -162,7 +176,11 @@ export const edit = (first: "mori.syntax" | "cell") => {
   const syntax: Event = { kind: "mori.syntax", etag: "e2" };
   const cell: Event = { kind: "cell", etag: "e2" };
   publish([
-    ...(first === "mori.syntax" ? [syntax, cell] : [cell, syntax]),
+    ...(variant === "sendsNoSyntax"
+      ? [cell]
+      : first === "mori.syntax"
+        ? [syntax, cell]
+        : [cell, syntax]),
     { kind: "document", etag: "e2" },
   ]);
 };
@@ -210,7 +228,11 @@ export const deliver = () => {
     return;
   }
   if (selects(event)) {
-    client = reduce(client, event, filter === "all");
+    const groups =
+      filter === "all"
+        ? variant !== "exposesEachRecord"
+        : variant === "waitsForDocument";
+    client = reduce(client, event, groups);
   }
   delivered += 1;
 };

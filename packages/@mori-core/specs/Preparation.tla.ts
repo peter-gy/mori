@@ -12,12 +12,36 @@
  * name. What it acquired is held until its scope has closed, which a fiber of the
  * notebook's does after the step that gave it up.
  *
- * @covers packages/@mori-core/src/Notebook.ts 4cd06c06d932d699
+ * @covers packages/@mori-core/src/Notebook.ts#make.release 0cd32f69828f418a
+ * @covers packages/@mori-core/src/Notebook.ts#make.preparing 760097e685a169bc
+ * @covers packages/@mori-core/src/Notebook.ts#make.launch ce4ba54c5f2c7d06
+ * @covers packages/@mori-core/src/Notebook.ts#make.prepare d207f0c8cac05fc3
+ * @covers packages/@mori-core/src/Notebook.ts#make.giveUp ae6b00cc8f970f3a
+ * @covers packages/@mori-core/src/Notebook.ts#make.handle.start 3e03ff6c0039a4a2
+ * @covers packages/@mori-core/src/Notebook.ts#make.handle.stop 9bf122c15c13ab61
  * @covers packages/@mori-core/src/internal/lifecycle.ts 1e6039aa5f01c798
  * @bounds two starts, one restart, one stop, one removal, three preparations
+ * @omits decisions and failed preparations, which end one as a stop does, and runs, which `RunDispatch` checks
+ * @mutation overlapsRelease onePreparationHoldsResources a preparation begins while an earlier one still releases
+ * @mutation leaksResources everythingHeldHasAnOwner a runtime that ended does not release its preparation
+ * @mutation keepsAbandoned someStartWaitsForThePreparation the last start to go away leaves the preparation
+ * @mutation startsWithdrawn withdrawnRuntimeNeverStarts a prepared replacement is started without checking that it is still owed
+ * @mutation startsUnprepared onlyPreparedRuntimesStart a start does not wait for its preparation
+ * @mutation prepareHoldsControl stopIsAnswered a preparation runs under control, so a stop waits for it
+ * @mutation releaseWaits removalReleasesEverything closing a preparation waits for `prepare` where it should stop it
  * @module
  */
 import * as Lifecycle from "../src/internal/lifecycle.ts";
+
+const variant = "none" as
+  | "none"
+  | "overlapsRelease"
+  | "leaksResources"
+  | "keepsAbandoned"
+  | "startsWithdrawn"
+  | "startsUnprepared"
+  | "prepareHoldsControl"
+  | "releaseWaits";
 
 type Client = "a" | "b";
 type Id = "p1" | "p2" | "p3";
@@ -54,6 +78,10 @@ const stages = new Map<Id, Stage>([
 const held = new Set<Id>();
 const releasing = new Set<Id>();
 
+// launch(): the replacement whose prepared fiber waits for control to send its `start`. It
+// goes on until its scope has closed.
+let launching: Id | "none" = "none";
+
 // Which starts were made, and `Preparation.waiting`.
 const asked = new Set<Client>();
 const waiting = new Set<Client>();
@@ -64,21 +92,25 @@ let restarted = false;
 let stopAsked = false;
 let stopAnswered = false;
 
-// Observations for the rules: the runtimes the backend was sent a `start` for, and the
-// ones a stop withdrew before that.
+// Observations for the rules: the runtimes the backend was sent a `start` for, the ones a
+// stop withdrew before that, and whether one was started before it was prepared.
 const started = new Set<Id>();
 const withdrawn = new Set<Id>();
+let startedEarly = false;
 
 // release(): closes a preparation's scope in a fiber of its own.
 const release = (id: Id) => {
-  stages.set(id, "none");
+  // Closing the scope stops the fiber, wherever it is.
+  if (variant !== "releaseWaits" || stages.get(id) !== "acquired") {
+    stages.set(id, "none");
+  }
   releasing.add(id);
 };
 
 // advance(): enters the step's state and lets go of what no runtime keeps.
 const advance = (step: Lifecycle.Step<Lifecycle.State<Id, Id>, Id>) => {
   state = step.state;
-  for (const resources of step.released) {
+  for (const resources of variant === "leaksResources" ? [] : step.released) {
     release(resources);
   }
 };
@@ -124,14 +156,15 @@ export const leave = (client: Client) => {
     return;
   }
   waiting.delete(client);
-  if (waiting.size === 0) {
+  if (waiting.size === 0 && variant !== "keepsAbandoned") {
     giveUp();
   }
 };
 
 // preparing(): the backend's `prepare` begins once every earlier release is done.
 export const acquire = (id: Id) => {
-  if (stages.get(id) !== "waiting" || releasing.size > 0) {
+  const waits = releasing.size > 0 && variant !== "overlapsRelease";
+  if (stages.get(id) !== "waiting" || waits) {
     return;
   }
   held.add(id);
@@ -144,6 +177,9 @@ export const finishPrepare = (id: Id) => {
     return;
   }
   stages.set(id, "prepared");
+  if (state._tag === "Starting" && state.owed && state.resources === id) {
+    launching = id;
+  }
 };
 
 // adopt(): under control, the first start publishes the runtime and starts it, and the
@@ -152,11 +188,12 @@ export const adopt = () => {
   if (
     control !== "free" ||
     state._tag !== "Preparing" ||
-    stages.get(state.preparation) !== "prepared"
+    (stages.get(state.preparation) !== "prepared" && variant !== "startsUnprepared")
   ) {
     return;
   }
   const id = state.preparation;
+  startedEarly = stages.get(id) !== "prepared";
   advance(Lifecycle.adopt(state, reserved(id), undefined, null));
   waiting.clear();
   started.add(id);
@@ -199,18 +236,21 @@ export const end = () => {
   }
 };
 
-// launch(): the replacement's start goes out under control once it is prepared.
+// launch(): the replacement's start goes out under control, unless a stop withdrew it.
 export const sendOwedStart = () => {
-  if (
-    control !== "free" ||
-    state._tag !== "Starting" ||
-    !state.owed ||
-    stages.get(state.resources) !== "prepared"
-  ) {
+  if (control !== "free" || launching === "none") {
     return;
   }
-  started.add(state.resources);
-  state = Lifecycle.claim(state);
+  const id = launching;
+  launching = "none";
+  if (state._tag === "Starting" && state.owed && state.resources === id) {
+    started.add(id);
+    state = Lifecycle.claim(state);
+    return;
+  }
+  if (variant === "startsWithdrawn") {
+    started.add(id);
+  }
 };
 
 export const askStop = () => {
@@ -228,6 +268,12 @@ export const askStop = () => {
  */
 export const stop = () => {
   if (!stopAsked || stopAnswered || control !== "free") {
+    return;
+  }
+  if (
+    variant === "prepareHoldsControl" &&
+    ids.some((id) => stages.get(id) === "acquired")
+  ) {
     return;
   }
   const live = Lifecycle.live(state);
@@ -266,11 +312,18 @@ export const remove = () => {
 
 /** A scope finishes closing: `prepare` was stopped, and what it acquired is released. @fair */
 export const finishRelease = () => {
-  if (releasing.size === 0) {
+  if (
+    releasing.size === 0 ||
+    (variant === "releaseWaits" &&
+      [...releasing].some((id) => stages.get(id) === "acquired"))
+  ) {
     return;
   }
   for (const id of releasing) {
     held.delete(id);
+    if (launching === id) {
+      launching = "none";
+    }
   }
   releasing.clear();
 };
@@ -304,9 +357,8 @@ export const someStartWaitsForThePreparation = () =>
 export const withdrawnRuntimeNeverStarts = () =>
   ids.every((id) => !withdrawn.has(id) || !started.has(id));
 
-/** A runtime becomes ready only once the backend was sent its start. */
-export const onlyStartedRuntimesAreReady = () =>
-  state._tag !== "Ready" || started.has(state.resources);
+/** The backend is sent the start of a runtime only once it prepared it. */
+export const onlyPreparedRuntimesStart = () => !startedEarly;
 
 const answered = () => stopAnswered;
 
