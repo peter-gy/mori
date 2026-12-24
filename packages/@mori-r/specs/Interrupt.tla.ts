@@ -4,7 +4,11 @@
  * for. The spec runs the engine's `turn.ts` against a model of `prelude.R`.
  *
  * @covers packages/@mori-r/src/internal/turn.ts 3a4f1f3fcd8e494e
- * @covers packages/@mori-r/src/internal/engine.ts c2a54f75c232bcbc
+ * @covers packages/@mori-r/src/internal/engine.ts#spawn.clearTimer d6067104aa21b339
+ * @covers packages/@mori-r/src/internal/engine.ts#spawn.pump 0c740cbb4ea004fd
+ * @covers packages/@mori-r/src/internal/engine.ts#spawn.armGrace 1fc90fb2468451ae
+ * @covers packages/@mori-r/src/internal/engine.ts#spawn.handleDone 61e2f3e4b92e622e
+ * @covers packages/@mori-r/src/internal/engine.ts#spawn.handleLine c94c846dda9fed99
  * @covers packages/@mori-r/src/internal/prelude.R 9959566919b1aba8
  * @bounds Two requests, each one either interruptible or waiting in `system()`, and two client interrupts.
  * @omits Output marks: an answer waits for them and nothing is sent or signalled by them.
@@ -134,9 +138,16 @@ export const sync = () => {
  * @fair
  */
 export const evaluate = () => {
-  if (worker === "read") {
-    worker = "evaluating";
+  if (worker !== "read") {
+    return;
   }
+  if (variant === "unmasked" && pending) {
+    // The interrupt escapes to the request loop, which starts over without an answer.
+    pending = false;
+    worker = "reading";
+    return;
+  }
+  worker = "evaluating";
 };
 
 /** The cell waits for a command, which may take forever. */
@@ -151,15 +162,6 @@ export const systemEnds = () => {
   if (worker === "system") {
     worker = "evaluating";
   }
-};
-
-/** An interrupt escapes to the request loop, which starts over without an answer. */
-export const escapes = () => {
-  if (variant !== "unmasked" || worker !== "read" || !pending) {
-    return;
-  }
-  pending = false;
-  worker = "reading";
 };
 
 /**
