@@ -60,6 +60,7 @@ import {
 import type * as Scope from "effect/Scope";
 import { AsyncResult } from "effect/reactivity";
 import * as CanvasWrites from "./CanvasWrites.ts";
+import * as Clients from "./Clients.ts";
 import * as Gateway from "./Gateway.ts";
 import * as Snapshot from "./Snapshot.ts";
 import * as TabStorage from "./TabStorage.ts";
@@ -159,7 +160,9 @@ class Sessions extends Context.Service<
           Effect.acquireRelease(
             Effect.sync(
               () =>
-                new Session.NotebookSession(gateway.client(host).notebook(notebook)),
+                new Session.NotebookSession(
+                  Clients.of(gateway, host).notebook(notebook),
+                ),
             ),
             (session) => Effect.sync(() => session.close()),
           ),
@@ -285,7 +288,7 @@ export class ScratchRun extends Query.StreamService<ScratchRun>()(
             Effect.sync(
               () =>
                 new Session.NotebookSession(
-                  gateway.client(target.host).notebook(target.notebook),
+                  Clients.of(gateway, target.host).notebook(target.notebook),
                   { runId: run },
                 ),
             ),
@@ -488,7 +491,9 @@ export class SqlCatalog extends Query.Service<SqlCatalog>()(
       const gateway = yield* Gateway.Service;
       return ({ target }) =>
         read("mori.sql.catalog", (signal) =>
-          gateway.client(target.host).notebook(target.notebook).sqlCatalog({ signal }),
+          Clients.of(gateway, target.host)
+            .notebook(target.notebook)
+            .sqlCatalog({ signal }),
         );
     }),
   );
@@ -611,8 +616,7 @@ const sendEdit = (
   named: Named = {},
 ) =>
   send("notebook.edit", (signal) =>
-    gateway
-      .client(target.host)
+    Clients.of(gateway, target.host)
       .notebook(target.notebook)
       .edit(changes, { signal, ...named }),
   ).pipe(
@@ -801,8 +805,7 @@ export class Configure extends Command.Service<Configure>()(
 
       return ({ target, base, canvas, key }) =>
         send("mori.notebook.configure", (signal) =>
-          gateway
-            .client(target.host)
+          Clients.of(gateway, target.host)
             .notebook(target.notebook)
             .configure(
               {
@@ -835,8 +838,7 @@ const save = (
   } & Named,
 ) =>
   send("notebook.save", (signal) =>
-    gateway
-      .client(target.host)
+    Clients.of(gateway, target.host)
       .notebook(target.notebook)
       .save(
         decisions === undefined
@@ -894,8 +896,7 @@ export class Reply extends Command.Service<Reply>()("@mori/view/Notebook/Reply",
 
       return ({ target, input, value }) => {
         return send("input.reply", (signal) =>
-          gateway
-            .client(target.host)
+          Clients.of(gateway, target.host)
             .notebook(target.notebook)
             .input(input, { value: Redacted.value(value) }, { signal }),
         ).pipe(Effect.asVoid);
@@ -962,7 +963,7 @@ const run = (
     cell.etag === undefined ? { id: cell.id } : { id: cell.id, etag: cell.etag },
   );
   return runWithRuntime(sessions, target, "runtime.run", (session) => {
-    const client = gateway.client(target.host).notebook(target.notebook);
+    const client = Clients.of(gateway, target.host).notebook(target.notebook);
     return (signal) =>
       client.run({
         cells: requested,
@@ -1007,7 +1008,7 @@ export class Execute extends Command.Service<Execute>()("@mori/view/Notebook/Exe
       const sessions = yield* Sessions;
       return ({ target, code }) =>
         runWithRuntime(sessions, target, "runtime.execute", (session) => {
-          const client = gateway.client(target.host).notebook(target.notebook);
+          const client = Clients.of(gateway, target.host).notebook(target.notebook);
           return (signal) =>
             client.execute({ code, signal, runtimeSession: runtimeSession(session) });
         });
@@ -1030,8 +1031,7 @@ export class PreviewSqlDraft extends Command.Service<PreviewSqlDraft>()(
       const gateway = yield* Gateway.Service;
       return ({ target, code }) =>
         send("mori.sql.preview", (signal) =>
-          gateway
-            .client(target.host)
+          Clients.of(gateway, target.host)
             .notebook(target.notebook)
             .previewSqlDraft(code, { signal }),
         ).pipe(Effect.delay("350 millis"));
@@ -1061,7 +1061,7 @@ export class Control extends Command.Service<Control>()("@mori/view/Notebook/Con
       const sessions = yield* Sessions;
 
       return ({ target, action }) => {
-        const client = gateway.client(target.host).notebook(target.notebook);
+        const client = Clients.of(gateway, target.host).notebook(target.notebook);
         const operation = `runtime.${action}`;
 
         switch (action) {
@@ -1115,8 +1115,7 @@ export class Cancel extends Command.Service<Cancel>()("@mori/view/Notebook/Cance
 
       return ({ target, run }) =>
         send("runtime.cancel", (signal) =>
-          gateway
-            .client(target.host)
+          Clients.of(gateway, target.host)
             .notebook(target.notebook)
             .cancel({ runId: run, signal }),
         ).pipe(Effect.asVoid);
@@ -1145,8 +1144,7 @@ export class CommitBinding extends Command.Service<CommitBinding>()(
       const keys = yield* Keys;
       return ({ target, id, commit, key }) => {
         return send("mori.binding.commit", (signal) =>
-          gateway
-            .client(target.host)
+          Clients.of(gateway, target.host)
             .notebook(target.notebook)
             .commitBinding(id, commit, { signal, ...keys(key) }),
         );
@@ -1169,8 +1167,7 @@ export class DownloadOutput extends Command.Service<DownloadOutput>()(
       const gateway = yield* Gateway.Service;
 
       return ({ target, id, revision }) =>
-        gateway
-          .client(target.host)
+        Clients.of(gateway, target.host)
           .notebook(target.notebook)
           .readOutput(id, revision)
           .pipe(

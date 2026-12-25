@@ -45,6 +45,7 @@ import { Option, Schema } from "effect";
 import { AsyncResult } from "effect/reactivity";
 import * as Agent from "../../../agent/Agent.ts";
 import * as Bridge from "../../../agent/Bridge.ts";
+import * as Report from "../../../agent/Report.ts";
 import { SlideBars } from "../../../components/Bars.ts";
 import { Frame, FrameMessage, Shares } from "../../../components/Frame.ts";
 import { NotebookMenu } from "../../../components/NotebookMenu.ts";
@@ -1136,7 +1137,7 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
           // The one view a compact window shows.
           view: string,
         ) =>
-          Bridge.ReportWorkspace.make({
+          Report.ReportWorkspace.make({
             id,
             workspace: compact
               ? { ...target, cell, panes: shown, view }

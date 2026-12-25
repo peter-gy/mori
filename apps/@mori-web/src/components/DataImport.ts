@@ -1,11 +1,12 @@
 /** Opens an import dialog for projects that accept data files. @module */
-import { Command, Router, UiSchema } from "effect/ui";
+import { Command, Component, Router, UiSchema } from "effect/ui";
 import { Dialog, FileDrop, FileDropRejectReason } from "effect/ui/kit";
 import { Html } from "effect/ui/html";
 import { Button, Icon } from "@mori/design";
 import * as Host from "@mori/view/Host";
+import * as Manage from "@mori/view/Manage";
 import type * as Files from "@mori/protocol/Files";
-import { ByteSize, Schema } from "effect";
+import { ByteSize, Layer, Schema } from "effect";
 import { AsyncResult } from "effect/reactivity";
 import { AppRoute, workspace } from "../routes.ts";
 import "./data-import.css";
@@ -44,6 +45,12 @@ const sizeOf = (bytes: number) => {
     : `${Math.max(1, Math.round(bytes / 1024))} KiB`;
 };
 
+const opened = (props: { readonly projects: ReadonlyArray<Host.Project> }) => ({
+  ...initial(),
+  open: true,
+  project: props.projects[0]?.id ?? "",
+});
+
 /** The sentence that names the formats a project imports and its size limit. */
 function accepted({ formats, max_bytes }: Files.Formats) {
   const labels = [...new Set(formats.map(({ label }) => label))];
@@ -55,12 +62,13 @@ function accepted({ formats, max_bytes }: Files.Formats) {
   return `Choose a ${listed} file up to ${Math.floor(max_bytes / 1024 ** 2)} MiB.`;
 }
 
-/** Imports a local file or URL and opens the registered notebook. */
-export const DataImport = Html.component({
+const DataImportNoDeps = Html.component({
   name: "DataImport",
   props: Schema.Struct({
     host: Schema.String,
     projects: Schema.Array(Host.Project),
+    /** Whether a person already pressed the button that stood here, so it starts open. */
+    pressed: Schema.optional(Schema.Boolean),
   }),
   model: Schema.Struct({
     open: Schema.Boolean,
@@ -73,7 +81,7 @@ export const DataImport = Html.component({
   message: Message,
   queries: {
     formats: {
-      query: Host.FileFormats,
+      query: Manage.FileFormats,
       args: ({ model, props }) =>
         model.open && model.project
           ? { host: props.host, project: model.project }
@@ -84,9 +92,9 @@ export const DataImport = Html.component({
   },
   restore: false,
 }).make({
-  init: initial,
+  init: ($) => ($.props.pressed === true ? opened($.props) : initial()),
   update: {
-    Opened: ($) => $.evolve({ open: true, project: $.props.projects[0]?.id ?? "" }),
+    Opened: ($) => opened($.props),
     ChangedProject: ($, { project }) => $.evolve({ project, file: null }),
     Closed: ($) => ($.model.pending ? $.model : initial()),
     ChangedMode: ($, { mode }) =>
@@ -108,13 +116,13 @@ export const DataImport = Html.component({
       const file = $.model.file;
       const source =
         $.model.mode === "url"
-          ? Host.ImportSource.Url({ url, filename })
-          : file && Host.ImportSource.File({ file });
+          ? Manage.ImportSource.Url({ url, filename })
+          : file && Manage.ImportSource.File({ file });
       if (!source) {
         return $.evolve({ error: "Choose a file to import." });
       }
       return $.evolve({ error: "", pending: true }).run(
-        Host.ImportFile.make({
+        Manage.ImportFile.make({
           host: $.props.host,
           project,
           source,
@@ -309,3 +317,8 @@ export const DataImport = Html.component({
     });
   },
 });
+
+/** Imports a local file or URL and opens the registered notebook. */
+export const DataImport = DataImportNoDeps.pipe(
+  Component.provide(Layer.mergeAll(Manage.ImportFile.layer, Manage.FileFormats.layer)),
+);

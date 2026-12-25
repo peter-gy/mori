@@ -26,6 +26,7 @@ import * as TabStorage from "@mori/view/TabStorage";
 import { Clock, Effect, Option, Schema } from "effect";
 import { AsyncResult } from "effect/reactivity";
 import { askBeforeUnload } from "../../components/BeforeUnload.ts";
+import { keys } from "../../components/KeptWork.ts";
 import { storeOf } from "./store.ts";
 
 /** One notebook's canvas changes. */
@@ -52,7 +53,7 @@ const Kept = Schema.Struct({
   at: Schema.Number,
   boards: Boards,
 });
-const kept = TabStorage.slot("mori-web-canvas", Kept);
+const kept = TabStorage.slot(keys.canvas, Kept);
 
 /** How long hosts remember a request, less the minute after which the page gives up on it. */
 const remembered = 240_000;

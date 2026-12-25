@@ -1,5 +1,5 @@
 /** Opens and manages documents using the operations granted by their host. @module */
-import { Command, Router, UiSchema } from "effect/ui";
+import { Command, Component, Router, UiSchema } from "effect/ui";
 import { Dialog, Menu } from "effect/ui/kit";
 import { Html } from "effect/ui/html";
 import { Button, Icon, Logo, isIconName } from "@mori/design";
@@ -7,14 +7,14 @@ import { LinkButton } from "@mori/design/Kit";
 import { cellEngineLabel, cellLogo } from "../engines.ts";
 import type { IconName } from "@mori/design";
 import * as Host from "@mori/view/Host";
+import * as Manage from "@mori/view/Manage";
 import * as Snapshot from "@mori/view/Snapshot";
 import * as View from "@mori/view/View";
 import { Schema } from "effect";
 import { AppRoute, workspace } from "../routes.ts";
+import { Action, offered } from "./documentActions.ts";
 import { RuntimeBadge } from "./Status.ts";
 
-const Action = Schema.Literals(["new", "rename", "duplicate", "delete", "close"]);
-type Action = typeof Action.Type;
 const actionOf = Schema.decodeUnknownOption(Action);
 
 const labels = {
@@ -41,7 +41,7 @@ const NotebookMenuMessage = UiSchema.TaggedEnum({
   ChangedProject: { id: Schema.String },
   Submitted: { path: Schema.String, name: Schema.String },
   SucceededManageNotebook: { id: Schema.String, action: Action },
-  FailedManageNotebook: { error: Host.NotebookActionFailed },
+  FailedManageNotebook: { error: Manage.NotebookActionFailed },
 });
 
 /** What the menu asks of the workspace it is in. */
@@ -67,6 +67,8 @@ const NotebookMenuProps = Schema.Struct({
   views: Schema.optional(Schema.Array(View.Info)),
   inWorkspace: Schema.optional(Schema.Boolean),
   panes: Schema.optional(Schema.String),
+  /** Whether a person already pressed the button that stood here, so it starts open. */
+  pressed: Schema.optional(Schema.Boolean),
   /** The runtime's state and actions, for a header without room for their own menu. */
   runtime: Schema.optional(
     Schema.Struct({
@@ -84,41 +86,6 @@ const NotebookMenuProps = Schema.Struct({
 });
 type NotebookMenuProps = typeof NotebookMenuProps.Type;
 
-const offered = ({
-  operations,
-  notebook,
-  projects,
-  inWorkspace,
-}: NotebookMenuProps) => {
-  const allows = (operation: string) =>
-    operations.includes(operation) && notebook?.operations.includes(operation);
-
-  const actions: Array<Action> = [];
-
-  if (projects.length > 0 && (inWorkspace || notebook === undefined)) {
-    actions.push("new");
-  }
-  if (allows("notebook.update")) {
-    actions.push("rename");
-  }
-  if (
-    operations.includes("notebook.edit") &&
-    notebook !== undefined &&
-    notebook.sourceVisible !== false &&
-    projects.some(({ id }) => id === notebook.project)
-  ) {
-    actions.push("duplicate");
-  }
-  if (inWorkspace) {
-    actions.push("close");
-  }
-  if (allows("notebook.delete")) {
-    actions.push("delete");
-  }
-
-  return actions;
-};
-
 /** A runtime action's value among the menu's items. */
 const runtimeValue = (action: string) => `runtime:${action}`;
 
@@ -133,15 +100,32 @@ const NotebookMenuModel = Schema.Struct({
   menu: Schema.Boolean,
   action: Schema.NullOr(Action),
   project: Schema.String,
-  error: Schema.NullOr(Host.NotebookActionFailed),
+  error: Schema.NullOr(Manage.NotebookActionFailed),
   submitting: Schema.Boolean,
   renameBase: Schema.NullOr(
     Schema.Struct({ name: Schema.String, path: Schema.NullOr(Schema.String) }),
   ),
 });
 
-/** The launcher row menu, workspace menu, or project-scoped create button. */
-export const NotebookMenu = Html.component({
+const closed: typeof NotebookMenuModel.Type = {
+  menu: false,
+  action: null,
+  project: "",
+  error: null,
+  submitting: false,
+  renameBase: null,
+};
+
+/** The dialog of `action`, in the document's project or else the first. */
+const started = ({ notebook, projects }: NotebookMenuProps, action: Action) => ({
+  ...closed,
+  action,
+  project:
+    (projects.find(({ id }) => id === notebook?.project) ?? projects[0])?.id ?? "",
+  renameBase: action === "rename" ? (notebook ?? null) : null,
+});
+
+const NotebookMenuNoDeps = Html.component({
   name: "NotebookMenu",
   props: NotebookMenuProps,
   model: NotebookMenuModel,
@@ -149,14 +133,12 @@ export const NotebookMenu = Html.component({
   events: NotebookMenuEvents,
   restore: false,
 }).make({
-  init: () => ({
-    menu: false,
-    action: null,
-    project: "",
-    error: null,
-    submitting: false,
-    renameBase: null,
-  }),
+  init: ($) =>
+    $.props.pressed !== true
+      ? closed
+      : $.props.notebook === undefined
+        ? started($.props, "new")
+        : { ...closed, menu: true },
   update: {
     RequestedOpenMenu: ($) => $.evolve({ menu: true }),
     RequestedCloseMenu: ($) => $.evolve({ menu: false }),
@@ -177,17 +159,7 @@ export const NotebookMenu = Html.component({
       if (action.value === "close") {
         return $.evolve({ menu: false }).run(close());
       }
-      const preferred = $.props.projects.find(
-        ({ id }) => id === $.props.notebook?.project,
-      );
-
-      return $.evolve({
-        menu: false,
-        action: action.value,
-        project: (preferred ?? $.props.projects[0])?.id ?? "",
-        error: null,
-        renameBase: action.value === "rename" ? ($.props.notebook ?? null) : null,
-      });
+      return $.evolve(started($.props, action.value));
     },
     RequestedCloseDialog: ($) =>
       $.model.submitting ? $.model : $.evolve({ action: null, error: null }),
@@ -206,7 +178,7 @@ export const NotebookMenu = Html.component({
         return model;
       }
 
-      let request: Host.NotebookAction;
+      let request: Manage.NotebookAction;
 
       if (action === "new" || action === "duplicate") {
         const project = props.projects.find(({ id }) => id === model.project);
@@ -216,7 +188,7 @@ export const NotebookMenu = Html.component({
           (project.root === null ? name.trim() === "" : path.trim() === "")
         ) {
           return $.evolve({
-            error: new Host.NotebookActionFailed({
+            error: new Manage.NotebookActionFailed({
               message:
                 project?.root === null
                   ? "Enter a document name."
@@ -236,8 +208,11 @@ export const NotebookMenu = Html.component({
         }
         request =
           action === "new"
-            ? Host.NotebookAction.Create({ location })
-            : Host.NotebookAction.Duplicate({ notebook: notebook?.id ?? "", location });
+            ? Manage.NotebookAction.Create({ location })
+            : Manage.NotebookAction.Duplicate({
+                notebook: notebook?.id ?? "",
+                location,
+              });
       } else if (
         notebook !== undefined &&
         action === "rename" &&
@@ -247,7 +222,7 @@ export const NotebookMenu = Html.component({
 
         if (name.trim() === "" || (base.path !== null && path.trim() === "")) {
           return $.evolve({
-            error: new Host.NotebookActionFailed({
+            error: new Manage.NotebookActionFailed({
               message: "Enter a name and keep a path for a file-backed document.",
               status: 400,
               draft: null,
@@ -260,19 +235,19 @@ export const NotebookMenu = Html.component({
         if (nextName === undefined && nextPath === undefined) {
           return $.evolve({ action: null });
         }
-        request = Host.NotebookAction.Rename({
+        request = Manage.NotebookAction.Rename({
           notebook: notebook.id,
           name: nextName,
           path: nextPath,
         });
       } else if (notebook !== undefined && action === "delete") {
-        request = Host.NotebookAction.Delete({ notebook: notebook.id });
+        request = Manage.NotebookAction.Delete({ notebook: notebook.id });
       } else {
         return model;
       }
 
       return $.evolve({ submitting: true, error: null }).run(
-        Host.ManageNotebook.make({ host: props.host, action: request }).pipe(
+        Manage.ManageNotebook.make({ host: props.host, action: request }).pipe(
           Command.match({
             onSuccess: (id) =>
               NotebookMenuMessage.SucceededManageNotebook({ id, action }),
@@ -345,125 +320,120 @@ export const NotebookMenu = Html.component({
     const opened = draft ?? blocked;
 
     return h.div.class("notebook-open-menu").children(
-      notebook === undefined && !inWorkspace
-        ? Button(h, { variant: "quiet" })
-            .on("click", NotebookMenuMessage.PickedMenuItem({ value: "new" }))
-            .children(Icon(h, "new-document", 14), "New document")
-        : Menu(h, {
-            props: {
-              open: model.menu,
-              items,
-              align: "end",
-              side: "bottom",
-              sideOffset: 4,
-            },
-            onEmit: {
-              RequestedOpen: () => NotebookMenuMessage.RequestedOpenMenu(),
-              RequestedClose: () => NotebookMenuMessage.RequestedCloseMenu(),
-              Picked: ({ value }) => NotebookMenuMessage.PickedMenuItem({ value }),
-              Highlighted: () => undefined,
-              RequestedQuery: () => undefined,
-              Settled: () => undefined,
-            },
-            view: (menu) =>
-              h.div.class("notebook-menu-anchor").children(
+      (notebook !== undefined || inWorkspace) &&
+        Menu(h, {
+          props: {
+            open: model.menu,
+            items,
+            align: "end",
+            side: "bottom",
+            sideOffset: 4,
+          },
+          onEmit: {
+            RequestedOpen: () => NotebookMenuMessage.RequestedOpenMenu(),
+            RequestedClose: () => NotebookMenuMessage.RequestedCloseMenu(),
+            Picked: ({ value }) => NotebookMenuMessage.PickedMenuItem({ value }),
+            Highlighted: () => undefined,
+            RequestedQuery: () => undefined,
+            Settled: () => undefined,
+          },
+          view: (menu) =>
+            h.div.class("notebook-menu-anchor").children(
+              menu
+                .trigger({
+                  element: h.button.class("md-icon-button").attrs({
+                    type: "button",
+                    "aria-label": inWorkspace
+                      ? "Document actions"
+                      : `Document actions for ${notebook?.name ?? ""}`,
+                    title: inWorkspace ? "Document actions" : "Open in a view",
+                  }),
+                })
+                .children(Icon(h, "more", 18)),
+              menu.positioner(h.div.class("md-positioner")).children(
                 menu
-                  .trigger({
-                    element: h.button.class("md-icon-button").attrs({
-                      type: "button",
-                      "aria-label": inWorkspace
-                        ? "Document actions"
-                        : `Document actions for ${notebook?.name ?? ""}`,
-                      title: inWorkspace ? "Document actions" : "Open in a view",
-                    }),
-                  })
-                  .children(Icon(h, "more", 18)),
-                menu.positioner(h.div.class("md-positioner")).children(
-                  menu
-                    .popup(
-                      h.div.class(views.length > 0 ? "md-popup view-menu" : "md-popup"),
-                    )
-                    .children(
-                      model.menu &&
-                        engines.length > 1 &&
-                        h.ul
-                          .class("menu-engines")
-                          .attr("aria-hidden", "true")
-                          .children(
-                            engines.map(({ logo, label }) =>
-                              h.li
-                                .class("engine-chip")
-                                .children(
-                                  h.span.class("logo-tile").children(Logo(h, logo, 14)),
-                                  label,
-                                ),
-                            ),
+                  .popup(
+                    h.div.class(views.length > 0 ? "md-popup view-menu" : "md-popup"),
+                  )
+                  .children(
+                    model.menu &&
+                      engines.length > 1 &&
+                      h.ul
+                        .class("menu-engines")
+                        .attr("aria-hidden", "true")
+                        .children(
+                          engines.map(({ logo, label }) =>
+                            h.li
+                              .class("engine-chip")
+                              .children(
+                                h.span.class("logo-tile").children(Logo(h, logo, 14)),
+                                label,
+                              ),
                           ),
-                      model.menu &&
-                        runtime !== undefined &&
-                        h.div
-                          .class("menu-runtime")
+                        ),
+                    model.menu &&
+                      runtime !== undefined &&
+                      h.div
+                        .class("menu-runtime")
+                        .children(
+                          RuntimeBadge(h, runtime.runtime),
+                          runtime.runtime !== null &&
+                            runtime.runtime.message !== null &&
+                            h.p
+                              .class("runtime-message md-caption")
+                              .children(runtime.runtime.message),
+                        ),
+                    model.menu &&
+                      runtimeActions.map(({ value, label, icon }) =>
+                        menu
+                          .item({
+                            element: h.div.class("md-option"),
+                            value: runtimeValue(value),
+                          })
                           .children(
-                            RuntimeBadge(h, runtime.runtime),
-                            runtime.runtime !== null &&
-                              runtime.runtime.message !== null &&
-                              h.p
-                                .class("runtime-message md-caption")
-                                .children(runtime.runtime.message),
+                            isIconName(icon) && Icon(h, icon, 16),
+                            h.span.class("md-option-text").children(label),
                           ),
-                      model.menu &&
-                        runtimeActions.map(({ value, label, icon }) =>
-                          menu
-                            .item({
-                              element: h.div.class("md-option"),
-                              value: runtimeValue(value),
-                            })
-                            .children(
-                              isIconName(icon) && Icon(h, icon, 16),
-                              h.span.class("md-option-text").children(label),
-                            ),
-                        ),
-                      model.menu &&
-                        runtime !== undefined &&
-                        h.div.class("md-separator"),
-                      model.menu &&
-                        views.map(({ view, value, href }) =>
-                          menu
-                            .linkItem({
-                              element: h.a.class("md-option").attr("href", href),
-                              value,
-                              closeOnClick: true,
-                            })
-                            .children(
-                              isIconName(view.icon) && Icon(h, view.icon, 16),
-                              h.span
-                                .class("md-option-text")
-                                .children(
-                                  h.span.children(view.title),
-                                  h.span
-                                    .class("md-option-hint")
-                                    .children(view.description),
-                                ),
-                            ),
-                        ),
-                      model.menu &&
-                        actions.map((value) =>
-                          menu
-                            .item({
-                              element: h.div
-                                .class("md-option")
-                                .attr(
-                                  "data-tone",
-                                  value === "delete" ? "danger" : undefined,
-                                ),
-                              value,
-                            })
-                            .children(Icon(h, icons[value], 16), labels[value]),
-                        ),
-                    ),
-                ),
+                      ),
+                    model.menu && runtime !== undefined && h.div.class("md-separator"),
+                    model.menu &&
+                      views.map(({ view, value, href }) =>
+                        menu
+                          .linkItem({
+                            element: h.a.class("md-option").attr("href", href),
+                            value,
+                            closeOnClick: true,
+                          })
+                          .children(
+                            isIconName(view.icon) && Icon(h, view.icon, 16),
+                            h.span
+                              .class("md-option-text")
+                              .children(
+                                h.span.children(view.title),
+                                h.span
+                                  .class("md-option-hint")
+                                  .children(view.description),
+                              ),
+                          ),
+                      ),
+                    model.menu &&
+                      actions.map((value) =>
+                        menu
+                          .item({
+                            element: h.div
+                              .class("md-option")
+                              .attr(
+                                "data-tone",
+                                value === "delete" ? "danger" : undefined,
+                              ),
+                            value,
+                          })
+                          .children(Icon(h, icons[value], 16), labels[value]),
+                      ),
+                  ),
               ),
-          }),
+            ),
+        }),
       Dialog(h, {
         props: { open: action !== null },
         onEmit: {
@@ -473,6 +443,13 @@ export const NotebookMenu = Html.component({
         },
         view: (dialog) =>
           h.div.children(
+            // Focus returns here also when the first press was on the button before it.
+            notebook === undefined &&
+              !inWorkspace &&
+              dialog
+                .finalFocus(Button(h, { variant: "quiet" }))
+                .on("click", NotebookMenuMessage.PickedMenuItem({ value: "new" }))
+                .children(Icon(h, "new-document", 14), "New document"),
             dialog.portal(h.div)?.children(
               dialog.backdrop(h.div.class("md-dialog-backdrop")),
               dialog.popup(h.div.class("md-dialog")).children(
@@ -624,3 +601,8 @@ export const NotebookMenu = Html.component({
     );
   },
 });
+
+/** The launcher row menu, workspace menu, or project-scoped create button. */
+export const NotebookMenu = NotebookMenuNoDeps.pipe(
+  Component.provide(Manage.ManageNotebook.layer),
+);

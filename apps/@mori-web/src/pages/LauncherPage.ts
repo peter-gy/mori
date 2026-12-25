@@ -4,23 +4,20 @@
  * @module
  */
 import { Head, Router, UiSchema } from "effect/ui";
-import { Dialog, ToastProvider } from "effect/ui/kit";
 import { Html } from "effect/ui/html";
 import * as Brand from "@mori/brand";
 import { Button, Dot, Icon, Logo, Tag } from "@mori/design";
 import { cellEngineLabel, cellLogo, engineOf, notebookFileLogo } from "../engines.ts";
-import type { LogoName } from "@mori/design";
+import type { IconName, LogoName } from "@mori/design";
 import * as Gateway from "@mori/view/Gateway";
 import * as Host from "@mori/view/Host";
 import * as View from "@mori/view/View";
-import { Command } from "effect/ui";
+import { Command, Component } from "effect/ui";
 import { Effect, Option, Schema } from "effect";
 import { AsyncResult } from "effect/reactivity";
 import { Presence, runtimeText, runtimeTone } from "../components/Status.ts";
-import { NotebookMenu } from "../components/NotebookMenu.ts";
-import { DataImport } from "../components/DataImport.ts";
-import { JoinData } from "../components/JoinData.ts";
-import { notice } from "../components/Notice.ts";
+import { offered } from "../components/documentActions.ts";
+import { idle } from "../components/idle.ts";
 import { Frame } from "../components/Frame.ts";
 import * as Visits from "../components/Visits.ts";
 import * as Agent from "../agent/Agent.ts";
@@ -29,11 +26,8 @@ import { AppRoute, workspace } from "../routes.ts";
 
 const LauncherPageMessage = UiSchema.TaggedEnum({
   Filtered: { value: Schema.String },
-  RequestedOpenAddHost: {},
-  RequestedCloseAddHost: {},
-  SubmittedAddHost: { url: Schema.String, token: Schema.String, name: Schema.String },
-  SucceededAddHost: { name: Schema.String },
-  FailedAddHost: { reason: Schema.String },
+  /** A person pressed a button whose menu or dialog loads with the first press. */
+  Pressed: { key: Schema.String },
   AgentOpenedNotebook: { host: Schema.String, notebook: Schema.String },
   ChangedCatalogs: {},
   ReadKept: { kept: Visits.Kept },
@@ -41,6 +35,32 @@ const LauncherPageMessage = UiSchema.TaggedEnum({
   WaitedForCatalogs: {},
   ToggledHost: { name: Schema.String },
 });
+
+/**
+ * How often a person pressed each button that stands in for a menu or a dialog. The
+ * component mounts with the first press, and another press loads it again when the last
+ * load failed.
+ */
+const Presses = Schema.Record(Schema.String, Schema.Number);
+type Presses = typeof Presses.Type;
+
+const menus = () => import("../components/Menus.ts");
+const AddHost = Component.lazy("AddHost", () => menus().then((all) => all.AddHost));
+const DataImport = Component.lazy("DataImport", () =>
+  menus().then((all) => all.DataImport),
+);
+const JoinData = Component.lazy("JoinData", () => menus().then((all) => all.JoinData));
+const NotebookMenu = Component.lazy("NotebookMenu", () =>
+  menus().then((all) => all.NotebookMenu),
+);
+
+/** Loads the menus once the page is idle, so the first press opens one at once. */
+const LoadMenus = Command.make("LoadMenus", { args: {} }, () =>
+  idle.pipe(
+    Effect.andThen(Effect.promise(() => NotebookMenu.preload())),
+    Effect.as(Component.noop),
+  ),
+);
 
 const addressOf = (url: string) => {
   try {
@@ -69,8 +89,7 @@ const LauncherPageDef = Html.component({
     canRegisterHosts: Schema.Boolean,
   }),
   model: Schema.Struct({
-    adding: Schema.Boolean,
-    error: Schema.String,
+    pressed: Presses,
     filter: Schema.String,
     /** What this browser remembers of earlier visits. */
     kept: Visits.Kept,
@@ -82,7 +101,7 @@ const LauncherPageDef = Html.component({
   message: LauncherPageMessage,
   reads: { frame: Frame },
   // The page that showed meanwhile offered the agent its own tools.
-  restore: (model) => ({ ...model, offered: null }),
+  restore: (model) => ({ ...model, offered: null, pressed: {} }),
   queries: {
     hosts: {
       query: Gateway.Hosts,
@@ -196,6 +215,91 @@ const notebookMarks = (notebook: Host.Notebook): ReadonlyArray<Mark> => {
   return logo === undefined ? [] : [{ logo, label: undefined }];
 };
 
+/** The menu of a document's row, as the button that opens it until someone presses it. */
+const RowMenu = LauncherPageDef.fragment(
+  (
+    h,
+    pressed: Presses,
+    key: string,
+    props: {
+      readonly host: string;
+      readonly projects: ReadonlyArray<Host.Project>;
+      readonly operations: ReadonlyArray<string>;
+      readonly notebook: Host.Notebook & { readonly sourceVisible: null };
+      readonly views: ReadonlyArray<View.Info>;
+    },
+  ) => {
+    if (props.views.length === 0 && offered(props).length === 0) {
+      return null;
+    }
+    const button = () =>
+      h.div.class("notebook-open-menu").children(
+        h.div.class("notebook-menu-anchor").children(
+          h.button
+            .class("md-icon-button")
+            .attrs({
+              type: "button",
+              "aria-label": `Document actions for ${props.notebook.name}`,
+              "aria-haspopup": "menu",
+              "aria-expanded": "false",
+              title: "Open in a view",
+            })
+            .on("click", LauncherPageMessage.Pressed({ key }))
+            // An arrow key opens a menu as a press does.
+            .on(
+              "keydown",
+              (event) =>
+                event.key === "ArrowDown" || event.key === "ArrowUp"
+                  ? LauncherPageMessage.Pressed({ key })
+                  : undefined,
+              { preventDefault: true },
+            )
+            .children(Icon(h, "more", 18)),
+        ),
+      );
+
+    return pressed[key] === undefined
+      ? button()
+      : NotebookMenu(h, {
+          key: JSON.stringify([key, pressed[key]]),
+          props: { ...props, pressed: true },
+          fallback: button,
+        });
+  },
+);
+
+/** The button of a host's action that opens a dialog. */
+const ActionButton = LauncherPageDef.fragment(
+  (h, key: string, icon: IconName, label: string) =>
+    h.div.children(
+      Button(h, { variant: "quiet" })
+        .attr("aria-haspopup", "dialog")
+        .on("click", LauncherPageMessage.Pressed({ key }))
+        .children(Icon(h, icon, 14), label),
+    ),
+);
+
+/** The button that registers a host, and its dialog once someone pressed it. */
+const AddHostButton = LauncherPageDef.fragment((h, pressed: Presses) => {
+  const key = "add-host";
+  const button = () =>
+    h.div.children(
+      Button(h, { variant: "secondary" })
+        .class("add-host")
+        .attr("aria-haspopup", "dialog")
+        .on("click", LauncherPageMessage.Pressed({ key }))
+        .children(Icon(h, "plus"), h.span.class("add-host-text").children("Add host")),
+    );
+
+  return pressed[key] === undefined
+    ? button()
+    : AddHost(h, {
+        key: JSON.stringify([key, pressed[key]]),
+        props: { pressed: true },
+        fallback: button,
+      });
+});
+
 const NotebookRow = LauncherPageDef.fragment(
   (
     h,
@@ -205,6 +309,7 @@ const NotebookRow = LauncherPageDef.fragment(
     engines: ReadonlyArray<Mark>,
     /** The host's name, where the row stands outside its host's list. */
     place: string | null,
+    pressed: Presses,
   ) => {
     const views = h.props.views.filter((view) => View.available(view, notebook));
 
@@ -239,23 +344,25 @@ const NotebookRow = LauncherPageDef.fragment(
             notebook.attachments.length > 0 && Presence(h, notebook.attachments, null),
             LogoStack(h, engines),
           ),
-        NotebookMenu(h, {
-          // A document opened lately has a row of its own above its host's.
-          key: JSON.stringify([host.id, notebook.id, place]),
-          props: {
-            host: host.id,
-            projects: Host.creatable(catalog),
-            operations: catalog.operations,
-            notebook: { ...notebook, sourceVisible: null },
-            views,
-          },
+        // A document opened lately has a row of its own above its host's.
+        RowMenu(h, pressed, JSON.stringify([host.id, notebook.id, place]), {
+          host: host.id,
+          projects: Host.creatable(catalog),
+          operations: catalog.operations,
+          notebook: { ...notebook, sourceVisible: null },
+          views,
         }),
       );
   },
 );
 
 const NotebookRows = LauncherPageDef.fragment(
-  (h, host: Gateway.HostSummary, catalog: Host.Catalog | undefined) => {
+  (
+    h,
+    host: Gateway.HostSummary,
+    catalog: Host.Catalog | undefined,
+    pressed: Presses,
+  ) => {
     if (
       catalog === undefined ||
       (catalog.phase === "snapshot" && catalog.notebooks.length === 0)
@@ -277,7 +384,7 @@ const NotebookRows = LauncherPageDef.fragment(
       .style({ "--slots": String(slots) })
       .children(
         catalog.notebooks.map((notebook, index) =>
-          NotebookRow(h, host, catalog, notebook, marks[index] ?? [], null),
+          NotebookRow(h, host, catalog, notebook, marks[index] ?? [], null, pressed),
         ),
       );
   },
@@ -327,7 +434,13 @@ const HostMark = LauncherPageDef.fragment((h, engine: ReturnType<typeof engineOf
 );
 
 const HostDocuments = LauncherPageDef.fragment(
-  (h, host: Gateway.HostSummary, catalog: Host.Catalog | undefined, failed: boolean) =>
+  (
+    h,
+    host: Gateway.HostSummary,
+    catalog: Host.Catalog | undefined,
+    failed: boolean,
+    pressed: Presses,
+  ) =>
     failed
       ? h.p
           .class("host-empty md-caption")
@@ -336,36 +449,55 @@ const HostDocuments = LauncherPageDef.fragment(
               ? "Its discovery record remains. Check whether the host is running."
               : "The host catalog is unavailable. Check the host and its credentials.",
           )
-      : NotebookRows(h, host, catalog),
+      : NotebookRows(h, host, catalog, pressed),
 );
 
 const HostActions = LauncherPageDef.fragment(
-  (h, host: Gateway.HostSummary, catalog: Host.Catalog | undefined) => {
+  (
+    h,
+    host: Gateway.HostSummary,
+    catalog: Host.Catalog | undefined,
+    pressed: Presses,
+  ) => {
     if (catalog === undefined) {
       return null;
     }
+    const { operations } = catalog;
+    const projects = Host.creatable(catalog);
     const importProjects = Host.importable(catalog);
     const joinProjects = Host.joinable(catalog);
+    const keyOf = (action: string) => JSON.stringify([host.id, action]);
+    const [create, load, join] = [keyOf("new"), keyOf("import"), keyOf("join")];
+    const mounted = (key: string) => JSON.stringify([key, pressed[key]]);
+    const createButton = () => ActionButton(h, create, "new-document", "New document");
+    const importButton = () => ActionButton(h, load, "import", "Import data");
+    const joinButton = () => ActionButton(h, join, "join", "Join data");
 
     return h.footer.class("host-card-actions").children(
-      NotebookMenu(h, {
-        key: JSON.stringify([host.id]),
-        props: {
-          host: host.id,
-          projects: Host.creatable(catalog),
-          operations: catalog.operations,
-        },
-      }),
+      offered({ projects, operations }).length > 0 &&
+        (pressed[create] === undefined
+          ? createButton()
+          : NotebookMenu(h, {
+              key: mounted(create),
+              props: { host: host.id, projects, operations, pressed: true },
+              fallback: createButton,
+            })),
       importProjects.length > 0 &&
-        DataImport(h, {
-          key: host.id,
-          props: { host: host.id, projects: importProjects },
-        }),
+        (pressed[load] === undefined
+          ? importButton()
+          : DataImport(h, {
+              key: mounted(load),
+              props: { host: host.id, projects: importProjects, pressed: true },
+              fallback: importButton,
+            })),
       joinProjects.length > 0 &&
-        JoinData(h, {
-          key: host.id,
-          props: { host: host.id, projects: joinProjects },
-        }),
+        (pressed[join] === undefined
+          ? joinButton()
+          : JoinData(h, {
+              key: mounted(join),
+              props: { host: host.id, projects: joinProjects, pressed: true },
+              fallback: joinButton,
+            })),
     );
   },
 );
@@ -376,6 +508,7 @@ const HostCard = LauncherPageDef.fragment(
     host: Gateway.HostSummary,
     catalog: Host.Catalog | undefined,
     failed: boolean,
+    pressed: Presses,
   ) => {
     const engine = engineOf(host.engine);
     const source = sourceLabel(host.source);
@@ -414,8 +547,8 @@ const HostCard = LauncherPageDef.fragment(
           .class("host-card-description md-caption")
           .attrs({ title: host.description ?? undefined })
           .children(host.description ?? ""),
-        HostDocuments(h, host, catalog, failed),
-        HostActions(h, host, catalog),
+        HostDocuments(h, host, catalog, failed, pressed),
+        HostActions(h, host, catalog, pressed),
       );
   },
 );
@@ -428,6 +561,7 @@ const HostSection = LauncherPageDef.fragment(
     catalog: Host.Catalog | undefined,
     failed: boolean,
     folded: boolean,
+    pressed: Presses,
   ) => {
     const engine = engineOf(host.engine);
     const count = catalog?.notebooks.length;
@@ -470,8 +604,8 @@ const HostSection = LauncherPageDef.fragment(
           h.div
             .id(list)
             .children(
-              HostDocuments(h, host, catalog, failed),
-              HostActions(h, host, catalog),
+              HostDocuments(h, host, catalog, failed, pressed),
+              HostActions(h, host, catalog, pressed),
             ),
       );
   },
@@ -506,8 +640,7 @@ const inPlace = (
 export const LauncherPage = LauncherPageDef.make({
   init: ($) =>
     $.set({
-      adding: false,
-      error: "",
+      pressed: {},
       filter: "",
       kept: Visits.nothing,
       gathering: true,
@@ -519,8 +652,13 @@ export const LauncherPage = LauncherPageDef.make({
       Visits.ReadKept.make({}).pipe(
         Command.map((kept) => LauncherPageMessage.ReadKept({ kept })),
       ),
+      LoadMenus.make({}),
     ),
   update: {
+    Pressed: ($, { key }) => {
+      const { pressed } = $.model;
+      return $.evolve({ pressed: { ...pressed, [key]: (pressed[key] ?? 0) + 1 } });
+    },
     ReadKept: ($, { kept }) => $.evolve({ kept }),
     WaitedForCatalogs: ($) => $.evolve({ gathering: false }),
     ToggledHost: ($, { name }) => {
@@ -544,28 +682,6 @@ export const LauncherPage = LauncherPageDef.make({
           );
     },
     Filtered: ($, { value }) => $.evolve({ filter: value }),
-    RequestedOpenAddHost: ($) =>
-      $.props.canRegisterHosts ? $.evolve({ adding: true, error: "" }) : $.model,
-    RequestedCloseAddHost: ($) => $.evolve({ adding: false }),
-    SubmittedAddHost: ($, { url, token, name }) =>
-      !$.props.canRegisterHosts
-        ? $.model
-        : $.evolve({ error: "" }).run(
-            Gateway.AddHost.make({ url, token, name }).pipe(
-              Command.match({
-                onSuccess: (host) =>
-                  LauncherPageMessage.SucceededAddHost({ name: host.name }),
-                onFailure: (error) =>
-                  LauncherPageMessage.FailedAddHost({ reason: error.message }),
-              }),
-            ),
-          ),
-    SucceededAddHost: ($, { name }) =>
-      $.evolve({ adding: false }).send(
-        ToastProvider,
-        notice({ id: `added:${name}`, title: `Added ${name}`, type: "success" }),
-      ),
-    FailedAddHost: ($, { reason }) => $.evolve({ error: reason }),
     AgentOpenedNotebook: ($, { host, notebook }) =>
       $.run(Router.push(AppRoute, workspace(host, notebook)).pipe(Command.asNoop)),
   },
@@ -595,8 +711,9 @@ export const LauncherPage = LauncherPageDef.make({
             catalog,
             failed,
             query === "" && model.kept.folded.includes(host.name),
+            model.pressed,
           )
-        : HostCard(h, host, catalog, failed);
+        : HostCard(h, host, catalog, failed, model.pressed);
     const { listed, recent: visited } =
       compact && model.gathering
         ? inPlace(
@@ -665,97 +782,9 @@ export const LauncherPage = LauncherPageDef.make({
           .class("app-home")
           .attr("href", AppRoute.print(AppRoute.Launcher()))
           .children(Brand.Lockup(h, { size: 22, label: "mori" })),
-        h.div.class("app-bar-actions").children(
-          h.props.canRegisterHosts &&
-            Dialog(h, {
-              key: "add-host",
-              props: { open: model.adding },
-              onEmit: {
-                RequestedOpen: () => LauncherPageMessage.RequestedOpenAddHost(),
-                RequestedClose: () => LauncherPageMessage.RequestedCloseAddHost(),
-                Settled: () => undefined,
-              },
-              view: (dialog) =>
-                h.div.children(
-                  dialog
-                    .trigger(Button(h, { variant: "secondary" }).class("add-host"))
-                    .children(
-                      Icon(h, "plus"),
-                      h.span.class("add-host-text").children("Add host"),
-                    ),
-                  dialog.portal(h.div)?.children(
-                    dialog.backdrop(h.div.class("md-dialog-backdrop")),
-                    dialog.popup(h.div.class("md-dialog")).children(
-                      dialog.title(h.h2.class("md-heading")).children("Add a host"),
-                      dialog
-                        .description(h.p.class("md-caption"))
-                        .children(
-                          "Any program that serves the marimo host protocol. The token stays in the gateway.",
-                        ),
-                      h.form
-                        .class("add-host-form")
-                        .on("submit", ({ entries }) => {
-                          const field = (name: string) => {
-                            const value = entries.find(([key]) => key === name)?.[1];
-
-                            return typeof value === "string" ? value.trim() : "";
-                          };
-
-                          return LauncherPageMessage.SubmittedAddHost({
-                            url: field("url"),
-                            token: field("token"),
-                            name: field("name"),
-                          });
-                        })
-                        .children(
-                          h.label.class("md-field").children(
-                            h.span.class("md-field-label").children("API URL"),
-                            h.input.class("md-input").attrs({
-                              name: "url",
-                              required: "",
-                              placeholder: "http://127.0.0.1:2718/api/marimo/v1",
-                              autocomplete: "off",
-                            }),
-                          ),
-                          h.label.class("md-field").children(
-                            h.span.class("md-field-label").children("Token"),
-                            h.input.class("md-input").attrs({
-                              name: "token",
-                              type: "password",
-                              required: "",
-                              autocomplete: "off",
-                            }),
-                          ),
-                          h.label.class("md-field").children(
-                            h.span.class("md-field-label").children("Name"),
-                            h.input.class("md-input").attrs({
-                              name: "name",
-                              placeholder: "Optional",
-                              autocomplete: "off",
-                            }),
-                          ),
-                          model.error !== "" &&
-                            h.p
-                              .class("form-error")
-                              .attr("role", "alert")
-                              .children(model.error),
-                          h.div.class("dialog-actions").children(
-                            dialog
-                              .close(Button(h, { variant: "quiet" }))
-                              .children("Cancel"),
-                            Button(h, { variant: "primary" })
-                              .attr("type", "submit")
-                              .disabled(h.isRunning(Gateway.AddHost))
-                              .children(
-                                h.isRunning(Gateway.AddHost) ? "Adding…" : "Add host",
-                              ),
-                          ),
-                        ),
-                    ),
-                  ),
-                ),
-            }),
-        ),
+        h.div
+          .class("app-bar-actions")
+          .children(h.props.canRegisterHosts && AddHostButton(h, model.pressed)),
       ),
       h.main.class("launcher-main").children(
         h.header
@@ -778,6 +807,7 @@ export const LauncherPage = LauncherPageDef.make({
                       notebook,
                       notebookMarks(notebook),
                       host.name,
+                      model.pressed,
                     ),
                   ),
                 ),

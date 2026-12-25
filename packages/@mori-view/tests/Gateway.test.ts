@@ -1,6 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import { Effect, Fiber, Layer } from "effect";
 import { TestClock } from "effect/testing";
+import * as Clients from "../src/Clients.ts";
 import * as Gateway from "../src/Gateway.ts";
 
 interface Sent {
@@ -58,8 +59,7 @@ describe("Gateway.authenticate", () => {
       yield* service.request("/api/hosts");
       // The stand-in answers no protocol body, so the run fails after it is sent.
       yield* Effect.promise(() =>
-        service
-          .client("sql")
+        Clients.of(service, "sql")
           .notebook("n1")
           .run({ cells: [{ id: "growth" }] })
           .catch(() => undefined),

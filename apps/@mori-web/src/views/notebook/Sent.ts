@@ -28,6 +28,7 @@ import * as Snapshot from "@mori/view/Snapshot";
 import * as TabStorage from "@mori/view/TabStorage";
 import { Clock, Effect, Schema } from "effect";
 import { askBeforeUnload } from "../../components/BeforeUnload.ts";
+import { keys } from "../../components/KeptWork.ts";
 import { failure, notice } from "../../components/Notice.ts";
 import {
   SaveDecisionProvider,
@@ -126,7 +127,7 @@ export type Work = typeof Work.Type;
 /** Nothing on its way. */
 const none: Work = { entries: new Map(), following: [] };
 
-const kept = TabStorage.slot("mori-web-sent", Work);
+const kept = TabStorage.slot(keys.sent, Work);
 
 /** How long after it went out a change can still be sent under its key. */
 const changeFor = 180_000;
@@ -134,8 +135,8 @@ const changeFor = 180_000;
 const followFor = 120_000;
 
 /** What a page that loads goes on with, and what it is too late for. */
-export const Loaded = Schema.Struct({ work: Work, late: Schema.Array(Schema.String) });
-export type Loaded = typeof Loaded.Type;
+const Loaded = Schema.Struct({ work: Work, late: Schema.Array(Schema.String) });
+type Loaded = typeof Loaded.Type;
 
 /** The work the tab kept before the page loaded. */
 export const stored = Effect.gen(function* () {

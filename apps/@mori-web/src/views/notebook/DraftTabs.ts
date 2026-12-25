@@ -18,6 +18,7 @@ import * as Gateway from "@mori/view/Gateway";
 import * as TabStorage from "@mori/view/TabStorage";
 import { Clock, Context, Effect, Fiber, Layer, Option, Schema } from "effect";
 import { SharedStorage } from "../../components/SharedStorage.ts";
+import { keys } from "../../components/KeptWork.ts";
 import { Offer, Stored, none } from "./Draft.ts";
 
 /** The browser's lock manager, or undefined where the page may not use it. */
@@ -30,7 +31,7 @@ export const Locks = Context.Reference<Pick<LockManager, "request"> | undefined>
 );
 
 /** The tab's drafts across a reload. */
-const session = TabStorage.slot("mori-web-drafts", Stored);
+const session = TabStorage.slot(keys.drafts, Stored);
 
 /** The drafts the tab stored before the page loaded. */
 export const stored = Effect.map(session.read, (drafts) => drafts ?? none);

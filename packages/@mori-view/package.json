@@ -3,9 +3,11 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./Clients": "./src/Clients.ts",
     "./Composite": "./src/Composite.ts",
     "./Gateway": "./src/Gateway.ts",
     "./Host": "./src/Host.ts",
+    "./Manage": "./src/Manage.ts",
     "./Notebook": "./src/Notebook.ts",
     "./Snapshot": "./src/Snapshot.ts",
     "./TabStorage": "./src/TabStorage.ts",

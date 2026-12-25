@@ -78,6 +78,9 @@ const reach = async (pane: Playwright.Locator, engine: (typeof engines)[number])
     .scrollIntoViewIfNeeded();
 };
 
+/** Whether a request reads a database's schema, not the catalog of a host. */
+const isSchema = (path: string) => /\/mori\.sql\/.+\/catalog$/.test(path);
+
 it.each(engines)(
   "completes scoped SQL and session metadata in the %s editor",
   async (engine) => {
@@ -86,7 +89,7 @@ it.each(engines)(
     let scratchRuns = 0;
     page.on("request", (request) => {
       const path = new URL(request.url()).pathname;
-      if (path.endsWith("/catalog")) {
+      if (isSchema(path)) {
         catalogReads++;
       }
       if (request.method() === "POST" && path.endsWith("/execute")) {
@@ -97,7 +100,7 @@ it.each(engines)(
     try {
       await page.goto(launch);
       const metadata = page.waitForResponse(
-        (response) => response.url().endsWith("/catalog") && response.ok(),
+        (response) => isSchema(response.url()) && response.ok(),
       );
       await page
         .getByRole("link", { name: new RegExp(`^${databases[engine]}\\.${engine}`) })
@@ -158,7 +161,7 @@ it.each(engines)(
       // The run changes the catalog's query key, so the page aborts the catalog read
       // it superseded, and Chromium keeps no body for an aborted response.
       const refreshed = page.waitForResponse(async (response) => {
-        if (!response.url().endsWith("/catalog") || !response.ok()) {
+        if (!isSchema(response.url()) || !response.ok()) {
           return false;
         }
         return response.text().then(

@@ -22,6 +22,7 @@
 import { StreamRefused } from "@mori/clients/Client";
 import * as Session from "@mori/clients/Session";
 import type * as Canvas from "@mori/protocol/Canvas";
+import * as Clients from "@mori/view/Clients";
 import * as Gateway from "@mori/view/Gateway";
 import * as Snapshot from "@mori/view/Snapshot";
 import { Cause, Duration, Effect, Exit, Option, Schema } from "effect";
@@ -191,8 +192,9 @@ export const make: Effect.Effect<Handler, never, Render.Service> = Effect.gen(
       const gateway = Gateway.Service.of({
         origin: host.url,
         identity: attachment.identity ?? "mori-render",
-        client: () => client,
-        observed: () => client,
+        fetch: host.fetch,
+        attachment,
+        clock: undefined,
         request: () =>
           Effect.fail(
             new Gateway.Unreachable({
@@ -201,6 +203,8 @@ export const make: Effect.Effect<Handler, never, Render.Service> = Effect.gen(
           ),
         authorize: () => {},
       });
+      // The views' own requests go straight to the host, as this one's stream does.
+      Clients.assign(gateway, host.id, client);
       const rendered = yield* renderer
         .render({
           target: { host: host.id, notebook },

@@ -1,11 +1,12 @@
 /** Opens a SQL notebook over two sources already admitted by a project. @module */
-import { Command, Router, UiSchema } from "effect/ui";
+import { Command, Component, Router, UiSchema } from "effect/ui";
 import { Dialog } from "effect/ui/kit";
 import { Html } from "effect/ui/html";
 import { Button, Icon } from "@mori/design";
 import type * as Sql from "@mori/protocol/Sql";
 import * as Host from "@mori/view/Host";
-import { Schema } from "effect";
+import * as Manage from "@mori/view/Manage";
+import { Layer, Schema } from "effect";
 import { AsyncResult } from "effect/reactivity";
 import { AppRoute } from "../routes.ts";
 import "./data-import.css";
@@ -22,7 +23,12 @@ const Message = UiSchema.TaggedEnum({
 
 const Def = Html.component({
   name: "JoinData",
-  props: Schema.Struct({ host: Schema.String, projects: Schema.Array(Host.Project) }),
+  props: Schema.Struct({
+    host: Schema.String,
+    projects: Schema.Array(Host.Project),
+    /** Whether a person already pressed the button that stood here, so it starts open. */
+    pressed: Schema.optional(Schema.Boolean),
+  }),
   model: Schema.Struct({
     open: Schema.Boolean,
     project: Schema.String,
@@ -32,7 +38,7 @@ const Def = Html.component({
   message: Message,
   queries: {
     sources: {
-      query: Host.SqlSources,
+      query: Manage.SqlSources,
       args: ({ model, props }) =>
         model.open && model.project
           ? { host: props.host, project: model.project }
@@ -50,7 +56,12 @@ const sourceLabel = (source: Sql.Source) =>
   (source.mode === "snapshot" ? " snapshot" : "");
 
 export const JoinData = Def.make({
-  init: () => ({ open: false, project: "", left: "", error: "" }),
+  init: ($) => ({
+    open: $.props.pressed === true,
+    project: $.props.projects[0]?.id ?? "",
+    left: "",
+    error: "",
+  }),
   update: {
     Opened: ($) =>
       $.evolve({
@@ -80,7 +91,7 @@ export const JoinData = Def.make({
         });
       }
       return $.evolve({ error: "" }).run(
-        Host.JoinSources.make({
+        Manage.JoinSources.make({
           host: $.props.host,
           project,
           left,
@@ -121,7 +132,7 @@ export const JoinData = Def.make({
           (source) => source.id !== first.id && source.dialect === first.dialect,
         )
       : [];
-    const busy = h.isRunning(Host.JoinSources);
+    const busy = h.isRunning(Manage.JoinSources);
     return Dialog(h, {
       props: { open },
       onEmit: {
@@ -243,4 +254,6 @@ export const JoinData = Def.make({
         ),
     });
   },
-});
+}).pipe(
+  Component.provide(Layer.mergeAll(Manage.SqlSources.layer, Manage.JoinSources.layer)),
+);

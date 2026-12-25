@@ -23,25 +23,12 @@ import { Button, Icon } from "@mori/design";
 import { LinkButton } from "@mori/design/Kit";
 import * as Gateway from "@mori/view/Gateway";
 import * as Host from "@mori/view/Host";
-import * as Layout from "@mori/view/Layout";
-import * as Notebook from "@mori/view/Notebook";
 import type * as View from "@mori/view/View";
-import { Effect, Layer, Match, Schema, Stream } from "effect";
+import { Effect, Layer, Schema, Stream } from "effect";
 import * as Agent from "./agent/Agent.ts";
-import { AppRoute, WorkspaceRoute } from "./routes.ts";
-import { Boards, CanvasChanges, KeepBoards } from "./views/canvas/CanvasChanges.ts";
+import type { WorkspaceRoute } from "./routes.ts";
+import { AppRoute } from "./routes.ts";
 import { Frame, Room } from "./components/Frame.ts";
-import { SaveDecisionDialog, SaveDecisionProvider } from "./components/SaveDecision.ts";
-import { DraftTabs } from "./views/notebook/DraftTabs.ts";
-import * as Sent from "./views/notebook/Sent.ts";
-import {
-  Drafts,
-  DraftsMessage,
-  SettleOffers,
-  StoreDrafts,
-  Stored as StoredDrafts,
-  TakeOffers,
-} from "./views/notebook/Drafts.ts";
 
 export const AppMessage = UiSchema.TaggedEnum({
   ChangedRoute: { route: AppRoute },
@@ -133,10 +120,6 @@ const LauncherPage = Component.lazy("LauncherPage", () =>
   import("./pages/LauncherPage.ts").then((module) => module.LauncherPage),
 );
 
-const KeptDrafts = Component.lazy("KeptDrafts", () =>
-  import("./views/notebook/KeptDrafts.ts").then((module) => module.KeptDrafts),
-);
-
 /** Writes the on-screen keyboard's height as `--keyboard-inset` for the styles. */
 const trackKeyboard = VirtualKeyboard.TrackKeyboard().pipe(
   Mount.map(() => Component.noop),
@@ -144,192 +127,15 @@ const trackKeyboard = VirtualKeyboard.TrackKeyboard().pipe(
 
 const Session = Schema.Literals(["checking", "ready", "required", "unreachable"]);
 
-/** Why an address leads to no notebook now, and whether waiting can help. */
-const Unresolved = Schema.Literals(["away", "unreachable", "missing"]);
-
-const WorkspaceLinkMessage = UiSchema.TaggedEnum({
-  SucceededResolve: { link: Gateway.NotebookLink },
-  FailedResolve: { cause: Unresolved, reason: Schema.String },
-  ClickedRetry: {},
-  /** The open notebook's stream was lost, or came back. */
-  ChangedStream: { lost: Schema.Boolean },
-  /** Time passed while the stream was lost. */
-  Waited: {},
-});
-
-/** The notebook at a workspace address. */
-const Found = UiSchema.TaggedEnum({
-  Opening: {},
-  Open: {
-    target: Notebook.Target,
-    /** Its stream: followed, lost, or lost because its host's process stopped. */
-    stream: Schema.Literals(["followed", "lost", "away"]),
-    /** Whether the gateway is asked where the notebook is now. */
-    asking: Schema.Boolean,
-  },
-  Unavailable: { reason: Schema.String },
-});
-
-const causeOf = Match.type<
-  Gateway.Rejected | Gateway.Unreachable | Gateway.HostAway
->().pipe(
-  Match.withReturnType<typeof Unresolved.Type>(),
-  Match.tag("@mori/view/HostAway", () => "away"),
-  Match.tag("@mori/view/Unreachable", () => "unreachable"),
-  Match.tag("@mori/view/Rejected", () => "missing"),
-  Match.exhaustive,
-);
-
-const resolve = (route: WorkspaceRoute) =>
-  Gateway.ResolveNotebook.make({ address: route.params }).pipe(
-    Command.match({
-      onSuccess: (link) => WorkspaceLinkMessage.SucceededResolve({ link }),
-      onFailure: (error) =>
-        WorkspaceLinkMessage.FailedResolve({
-          cause: causeOf(error),
-          reason: error.message,
-        }),
-    }),
-  );
+/** Whether an address names a document. */
+const isWorkspace = (route: AppRoute): route is WorkspaceRoute =>
+  route._tag === "Workspace" || route._tag === "SavedWorkspace";
 
 const root = <R, Services>(
   views: ReadonlyArray<View.View<R>>,
-  Workspace: Component.Lazy<
-    {
-      readonly route: WorkspaceRoute;
-      readonly target: Notebook.Target;
-      readonly away: boolean;
-    },
-    { readonly _tag: "ChangedStream"; readonly lost: boolean },
-    Services
-  >,
+  Documents: Component.Lazy<{ readonly route: WorkspaceRoute | null }, never, Services>,
 ) => {
   const infos = views.map(({ component: _component, ...info }) => info);
-  const WorkspaceLink = Html.component({
-    name: "WorkspaceLink",
-    props: Schema.Struct({ route: WorkspaceRoute }),
-    model: Found,
-    message: WorkspaceLinkMessage,
-    // The host may have started again since, so the notebook is looked up anew.
-    restore: false,
-  }).make({
-    init: ($) => $.set(Found.Opening()).run(resolve($.props.route)),
-    update: {
-      SucceededResolve: ($, { link }) => {
-        const { route } = $.props;
-        const open = $.model;
-        // The stream came back while the gateway looked, so the notebook is where it was.
-        if (open._tag === "Open" && open.stream === "followed") {
-          return Found.Open({ ...open, asking: false });
-        }
-
-        if (route._tag === "Workspace" && link.source !== null) {
-          return $.run(
-            Router.replace(
-              AppRoute,
-              AppRoute.SavedWorkspace({
-                params: { source: link.source },
-                search: route.search,
-              }),
-            ).pipe(Command.asNoop),
-          );
-        }
-        const target = { host: link.host, notebook: link.notebook };
-        if (
-          open._tag === "Open" &&
-          open.target.host === target.host &&
-          open.target.notebook === target.notebook
-        ) {
-          return Found.Open({ target, stream: "lost", asking: false });
-        }
-        const found = $.set(Found.Open({ target, stream: "followed", asking: false }));
-
-        return link.source === null
-          ? found
-          : found.send(
-              Drafts,
-              DraftsMessage.PlacedNotebook({ target, source: link.source }),
-            );
-      },
-      FailedResolve: ($, { cause, reason }) => {
-        const open = $.model;
-        if (
-          open._tag !== "Open" ||
-          (cause === "missing" && open.stream !== "followed")
-        ) {
-          return Found.Unavailable({ reason });
-        }
-
-        return Found.Open({
-          ...open,
-          asking: false,
-          stream: cause === "away" && open.stream !== "followed" ? "away" : open.stream,
-        });
-      },
-      ClickedRetry: ($) => $.set(Found.Opening()).run(resolve($.props.route)),
-      ChangedStream: ($, { lost }) =>
-        $.model._tag === "Open"
-          ? Found.Open({ ...$.model, stream: lost ? "lost" : "followed" })
-          : $.model,
-      Waited: ($) =>
-        $.model._tag === "Open" && !$.model.asking
-          ? $.set(Found.Open({ ...$.model, asking: true })).run(resolve($.props.route))
-          : $.model,
-    },
-    // A host that starts again serves the notebook under a new address.
-    subscriptions: ({ model }) => [
-      model._tag === "Open" &&
-        model.stream !== "followed" &&
-        Subscription.make(
-          "look-again",
-          Stream.tick("2 seconds").pipe(
-            Stream.drop(1),
-            Stream.map(() => WorkspaceLinkMessage.Waited()),
-          ),
-        ),
-    ],
-    view: (h, model) =>
-      model._tag === "Open"
-        ? Workspace(h, {
-            key: JSON.stringify([model.target.host, model.target.notebook]),
-            props: {
-              route: h.props.route,
-              target: model.target,
-              away: model.stream === "away",
-            },
-            onEmit: {
-              ChangedStream: ({ lost }) => WorkspaceLinkMessage.ChangedStream({ lost }),
-            },
-            fallback: (result) =>
-              result._tag === "Initial"
-                ? h.text("")
-                : h.p
-                    .class("page-failure")
-                    .children("This workspace stopped. Reload to try again."),
-          })
-        : h.main.class("gate").children(
-            h.div.class("gate-card md-card").children(
-              Brand.Lockup(h, { size: 30, label: "mori" }),
-              model._tag === "Opening"
-                ? h.p.class("md-caption").children("Opening document…")
-                : h.div.class("gate-body").children(
-                    h.h1.class("md-heading").children("Document unavailable"),
-                    h.p.class("md-body").children(model.reason),
-                    Button(h, { variant: "secondary" })
-                      .on("click", WorkspaceLinkMessage.ClickedRetry())
-                      .children(Icon(h, "restart"), "Try again"),
-                    LinkButton(h, { variant: "secondary" })
-                      .attr("href", AppRoute.print(AppRoute.Launcher()))
-                      .children("All hosts"),
-                    KeptDrafts(h, {
-                      props: { address: h.props.route.params },
-                      fallback: () => h.text(""),
-                    }),
-                  ),
-            ),
-          ),
-  });
-
   const App = Html.component({
     name: "App",
     props: Schema.Struct({
@@ -338,12 +144,8 @@ const root = <R, Services>(
       initialLaunchKey: Schema.NullOr(Schema.String),
       /** The room the window had when the page loaded. */
       initialRoom: Schema.optional(Room),
-      /** The unsent code the tab stored before the page loaded. */
-      initialDrafts: Schema.optional(StoredDrafts),
-      /** The canvas changes the tab kept before the page loaded. */
-      initialCanvases: Schema.optional(Boards),
-      /** What the page before this one had on its way. */
-      initialSent: Schema.optional(Sent.Loaded),
+      /** Whether the tab kept unsent work, which goes on without a document open. */
+      hasWork: Schema.optional(Schema.Boolean),
     }),
     model: Schema.Struct({
       route: AppRoute,
@@ -352,6 +154,8 @@ const root = <R, Services>(
       /** What was wrong with the link a person pasted last, or an empty string. */
       refused: Schema.String,
       canRegisterHosts: Schema.Boolean,
+      /** Whether a document opened or unsent work waits, so {@link Documents} is mounted. */
+      documents: Schema.Boolean,
     }),
     message: AppMessage,
   }).make({
@@ -362,9 +166,11 @@ const root = <R, Services>(
         reason: "",
         refused: "",
         canRegisterHosts: false,
+        documents: $.props.hasWork === true || isWorkspace($.props.route),
       }).run(Authenticate.make({ key: $.props.initialLaunchKey })),
     update: {
-      ChangedRoute: ($, { route }) => $.evolve({ route }),
+      ChangedRoute: ($, { route }) =>
+        $.evolve({ route, documents: (mounted) => mounted || isWorkspace(route) }),
       SucceededAuthenticate: ($, { canRegisterHosts }) =>
         $.evolve({ session: "ready", reason: "", canRegisterHosts }),
       FailedAuthenticate: ($, { reason, session }) =>
@@ -458,108 +264,89 @@ const root = <R, Services>(
         );
       }
 
-      const showWorkspace = (route: WorkspaceRoute) =>
-        WorkspaceLink(h, { key: AppRoute.printPath(route), props: { route } });
-
       return ToastProvider(h, {
         key: "toasts",
         props: { timeout: 6000, limit: 3 },
-        // Work and its questions outlive the document they came from.
         view: (toastProvider) =>
-          SaveDecisionProvider(h, {
-            key: "saves",
-            props: {},
-            view: () =>
-              Sent.Sent(h, {
-                key: "sent",
-                props: { initial: h.props.initialSent },
-                view: () =>
-                  h.div
-                    .class("app")
-                    .onMount(trackKeyboard)
+          h.div
+            .class("app")
+            .onMount(trackKeyboard)
+            .children(
+              AppRoute.match(model.route, {
+                Launcher: (route) =>
+                  LauncherPage(h, {
+                    key: AppRoute.printPath(route),
+                    props: { views: infos, canRegisterHosts: model.canRegisterHosts },
+                  }),
+                Workspace: () => null,
+                SavedWorkspace: () => null,
+                NotFound: () =>
+                  h.main
+                    .class("gate")
                     .children(
-                      AppRoute.match(model.route, {
-                        Launcher: (route) =>
-                          LauncherPage(h, {
-                            key: AppRoute.printPath(route),
-                            props: {
-                              views: infos,
-                              canRegisterHosts: model.canRegisterHosts,
-                            },
-                          }),
-                        Workspace: showWorkspace,
-                        SavedWorkspace: showWorkspace,
-                        NotFound: () =>
-                          h.main
-                            .class("gate")
-                            .children(
-                              h.div
-                                .class("gate-card md-card")
-                                .children(
-                                  h.h1
-                                    .class("md-heading")
-                                    .children("Nothing lives here"),
-                                  LinkButton(h, { variant: "secondary" })
-                                    .attr("href", AppRoute.print(AppRoute.Launcher()))
-                                    .children("All hosts"),
-                                ),
-                            ),
-                      }),
-                      toastProvider.viewport(h.div.class("md-toasts")).children(
-                        toastProvider.toasts.map((toast) =>
-                          toastProvider
-                            .root({ element: h.div.class("md-toast"), toast })
-                            .children(
-                              h.span
-                                .class("toast-mark")
-                                .attr("data-type", toast.type)
-                                .children(
-                                  Icon(h, toast.type === "error" ? "alert" : "check"),
-                                ),
-                              toastProvider.content({ element: h.div, toast }).children(
-                                toastProvider
-                                  .title({
-                                    element: h.p.class("md-toast-title"),
-                                    toast,
-                                  })
-                                  .children(toast.title ?? ""),
-                                toast.description !== undefined &&
-                                  toastProvider
-                                    .description({
-                                      element: h.p.class("md-toast-description"),
-                                      toast,
-                                    })
-                                    .children(toast.description),
-                              ),
-                              toastProvider
-                                .close({
-                                  element: h.button
-                                    .class("md-icon-button")
-                                    .attr("aria-label", "Dismiss"),
-                                  toast,
-                                })
-                                .children(Icon(h, "close", 14)),
-                            ),
+                      h.div
+                        .class("gate-card md-card")
+                        .children(
+                          h.h1.class("md-heading").children("Nothing lives here"),
+                          LinkButton(h, { variant: "secondary" })
+                            .attr("href", AppRoute.print(AppRoute.Launcher()))
+                            .children("All hosts"),
                         ),
-                      ),
-                      SaveDecisionDialog(h, {}),
                     ),
               }),
-          }),
+              model.documents &&
+                Documents(h, {
+                  key: "documents",
+                  props: { route: isWorkspace(model.route) ? model.route : null },
+                  fallback: (result) =>
+                    result._tag === "Initial"
+                      ? h.text("")
+                      : h.p
+                          .class("page-failure")
+                          .children("This workspace stopped. Reload to try again."),
+                }),
+              toastProvider.viewport(h.div.class("md-toasts")).children(
+                toastProvider.toasts.map((toast) =>
+                  toastProvider
+                    .root({ element: h.div.class("md-toast"), toast })
+                    .children(
+                      h.span
+                        .class("toast-mark")
+                        .attr("data-type", toast.type)
+                        .children(Icon(h, toast.type === "error" ? "alert" : "check")),
+                      toastProvider.content({ element: h.div, toast }).children(
+                        toastProvider
+                          .title({
+                            element: h.p.class("md-toast-title"),
+                            toast,
+                          })
+                          .children(toast.title ?? ""),
+                        toast.description !== undefined &&
+                          toastProvider
+                            .description({
+                              element: h.p.class("md-toast-description"),
+                              toast,
+                            })
+                            .children(toast.description),
+                      ),
+                      toastProvider
+                        .close({
+                          element: h.button
+                            .class("md-icon-button")
+                            .attr("aria-label", "Dismiss"),
+                          toast,
+                        })
+                        .children(Icon(h, "close", 14)),
+                    ),
+                ),
+              ),
+            ),
       });
     },
   });
 
-  // Unsent code and canvas changes outlive the views they were made in.
   return Component.provide(App, [
     { provider: Frame, props: (props) => ({ initial: props.initialRoom }) },
-    { provider: Drafts, props: (props) => ({ initial: props.initialDrafts }) },
-    Layer.mergeAll(StoreDrafts.layer, TakeOffers.layer, SettleOffers.layer).pipe(
-      Layer.provide(DraftTabs.layer),
-    ),
-    { provider: CanvasChanges, props: (props) => ({ initial: props.initialCanvases }) },
-    KeepBoards.layer,
-    Sent.KeepWork.layer,
   ]);
 };
 
@@ -567,8 +354,8 @@ const root = <R, Services>(
 export const makeNoDeps = <R>(views: ReadonlyArray<View.View<R>>) =>
   root(
     views,
-    Component.lazy("WorkspacePage", () =>
-      import("./pages/h/n/WorkspacePage.ts").then((page) => page.make(views)),
+    Component.lazy("Documents", () =>
+      import("./Documents.ts").then((module) => module.makeNoDeps(views)),
     ),
   );
 
@@ -576,8 +363,8 @@ export const makeNoDeps = <R>(views: ReadonlyArray<View.View<R>>) =>
 export const make = <R>(views: ReadonlyArray<View.View<R>>) =>
   root(
     views,
-    Component.lazy("WorkspacePage", () =>
-      import("./pages/h/n/WorkspacePage.ts").then((page) => page.make(views)),
+    Component.lazy("Documents", () =>
+      import("./Documents.ts").then((module) => module.make(views)),
     ),
   ).pipe(
     Component.provide(
@@ -586,17 +373,8 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) =>
         Gateway.Hosts.layer,
         Gateway.ResolveNotebook.layer,
         Gateway.Identity.layer,
-        Gateway.AddHost.layer,
         Host.Notebooks.layer,
-        Host.ImportFile.layer,
-        Host.FileFormats.layer,
-        Host.SqlSources.layer,
-        Host.JoinSources.layer,
-        Host.ManageNotebook.layer,
         Agent.layer,
-        Notebook.layer,
-        Layout.Live.layer,
-        Layout.Write.layer,
       ),
     ),
   );
