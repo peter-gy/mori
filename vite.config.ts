@@ -56,6 +56,7 @@ export default Vite.defineConfig({
           name: "browser",
           include: browser,
           globalSetup: ["apps/@mori-cli/tests/bundle.ts"],
+          setupFiles: ["apps/@mori-cli/tests/pages.ts"],
           fileParallelism: false,
           testTimeout: 60_000,
           // A page draws, loads and scrolls while a test waits for it, which takes longer

@@ -92,17 +92,6 @@ async function phone(file: string, view: "canvas" | "graph") {
     isMobile: true,
   });
   const page = await context.newPage();
-  /** What went wrong on the page, for a document that does not open. */
-  const trouble: Array<string> = [];
-  page.on("pageerror", (error) => trouble.push(String(error)));
-  page.on("requestfailed", (request) =>
-    trouble.push(`${request.url()} ${request.failure()?.errorText}`),
-  );
-  page.on("response", (response) => {
-    if (response.status() >= 400) {
-      trouble.push(`${response.url()} ${response.status()}`);
-    }
-  });
   await page.goto(launch);
   const path = await page
     .getByRole("link", { name: new RegExp(`^${file}\\.js`) })
@@ -111,15 +100,7 @@ async function phone(file: string, view: "canvas" | "graph") {
   // Both views get a tab of their own.
   address.searchParams.set("panes", view === "canvas" ? "canvas,graph" : "graph");
   await page.goto(address.toString());
-  const run = page.getByRole("button", { name: /^Run (document|stale)/ });
-  await run.waitFor().catch(async (error: unknown) => {
-    const shows = await page.locator("body").innerText();
-    throw new Error(
-      [`${page.url()} offers no Run and shows:`, shows, ...trouble].join("\n"),
-      { cause: error },
-    );
-  });
-  await run.click();
+  await page.getByRole("button", { name: /^Run (document|stale)/ }).click();
   await expect
     .poll(
       () =>

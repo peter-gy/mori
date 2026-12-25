@@ -228,7 +228,8 @@ pixi run bun scripts/shard.ts .cache/reports/*/tests.xml
 
 The browser project builds the production web app once per run in
 [bundle.ts](apps/@mori-cli/tests/bundle.ts), and each file serves it from
-`inject("web")`.
+`inject("web")`. When a case fails, [pages.ts](apps/@mori-cli/tests/pages.ts) prints what
+its pages showed, with their failed requests and errors.
 
 [Simulation.test.ts](packages/@mori-clients/tests/Simulation.test.ts) plays random
 sequences against the real host, its files, and real clients on one virtual clock:
