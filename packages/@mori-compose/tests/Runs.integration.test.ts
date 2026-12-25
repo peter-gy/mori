@@ -225,22 +225,27 @@ describe("composite runs", () => {
   }, 60_000);
 
   it("leaves a run that is cancelled before its first execution unstarted", async () => {
-    const js = controlled(Engines.js, clock());
+    const sql = controlled(Engines.sql, clock());
     const { s, notebook, stream } = await setup(
       document({
         threshold: "%%sql\nthreshold = 500",
         tier: '%%js\nconst tier = threshold > 400 ? "premium" : "standard";',
       }),
-      [Engines.sql, js.engine],
+      [sql.engine, Engines.js],
     );
 
     const analysis = Promise.withResolvers<void>();
 
     try {
-      js.inject({
+      // The run waits for the analysis of the edit, which SQL has to read first.
+      let reads = false;
+      sql.inject({
         operation: "edit",
         kind: "hold",
         until: analysis.promise,
+        before: () => {
+          reads = true;
+        },
       });
       const edited = await notebook.replace("threshold", "%%sql\nthreshold = 300");
       const run = data(
@@ -249,6 +254,7 @@ describe("composite runs", () => {
         }),
       );
 
+      await until(() => reads);
       data(await notebook.client.cancel({ runId: run.id }));
       analysis.resolve();
       const completed = await notebook.finish(run.id);
