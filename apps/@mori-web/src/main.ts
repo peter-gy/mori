@@ -65,4 +65,6 @@ const Main = BrowserHost.mount(
   ]),
 );
 
-Layer.launch(Main).pipe(Effect.runFork);
+// Running this file and mounting the app each take a phone a moment, so the browser gets
+// a turn between the two.
+setTimeout(() => Layer.launch(Main).pipe(Effect.runFork));

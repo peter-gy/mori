@@ -1,5 +1,5 @@
 /**
- * Waits for the browser to have nothing better to do.
+ * Gives the browser its turn, now or once it has nothing better to do.
  *
  * @module
  */
@@ -21,3 +21,9 @@ export const idle = Effect.callback<void>((resume) => {
   const waiting = setTimeout(done, 1000);
   return Effect.sync(() => clearTimeout(waiting));
 });
+
+/** Lets the browser draw and answer people before the work goes on. */
+export const pause = () =>
+  new Promise<void>((resume) => {
+    setTimeout(resume, 0);
+  });
