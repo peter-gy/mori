@@ -100,12 +100,13 @@ describe("publish", () => {
         observed.provide,
       );
       const written = yield* Effect.promise(() => NodeFs.readFile(path, "utf8"));
-      for (const harm of [
+      const harms = [
         () => NodeFs.rm(path),
         () => NodeFs.rm(NodePath.dirname(path), { recursive: true }),
         () => NodeFs.writeFile(path, written.replace("secret", "other")),
         () => NodeFs.chmod(path, 0o644),
-      ]) {
+      ];
+      for (const [round, harm] of harms.entries()) {
         yield* Effect.promise(harm);
         yield* TestClock.adjust("5 seconds");
         yield* soon(async () => {
@@ -114,9 +115,9 @@ describe("publish", () => {
         });
         // Lets the look that repaired it end before the next harm.
         yield* soon(async () => {
-          expect(
-            observed.logged("mori.discovery.record_restored").length,
-          ).toBeGreaterThan(0);
+          expect(observed.logged("mori.discovery.record_restored")).toHaveLength(
+            round + 1,
+          );
         });
       }
     }).pipe(Effect.scoped),
