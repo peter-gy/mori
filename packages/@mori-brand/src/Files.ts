@@ -30,12 +30,12 @@ const svg = (drawing: Drawing.Drawing, color: string) => {
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${drawing.viewBox}" width="${drawing.width}" height="${drawing.height}" fill="${color}" role="img" aria-label="mori">${shapes.join("")}</svg>\n`;
 };
 
-const icon = () => {
+/** The app icon, `mark` of 512 units wide on a ground with corners of radius `corner`. */
+const icon = ({ mark, corner }: { readonly mark: number; readonly corner: number }) => {
   const side = 512;
-  const mark = 344;
   const inset = (side - mark) / 2;
 
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${side} ${side}" width="${side}" height="${side}" role="img" aria-label="mori"><rect width="${side}" height="${side}" rx="115" fill="${palette.forestFloor}"/><path transform="translate(${inset} ${inset}) scale(${mark / Clearing.box})" fill="${palette.moonlight}" d="${Clearing.outline(mark)}"/></svg>\n`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${side} ${side}" width="${side}" height="${side}" role="img" aria-label="mori"><rect width="${side}" height="${side}" rx="${corner}" fill="${palette.forestFloor}"/><path transform="translate(${inset} ${inset}) scale(${mark / Clearing.box})" fill="${palette.moonlight}" d="${Clearing.outline(mark)}"/></svg>\n`;
 };
 
 /** A tab shows the icon at 16 to 32 pixels, on a ground that follows the system's theme. */
@@ -50,6 +50,20 @@ export const files = {
   "lockup-dark.svg": svg(Drawing.make("lockup", 96), palette.moonlight),
   "stacked.svg": svg(Drawing.make("stacked", 160), palette.nightPine),
   "stacked-dark.svg": svg(Drawing.make("stacked", 160), palette.moonlight),
-  "app-icon.svg": icon(),
+  "app-icon.svg": icon({ mark: 344, corner: 115 }),
+  // Android cuts any shape out of this one that holds a circle of four fifths its width.
+  "app-icon-maskable.svg": icon({ mark: 300, corner: 0 }),
   "favicon.svg": favicon(),
 } as const;
+
+/** The pictures for home screens, which take no SVG, by name with their width in pixels. */
+export const pictures = {
+  "app-icon-192.png": { of: "app-icon.svg", width: 192 },
+  "app-icon-512.png": { of: "app-icon.svg", width: 512 },
+  "app-icon-maskable-512.png": { of: "app-icon-maskable.svg", width: 512 },
+  // iOS rounds the corners itself.
+  "apple-touch-icon.png": { of: "app-icon-maskable.svg", width: 180 },
+} as const satisfies Record<
+  string,
+  { readonly of: keyof typeof files; readonly width: number }
+>;

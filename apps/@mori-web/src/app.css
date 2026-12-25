@@ -184,8 +184,13 @@
   font-size: clamp(30px, 4vw, 42px);
 }
 
-.notebook-filter {
+.launcher-search {
+  position: relative;
   width: min(100%, 270px);
+}
+
+.launcher-search > .md-icon {
+  display: none;
 }
 
 /* Cards in a row share a height: their headers, descriptions and lists start at
@@ -417,6 +422,11 @@
   overflow: hidden;
   color: var(--ink-muted);
   font-size: 11px;
+  text-overflow: ellipsis;
+}
+
+.notebook-row-place {
+  overflow: hidden;
   text-overflow: ellipsis;
 }
 
@@ -1020,16 +1030,24 @@
 .ws-panes {
   display: grid;
   flex: 1;
-  grid-auto-columns: minmax(0, 1fr);
-  grid-auto-flow: column;
+  grid-template-columns: var(--panes, minmax(0, 1fr));
   min-height: 0;
   background: var(--surface);
 }
 
-@media (min-width: 761px) {
-  .ws-panes[data-count="2"]:has(> .pane[data-width="compact"]:last-child) {
-    grid-template-columns: minmax(0, 2fr) minmax(260px, 1fr);
-  }
+.ws-panes[data-count="2"] {
+  grid-template-columns: var(--panes, minmax(0, 1fr) 0px minmax(0, 1fr));
+}
+
+.ws-panes[data-count="2"]:has(> .pane[data-width="compact"]:last-child) {
+  grid-template-columns: var(--panes, minmax(0, 2fr) 0px minmax(260px, 1fr));
+}
+
+.ws-panes[data-count="3"] {
+  grid-template-columns: var(
+    --panes,
+    minmax(0, 1fr) 0px minmax(0, 1fr) 0px minmax(0, 1fr)
+  );
 }
 
 .pane {
@@ -1040,8 +1058,111 @@
   background: var(--surface);
 }
 
-.pane + .pane {
+.pane-divider + .pane {
   box-shadow: inset 1px 0 0 var(--hairline);
+}
+
+/* The line between two panes takes no room of its own. A pointer finds it by its cursor
+   and a finger by its grip. */
+.pane-divider {
+  position: relative;
+  z-index: 4;
+  outline: none;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.pane-divider::before {
+  position: absolute;
+  inset: 0 -4px;
+  content: "";
+}
+
+.pane-divider::after {
+  position: absolute;
+  inset: 0 -1px 0 0;
+  background: var(--ink);
+  content: "";
+  opacity: 0;
+  transition: opacity var(--duration-fast) var(--ease);
+}
+
+.pane-divider:is(:focus-visible, :active)::after {
+  opacity: 0.5;
+}
+
+@media (hover: hover) {
+  .pane-divider:hover::after {
+    opacity: 0.25;
+    transition-delay: 120ms;
+  }
+}
+
+.pane-divider-grip {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  display: none;
+  width: 44px;
+  height: 72px;
+  transform: translate(-50%, -50%);
+}
+
+.pane-divider-grip::before {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 5px;
+  height: 40px;
+  border-radius: var(--radius-full);
+  background: var(--hairline-strong);
+  box-shadow: 0 0 0 3px var(--surface);
+  content: "";
+  transform: translate(-50%, -50%);
+}
+
+@media (pointer: coarse) {
+  .pane-divider-grip {
+    display: block;
+  }
+}
+
+/* A folded pane leaves its grip at the edge. */
+.pane-divider[data-folded] .pane-divider-grip {
+  display: block;
+}
+
+.pane-divider[data-folded="after"] .pane-divider-grip {
+  right: 0;
+  left: auto;
+  transform: translateY(-50%);
+}
+
+.pane-divider[data-folded="after"] .pane-divider-grip::before {
+  left: calc(100% - 8px);
+}
+
+.pane-divider[data-folded="before"] .pane-divider-grip {
+  left: 0;
+  transform: translateY(-50%);
+}
+
+.pane-divider[data-folded="before"] .pane-divider-grip::before {
+  left: 8px;
+}
+
+.ws-panes > .pane:has(+ .pane-divider[data-folded="before"]),
+.pane-divider[data-folded="after"] + .pane {
+  visibility: hidden;
+}
+
+.ws-panes[data-resizing] {
+  cursor: col-resize;
+  user-select: none;
+}
+
+.ws-panes[data-resizing] iframe {
+  pointer-events: none;
 }
 
 .pane-head {
@@ -1121,6 +1242,19 @@
 
   .ws-crumbs .app-home {
     padding: 12px;
+  }
+
+  /* The one filled control of the header looks its size and catches a finger around it. */
+  .ws-bar .run-stale {
+    position: relative;
+    height: 34px;
+    padding: 0 12px;
+  }
+
+  .ws-bar .run-stale::after {
+    position: absolute;
+    inset: -5px 0;
+    content: "";
   }
 
   .hint-nudge,
@@ -1355,17 +1489,8 @@
 }
 
 .workspace[data-compact] .ws-bar .run-stale {
-  position: relative;
   flex: none;
-  height: 34px;
   margin: 0 2px;
-  padding: 0 12px;
-}
-
-.workspace[data-compact] .ws-bar .run-stale::after {
-  position: absolute;
-  inset: -5px 0;
-  content: "";
 }
 
 .workspace[data-compact] .ws-panes {
@@ -1440,6 +1565,18 @@
   transition: background-color var(--duration-fast) var(--ease);
 }
 
+/* A cell waits for input that this view takes. */
+.view-tab-icon[data-asks]::after {
+  position: absolute;
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-full);
+  background: var(--signal);
+  box-shadow: 0 0 0 2px var(--surface);
+  content: "";
+  transform: translate(11px, -9px);
+}
+
 .view-tab-title {
   max-width: 100%;
   overflow: hidden;
@@ -1453,6 +1590,10 @@
 
 .view-tab[aria-current="page"] .view-tab-icon {
   background: var(--press-wash);
+}
+
+.view-tab[aria-expanded="true"] .view-tab-icon {
+  box-shadow: inset 0 0 0 1px var(--hairline-strong);
 }
 
 .view-tab:active .view-tab-icon {
@@ -1588,8 +1729,10 @@
   padding-left: calc(var(--bar-side) + var(--safe-left));
 }
 
+/* Over the rail, since the way home stands at its top. */
 .workspace[data-landscape] > .ws-bar {
   left: calc(var(--bar-side) + var(--safe-left));
+  z-index: 7;
   padding-left: 8px;
 }
 
@@ -1670,22 +1813,179 @@
   font-weight: 400;
 }
 
-@media (max-width: 760px) {
+/* The launcher in a compact window: the search first and always in reach, the documents
+   opened last, then a list per host that folds. */
+
+@media (max-width: 760px), (max-height: 500px) and (max-width: 1000px) {
   .app-bar {
-    padding: 0 16px;
+    height: calc(52px + var(--safe-top));
+    padding: var(--safe-top) calc(8px + var(--safe-right)) 0
+      calc(20px + var(--safe-left));
+    border-bottom: 0;
+  }
+
+  .app-bar .app-home {
+    min-height: 44px;
+  }
+
+  .app-bar-actions .md-button {
+    width: 44px;
+    padding: 0;
+    background: none;
+    box-shadow: none;
+  }
+
+  .add-host-text {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
   }
 
   .launcher-main {
-    padding: 40px 16px 64px;
+    max-width: 720px;
+    padding: 0 var(--safe-right) calc(40px + var(--safe-bottom)) var(--safe-left);
   }
 
   .launcher-heading {
-    align-items: stretch;
+    position: sticky;
+    top: 0;
+    z-index: 3;
+    margin: 0;
+    padding: max(4px, var(--safe-top)) 16px 10px;
+    background: var(--canvas);
   }
-  .notebook-filter {
+
+  /* The field says what the list holds. The heading stays for screen readers. */
+  .launcher-heading .md-display {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .launcher-search {
     width: 100%;
   }
+
+  .launcher-search > .md-icon {
+    position: absolute;
+    top: 13px;
+    left: 13px;
+    z-index: 1;
+    display: block;
+    color: var(--ink-muted);
+    pointer-events: none;
+  }
+
+  .notebook-filter {
+    height: 44px;
+    padding: 0 12px 0 40px;
+    border-radius: 12px;
+    background: var(--surface-sunken);
+    box-shadow: none;
+    appearance: none;
+  }
+
+  .notebook-filter:focus {
+    background: var(--surface);
+  }
+
   .host-grid {
-    gap: 16px;
+    display: block;
+  }
+
+  .launcher-empty,
+  .launcher-error {
+    margin: 0 20px;
+  }
+
+  .launcher-section-title {
+    margin: 0;
+    padding: 12px 20px 4px;
+    color: var(--ink-muted);
+    font-size: 13px;
+    font-weight: 600;
+  }
+
+  .launcher :is(.launcher-recent, .host-section) .notebook-rows {
+    padding: 0 8px 4px;
+    border-top: 0;
+  }
+
+  .notebook-row {
+    min-height: 56px;
+    padding: 8px 8px 8px 11px;
+    gap: 21px;
+  }
+
+  .notebook-row-name {
+    font-size: 16px;
+  }
+
+  .notebook-row-meta {
+    font-size: 13px;
+  }
+
+  .notebook-choice:active {
+    background: var(--press-wash);
+  }
+
+  .host-section {
+    border-top: 1px solid var(--hairline-faint);
+  }
+
+  .host-section-heading {
+    margin: 0;
+    font: inherit;
+  }
+
+  .host-section-head {
+    display: grid;
+    grid-template-columns: 40px minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    min-height: 64px;
+    padding: 8px 20px 8px 12px;
+    border: 0;
+    background: none;
+    color: var(--ink);
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .host-section-head:active {
+    background: var(--press-wash);
+  }
+
+  .host-section-head .host-mark {
+    width: 36px;
+    height: 36px;
+  }
+
+  .host-section-title {
+    display: grid;
+    min-width: 0;
+  }
+
+  .host-section-head > .md-icon {
+    color: var(--ink-faint);
+    transition: transform var(--duration) var(--ease);
+  }
+
+  .host-section-head[aria-expanded="false"] > .md-icon {
+    transform: rotate(-90deg);
+  }
+
+  .host-section :is(.host-card-actions, .host-empty) {
+    padding: 0 10px 10px 48px;
+    border-top: 0;
+  }
+
+  .host-section .host-empty {
+    padding-left: 62px;
   }
 }

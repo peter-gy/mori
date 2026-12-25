@@ -4,7 +4,7 @@ import { Effect, Schema } from "effect";
 import { UiSchema } from "effect/ui";
 import { Html, HtmlServer } from "effect/ui/html";
 import * as Clearing from "../src/Clearing.ts";
-import { files } from "../src/Files.ts";
+import { files, pictures } from "../src/Files.ts";
 import * as Brand from "../src/index.ts";
 
 /** How far each tree reaches in from the edge, as distances from the center. */
@@ -81,9 +81,14 @@ it("keeps the files in assets as the package draws them", async () => {
   const directory = new URL("../assets/", import.meta.url);
 
   expect((await NodeFs.readdir(directory)).toSorted()).toEqual(
-    Object.keys(files).toSorted(),
+    [...Object.keys(files), ...Object.keys(pictures)].toSorted(),
   );
   for (const [name, text] of Object.entries(files)) {
     expect(await NodeFs.readFile(new URL(name, directory), "utf8"), name).toBe(text);
+  }
+  for (const [name, { width }] of Object.entries(pictures)) {
+    // A PNG starts with its signature and a header that holds its width and height.
+    const png = await NodeFs.readFile(new URL(name, directory));
+    expect([png.readUInt32BE(16), png.readUInt32BE(20)], name).toEqual([width, width]);
   }
 });

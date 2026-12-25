@@ -6,6 +6,7 @@
 import "@mori/design/style.css";
 import "./app.css";
 import "@mori/render/style.css";
+import * as Sheets from "@mori/design/Sheets";
 import { Router } from "effect/ui";
 import { BrowserHost, BrowserRouter } from "effect/ui/html";
 import * as Gateway from "@mori/view/Gateway";
@@ -60,6 +61,7 @@ const Main = BrowserHost.mount(
   }),
   root,
 ).pipe(
+  Layer.merge(Sheets.layer),
   Layer.provide([BrowserRouter.layer({ routes: AppRoute }), Gateway.layerBrowser]),
 );
 
