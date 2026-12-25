@@ -1,4 +1,4 @@
-import { HtmlLocator, HtmlScene } from "effect/ui/html/testing";
+import { HtmlLocator } from "effect/ui/html/testing";
 import { Locator } from "effect/ui/testing";
 import { ToastProvider } from "effect/ui/kit";
 import { TipButton, TipButtonEvents } from "@mori/design";
@@ -14,8 +14,7 @@ import { failure, notice } from "../src/components/Notice.ts";
 import { Reveal } from "../src/components/Reveal.ts";
 import { SaveDecisionProvider, decide } from "../src/components/SaveDecision.ts";
 import { SortCells } from "../src/views/notebook/SortCells.ts";
-import { VariablesView } from "../src/views/variables/VariablesView.ts";
-import { forecast, tier } from "./notebooks.ts";
+import { forecast, linkedTier, tier } from "./notebooks.ts";
 import { openNotebook } from "./scenes.ts";
 
 const props = { host: "py", notebook: "n1", selected: null };
@@ -97,69 +96,20 @@ const named = (snapshot: Snapshot.Snapshot): Snapshot.Snapshot => ({
   ),
 });
 
-const sample = (update: number, source: string) => ({
-  local_revision: { execution_id: "e-sql", update },
-  source_revision: { execution_id: source, update: 0 },
-  digest: "digest",
-  capture: "sample" as const,
-  captured_at: "2026-11-20T12:00:00Z",
-  ancestry: [
-    {
-      host_id: null,
-      notebook_id: "n-source",
-      cell_id: "rate",
-      name: "rate",
-      locator: "/work/pricing.js",
-    },
-  ],
-  depth: 1,
-});
-
 describe("NotebookView", () => {
-  it.effect(
-    "shows linked source health and the sampled revision each consumer read",
-    () =>
-      Effect.gen(function* () {
-        const linked: Snapshot.Snapshot = {
-          ...tier(),
-          links: {
-            threshold: {
-              locator: "js:../pricing.js",
-              grant: "finance",
-              notebook: { id: "n-source", name: "pricing", path: "pricing.js" },
-              status: "disconnected",
-              message: "The source is not connected",
-              names: {
-                threshold: {
-                  source: "rate",
-                  state: "held",
-                  freshness: "unknown",
-                  samples: [sample(3, "source-a"), sample(4, "source-b")],
-                },
-              },
-            },
-          },
-        };
-        const { scene: notebook } = yield* openNotebook(props);
-        notebook
-          .loaded("notebook", linked)
-          .expect(Locator.text("pricing.js"))
-          .toExist()
-          .expect(Locator.text("source-b"))
-          .toExist()
-          .expect(Locator.text("The source is not connected"))
-          .toExist();
-        const variables = yield* HtmlScene.make(VariablesView, {
-          ...props,
-          selected: "tier",
-        });
-        variables
-          .loaded("notebook", linked)
-          .expect(Locator.text("source-a"))
-          .toExist()
-          .expect(Locator.text("finance · disconnected", { exact: false }))
-          .toExist();
-      }),
+  it.effect("shows linked source health and the latest sample of its source", () =>
+    Effect.gen(function* () {
+      const linked = linkedTier();
+      const { scene: notebook } = yield* openNotebook(props);
+      notebook
+        .loaded("notebook", linked)
+        .expect(Locator.text("pricing.js"))
+        .toExist()
+        .expect(Locator.text("source-b"))
+        .toExist()
+        .expect(Locator.text("The source is not connected"))
+        .toExist();
+    }),
   );
 
   it.effect("shows the engine a composite cell names", () =>

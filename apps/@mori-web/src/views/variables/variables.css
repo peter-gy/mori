@@ -1,8 +1,6 @@
-/* Narrow panes drop the revision, then the type, so the value keeps its room. */
 .vars {
+  position: relative;
   padding: 0 0 40px;
-  overflow-x: auto;
-  container-type: inline-size;
 }
 
 .vars-empty {
@@ -127,52 +125,70 @@
   color: var(--engine-sql);
 }
 
-.vars-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: var(--text-caption);
+.vars-more {
+  justify-self: start;
+  min-height: 32px;
+  margin: 0 -8px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--data);
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
 }
 
-.vars-table th {
+/* The header and every row share the columns, so they line up without a table's
+   layout, which would move them as rows come and go. */
+.vars-head,
+.vars-row {
+  display: grid;
+  grid-template-columns:
+    minmax(96px, 1.2fr) minmax(0, 3fr) minmax(64px, 0.8fr) minmax(88px, 1.2fr)
+    28px;
+  column-gap: 16px;
+  align-items: center;
+  padding: 0 12px 0 20px;
+}
+
+.vars-head {
   position: sticky;
   top: 0;
   z-index: 1;
-  padding: 10px 12px 8px;
+  min-height: 34px;
   border-bottom: 1px solid var(--hairline);
   background: var(--surface);
   color: var(--ink-muted);
   font-size: 11.5px;
   font-weight: 500;
-  text-align: left;
-  white-space: nowrap;
 }
 
-.vars-table th:first-child,
-.vars-row td:first-child {
-  padding-left: 20px;
-}
-
-.vars-table th:last-child,
-.vars-row td:last-child {
-  padding-right: 20px;
+.vars-head > :last-child {
+  overflow: hidden;
+  width: 1px;
+  height: 1px;
+  clip-path: inset(50%);
 }
 
 .vars-row {
-  transition: background-color var(--duration-fast) var(--ease);
-}
-
-.vars-row:hover {
-  background: var(--hover-wash);
+  position: relative;
+  min-height: 40px;
+  border-bottom: 1px solid var(--hairline-faint);
+  font-size: var(--text-caption);
 }
 
 .vars-row[data-selected] {
   background: var(--selected-wash);
 }
 
-.vars-row td {
-  padding: 8px 12px;
-  border-bottom: 1px solid var(--hairline-faint);
-  vertical-align: middle;
+.vars-name,
+.vars-value,
+.vars-type,
+.vars-cell {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
@@ -193,14 +209,6 @@
   font-weight: 500;
 }
 
-/* The value takes the room the other columns leave and truncates within it. */
-.vars-value {
-  width: 100%;
-  max-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
 .vars-value code {
   color: var(--code-ink);
   font-size: 12px;
@@ -214,7 +222,7 @@
 
 .vars-cell-label {
   display: inline-block;
-  max-width: 160px;
+  max-width: 100%;
   padding: 2px 4px;
   overflow: hidden;
   border: 0;
@@ -227,6 +235,7 @@
   text-decoration: underline;
   text-underline-offset: 3px;
   text-overflow: ellipsis;
+  white-space: nowrap;
   vertical-align: middle;
 }
 
@@ -237,36 +246,171 @@
   vertical-align: 1px;
 }
 
-.vars-revision code {
-  color: var(--ink-muted);
-  font-size: 11px;
+/* The button that opens a row takes presses anywhere on its line. The button that
+   selects the cell lies above it. */
+.vars-toggle button {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink-faint);
+  cursor: pointer;
+}
+
+.vars-toggle button::after {
+  position: absolute;
+  inset: 0 0 auto;
+  height: var(--vars-line, 40px);
+  content: "";
+}
+
+.vars-toggle button:focus-visible {
+  outline: none;
+}
+
+.vars-toggle button:focus-visible::after {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+
+.vars-toggle .md-icon {
+  transform: rotate(-90deg);
+  transition: transform var(--duration-fast) var(--ease);
+}
+
+.vars-row[data-open] .vars-toggle .md-icon {
+  transform: none;
+}
+
+.vars-row .vars-cell-label,
+.vars-detail {
+  position: relative;
+  z-index: 1;
+}
+
+.vars-detail {
+  display: grid;
+  grid-column: 1 / -1;
+  gap: 10px;
+  min-width: 0;
+  padding: 2px 0 14px;
+}
+
+.vars-full {
+  max-height: 40cqi;
+  margin: 0;
+  padding: 10px 12px;
+  overflow: auto;
+  border-radius: var(--radius-sm);
+  background: var(--surface-sunken);
+  color: var(--code-ink);
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.vars-detail .vars-facts {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 
 .vars-flash {
   padding: 1px 4px;
   border-radius: var(--radius-xs);
   background: var(--tone-running-wash);
-  transition: background-color var(--duration-slow) var(--ease);
 }
 
 .vars-row[data-status="outdated"] .vars-value code {
   color: var(--signal-ink);
 }
 
-@container (max-width: 560px) {
-  .vars-table th:nth-child(5),
-  .vars-revision {
+/* A narrow pane shows a name above its value. The rest waits in the opened row. */
+@container pane (max-width: 560px) {
+  .vars-selected {
+    padding-inline: 16px;
+  }
+
+  .vars-head {
+    position: absolute;
+    overflow: hidden;
+    width: 1px;
+    height: 1px;
+    min-height: 0;
+    clip-path: inset(50%);
+  }
+
+  .vars-row {
+    --vars-line: 56px;
+
+    grid-template-columns: minmax(0, 1fr) 28px;
+    row-gap: 3px;
+    align-content: start;
+    min-height: 56px;
+    padding: 9px 10px 8px 16px;
+  }
+
+  .vars-value {
+    grid-row: 2;
+  }
+
+  .vars-toggle {
+    grid-row: 1 / 3;
+    grid-column: 2;
+  }
+
+  .vars-row > :is(.vars-type, .vars-cell) {
     display: none;
+  }
+
+  .vars-name code {
+    font-size: 13px;
+  }
+
+  .vars-facts:not(.vars-detail *) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 
-@container (max-width: 420px) {
-  .vars-table th:nth-child(3),
-  .vars-type {
-    display: none;
+@media (pointer: coarse) {
+  .vars-row {
+    --vars-line: 48px;
+
+    min-height: 48px;
   }
 
-  .vars-facts {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+  .vars-more {
+    min-height: 44px;
   }
+
+  .vars-cell-label {
+    min-height: 44px;
+    margin-block: -8px;
+  }
+}
+
+@media (pointer: coarse) {
+  @container pane (max-width: 560px) {
+    .vars-row {
+      --vars-line: 56px;
+
+      min-height: 56px;
+    }
+  }
+}
+
+@media (hover: hover) {
+  .vars-row:not([data-open]):hover {
+    background: var(--hover-wash);
+  }
+
+  .vars-more:hover {
+    background: var(--hover-wash);
+  }
+}
+
+.vars-row:has(.vars-toggle button:active),
+.vars-more:active {
+  background: var(--press-wash);
 }

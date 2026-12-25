@@ -275,3 +275,43 @@ export function tier(
     ],
   };
 }
+
+const sample = (update: number, source: string) => ({
+  local_revision: { execution_id: "e-sql", update },
+  source_revision: { execution_id: source, update: 0 },
+  digest: "digest",
+  capture: "sample" as const,
+  captured_at: "2026-11-20T12:00:00Z",
+  ancestry: [
+    {
+      host_id: null,
+      notebook_id: "n-source",
+      cell_id: "rate",
+      name: "rate",
+      locator: "/work/pricing.js",
+    },
+  ],
+  depth: 1,
+});
+
+/** {@link tier} whose threshold comes from a linked notebook that is gone. */
+export const linkedTier = (): Snapshot.Snapshot => ({
+  ...tier(),
+  links: {
+    threshold: {
+      locator: "js:../pricing.js",
+      grant: "finance",
+      notebook: { id: "n-source", name: "pricing", path: "pricing.js" },
+      status: "disconnected",
+      message: "The source is not connected",
+      names: {
+        threshold: {
+          source: "rate",
+          state: "held",
+          freshness: "unknown",
+          samples: [sample(3, "source-a"), sample(4, "source-b")],
+        },
+      },
+    },
+  },
+});
