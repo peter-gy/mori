@@ -1,46 +1,70 @@
 import { Mount } from "effect/ui";
 import { Effect, Queue, Schema, Stream } from "effect";
 
+/** A row's height for a pointer. A finger gets taller rows, as the styles say. */
 export const rowHeight = 28;
 const scrollHeightLimit = 8_000_000;
 
-export const bodyHeight = (total: number) =>
-  Math.min(total * rowHeight, scrollHeightLimit);
-
-function scale(total: number, height: number) {
-  const scrollable = Math.max(0, total * rowHeight - height);
-  return scrollable === 0 ? 1 : (bodyHeight(total) - height) / scrollable;
+/** The room a grid gives its rows: the viewport's height, and the height of a row. */
+export interface Room {
+  readonly height: number;
+  readonly rowHeight: number;
 }
 
-export const rowTop = (row: number, total: number, height: number) =>
-  row * rowHeight * scale(total, height);
+export const bodyHeight = (total: number, { rowHeight }: Room) =>
+  Math.min(total * rowHeight, scrollHeightLimit);
+
+function scale(total: number, room: Room) {
+  const scrollable = Math.max(0, total * room.rowHeight - room.height);
+  return scrollable === 0 ? 1 : (bodyHeight(total, room) - room.height) / scrollable;
+}
+
+export const rowTop = (row: number, total: number, room: Room) =>
+  row * room.rowHeight * scale(total, room);
 
 /** The rows drawn in a viewport, counting a partly shown last row. */
-export const visibleRows = (height: number) =>
+export const visibleRows = ({ height, rowHeight }: Room) =>
   Math.max(1, Math.ceil(height / rowHeight));
 
 /** The rows a viewport shows whole. */
-export const fullRows = (height: number) => Math.max(1, Math.floor(height / rowHeight));
+export const fullRows = ({ height, rowHeight }: Room) =>
+  Math.max(1, Math.floor(height / rowHeight));
 
-function firstRow(top: number, total: number, height: number) {
+function firstRow(top: number, total: number, room: Room) {
   return Math.max(
     0,
-    Math.min(total - 1, Math.floor(top / (scale(total, height) * rowHeight) + 1e-7)),
+    Math.min(total - 1, Math.floor(top / (scale(total, room) * room.rowHeight) + 1e-7)),
   );
 }
 
 export const Jump = Schema.Struct({ row: Schema.Number, id: Schema.Number });
 
-function viewportHeight(node: HTMLDivElement) {
-  return Math.max(
-    1,
-    node.clientHeight - (node.querySelector("thead")?.offsetHeight ?? 0),
+/** Reads the room the page gives the rows, whose height the styles set. */
+function measure(node: HTMLDivElement): Room {
+  const styled = Number.parseFloat(
+    getComputedStyle(node).getPropertyValue("--relation-row"),
   );
+  return {
+    height: Math.max(
+      1,
+      node.clientHeight - (node.querySelector("thead")?.offsetHeight ?? 0),
+    ),
+    rowHeight: styled > 0 ? styled : rowHeight,
+  };
 }
 
-interface Measurement {
+/** The width the row numbers, or the first column, keep covered while columns scroll. */
+const covered = (node: HTMLDivElement) =>
+  [...node.querySelectorAll<HTMLElement>("thead th")]
+    .slice(0, 2)
+    .reduce(
+      (width, head) =>
+        getComputedStyle(head).position === "sticky" ? width + head.offsetWidth : width,
+      0,
+    );
+
+interface Measurement extends Room {
   readonly offset: number;
-  readonly height: number;
   readonly jump: number;
 }
 
@@ -60,17 +84,18 @@ export const TrackGridScroll = Mount.makeStream(
         let frame = 0;
         let last: Measurement | undefined;
         let anchored:
-          | { top: number; row: number; total: number; height: number }
+          | { top: number; row: number; total: number; room: Room }
           | undefined;
         const position = () => {
-          const height = viewportHeight(node);
-          const desired = rowTop(args.jump.row, args.total, height);
+          const room = measure(node);
+          const desired = rowTop(args.jump.row, args.total, room);
           node.scrollTop = desired;
           const top = node.scrollTop;
           // Browser scroll offsets are quantized when several result rows share a pixel.
           anchored =
-            args.total * rowHeight > scrollHeightLimit && Math.abs(top - desired) <= 1
-              ? { top, row: args.jump.row, total: args.total, height }
+            args.total * room.rowHeight > scrollHeightLimit &&
+            Math.abs(top - desired) <= 1
+              ? { top, row: args.jump.row, total: args.total, room }
               : undefined;
         };
         const report = () => {
@@ -81,23 +106,25 @@ export const TrackGridScroll = Mount.makeStream(
             frame = 0;
             // The row numbers draw an edge once columns scroll under them.
             node.toggleAttribute("data-scrolled", node.scrollLeft > 0);
-            const size = viewportHeight(node);
+            const room = measure(node);
             const top = node.scrollTop;
             if (
               anchored &&
               (anchored.top !== top ||
                 anchored.total !== args.total ||
-                anchored.height !== size)
+                anchored.room.height !== room.height ||
+                anchored.room.rowHeight !== room.rowHeight)
             ) {
               anchored = undefined;
             }
-            const offset = anchored?.row ?? firstRow(top, args.total, size);
+            const offset = anchored?.row ?? firstRow(top, args.total, room);
             if (
               last?.offset !== offset ||
-              last.height !== size ||
+              last.height !== room.height ||
+              last.rowHeight !== room.rowHeight ||
               last.jump !== args.jump.id
             ) {
-              last = { offset, height: size, jump: args.jump.id };
+              last = { offset, ...room, jump: args.jump.id };
               Queue.offerUnsafe(queue, last);
             }
           });
@@ -105,11 +132,15 @@ export const TrackGridScroll = Mount.makeStream(
 
         yield* Effect.acquireRelease(
           Effect.sync(() => {
+            // The observer reports the first size once the page has laid out, so
+            // mounting measures nothing. Several tables that each measured themselves
+            // while the page was still being built would lay it out once per table.
             const observer = new ResizeObserver(report);
             observer.observe(node);
             node.addEventListener("scroll", report, { passive: true });
-            position();
-            report();
+            if (args.jump.row !== 0) {
+              position();
+            }
             return observer;
           }),
           (observer) =>
@@ -133,7 +164,7 @@ export const TrackGridScroll = Mount.makeStream(
             }
             if (cell && node.contains(cell)) {
               const viewport = node.getBoundingClientRect();
-              const left = viewport.left + (node.querySelector("th")?.offsetWidth ?? 0);
+              const left = viewport.left + covered(node);
               const box = cell.getBoundingClientRect();
               if (box.left < left) {
                 node.scrollLeft += box.left - left;

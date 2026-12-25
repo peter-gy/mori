@@ -12,6 +12,8 @@
 import { Mount } from "effect/ui";
 import { Context, Effect, Queue, Stream } from "effect";
 
+const isElement = (node: Node): node is Element => node.nodeType === node.ELEMENT_NODE;
+
 /** How far outside the visible area an element counts as near. */
 const margin = "800px 0px";
 
@@ -97,15 +99,26 @@ export const TrackNear = Mount.makeStream("TrackNear", {}, (node: HTMLElement) =
             },
             { root: scroller(node), rootMargin: margin },
           );
-          // Observing an element again does nothing, so each change rescans the node.
-          const watch = () => {
-            for (const element of node.querySelectorAll("[data-near]")) {
+          const watch = (root: Element) => {
+            if (root.hasAttribute("data-near")) {
+              intersections.observe(root);
+            }
+            for (const element of root.querySelectorAll("[data-near]")) {
               intersections.observe(element);
             }
           };
-          const mutations = new MutationObserver(watch);
+          // Only what was added is searched, since a keystroke changes a page too.
+          const mutations = new MutationObserver((records) => {
+            for (const { addedNodes } of records) {
+              for (const added of addedNodes) {
+                if (isElement(added)) {
+                  watch(added);
+                }
+              }
+            }
+          });
 
-          watch();
+          watch(node);
           mutations.observe(node, { childList: true, subtree: true });
 
           return () => {

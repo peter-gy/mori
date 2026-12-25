@@ -57,11 +57,6 @@ export const ColumnPanel = <M>(
     h.header.children(
       h.strong.attr("title", name).children(name),
       h.code.children(type || "unknown type"),
-      h.button
-        .class("md-icon-button relation-panel-close")
-        .attrs({ type: "button", "aria-label": "Close column panel", title: "Close" })
-        .on("click", messages.close)
-        .children(Icon(h, "close", 14)),
     ),
     h.div
       .class("relation-segments")

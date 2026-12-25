@@ -30,10 +30,12 @@ import {
   columnLayout,
   count,
   display,
+  distributed,
   fit,
   numeric,
   Kind,
   plural,
+  tableWidth,
 } from "./format.ts";
 import { TypeGlyph } from "./glyph.ts";
 import { Inspector } from "./inspector.ts";
@@ -70,6 +72,8 @@ const Held = <S extends Schema.Top>(value: S) =>
 const RelationTableModel = Schema.Struct({
   offset: Schema.Number,
   height: Schema.Number,
+  /** The height the styles give a row, taller for a finger than for a pointer. */
+  rowHeight: Schema.Number,
   total: Schema.NullOr(Schema.Number),
   catalogTotal: Schema.NullOr(Schema.Number),
   jump: Viewport.Jump,
@@ -132,7 +136,12 @@ const RelationTableMessage = UiSchema.TaggedEnum({
   FittedColumn: { column: Schema.Number },
   ShowedColumns: {},
   RequestedRow: { offset: Schema.Number },
-  ScrolledGrid: { offset: Schema.Number, height: Schema.Number, jump: Schema.Number },
+  ScrolledGrid: {
+    offset: Schema.Number,
+    height: Schema.Number,
+    rowHeight: Schema.Number,
+    jump: Schema.Number,
+  },
   ReceivedRows: {},
   ReceivedProfiles: {},
   OpenedJump: {},
@@ -201,10 +210,7 @@ const overscan = 4;
 function rowRange(model: RelationTableModel, total: number) {
   return {
     start: Math.max(0, model.offset - overscan),
-    end: Math.min(
-      total,
-      model.offset + Viewport.visibleRows(model.height) + overscan + 1,
-    ),
+    end: Math.min(total, model.offset + Viewport.visibleRows(model) + overscan + 1),
   };
 }
 
@@ -235,10 +241,8 @@ const profiled = (model: RelationTableModel, distributions: boolean) => {
 };
 
 /** A result that fits the grid at once gets no distributions: every value is in view. */
-const distributionsShown = (props: RelationTableProps, model: RelationTableModel) => {
-  const rows = props.data.rows ?? model.catalogTotal;
-  return rows === null || rows > 11;
-};
+const distributionsShown = (props: RelationTableProps, model: RelationTableModel) =>
+  distributed(props.data.rows ?? model.catalogTotal);
 
 const Grid = Html.ref("RelationGrid", "div");
 const SearchField = Html.ref("RelationSearch", "input");
@@ -414,14 +418,14 @@ function visibleData(
 type VisibleData = ReturnType<typeof visibleData>;
 
 function selectedWindow(model: RelationTableModel, rows: VisibleData) {
-  const end = model.offset + Viewport.visibleRows(model.height);
+  const end = model.offset + Viewport.visibleRows(model);
   return rows.flatMap(({ index, cells }) =>
     cells && index >= model.offset && index < end ? [index] : [],
   );
 }
 
 function destination(model: RelationTableModel, total: number, row: number) {
-  const last = Math.max(0, total - Math.floor(model.height / Viewport.rowHeight));
+  const last = Math.max(0, total - Math.floor(model.height / model.rowHeight));
   const offset = Math.min(row, Math.max(0, total - 1), last);
   return {
     offset,
@@ -763,12 +767,13 @@ const update = RelationTableDef.update(($, message) => {
       if (message.jump !== model.jump.id) {
         return model;
       }
-      const { offset, height } = message;
-      const end = offset + Viewport.visibleRows(height);
+      const { offset, height, rowHeight } = message;
+      const end = offset + Viewport.visibleRows({ height, rowHeight });
       const inView = (row: number) => row >= offset && row < end;
       return $.evolve({
         offset,
         height,
+        rowHeight,
         active:
           model.active &&
           (model.inspecting || model.active.row < 0 || inView(model.active.row))
@@ -831,7 +836,7 @@ const update = RelationTableDef.update(($, message) => {
       if (message.row < 0) {
         return $.evolve({ active: { row: -1, column: message.column }, notice: "" });
       }
-      const fullRows = Viewport.fullRows(model.height);
+      const fullRows = Viewport.fullRows(model);
       const offset = Math.min(model.offset, message.row);
       const anchor = Math.max(offset, message.row - fullRows + 1);
       const active = { row: message.row, column: message.column };
@@ -994,7 +999,7 @@ function gridKey(
       if (total === 0) {
         return undefined;
       }
-      const stride = Viewport.fullRows(model.height);
+      const stride = Viewport.fullRows(model);
       return RelationTableMessage.RequestedRow({
         offset: model.offset + (key.key === "PageUp" ? -stride : stride),
       });
@@ -1268,7 +1273,7 @@ const Body = RelationTableDef.fragment((h, model: RelationTableModel, view: View
     const placeholder = Math.max(
       1,
       Math.min(
-        Viewport.visibleRows(model.height),
+        Viewport.visibleRows(model),
         h.props.data.rows ?? model.catalogTotal ?? 3,
       ),
     );
@@ -1294,14 +1299,14 @@ const Body = RelationTableDef.fragment((h, model: RelationTableModel, view: View
   const { start } = rowRange(model, total);
   const space = Math.max(
     0,
-    Viewport.bodyHeight(total) - rows.length * Viewport.rowHeight,
+    Viewport.bodyHeight(total, model) - rows.length * model.rowHeight,
   );
   const before = Math.max(
     0,
     Math.min(
       space,
-      Viewport.rowTop(model.offset, total, model.height) -
-        (model.offset - start) * Viewport.rowHeight,
+      Viewport.rowTop(model.offset, total, model) -
+        (model.offset - start) * model.rowHeight,
     ),
   );
   const spacer = (key: string, height: number) =>
@@ -1393,8 +1398,8 @@ const Caption = RelationTableDef.fragment(
     const { total, labels } = view;
     const busy = h.isRunning(Table.Deliver);
     const allRows = props.data.rows ?? model.catalogTotal;
-    const lastVisible = Math.min(total, model.offset + Viewport.fullRows(model.height));
-    const scrolls = model.total !== null && total > Viewport.fullRows(model.height);
+    const lastVisible = Math.min(total, model.offset + Viewport.fullRows(model));
+    const scrolls = model.total !== null && total > Viewport.fullRows(model);
     const hidden = props.data.columns.length - model.columns.length;
     const active = model.filters.length + (hidden > 0 ? 1 : 0) + (model.search ? 1 : 0);
     const status = view.failure
@@ -1665,6 +1670,7 @@ export const RelationTable = RelationTableDef.make({
   init: ({ props }) => ({
     offset: 0,
     height: 288,
+    rowHeight: Viewport.rowHeight,
     total: null,
     catalogTotal: null,
     jump: { row: 0, id: 0 },
@@ -1704,10 +1710,7 @@ export const RelationTable = RelationTableDef.make({
       replaced(model.heldPages, props.data.revision),
     );
     const heldProfiles = replaced(model.heldProfiles, props.data.revision);
-    const lastVisible = Math.min(
-      total,
-      model.offset + Viewport.visibleRows(model.height),
-    );
+    const lastVisible = Math.min(total, model.offset + Viewport.visibleRows(model));
     const failure = h.queries.rows.find(
       ({ args, result }) =>
         args.query.kind === "page" &&
@@ -1911,7 +1914,10 @@ export const RelationTable = RelationTableDef.make({
                 h.table
                   .attr("role", "presentation")
                   .style({
-                    width: `calc(${model.columns.reduce((sum, column) => sum + widths[column] + 2, digits)}ch + 18px)`,
+                    width: tableWidth(
+                      model.columns.map((column) => widths[column]),
+                      digits,
+                    ),
                   })
                   .children(
                     h.colgroup.children(
@@ -1985,63 +1991,69 @@ export const RelationTable = RelationTableDef.make({
                 },
               ),
             popover.portal(h.div)?.children(
-              popover.positioner(h.div.class("relation-panel-positioner")).children(
-                popover
-                  .popup(
-                    h.div
-                      .class("relation-panel")
-                      .attr(
-                        "aria-label",
-                        panel === null ? undefined : `Column ${labels[panel]}`,
-                      ),
-                  )
-                  .children(
-                    panel !== null &&
-                      panelColumn !== null &&
-                      ColumnPanel(
-                        h,
-                        {
-                          column: panel,
-                          name: labels[panel],
-                          type: panelColumn.type,
-                          kind: kinds[panel],
-                          direction: model.sort.find((key) => key.column === panel)
-                            ?.direction,
-                          profile: profileOf(panel).profile,
-                          status: (() => {
-                            const result = profileOf(panel).result;
-                            return result !== undefined && AsyncResult.isFailure(result)
-                              ? {
-                                  failed: true,
-                                  message: readFailure(
-                                    result.cause,
-                                    "Could not load the column summary.",
-                                  ),
-                                }
-                              : { failed: false, message: "Loading summary…" };
-                          })(),
-                          filters: model.filters,
-                          operator: model.operator,
-                          literal: model.literal,
-                          canHide: model.columns.length > 1,
-                        },
-                        {
-                          sort: (direction) =>
-                            RelationTableMessage.SetSort({ column: panel, direction }),
-                          pick: (filters) =>
-                            RelationTableMessage.PickedFilters({ filters }),
-                          operator: (value) =>
-                            RelationTableMessage.ChangedOperator({ value }),
-                          literal: (value) =>
-                            RelationTableMessage.ChangedLiteral({ value }),
-                          submit: RelationTableMessage.SubmittedFilter(),
-                          hide: RelationTableMessage.HidColumn({ column: panel }),
-                          retry: RelationTableMessage.RetriedRead(),
-                          close: RelationTableMessage.ClosedPanel(),
-                        },
-                      ),
-                  ),
-              ),
+              popover
+                .positioner(h.div.class("md-positioner relation-panel-positioner"))
+                .children(
+                  popover
+                    .popup(
+                      h.div
+                        .class("md-popup relation-panel")
+                        .attr(
+                          "aria-label",
+                          panel === null ? undefined : `Column ${labels[panel]}`,
+                        ),
+                    )
+                    .children(
+                      panel !== null &&
+                        panelColumn !== null &&
+                        ColumnPanel(
+                          h,
+                          {
+                            column: panel,
+                            name: labels[panel],
+                            type: panelColumn.type,
+                            kind: kinds[panel],
+                            direction: model.sort.find((key) => key.column === panel)
+                              ?.direction,
+                            profile: profileOf(panel).profile,
+                            status: (() => {
+                              const result = profileOf(panel).result;
+                              return result !== undefined &&
+                                AsyncResult.isFailure(result)
+                                ? {
+                                    failed: true,
+                                    message: readFailure(
+                                      result.cause,
+                                      "Could not load the column summary.",
+                                    ),
+                                  }
+                                : { failed: false, message: "Loading summary…" };
+                            })(),
+                            filters: model.filters,
+                            operator: model.operator,
+                            literal: model.literal,
+                            canHide: model.columns.length > 1,
+                          },
+                          {
+                            sort: (direction) =>
+                              RelationTableMessage.SetSort({
+                                column: panel,
+                                direction,
+                              }),
+                            pick: (filters) =>
+                              RelationTableMessage.PickedFilters({ filters }),
+                            operator: (value) =>
+                              RelationTableMessage.ChangedOperator({ value }),
+                            literal: (value) =>
+                              RelationTableMessage.ChangedLiteral({ value }),
+                            submit: RelationTableMessage.SubmittedFilter(),
+                            hide: RelationTableMessage.HidColumn({ column: panel }),
+                            retry: RelationTableMessage.RetriedRead(),
+                            close: RelationTableMessage.ClosedPanel(),
+                          },
+                        ),
+                    ),
+                ),
             ),
           );
       },

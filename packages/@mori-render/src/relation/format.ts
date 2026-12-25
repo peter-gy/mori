@@ -248,3 +248,13 @@ export function columnLayout(
     kinds: layout.map(({ kind }) => kind),
   };
 }
+
+/** The most rows a grid shows whole, where every value is in view. */
+const shownWhole = 11;
+
+/** Whether a table of `rows` rows draws its columns' distributions, null when unknown. */
+export const distributed = (rows: number | null) => rows === null || rows > shownWhole;
+
+/** The width of a table whose columns are `widths` wide, with row numbers of `digits`. */
+export const tableWidth = (widths: ReadonlyArray<number>, digits: number) =>
+  `calc(${widths.reduce((sum, width) => sum + width + 2, digits)}ch + 18px)`;
