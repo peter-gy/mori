@@ -296,23 +296,27 @@ it("reserves what the open sheet covers, and keeps the caret above it and the ke
   }
 });
 
+/** Waits until a sheet of the phone has come all the way up. */
+const settled = async (sheet: Playwright.Locator) => {
+  await expect
+    .poll(() =>
+      sheet.evaluate((node) => {
+        const { bottom } = node.getBoundingClientRect();
+        return node.getAnimations().length > 0 ? "moving" : Math.round(bottom);
+      }),
+    )
+    .toBe(phone.height);
+};
+
 it("closes a menu's sheet with a swipe, Escape and Back, and stays on the page", async () => {
   await on(phone, async (page) => {
     await open(page);
     const url = page.url();
     const menu = page.getByRole("menu");
     const actions = page.getByRole("button", { name: "Document actions" });
-    const settled = async () => {
-      await expect
-        .poll(async () => {
-          const box = await menu.boundingBox();
-          return box === null ? 0 : Math.round(box.y + box.height);
-        })
-        .toBe(phone.height);
-    };
 
     await actions.tap();
-    await settled();
+    await settled(menu);
     expect((await menu.boundingBox())?.width).toBe(phone.width);
     for (const item of await menu.getByRole("menuitem").all()) {
       expect((await item.boundingBox())?.height).toBeGreaterThanOrEqual(48);
@@ -322,15 +326,15 @@ it("closes a menu's sheet with a swipe, Escape and Back, and stays on the page",
     expect(page.url()).toBe(url);
 
     await actions.tap();
-    await settled();
+    await settled(menu);
     // A short pull springs back, and a long one closes.
     await swipe(page, await middle(menu, 0.03), { y: 60 });
-    await settled();
+    await settled(menu);
     await swipe(page, await middle(menu, 0.03), { y: 320 });
     await menu.waitFor({ state: "hidden" });
 
     await actions.tap();
-    await settled();
+    await settled(menu);
     await page.keyboard.press("Escape");
     await menu.waitFor({ state: "hidden" });
     expect(page.url()).toBe(url);
@@ -341,19 +345,60 @@ it("closes a menu's sheet with a swipe, Escape and Back, and stays on the page",
   });
 });
 
+it("forgets a pull that closed a sheet once the sheet opens again, in WebKit", async () => {
+  const webkit = await Playwright.webkit.launch();
+  try {
+    const page = await webkit.newPage({ viewport: phone, hasTouch: true });
+    await page.goto(launch);
+    await page.getByRole("link", { name: /^steps\.js/ }).tap();
+    const menu = page.getByRole("menu");
+    const actions = page.getByRole("button", { name: "Document actions" });
+    // Playwright can only tap in WebKit, so the page gets the events of a finger itself.
+    const finger = (by: number) =>
+      menu.evaluate(async (sheet, distance) => {
+        const box = sheet.getBoundingClientRect();
+        const send = (type: string, y: number) =>
+          sheet.dispatchEvent(
+            Object.assign(new Event(type, { bubbles: true, cancelable: true }), {
+              touches: type === "touchend" ? [] : [{ clientX: 200, clientY: y }],
+            }),
+          );
+        send("touchstart", box.top + 12);
+        for (let step = 1; step <= 8 && distance > 0; step += 1) {
+          send("touchmove", box.top + 12 + (distance * step) / 8);
+          // The browser collects its memory sooner or later. This makes it sooner.
+          for (let round = 0; round < 8; round += 1) {
+            Array.from({ length: 200_000 }, (_, index) => ({ index }));
+          }
+          await new Promise((resolve) => {
+            setTimeout(resolve, 10);
+          });
+        }
+        send("touchend", 0);
+      }, by);
+    const open = async () => {
+      await actions.tap();
+      await settled(menu);
+    };
+    await open();
+    await finger(400);
+    await menu.waitFor({ state: "hidden" });
+    await open();
+    await finger(0);
+    await page.waitForTimeout(500);
+    expect(await menu.isVisible()).toBe(true);
+  } finally {
+    await webkit.close();
+  }
+});
+
 it("closes a dialog's sheet with Back, and one Back after it leaves the page", async () => {
   await on(phone, async (page) => {
     await open(page);
     await page.getByRole("button", { name: "Document actions" }).tap();
     await page.getByRole("menuitem", { name: "Rename document" }).tap();
     const dialog = page.getByRole("dialog", { name: "Rename document" });
-    await dialog.waitFor();
-    await expect
-      .poll(async () => {
-        const box = await dialog.boundingBox();
-        return box === null ? 0 : Math.round(box.y + box.height);
-      })
-      .toBe(phone.height);
+    await settled(dialog);
     await page.goBack();
     await dialog.waitFor({ state: "hidden" });
     expect(await views(page)).toEqual(["Notebook view"]);
