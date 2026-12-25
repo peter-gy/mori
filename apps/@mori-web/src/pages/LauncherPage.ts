@@ -14,7 +14,7 @@ import * as Gateway from "@mori/view/Gateway";
 import * as Host from "@mori/view/Host";
 import * as View from "@mori/view/View";
 import { Command } from "effect/ui";
-import { Option, Schema } from "effect";
+import { Effect, Option, Schema } from "effect";
 import { AsyncResult } from "effect/reactivity";
 import { Presence, runtimeText, runtimeTone } from "../components/Status.ts";
 import { NotebookMenu } from "../components/NotebookMenu.ts";
@@ -37,6 +37,8 @@ const LauncherPageMessage = UiSchema.TaggedEnum({
   AgentOpenedNotebook: { host: Schema.String, notebook: Schema.String },
   ChangedCatalogs: {},
   ReadKept: { kept: Visits.Kept },
+  /** Enough time passed for the hosts to say what they serve. */
+  WaitedForCatalogs: {},
   ToggledHost: { name: Schema.String },
 });
 
@@ -72,6 +74,8 @@ const LauncherPageDef = Html.component({
     filter: Schema.String,
     /** What this browser remembers of earlier visits. */
     kept: Visits.Kept,
+    /** Whether a compact list still holds back what a slow catalog would push down. */
+    gathering: Schema.Boolean,
     /** The operations the agent's tools were last offered, space separated. */
     offered: Schema.NullOr(Schema.String),
   }),
@@ -473,6 +477,32 @@ const HostSection = LauncherPageDef.fragment(
   },
 );
 
+/** A host that takes longer shows without its documents, which then arrive in place. */
+export const WaitForCatalogs = Command.make("WaitForCatalogs", { args: {} }, () =>
+  Effect.sleep("2 seconds"),
+);
+
+/**
+ * What a compact list shows while catalogs arrive.
+ *
+ * A host's documents push down whatever stands under them, so a host waits for the ones
+ * before it, and all of them wait for the documents opened last.
+ */
+const inPlace = (
+  hosts: ReadonlyArray<Gateway.HostSummary>,
+  isRead: (host: Gateway.HostSummary) => boolean,
+  visits: ReadonlyArray<Visits.Visit>,
+) => {
+  const awaited = hosts.some(
+    (host) => visits.some((visit) => visit.host === host.name) && !isRead(host),
+  );
+  const pending = hosts.findIndex((host) => !isRead(host));
+  return {
+    recent: awaited ? [] : hosts,
+    listed: awaited ? [] : pending === -1 ? hosts : hosts.slice(0, pending),
+  };
+};
+
 export const LauncherPage = LauncherPageDef.make({
   init: ($) =>
     $.set({
@@ -480,14 +510,19 @@ export const LauncherPage = LauncherPageDef.make({
       error: "",
       filter: "",
       kept: Visits.nothing,
+      gathering: true,
       offered: null,
     }).run(
+      WaitForCatalogs.make({}).pipe(
+        Command.map(() => LauncherPageMessage.WaitedForCatalogs()),
+      ),
       Visits.ReadKept.make({}).pipe(
         Command.map((kept) => LauncherPageMessage.ReadKept({ kept })),
       ),
     ),
   update: {
     ReadKept: ($, { kept }) => $.evolve({ kept }),
+    WaitedForCatalogs: ($) => $.evolve({ gathering: false }),
     ToggledHost: ($, { name }) => {
       const { kept } = $.model;
       const folded = kept.folded.includes(name)
@@ -562,7 +597,18 @@ export const LauncherPage = LauncherPageDef.make({
             query === "" && model.kept.folded.includes(host.name),
           )
         : HostCard(h, host, catalog, failed);
-    const cards = hosts.flatMap((host) => {
+    const { listed, recent: visited } =
+      compact && model.gathering
+        ? inPlace(
+            hosts,
+            (host) => {
+              const entry = catalogs.find(({ args }) => args.host === host.id);
+              return entry !== undefined && !AsyncResult.isInitial(entry.result);
+            },
+            model.kept.visits,
+          )
+        : { listed: hosts, recent: hosts };
+    const cards = listed.flatMap((host) => {
       const result = catalogs.find((entry) => entry.args.host === host.id)?.result;
       const catalog = catalogOf(host);
       const failed = result !== undefined && AsyncResult.isFailure(result);
@@ -589,14 +635,15 @@ export const LauncherPage = LauncherPageDef.make({
       compact && query === ""
         ? recentOf(
             model.kept.visits,
-            hosts.flatMap((host) => {
+            visited.flatMap((host) => {
               const catalog = catalogOf(host);
               return catalog === undefined ? [] : [{ host, catalog }];
             }),
           )
         : [];
+    // A phone's search keeps its place from the first render on.
     const filter =
-      hosts.length > 0 &&
+      (compact || hosts.length > 0) &&
       h.div.class("launcher-search").children(
         Icon(h, "search", 18),
         h.input
@@ -757,12 +804,17 @@ export const LauncherPage = LauncherPageDef.make({
                       .class("md-mono")
                       .children("bun examples/hosts/arithmetic.ts"),
                   )
-              : cards.length === 0
+              : cards.length === 0 && listed.length < hosts.length
                 ? h.p
                     .class("launcher-empty")
                     .attr("role", "status")
-                    .children("No documents match your filter.")
-                : h.div.class("host-grid").children(cards),
+                    .children("Reading the catalogs…")
+                : cards.length === 0
+                  ? h.p
+                      .class("launcher-empty")
+                      .attr("role", "status")
+                      .children("No documents match your filter.")
+                  : h.div.class("host-grid").children(cards),
       ),
     );
   },
