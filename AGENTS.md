@@ -308,7 +308,7 @@ const variant = "none" as "none" | "stopsForOthers";
 | `@bounds`, `@omits`             | How far the check looks, and what the model leaves out and why that is safe.                                                                                                                          |
 | `@mutation <name> <rule> <why>` | A guard of the code. With `variant` set to the name, the spec drops the guard and has to break that rule, or `deadlock`. `<why>` says what the code does thanks to the guard. Every rule needs one.   |
 | `@finding <name> <rule> <why>`  | A limit of the code that we keep. The variant shows it by breaking the rule, and `<why>` says why the limit is acceptable.                                                                            |
-| `@tier full`                    | The spec runs only with `--full`, as CI does on `main`. To widen single bounds there, put them behind `const tier = "quick" as "quick" \| "full"`.                                                    |
+| `@tier full`                    | The spec runs only with `--full`, as CI does on `main`, and on a pull request that changes the spec. To widen single bounds there, put them behind `const tier = "quick" as "quick" \| "full"`.       |
 
 ```sh
 pixi run verify                                   # every spec, its variants, and drift

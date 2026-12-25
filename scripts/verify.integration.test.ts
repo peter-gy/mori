@@ -749,6 +749,11 @@ describe("verify", { timeout: 60_000 }, () => {
     expect(quick.status).toBe(0);
     expect(full.status).toBe(0);
     expect(full.result?.run?.states).toBeGreaterThan(quick.result?.run?.states ?? 0);
+
+    const named = await run({ variant: "staysLit", full: new Set([lamp]) });
+    const other = await run({ variant: "staysLit", full: new Set([code]) });
+    expect(named.result?.run?.states).toBe(full.result?.run?.states);
+    expect(other.result?.run?.states).toBe(quick.result?.run?.states);
   });
 });
 
