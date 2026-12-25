@@ -225,14 +225,15 @@ it.each(scenarios)(
       await full.getByText(/of 150 rows/).waitFor();
 
       const lastColumn = full.getByRole("columnheader", { name: "extra_27, INTEGER" });
-      await full
-        .getByRole("button", { name: "Sort by extra_27" })
-        .scrollIntoViewIfNeeded();
+      // A wide table draws the columns in view. End brings the last one with its summary.
+      const grid = full.getByRole("grid");
+      expect(await lastColumn.count()).toBe(0);
+      await grid.focus();
+      await grid.press("ArrowDown");
+      await grid.press("End");
       await expect
         .poll(() => lastColumn.getAttribute("aria-description"))
         .toBe("0 – 149");
-      const grid = full.getByRole("grid");
-      await grid.focus();
       await grid.press("ControlOrMeta+End");
       await full.getByRole("gridcell", { name: "149", exact: true }).first().waitFor();
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(
@@ -271,7 +272,9 @@ it.each(scenarios)(
       await full.getByText(/of 150 rows/).waitFor();
       const output = process.env.MORI_CATALOG_EVIDENCE;
       if (output) {
-        await metric.scrollIntoViewIfNeeded();
+        await grid.evaluate((node) => {
+          node.scrollLeft = 0;
+        });
         await expect
           .poll(() => metric.getAttribute("aria-description"))
           .toBe("-500 – 1,000");

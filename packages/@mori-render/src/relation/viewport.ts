@@ -37,6 +37,53 @@ function firstRow(top: number, total: number, room: Room) {
   );
 }
 
+/** The positions of columns a grid draws, from `from` up to and without `to`. */
+export interface Columns {
+  readonly from: number;
+  readonly to: number;
+}
+
+/** The most columns a grid draws all of. A wider one draws those in view. */
+export const drawnWhole = 24;
+
+/** How many columns past either edge are ready before a scroll shows them. */
+const beyond = 3;
+
+/** The room a column takes beside its content, in `ch`, as its `col` is styled. */
+export const columnRoom = 2;
+
+/**
+ * The columns to draw for a grid that shows the pixels from `left` to `right` of its
+ * columns, which are `widths` wide in `ch` of `ch` pixels.
+ *
+ * The range starts and ends on every fourth column, so a sideways scroll draws again
+ * once in a few columns and not at each of them.
+ */
+export function columnsIn(
+  widths: ReadonlyArray<number>,
+  ch: number,
+  left: number,
+  right: number,
+): Columns {
+  let edge = 0;
+  let from = 0;
+  let to = widths.length;
+  for (const [position, width] of widths.entries()) {
+    if (edge <= left) {
+      from = position;
+    }
+    if (edge >= right) {
+      to = position;
+      break;
+    }
+    edge += (width + columnRoom) * ch;
+  }
+  return {
+    from: Math.max(0, Math.floor((from - beyond) / 4) * 4),
+    to: Math.min(widths.length, Math.ceil((to + beyond) / 4) * 4),
+  };
+}
+
 export const Jump = Schema.Struct({ row: Schema.Number, id: Schema.Number });
 
 /** Reads the room the page gives the rows, whose height the styles set. */
@@ -63,7 +110,7 @@ const covered = (node: HTMLDivElement) =>
       0,
     );
 
-interface Measurement extends Room {
+interface Measurement extends Room, Columns {
   readonly offset: number;
   readonly jump: number;
 }
@@ -75,6 +122,8 @@ export const TrackGridScroll = Mount.makeStream(
       total: Schema.Number,
       jump: Jump,
       active: Schema.NullOr(Schema.String),
+      /** The width of each column in `ch`, or none for a grid that draws them all. */
+      widths: Schema.Array(Schema.Number),
     },
   },
   (node: HTMLDivElement, initial, changes) =>
@@ -83,6 +132,27 @@ export const TrackGridScroll = Mount.makeStream(
         let args = initial;
         let frame = 0;
         let last: Measurement | undefined;
+        /** The pixels of one `ch` in a column, read again when the grid's size changes. */
+        let ch: number | undefined;
+        const columns = (): Columns => {
+          const { widths } = args;
+          const [first] = widths;
+          if (first === undefined) {
+            return { from: 0, to: 0 };
+          }
+          if (ch === undefined) {
+            const col = node.querySelector("col + col");
+            const width =
+              col === null ? 0 : Number.parseFloat(getComputedStyle(col).width);
+            ch = width > 0 ? width / (first + columnRoom) : 7;
+          }
+          return columnsIn(
+            widths,
+            ch,
+            node.scrollLeft,
+            node.scrollLeft + node.clientWidth,
+          );
+        };
         let anchored:
           | { top: number; row: number; total: number; room: Room }
           | undefined;
@@ -118,13 +188,16 @@ export const TrackGridScroll = Mount.makeStream(
               anchored = undefined;
             }
             const offset = anchored?.row ?? firstRow(top, args.total, room);
+            const { from, to } = columns();
             if (
-              last?.offset !== offset ||
+              last?.from !== from ||
+              last.to !== to ||
+              last.offset !== offset ||
               last.height !== room.height ||
               last.rowHeight !== room.rowHeight ||
               last.jump !== args.jump.id
             ) {
-              last = { offset, ...room, jump: args.jump.id };
+              last = { offset, ...room, from, to, jump: args.jump.id };
               Queue.offerUnsafe(queue, last);
             }
           });
@@ -135,7 +208,10 @@ export const TrackGridScroll = Mount.makeStream(
             // The observer reports the first size once the page has laid out, so
             // mounting measures nothing. Several tables that each measured themselves
             // while the page was still being built would lay it out once per table.
-            const observer = new ResizeObserver(report);
+            const observer = new ResizeObserver(() => {
+              ch = undefined;
+              report();
+            });
             observer.observe(node);
             node.addEventListener("scroll", report, { passive: true });
             if (args.jump.row !== 0) {

@@ -722,6 +722,11 @@ th[data-numeric] .relation-bars-tip {
   pointer-events: none;
 }
 
+/* The columns a wide table leaves out on either side of those in view. */
+.relation-scroll .relation-gap {
+  padding: 0;
+}
+
 .relation-loading i {
   display: block;
   width: 60%;

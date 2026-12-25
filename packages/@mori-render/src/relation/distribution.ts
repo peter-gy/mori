@@ -7,6 +7,10 @@ import { applied } from "./filters.ts";
 import type { Kind } from "./format.ts";
 import { count, dayOf, labelled, numeric, summaryValue } from "./format.ts";
 
+const columnOf = (cell: Element) => Number(cell.getAttribute("data-profile-column"));
+
+const isProfiled = (node: Node): node is Element => node.nodeType === node.ELEMENT_NODE;
+
 /** Reports the columns whose header cells are on screen, so only they load summaries. */
 export const ObserveColumns = Mount.makeStream(
   "ObserveRelationColumns",
@@ -19,7 +23,7 @@ export const ObserveColumns = Mount.makeStream(
           const observer = new IntersectionObserver(
             (entries) => {
               for (const entry of entries) {
-                const column = Number(entry.target.getAttribute("data-profile-column"));
+                const column = columnOf(entry.target);
                 if (entry.isIntersecting) {
                   visible.add(column);
                 } else {
@@ -36,9 +40,29 @@ export const ObserveColumns = Mount.makeStream(
           for (const cell of node.querySelectorAll("[data-profile-column]")) {
             observer.observe(cell);
           }
-          return observer;
+          // A wide table draws the headers in view, so they come and go.
+          const drawn = new MutationObserver((records) => {
+            for (const { addedNodes, removedNodes } of records) {
+              for (const added of addedNodes) {
+                if (isProfiled(added)) {
+                  observer.observe(added);
+                }
+              }
+              for (const removed of removedNodes) {
+                if (isProfiled(removed)) {
+                  observer.unobserve(removed);
+                  visible.delete(columnOf(removed));
+                }
+              }
+            }
+          });
+          drawn.observe(node, { childList: true });
+          return () => {
+            observer.disconnect();
+            drawn.disconnect();
+          };
         }),
-        (observer) => Effect.sync(() => observer.disconnect()),
+        (stop) => Effect.sync(stop),
       ),
     ),
 );

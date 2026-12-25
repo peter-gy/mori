@@ -3281,6 +3281,116 @@ it("scrolls a 12,000-row result through bounded pages and resets after selection
   }
 }, 30_000);
 
+it("draws the columns in view of a result with 100 of them", async () => {
+  const site = await serve({ sql: true });
+  const page = await browser.newPage({ viewport: { width: 1100, height: 850 } });
+  page.setDefaultTimeout(8000);
+  try {
+    await page.goto(site.open);
+    await page.getByRole("link", { name: /^scroll\.csv/ }).click();
+    const pane = page.getByRole("region", { name: "Notebook view" });
+    const editor = pane.getByRole("textbox", { name: /Code of/ }).first();
+    const columns = Array.from(
+      { length: 100 },
+      (_, index) => `(i * ${index})::INTEGER AS column_${index}`,
+    );
+    await editor.fill(
+      `SELECT ${columns.join(", ")} FROM range(400) AS t(i) ORDER BY i`,
+    );
+    await editor.press("ControlOrMeta+Enter");
+    const table = pane.getByRole("region", { name: /Table output/ }).first();
+    const grid = table.getByRole("grid");
+    const header = (index: number) =>
+      grid.getByRole("columnheader", { name: new RegExp(`^column_${index},`) });
+    await header(0).waitFor();
+    expect(await grid.getAttribute("aria-colcount")).toBe("101");
+    const drawn = () => grid.locator("thead th[data-profile-column]").count();
+    await expect.poll(drawn).toBeLessThan(30);
+    expect(await header(99).count()).toBe(0);
+    const width = await grid.evaluate((node) => node.scrollWidth);
+
+    /** The headers a reader sees, each with whether its first value stands under it. */
+    const seen = () =>
+      grid.evaluate((node) => {
+        const box = node.getBoundingClientRect();
+        const cells = [
+          ...node.querySelectorAll(".relation-data-row:nth-child(1) [role=gridcell]"),
+        ];
+        return [...node.querySelectorAll("th[data-profile-column]")].flatMap((head) => {
+          const { left, right } = head.getBoundingClientRect();
+          const cell = cells.find(
+            (value) => value.ariaColIndex === head.getAttribute("aria-colindex"),
+          );
+          return right <= box.left || left >= box.right
+            ? []
+            : [
+                {
+                  column: Number(head.getAttribute("data-profile-column")),
+                  left: Math.round(left),
+                  right: Math.round(right),
+                  under:
+                    Math.abs((cell?.getBoundingClientRect().left ?? -1) - left) < 1,
+                },
+              ];
+        });
+      });
+    // Whatever comes into view is there, with its values and its place among all columns.
+    for (const part of [0.25, 0.5, 0.75, 1]) {
+      await grid.evaluate((node, share) => {
+        node.scrollLeft = (node.scrollWidth - node.clientWidth) * share;
+      }, part);
+      await expect
+        .poll(async () => {
+          const box = await grid.boundingBox();
+          // A narrow table keeps its first column in view, away from its neighbours.
+          const heads = (await seen()).filter(({ column }) => column > 0);
+          return (
+            box !== null &&
+            heads.length > 2 &&
+            heads.every(({ under }) => under) &&
+            heads.every(
+              ({ left, column }, index) =>
+                index === 0 ||
+                (Math.abs(left - (heads[index - 1]?.right ?? 0)) <= 1 &&
+                  column === (heads[index - 1]?.column ?? 0) + 1),
+            ) &&
+            (heads.at(-1)?.right ?? 0) >= box.x + box.width - 2
+          );
+        })
+        .toBe(true);
+      expect(await drawn()).toBeLessThan(30);
+      // The last header's handle reaches a few pixels past the edge.
+      const now = await grid.evaluate((node) => node.scrollWidth);
+      expect(Math.abs(now - width)).toBeLessThan(5);
+    }
+    await header(99).waitFor();
+
+    // The keyboard reaches a column that is not drawn yet, and comes back.
+    const active = () =>
+      grid.evaluate((node) => {
+        const id = node.getAttribute("aria-activedescendant");
+        const cell = id === null ? null : document.getElementById(id);
+        const box = cell?.getBoundingClientRect();
+        const edge = node.getBoundingClientRect();
+        return {
+          column: Number(cell?.getAttribute("aria-colindex")) - 2,
+          shown:
+            box !== undefined && box.left >= edge.left && box.right <= edge.right + 1,
+        };
+      });
+    await grid.focus();
+    await grid.press("ArrowDown");
+    await grid.press("Home");
+    await expect.poll(active).toEqual({ column: 0, shown: true });
+    await grid.press("End");
+    await expect.poll(active).toEqual({ column: 99, shown: true });
+    await grid.press("ArrowLeft");
+    await expect.poll(active).toEqual({ column: 98, shown: true });
+  } finally {
+    await page.close();
+  }
+}, 60_000);
+
 it("jumps to an exact row when a result exceeds the browser scroll range", async () => {
   const site = await serve({ sql: true });
   const page = await browser.newPage();
