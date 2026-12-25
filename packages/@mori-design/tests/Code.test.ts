@@ -7,7 +7,9 @@ import {
   CodeTokensMessage,
   LoadLanguage,
   languageOf,
+  lineKeys,
 } from "../src/Code.ts";
+import type * as Highlighter from "../src/highlighter.ts";
 
 const keywords = Locator.attr("class", "md-tok-keyword");
 
@@ -93,6 +95,62 @@ describe("CodeTokens", () => {
       yield* play.expect(keywords).toHaveCount(3);
     }).pipe(Effect.scoped, Effect.provide(TestHost.layer())),
   );
+});
+
+const kinds = (lines: Highlighter.Lines) =>
+  lines.map((line) => line.map(({ kind }) => kind ?? "plain").join(" "));
+
+describe("tokenize", () => {
+  const highlighter = Effect.promise(async () => {
+    const module = await import("../src/highlighter.ts");
+    await module.load("python");
+    return module;
+  });
+  it.effect("colors only the line a keystroke changed", () =>
+    Effect.gen(function* () {
+      const { tokenize } = yield* highlighter;
+      const lines = Array.from({ length: 500 }, (_, at) => `total_${at} = ${at} + 1`);
+      const before = tokenize(lines.join("\n"), "python");
+      const after = tokenize(lines.with(250, "total_250 = 2").join("\n"), "python");
+      const again = after.flatMap((line, at) =>
+        line.every((token, index) => token === before[at]?.[index]) ? [] : [at],
+      );
+
+      assert.deepStrictEqual(again, [250]);
+    }),
+  );
+
+  it.effect(
+    "colors the lines after a string that opens, and again once it closes",
+    () =>
+      Effect.gen(function* () {
+        const { tokenize } = yield* highlighter;
+        const rest = "\nx = 1\ny = 2";
+        const plain = kinds(tokenize(`a = 0${rest}`, "python"));
+        const open = kinds(tokenize(`a = """${rest}`, "python"));
+
+        assert.deepStrictEqual(open.slice(1), ["string", "string"]);
+        assert.notDeepEqual(plain.slice(1), open.slice(1));
+        assert.deepStrictEqual(kinds(tokenize(`a = 0${rest}`, "python")), plain);
+        assert.deepStrictEqual(
+          kinds(tokenize(`a = """"""${rest}`, "python")).slice(1),
+          plain.slice(1),
+        );
+      }),
+  );
+});
+
+describe("lineKeys", () => {
+  it("keeps the key of every other line when one is added", () => {
+    const before = lineKeys("a\n\nb\n\nc");
+    const after = lineKeys("a\n\nnew\nb\n\nc");
+
+    assert.lengthOf(new Set(before), before.length);
+    assert.deepStrictEqual(
+      after.filter((key) => !before.includes(key)),
+      ["0:new"],
+    );
+  });
 });
 
 describe("languageOf", () => {
