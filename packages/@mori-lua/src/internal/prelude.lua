@@ -183,8 +183,23 @@ end
 
 local escapes = { ['"'] = '\\"', ["\\"] = "\\\\", ["\n"] = "\\n", ["\r"] = "\\r", ["\t"] = "\\t" }
 
+-- Text with each byte that is no UTF-8 replaced by U+FFFD, as browsers decode it. The
+-- host would otherwise read past the end of a text that stops within a character.
+local function decoded(text)
+  local parts, at = {}, 1
+  while at <= #text do
+    local length, bad = utf8.len(text, at)
+    if length ~= nil then
+      break
+    end
+    parts[#parts + 1] = text:sub(at, bad - 1) .. "\u{FFFD}"
+    at = bad + 1
+  end
+  return at == 1 and text or table.concat(parts) .. text:sub(at)
+end
+
 local function jsonString(text)
-  return '"' .. text:gsub('[%c"\\]', function(char)
+  return '"' .. decoded(text):gsub('[%c"\\]', function(char)
     return escapes[char] or string.format("\\u%04x", char:byte())
   end) .. '"'
 end
