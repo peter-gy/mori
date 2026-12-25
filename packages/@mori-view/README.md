@@ -120,7 +120,7 @@ const Root = RootNoDeps.pipe(
   ),
 );
 
-BrowserHost.mount(Root, props, element).pipe(Layer.provide(Gateway.layerBrowser));
+BrowserHost.mount(Root, props, element).pipe(Layer.provide(Gateway.layerBrowser()));
 ```
 
 `Gateway.authenticate` trades the key from a launch link for a session token, and every later request of the page, its notebook streams included, sends it as `Authorization: Bearer <token>`. `Gateway.layerBrowser` keeps the token in the tab's `sessionStorage`, or in memory when the browser blocks storage, so a reload keeps the session. `Gateway.Hosts` lists the hosts and refetches every four seconds to find new ones. `Host.Notebooks` reads one host's catalog, which the gateway folds from the host's stream, and refetches it every five seconds while the page is visible. All panes and runtime commands for an open notebook share one attachment. Browsers allow six connections to one origin over HTTP/1.1, and each open event stream holds one, so a page keeps a stream open only for the notebook it shows.
