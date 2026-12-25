@@ -389,7 +389,11 @@ export const demo = (
           { concurrency: "unbounded" },
         );
         process.stdout.write(
-          [...ran.flat(), paint("dim", "The linked documents ran."), ""].join("\n"),
+          [
+            ...ran.flat(),
+            paint("dim", "Done running the documents that others link to."),
+            "",
+          ].join("\n"),
         );
 
         return yield* Effect.never;

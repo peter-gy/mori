@@ -80,7 +80,7 @@ beforeAll(async () => {
   });
   await new Promise<void>((resolve, reject) => {
     const timer = setInterval(() => {
-      if (output.includes("Ctrl-C to stop")) {
+      if (output.includes("Done running the documents that others link to.")) {
         clearInterval(timer);
         resolve();
       }

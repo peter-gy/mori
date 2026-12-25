@@ -7,8 +7,6 @@
  * @module
  */
 import * as NodeUtil from "node:util";
-import type { MediaOutput } from "@mori/protocol/Schemas";
-import * as Json from "@mori/relations/Json";
 
 /** Whether output carries ANSI colors. */
 export const color =
@@ -65,40 +63,6 @@ export function table(
       .trimEnd();
 
   return [paint("dim", line(header)), ...cells.map(line)].join("\n");
-}
-
-/** A Media value as terminal text: HTML loses its tags and JSON is indented. */
-export function media(value: MediaOutput | null | undefined): string {
-  if (value === null || value === undefined) {
-    return paint("dim", "(no output)");
-  }
-  const { mimetype, data } = value;
-
-  if (mimetype === "application/json" || mimetype.endsWith("+json")) {
-    try {
-      return Json.pretty(data);
-    } catch {
-      return terminalText(data);
-    }
-  }
-
-  if (mimetype === "text/html") {
-    return terminalText(data)
-      .replaceAll(/<(br|\/p|\/div|\/tr|\/h\d|\/li)\s*\/?>/gi, "\n")
-      .replaceAll(/<\/t[dh]>/gi, "\t")
-      .replaceAll(/<[^>]+>/g, "")
-      .replaceAll("&lt;", "<")
-      .replaceAll("&gt;", ">")
-      .replaceAll("&amp;", "&")
-      .replaceAll(/\n{3,}/g, "\n\n")
-      .trim();
-  }
-
-  if (mimetype.startsWith("text/")) {
-    return terminalText(data);
-  }
-
-  return paint("dim", `(${mimetype}, ${data.length} bytes)`);
 }
 
 /** Shortens text to one line of at most `width` characters. */

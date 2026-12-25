@@ -9,10 +9,10 @@
  * signal interrupts the program, which closes its scope, and each finalizer takes a step
  * of its own. A finalizer can hang, as one that waits for a process that ignores its end.
  *
- * @covers apps/@mori-cli/src/main.ts#untilSignal 7efe7cb6c83cb847
- * @covers apps/@mori-cli/src/main.ts#writeExamples 57b20593be8dfc44
+ * @covers apps/@mori-cli/src/Program.ts#untilSignal 7efe7cb6c83cb847
+ * @covers apps/@mori-cli/src/Demo.ts#writeExamples 57b20593be8dfc44
  * @covers apps/@mori-cli/src/Signals.ts#shutdown 9fa262d9ff3550f5
- * @covers apps/@mori-cli/src/main.ts#agentCommand 596d5886a06c3608
+ * @covers apps/@mori-cli/src/Agents.ts#agent 2f98c3a2609e5d2c
  * @bounds two hosts that start side by side, one that fails, one finalizer that hangs, any
  *   number of signals, one call
  * @omits the order of the finalizers, since no rule depends on it, and a signal before

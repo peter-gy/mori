@@ -14,12 +14,14 @@ import * as Freshness from "@mori/clients/Freshness";
 import * as Graph from "@mori/clients/Graph";
 import * as MarimoSyntax from "@mori/clients/MarimoSyntax";
 import * as Session from "@mori/clients/Session";
+import type { MediaOutput } from "@mori/protocol/Schemas";
+import * as Json from "@mori/relations/Json";
 import { Effect, Result } from "effect";
 import * as AuditorAgent from "./AuditorAgent.ts";
 import * as Connect from "./Connect.ts";
 import * as Signals from "./Signals.ts";
 import { UsageError } from "./Usage.ts";
-import { clip, color, media, paint, table, terminalLabel } from "./Terminal.ts";
+import { clip, color, paint, table, terminalLabel, terminalText } from "./Terminal.ts";
 
 const print = (text = "") => process.stdout.write(`${text}\n`);
 
@@ -36,6 +38,40 @@ const glyphs = new Map([
 const runtimeStatus = (
   runtime: { readonly state: { readonly status: string } } | null | undefined,
 ) => runtime?.state.status ?? "none";
+
+/** A Media value as terminal text: HTML loses its tags and JSON is indented. */
+function media(value: MediaOutput | null | undefined): string {
+  if (value === null || value === undefined) {
+    return paint("dim", "(no output)");
+  }
+  const { mimetype, data } = value;
+
+  if (mimetype === "application/json" || mimetype.endsWith("+json")) {
+    try {
+      return Json.pretty(data);
+    } catch {
+      return terminalText(data);
+    }
+  }
+
+  if (mimetype === "text/html") {
+    return terminalText(data)
+      .replaceAll(/<(br|\/p|\/div|\/tr|\/h\d|\/li)\s*\/?>/gi, "\n")
+      .replaceAll(/<\/t[dh]>/gi, "\t")
+      .replaceAll(/<[^>]+>/g, "")
+      .replaceAll("&lt;", "<")
+      .replaceAll("&gt;", ">")
+      .replaceAll("&amp;", "&")
+      .replaceAll(/\n{3,}/g, "\n\n")
+      .trim();
+  }
+
+  if (mimetype.startsWith("text/")) {
+    return terminalText(data);
+  }
+
+  return paint("dim", `(${mimetype}, ${data.length} bytes)`);
+}
 
 /** Lists the hosts running on this machine and the documents each one serves. */
 export async function hosts(flags: Connect.Flags): Promise<void> {
