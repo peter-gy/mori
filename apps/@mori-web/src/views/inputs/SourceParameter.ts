@@ -18,7 +18,7 @@ import * as Notebook from "@mori/view/Notebook";
 import * as Snapshot from "@mori/view/Snapshot";
 import { Schema } from "effect";
 import { Nudge } from "../../components/Nudge.ts";
-import { NumberControl } from "../../components/NumberControl.ts";
+import { misfit, NumberControl } from "../../components/NumberControl.ts";
 import * as Sent from "../notebook/Sent.ts";
 import * as ValueWrites from "./ValueWrites.ts";
 import { Revision } from "./Writes.ts";
@@ -144,7 +144,7 @@ export const SourceParameter = Html.component({
       }
       const code = Snapshot.withParameter(cell.code, parameter, next);
       return code === undefined
-        ? $.evolve({ held: null, error: "This value does not fit the literal." })
+        ? $.evolve({ held: null, error: misfit })
         : $.set({
             held: null,
             turn: $.model.turn + 1,
@@ -251,6 +251,7 @@ export const SourceParameter = Html.component({
                   ? 1
                   : Number((Math.abs(now) * 0.01 || 0.01).toPrecision(2)),
                 turn: model.turn,
+                literal,
                 variant: "nudge",
               },
               onEmit: { Committed: Message.Committed, Refused: Message.Refused },

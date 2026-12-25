@@ -390,6 +390,8 @@ it.each(["notebook", "inputs", "sheet"])(
       for (const [name, text] of [
         ["speed", "99"],
         ["rate", "abc"],
+        // An integer this large is no exact number, so the literal cannot hold it.
+        ["rate", "9007199254740993"],
       ] as const) {
         const field = view.getByRole("spinbutton", { name });
         await field.waitFor({ timeout: 30_000 });

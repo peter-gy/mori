@@ -5,6 +5,7 @@ import { sx } from "@mori/design/sx";
 import { colors, fonts, radii, tones } from "@mori/design/tokens.stylex";
 import * as Decimal from "@mori/protocol/Decimal";
 import * as NumberGrid from "@mori/protocol/NumberGrid";
+import * as Syntax from "@mori/protocol/Syntax";
 import * as stylex from "@stylexjs/stylex";
 import { Effect, Schema, Stream } from "effect";
 import { Revision } from "../views/inputs/Writes.ts";
@@ -103,6 +104,8 @@ const Options = Schema.Struct({
   step: Schema.Finite.check(Schema.isGreaterThan(0)),
   min: Schema.optional(Schema.Finite),
   max: Schema.optional(Schema.Finite),
+  /** The literal in the source that the value replaces, which may not hold every number. */
+  literal: Schema.optional(Syntax.Literal),
   /** The revision on screen, which a commit names if its gesture began at it. */
   seen: Revision,
   disabled: Schema.Boolean,
@@ -166,6 +169,9 @@ function show(input: HTMLInputElement, value: number) {
   announce(input, input.value);
 }
 
+/** Says that a literal in the source cannot hold a value. */
+export const misfit = "This value does not fit the literal.";
+
 /**
  * Reads typed text as a number on the control's grid. Answers a message for the
  * user when the text is not one. A comma counts as the decimal point, which some
@@ -173,7 +179,7 @@ function show(input: HTMLInputElement, value: number) {
  */
 export function parse(
   text: string,
-  { min, max, step }: Pick<Options, "min" | "max" | "step">,
+  { min, max, step, literal }: Pick<Options, "min" | "max" | "step" | "literal">,
 ): number | string {
   const value = decimal(text);
   const range =
@@ -193,6 +199,9 @@ export function parse(
   }
   if (min !== undefined && !NumberGrid.contains(value, min, step)) {
     return `Enter a value in steps of ${step} from ${min}.`;
+  }
+  if (literal !== undefined && Syntax.spell(literal, value) === undefined) {
+    return misfit;
   }
   return value;
 }
