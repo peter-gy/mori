@@ -8,6 +8,9 @@
   "exports": {
     "./Serve": "./src/Serve.ts"
   },
+  "scripts": {
+    "load": "bun scripts/load.ts"
+  },
   "dependencies": {
     "@effect/platform-node-shared": "4.2.1",
     "@marimo-team/client": "file:../../vendor/client",
