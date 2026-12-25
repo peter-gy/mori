@@ -40,6 +40,9 @@ The components draw in the current text color, so the logo follows the light or 
 | `stacked.svg`, `stacked-dark.svg` | The mark with the name under it                              |
 | `mark.svg`, `mark-dark.svg`       | The mark alone                                               |
 | `app-icon.svg`                    | The mark on a rounded dark square                            |
+| `app-icon-maskable.svg`           | The mark on a dark square that Android may cut to a shape    |
+| `app-icon-*.png`                  | Both app icons as pictures for a home screen                 |
+| `apple-touch-icon.png`            | The square icon at the size iOS asks for                     |
 | `favicon.svg`                     | The mark for a browser tab, which follows the system's theme |
 
 They are generated. After a change to the drawings, write them again and commit the result:

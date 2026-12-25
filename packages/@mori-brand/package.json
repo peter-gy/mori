@@ -11,5 +11,8 @@
   },
   "dependencies": {
     "effect": "4.2.1"
+  },
+  "devDependencies": {
+    "@resvg/resvg-js": "2.6.2"
   }
 }

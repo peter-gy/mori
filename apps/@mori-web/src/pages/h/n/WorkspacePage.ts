@@ -46,10 +46,11 @@ import { AsyncResult } from "effect/reactivity";
 import * as Agent from "../../../agent/Agent.ts";
 import * as Bridge from "../../../agent/Bridge.ts";
 import { SlideBars } from "../../../components/Bars.ts";
-import { Frame } from "../../../components/Frame.ts";
+import { Frame, FrameMessage } from "../../../components/Frame.ts";
 import { NotebookMenu } from "../../../components/NotebookMenu.ts";
 import { failure, notice } from "../../../components/Notice.ts";
 import * as Pane from "../../../components/Pane.ts";
+import { PaneDivider, Shares, columns } from "../../../components/PaneDivider.ts";
 import {
   SaveDecisionProvider,
   decide,
@@ -58,6 +59,7 @@ import {
 } from "../../../components/SaveDecision.ts";
 import { Presence, RuntimeBadge, compactState } from "../../../components/Status.ts";
 import { ViewBar } from "../../../components/ViewBar.ts";
+import * as Visits from "../../../components/Visits.ts";
 import { AppRoute, WorkspaceRoute, workspace } from "../../../routes.ts";
 import { Drafts, DraftsMessage } from "../../../views/notebook/Drafts.ts";
 import { KeptDrafts } from "../../../views/notebook/KeptDrafts.ts";
@@ -87,6 +89,7 @@ const WorkspacePageMessage = UiSchema.TaggedEnum({
   RequestedPaneView: { index: Schema.Number, view: Schema.String },
   RequestedSplitPane: { index: Schema.Number },
   RequestedClosePane: { index: Schema.Number },
+  SizedPanes: { shares: Shares },
   PickedView: { view: Schema.String },
   RequestedCloseSheet: {},
   SnappedSheet: { snapPoint: DrawerSnapPoint },
@@ -249,6 +252,8 @@ const hinted = (
 export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
   const PaneOf = Pane.make(views);
   const infos = views.map(({ component: _component, ...info }) => info);
+  const titleOf = (id: string | undefined) =>
+    infos.find((view) => view.id === id)?.title ?? "the next pane";
   const layout = (
     route: WorkspaceRoute,
     result: AsyncResult.AsyncResult<Snapshot.Snapshot, Notebook.Disconnected>,
@@ -309,6 +314,8 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
       runCells: Schema.Array(Schema.String),
       /** The scratch code the latest such question asks to run, or null. */
       runCode: Schema.NullOr(Schema.String),
+      /** Whether this visit is among the documents opened last. */
+      visited: Schema.Boolean,
       /** The route and operations the agent's tools were last offered. */
       offered: Schema.NullOr(Schema.String),
       /** The notebook's host as last listed, which names it while it is stopped. */
@@ -883,6 +890,7 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
       reopened: false,
       sheetHeight: sheetHeights[0],
       sheetOpened: false,
+      visited: false,
     }),
     update: {
       SelectedCell: ($, { cell }) =>
@@ -949,6 +957,7 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
 
         return panes.length === 0 ? $.model : $.run(setPanes($.props.route, panes));
       },
+      SizedPanes: ($, { shares }) => $.send(Frame, FrameMessage.SizedPanes({ shares })),
       PickedView: ($, { view }) => {
         const { route } = $.props;
         const { current, sheet } = layout(route, $.queries.notebook);
@@ -1228,11 +1237,23 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
                   cells: seenOf(live),
                 }),
               );
+        const { host } = $.model;
+        const visiting =
+          live === undefined || host === null || $.model.visited
+            ? opening
+            : opening.evolve({ visited: true }).run(
+                Visits.KeepVisit.make({
+                  visit: Visits.visitOf(host.name, {
+                    name: live.name ?? $.props.target.notebook,
+                    path: live.path,
+                  }),
+                }),
+              );
         const lost =
           AsyncResult.isSuccess(result) && result.value.connection !== "connected";
         return lost === $.model.lost
-          ? opening.evolve({})
-          : opening.evolve({ lost }).emit(WorkspaceEvents.ChangedStream({ lost }));
+          ? visiting.evolve({})
+          : visiting.evolve({ lost }).emit(WorkspaceEvents.ChangedStream({ lost }));
       },
       ListedHosts: ($) => {
         const { hosts } = $.queries;
@@ -1316,6 +1337,8 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
       });
       const { choices, panes, capabilities, current, sheet } = layout(route, result);
       const { compact, landscape } = h.reads.frame;
+      const shares =
+        h.reads.frame.shares?.length === panes.length ? h.reads.frame.shares : null;
       // The notebook and Inputs panes edit source parameters themselves.
       const showsSourceParameters = [Registry.notebook.id, Registry.inputs.id].some(
         (id) => panes.includes(id) && choices.includes(id),
@@ -1596,6 +1619,11 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
                   open: panes,
                   current,
                   sheet,
+                  asking:
+                    snapshot.prompts.length > 0 &&
+                    ![current, sheet].includes(Registry.inputs.id)
+                      ? Registry.inputs.id
+                      : null,
                 },
                 onEmit: {
                   Picked: ({ view }) => WorkspacePageMessage.PickedView({ view }),
@@ -1701,7 +1729,25 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
             .key("panes")
             .class("ws-panes")
             .attr("data-count", String(panes.length))
-            .children(panes.map((view, index) => pane(view, index, false))),
+            .style({ "--panes": shares === null ? undefined : columns(shares) })
+            .children(
+              panes.flatMap((view, index) => [
+                index > 0 &&
+                  PaneDivider(h, {
+                    key: `after-${index - 1}`,
+                    props: {
+                      index: index - 1,
+                      between: [titleOf(panes[index - 1]), titleOf(view)],
+                      shares,
+                    },
+                    onEmit: {
+                      Sized: (sized) =>
+                        WorkspacePageMessage.SizedPanes({ shares: sized.shares }),
+                    },
+                  }),
+                pane(view, index, false),
+              ]),
+            ),
         ...dialogs,
       );
     },

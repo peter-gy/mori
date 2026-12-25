@@ -11,6 +11,7 @@
     "./Code": "./src/Code.ts",
     "./Compact": "./src/Compact.ts",
     "./Kit": "./src/Kit.ts",
+    "./Sheets": "./src/Sheets.ts",
     "./Tokens": "./src/tokens.ts",
     "./sx": "./src/sx.ts",
     "./tokens.stylex": "./src/tokens.stylex.ts",

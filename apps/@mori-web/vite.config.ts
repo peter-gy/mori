@@ -3,6 +3,7 @@ import { createRequire } from "node:module";
 import * as NodePath from "node:path";
 import stylex from "@stylexjs/unplugin/vite";
 import * as Vite from "vite-plus";
+import { install } from "./install.ts";
 import client from "../../vendor/client/package.json";
 
 const workspaceRoot = NodePath.resolve(import.meta.dirname, "../..");
@@ -88,6 +89,7 @@ export default Vite.defineConfig({
       cssInjectionTarget: (filepath) => /Bridge/i.test(filepath),
     }),
     noticesPlugin,
+    install,
     gatewayPlugin,
   ],
   build: {

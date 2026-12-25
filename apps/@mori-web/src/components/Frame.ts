@@ -12,6 +12,7 @@ import * as Compact from "@mori/design/Compact";
 import { Schema } from "effect";
 import { Component, UiSchema } from "effect/ui";
 import { HtmlSubscription } from "effect/ui/html";
+import { Shares } from "./PaneDivider.ts";
 
 /** The room a window has. */
 export const Room = Schema.Struct({
@@ -19,19 +20,24 @@ export const Room = Schema.Struct({
   compact: Schema.Boolean,
   /** A compact window that is wider than high, so its views stand in a rail. */
   landscape: Schema.Boolean,
+  /** How the person divided a row of so many panes, or null for the usual division. */
+  shares: Schema.NullOr(Shares),
 });
 export type Room = typeof Room.Type;
 
 /** A window that shows panes side by side. */
-export const wide: Room = { compact: false, landscape: false };
+export const wide: Room = { compact: false, landscape: false, shares: null };
 
 /** The room the page's window has now. */
 export const current = (): Room => ({
   compact: globalThis.matchMedia(Compact.compact).matches,
   landscape: globalThis.matchMedia(Compact.landscape).matches,
+  shares: null,
 });
 
-const FrameMessage = UiSchema.TaggedEnum({
+export const FrameMessage = UiSchema.TaggedEnum({
+  /** A person moved the line between two panes. */
+  SizedPanes: { shares: Shares },
   ChangedCompact: { compact: Schema.Boolean },
   ChangedLandscape: { landscape: Schema.Boolean },
 });
@@ -47,10 +53,11 @@ export const Frame = Component.define({
   message: FrameMessage,
   // The window may have another size when the person comes back to an entry.
   restore: false,
-  shares: { value: ({ model }) => model, receives: [] },
+  shares: { value: ({ model }) => model, receives: ["SizedPanes"] },
 }).make({
   init: ($) => $.props.initial ?? wide,
   update: {
+    SizedPanes: ($, { shares }) => $.evolve({ shares }),
     ChangedCompact: ($, { compact }) => $.evolve({ compact }),
     ChangedLandscape: ($, { landscape }) => $.evolve({ landscape }),
   },

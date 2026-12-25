@@ -21,6 +21,8 @@ import { NotebookMenu } from "../components/NotebookMenu.ts";
 import { DataImport } from "../components/DataImport.ts";
 import { JoinData } from "../components/JoinData.ts";
 import { notice } from "../components/Notice.ts";
+import { Frame } from "../components/Frame.ts";
+import * as Visits from "../components/Visits.ts";
 import * as Agent from "../agent/Agent.ts";
 import * as Bridge from "../agent/Bridge.ts";
 import { AppRoute, workspace } from "../routes.ts";
@@ -34,6 +36,8 @@ const LauncherPageMessage = UiSchema.TaggedEnum({
   FailedAddHost: { reason: Schema.String },
   AgentOpenedNotebook: { host: Schema.String, notebook: Schema.String },
   ChangedCatalogs: {},
+  ReadKept: { kept: Visits.Kept },
+  ToggledHost: { name: Schema.String },
 });
 
 const addressOf = (url: string) => {
@@ -66,10 +70,13 @@ const LauncherPageDef = Html.component({
     adding: Schema.Boolean,
     error: Schema.String,
     filter: Schema.String,
+    /** What this browser remembers of earlier visits. */
+    kept: Visits.Kept,
     /** The operations the agent's tools were last offered, space separated. */
     offered: Schema.NullOr(Schema.String),
   }),
   message: LauncherPageMessage,
+  reads: { frame: Frame },
   // The page that showed meanwhile offered the agent its own tools.
   restore: (model) => ({ ...model, offered: null }),
   queries: {
@@ -184,6 +191,63 @@ const notebookMarks = (notebook: Host.Notebook): ReadonlyArray<Mark> => {
   return logo === undefined ? [] : [{ logo, label: undefined }];
 };
 
+const NotebookRow = LauncherPageDef.fragment(
+  (
+    h,
+    host: Gateway.HostSummary,
+    catalog: Host.Catalog,
+    notebook: Host.Notebook,
+    engines: ReadonlyArray<Mark>,
+    /** The host's name, where the row stands outside its host's list. */
+    place: string | null,
+  ) => {
+    const views = h.props.views.filter((view) => View.available(view, notebook));
+
+    return h.li
+      .key(JSON.stringify([host.id, notebook.id]))
+      .class("notebook-choice")
+      .children(
+        h.a
+          .class("notebook-row")
+          .attr("href", AppRoute.print(workspace(host.id, notebook.id)))
+          .children(
+            h.span.class("notebook-row-text").children(
+              h.span.class("notebook-row-name").children(notebook.name),
+              h.span.class("notebook-row-meta").children(
+                h.span
+                  .class("notebook-status")
+                  .attr("data-tone", runtimeTone(notebook.runtime))
+                  .children(
+                    Dot(h, runtimeTone(notebook.runtime)),
+                    runtimeText(notebook.runtime),
+                  ),
+                place !== null && h.span.class("notebook-row-place").children(place),
+                place === null &&
+                  notebook.path !== null &&
+                  notebook.path !== notebook.name &&
+                  h.span
+                    .class("notebook-row-path md-mono")
+                    .attr("title", notebook.path)
+                    .children(notebook.path),
+              ),
+            ),
+            notebook.attachments.length > 0 && Presence(h, notebook.attachments, null),
+            LogoStack(h, engines),
+          ),
+        NotebookMenu(h, {
+          key: JSON.stringify([host.id, notebook.id]),
+          props: {
+            host: host.id,
+            projects: Host.creatable(catalog),
+            operations: catalog.operations,
+            notebook: { ...notebook, sourceVisible: null },
+            views,
+          },
+        }),
+      );
+  },
+);
+
 const NotebookRows = LauncherPageDef.fragment(
   (h, host: Gateway.HostSummary, catalog: Host.Catalog | undefined) => {
     if (
@@ -206,59 +270,99 @@ const NotebookRows = LauncherPageDef.fragment(
       .class("notebook-rows")
       .style({ "--slots": String(slots) })
       .children(
-        catalog.notebooks.map((notebook, index) => {
-          const views = h.props.views.filter((view) => View.available(view, notebook));
-          const engines = marks[index] ?? [];
-
-          return h.li
-            .key(notebook.id)
-            .class("notebook-choice")
-            .children(
-              h.a
-                .class("notebook-row")
-                .attr("href", AppRoute.print(workspace(host.id, notebook.id)))
-                .children(
-                  h.span.class("notebook-row-text").children(
-                    h.span.class("notebook-row-name").children(notebook.name),
-                    h.span.class("notebook-row-meta").children(
-                      h.span
-                        .class("notebook-status")
-                        .attr("data-tone", runtimeTone(notebook.runtime))
-                        .children(
-                          Dot(h, runtimeTone(notebook.runtime)),
-                          runtimeText(notebook.runtime),
-                        ),
-                      notebook.path !== null &&
-                        notebook.path !== notebook.name &&
-                        h.span
-                          .class("notebook-row-path md-mono")
-                          .attr("title", notebook.path)
-                          .children(notebook.path),
-                    ),
-                  ),
-                  notebook.attachments.length > 0 &&
-                    Presence(h, notebook.attachments, null),
-                  LogoStack(h, engines),
-                ),
-              NotebookMenu(h, {
-                key: JSON.stringify([host.id, notebook.id]),
-                props: {
-                  host: host.id,
-                  projects: Host.creatable(catalog),
-                  operations: catalog.operations,
-                  notebook: { ...notebook, sourceVisible: null },
-                  views,
-                },
-              }),
-            );
-        }),
+        catalog.notebooks.map((notebook, index) =>
+          NotebookRow(h, host, catalog, notebook, marks[index] ?? [], null),
+        ),
       );
   },
 );
 
+/** How many of the documents opened last a compact launcher repeats at its top. */
+const recentLimit = 4;
+
+/** The documents opened last that a host still serves, the latest first. */
+const recentOf = (
+  visits: ReadonlyArray<Visits.Visit>,
+  served: ReadonlyArray<{
+    readonly host: Gateway.HostSummary;
+    readonly catalog: Host.Catalog;
+  }>,
+) =>
+  visits
+    .flatMap((visit) =>
+      served.flatMap(({ host, catalog }) =>
+        catalog.notebooks.flatMap((notebook) => {
+          const candidate = Visits.visitOf(host.name, notebook);
+          return candidate.host === visit.host && candidate.document === visit.document
+            ? [{ host, catalog, notebook }]
+            : [];
+        }),
+      ),
+    )
+    .slice(0, recentLimit);
+
 /** How a host reached the gateway, when the gateway didn't start it. */
 const sourceLabel = (source: string) =>
   source === "local" ? "Discovered" : source === "manual" ? "Added" : null;
+
+const HostMark = LauncherPageDef.fragment((h, engine: ReturnType<typeof engineOf>) =>
+  h.span
+    .class("host-mark")
+    .attrs({ title: engine.label, "aria-hidden": "true" })
+    .children(
+      engine.logos.length === 0
+        ? Icon(h, "server", 20)
+        : engine.logos.map((logo, index) =>
+            index === 0
+              ? Logo(h, logo, 22)
+              : h.span.class("host-mark-badge").children(Logo(h, logo, 12)),
+          ),
+    ),
+);
+
+const HostDocuments = LauncherPageDef.fragment(
+  (h, host: Gateway.HostSummary, catalog: Host.Catalog | undefined, failed: boolean) =>
+    failed
+      ? h.p
+          .class("host-empty md-caption")
+          .children(
+            host.source === "local"
+              ? "Its discovery record remains. Check whether the host is running."
+              : "The host catalog is unavailable. Check the host and its credentials.",
+          )
+      : NotebookRows(h, host, catalog),
+);
+
+const HostActions = LauncherPageDef.fragment(
+  (h, host: Gateway.HostSummary, catalog: Host.Catalog | undefined) => {
+    if (catalog === undefined) {
+      return null;
+    }
+    const importProjects = Host.importable(catalog);
+    const joinProjects = Host.joinable(catalog);
+
+    return h.footer.class("host-card-actions").children(
+      NotebookMenu(h, {
+        key: JSON.stringify([host.id]),
+        props: {
+          host: host.id,
+          projects: Host.creatable(catalog),
+          operations: catalog.operations,
+        },
+      }),
+      importProjects.length > 0 &&
+        DataImport(h, {
+          key: host.id,
+          props: { host: host.id, projects: importProjects },
+        }),
+      joinProjects.length > 0 &&
+        JoinData(h, {
+          key: host.id,
+          props: { host: host.id, projects: joinProjects },
+        }),
+    );
+  },
+);
 
 const HostCard = LauncherPageDef.fragment(
   (
@@ -268,8 +372,6 @@ const HostCard = LauncherPageDef.fragment(
     failed: boolean,
   ) => {
     const engine = engineOf(host.engine);
-    const importProjects = catalog ? Host.importable(catalog) : [];
-    const joinProjects = catalog ? Host.joinable(catalog) : [];
     const source = sourceLabel(host.source);
     const meta = [
       host.engine !== "unknown" && engine.label !== host.name ? engine.label : null,
@@ -284,71 +386,115 @@ const HostCard = LauncherPageDef.fragment(
         "data-failed": failed ? "" : undefined,
       })
       .children(
-        h.header.class("host-card-head").children(
-          h.span
-            .class("host-mark")
-            .attrs({ title: engine.label, "aria-hidden": "true" })
-            .children(
-              engine.logos.length === 0
-                ? Icon(h, "server", 20)
-                : engine.logos.map((logo, index) =>
-                    index === 0
-                      ? Logo(h, logo, 22)
-                      : h.span.class("host-mark-badge").children(Logo(h, logo, 12)),
-                  ),
-            ),
-          h.div
-            .class("host-card-title")
-            .children(
-              h.h2.class("host-card-name").attr("title", host.name).children(host.name),
-              h.span
-                .class("host-card-meta")
-                .attr("title", host.url)
-                .children(meta.join(" · ")),
-            ),
-          source !== null && Tag(h).children(source),
-        ),
+        h.header
+          .class("host-card-head")
+          .children(
+            HostMark(h, engine),
+            h.div
+              .class("host-card-title")
+              .children(
+                h.h2
+                  .class("host-card-name")
+                  .attr("title", host.name)
+                  .children(host.name),
+                h.span
+                  .class("host-card-meta")
+                  .attr("title", host.url)
+                  .children(meta.join(" · ")),
+              ),
+            source !== null && Tag(h).children(source),
+          ),
         h.p
           .class("host-card-description md-caption")
           .attrs({ title: host.description ?? undefined })
           .children(host.description ?? ""),
-        failed
-          ? h.p
-              .class("host-empty md-caption")
-              .children(
-                host.source === "local"
-                  ? "Its discovery record remains. Check whether the host is running."
-                  : "The host catalog is unavailable. Check the host and its credentials.",
-              )
-          : NotebookRows(h, host, catalog),
-        catalog !== undefined &&
-          h.footer.class("host-card-actions").children(
-            NotebookMenu(h, {
-              key: JSON.stringify([host.id]),
-              props: {
-                host: host.id,
-                projects: Host.creatable(catalog),
-                operations: catalog.operations,
-              },
-            }),
-            importProjects.length > 0 &&
-              DataImport(h, {
-                key: host.id,
-                props: { host: host.id, projects: importProjects },
-              }),
-            joinProjects.length > 0 &&
-              JoinData(h, {
-                key: host.id,
-                props: { host: host.id, projects: joinProjects },
-              }),
-          ),
+        HostDocuments(h, host, catalog, failed),
+        HostActions(h, host, catalog),
+      );
+  },
+);
+
+/** A host's place in a compact launcher: a header that folds its documents away. */
+const HostSection = LauncherPageDef.fragment(
+  (
+    h,
+    host: Gateway.HostSummary,
+    catalog: Host.Catalog | undefined,
+    failed: boolean,
+    folded: boolean,
+  ) => {
+    const engine = engineOf(host.engine);
+    const count = catalog?.notebooks.length;
+    const list = `documents-${host.id}`;
+
+    return h.section
+      .key(host.id)
+      .class("host-section")
+      .attrs({ "data-failed": failed ? "" : undefined, "aria-label": host.name })
+      .children(
+        h.h2.class("host-section-heading").children(
+          h.button
+            .class("host-section-head")
+            .attrs({
+              type: "button",
+              "aria-expanded": folded ? "false" : "true",
+              "aria-controls": folded ? undefined : list,
+            })
+            .on("click", LauncherPageMessage.ToggledHost({ name: host.name }))
+            .children(
+              HostMark(h, engine),
+              h.span
+                .class("host-section-title")
+                .children(
+                  h.span.class("host-card-name").children(host.name),
+                  h.span
+                    .class("host-card-meta")
+                    .children(
+                      failed
+                        ? "Not answering"
+                        : count === undefined
+                          ? "Reading the catalog…"
+                          : `${count} ${count === 1 ? "document" : "documents"}`,
+                    ),
+                ),
+              Icon(h, "chevron-down", 18),
+            ),
+        ),
+        !folded &&
+          h.div
+            .id(list)
+            .children(
+              HostDocuments(h, host, catalog, failed),
+              HostActions(h, host, catalog),
+            ),
       );
   },
 );
 
 export const LauncherPage = LauncherPageDef.make({
-  init: () => ({ adding: false, error: "", filter: "", offered: null }),
+  init: ($) =>
+    $.set({
+      adding: false,
+      error: "",
+      filter: "",
+      kept: Visits.nothing,
+      offered: null,
+    }).run(
+      Visits.ReadKept.make({}).pipe(
+        Command.map((kept) => LauncherPageMessage.ReadKept({ kept })),
+      ),
+    ),
   update: {
+    ReadKept: ($, { kept }) => $.evolve({ kept }),
+    ToggledHost: ($, { name }) => {
+      const { kept } = $.model;
+      const folded = kept.folded.includes(name)
+        ? kept.folded.filter((other) => other !== name)
+        : [...kept.folded, name];
+      return $.evolve({ kept: { ...kept, folded } }).run(
+        Visits.KeepFolded.make({ folded }),
+      );
+    },
     ChangedCatalogs: ($) => {
       const operations = advertised($.queries.hosts, $.queries.catalogs);
       const offered = operations?.join(" ") ?? null;
@@ -395,10 +541,28 @@ export const LauncherPage = LauncherPageDef.make({
     const catalogs = h.queries.catalogs;
 
     const query = model.filter.trim().toLowerCase();
+    const { compact } = h.reads.frame;
+    const catalogOf = (host: Gateway.HostSummary) => {
+      const result = catalogs.find((entry) => entry.args.host === host.id)?.result;
+      return result && AsyncResult.isSuccess(result) ? result.value : undefined;
+    };
+    const card = (
+      host: Gateway.HostSummary,
+      catalog: Host.Catalog | undefined,
+      failed: boolean,
+    ) =>
+      compact
+        ? HostSection(
+            h,
+            host,
+            catalog,
+            failed,
+            query === "" && model.kept.folded.includes(host.name),
+          )
+        : HostCard(h, host, catalog, failed);
     const cards = hosts.flatMap((host) => {
       const result = catalogs.find((entry) => entry.args.host === host.id)?.result;
-      const catalog =
-        result && AsyncResult.isSuccess(result) ? result.value : undefined;
+      const catalog = catalogOf(host);
       const failed = result !== undefined && AsyncResult.isFailure(result);
       if (
         !query ||
@@ -406,7 +570,7 @@ export const LauncherPage = LauncherPageDef.make({
           name.toLowerCase().includes(query),
         )
       ) {
-        return [HostCard(h, host, catalog, failed)];
+        return [card(host, catalog, failed)];
       }
       if (!catalog) {
         return [];
@@ -416,10 +580,35 @@ export const LauncherPage = LauncherPageDef.make({
           name.toLowerCase().includes(query),
         ),
       );
-      return notebooks.length > 0
-        ? [HostCard(h, host, { ...catalog, notebooks }, false)]
-        : [];
+      return notebooks.length > 0 ? [card(host, { ...catalog, notebooks }, false)] : [];
     });
+
+    const recent =
+      compact && query === ""
+        ? recentOf(
+            model.kept.visits,
+            hosts.flatMap((host) => {
+              const catalog = catalogOf(host);
+              return catalog === undefined ? [] : [{ host, catalog }];
+            }),
+          )
+        : [];
+    const filter =
+      hosts.length > 0 &&
+      h.div.class("launcher-search").children(
+        Icon(h, "search", 18),
+        h.input
+          .class("md-input notebook-filter")
+          .attrs({
+            type: "search",
+            placeholder: "Filter documents or hosts",
+            "aria-label": "Filter documents or hosts",
+            enterkeyhint: "search",
+            autocapitalize: "none",
+          })
+          .value(model.filter)
+          .on("input", ({ value }) => LauncherPageMessage.Filtered({ value })),
+      );
 
     return h.div.class("launcher").children(
       h.header.class("app-bar").children(
@@ -441,7 +630,10 @@ export const LauncherPage = LauncherPageDef.make({
                 h.div.children(
                   dialog
                     .trigger(Button(h, { variant: "secondary" }))
-                    .children(Icon(h, "plus"), "Add host"),
+                    .children(
+                      Icon(h, "plus"),
+                      h.span.class("add-host-text").children("Add host"),
+                    ),
                   dialog.portal(h.div)?.children(
                     dialog.backdrop(h.div.class("md-dialog-backdrop")),
                     dialog.popup(h.div.class("md-dialog")).children(
@@ -517,19 +709,30 @@ export const LauncherPage = LauncherPageDef.make({
         ),
       ),
       h.main.class("launcher-main").children(
-        h.header.class("launcher-heading").children(
-          h.h1.class("md-display").children("Documents"),
-          hosts.length > 0 &&
-            h.input
-              .class("md-input notebook-filter")
-              .attrs({
-                type: "search",
-                placeholder: "Filter documents or hosts",
-                "aria-label": "Filter documents or hosts",
-              })
-              .value(model.filter)
-              .on("input", ({ value }) => LauncherPageMessage.Filtered({ value })),
-        ),
+        h.header
+          .class("launcher-heading")
+          .children(h.h1.class("md-display").children("Documents"), filter),
+        recent.length > 0 &&
+          h.section
+            .class("launcher-recent")
+            .attr("aria-label", "Recent")
+            .children(
+              h.h2.class("launcher-section-title").children("Recent"),
+              h.ul
+                .class("notebook-rows")
+                .children(
+                  recent.map(({ host, catalog, notebook }) =>
+                    NotebookRow(
+                      h,
+                      host,
+                      catalog,
+                      notebook,
+                      notebookMarks(notebook),
+                      host.name,
+                    ),
+                  ),
+                ),
+            ),
         AsyncResult.isFailure(h.queries.hosts)
           ? h.p
               .class("launcher-error")

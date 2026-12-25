@@ -10,6 +10,7 @@ import { UiSchema } from "effect/ui";
 import { Menu } from "effect/ui/kit";
 import { Html } from "effect/ui/html";
 import { Icon, isIconName } from "@mori/design";
+import { SrOnly } from "@mori/design/Kit";
 import * as View from "@mori/view/View";
 import { Schema } from "effect";
 
@@ -25,7 +26,7 @@ const places = 5;
 export const arrange = <V extends Pick<View.Info, "id">>(
   views: ReadonlyArray<V>,
   open: ReadonlyArray<string>,
-): { readonly tabs: ReadonlyArray<V>; readonly more: ReadonlyArray<V> } => {
+) => {
   const first = [...new Set(open)].flatMap((id) =>
     views.filter((view) => view.id === id),
   );
@@ -57,6 +58,8 @@ export const ViewBar = Html.component({
     current: Schema.String,
     /** The view in the sheet over it, or null. */
     sheet: Schema.NullOr(Schema.String),
+    /** The view where something waits for the person's answer, or null. */
+    asking: Schema.NullOr(Schema.String),
   }),
   model: Schema.Struct({ listing: Schema.Boolean }),
   message: ViewBarMessage,
@@ -72,15 +75,18 @@ export const ViewBar = Html.component({
       $.evolve({ listing: false }).emit(ViewBarEvents.Picked({ view })),
   },
   view: (h, model) => {
-    const { current, open, sheet, views } = h.props;
+    const { asking, current, open, sheet, views } = h.props;
     const { tabs, more } = arrange(views, open);
     // A view without a tab of its own lends More its name while it shows.
     const hidden = more.find((view) => view.id === current);
-    const face = (icon: string, title: string) => [
+    const asksHere = more.some((view) => view.id === asking);
+    const face = (icon: string, title: string, asks: boolean) => [
       h.span
         .class("view-tab-icon")
+        .attr("data-asks", asks ? "" : undefined)
         .children(isIconName(icon) ? Icon(h, icon, 21) : null),
       h.span.class("view-tab-title").children(title),
+      asks && SrOnly(h).children("waits for your answer"),
     ];
 
     return h.nav
@@ -102,7 +108,7 @@ export const ViewBar = Html.component({
                   : undefined,
             })
             .on("click", ViewBarMessage.ClickedTab({ view: view.id }))
-            .children(...face(view.icon, view.title)),
+            .children(...face(view.icon, view.title, view.id === asking)),
         ),
         more.length > 0 &&
           Menu(h, {
@@ -136,8 +142,8 @@ export const ViewBar = Html.component({
                   })
                   .children(
                     ...(hidden === undefined
-                      ? face("more", "More")
-                      : face(hidden.icon, hidden.title)),
+                      ? face("more", "More", asksHere)
+                      : face(hidden.icon, hidden.title, asksHere)),
                   ),
                 menu.positioner(h.div.class("md-positioner")).children(
                   menu.popup(h.div.class("md-popup view-menu")).children(

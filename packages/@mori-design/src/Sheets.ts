@@ -1,0 +1,225 @@
+/**
+ * Popups and dialogs as bottom sheets in a compact window.
+ *
+ * A component draws a `Menu`, `Select`, `Popover` or `Dialog` of `effect/ui/kit` with
+ * the design's classes, `md-popup` and `md-dialog`, and `style.css` makes a sheet of it
+ * in a window that {@link compact} matches. {@link layer} adds what styles can't: a sheet
+ * follows a finger that pulls it down and closes when let go, and the system's Back
+ * gesture closes a sheet instead of leaving the page. Both ask the component to close,
+ * as Escape does, so one that refuses to stays open.
+ *
+ * @example
+ * ```ts
+ * import * as Sheets from "@mori/design/Sheets";
+ *
+ * BrowserHost.mount(App, props, root).pipe(
+ *   Layer.provide(Sheets.layer),
+ *   Layer.provide(BrowserRouter.layer({ routes })),
+ * );
+ * ```
+ *
+ * @module
+ */
+import { Effect, Layer, Predicate, Stream } from "effect";
+import { Router } from "effect/ui";
+import * as BackStep from "./BackStep.ts";
+import { compact } from "./Compact.ts";
+
+/** A sheet that is open and not on its way out. */
+const opened =
+  ":is(.md-positioner:not([data-anchored]):popover-open > .md-popup, :popover-open .md-dialog):not([data-ending-style])";
+
+/** Marks a history entry as the step of a sheet. */
+const mark = "mori/sheet";
+
+const isMarked = (state: unknown) => Predicate.hasProperty(state, mark);
+
+/** The sheet on top: the one opened last, since each opens over the one before it. */
+const top = () => [...document.querySelectorAll<HTMLElement>(opened)].at(-1);
+
+/** Asks the component behind a sheet to close it. */
+const dismiss = (sheet: HTMLElement) => {
+  const focused = document.activeElement;
+  const target = focused !== null && sheet.contains(focused) ? focused : sheet;
+  target.dispatchEvent(
+    new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+  );
+};
+
+/** Whether content between `target` and the sheet is scrolled down, so a pull scrolls it. */
+const scrolledIn = (sheet: HTMLElement, target: Element) => {
+  for (let node: Element | null = target; node !== null; node = node.parentElement) {
+    if (node.scrollTop > 0) {
+      return true;
+    }
+    if (node === sheet) {
+      return false;
+    }
+  }
+  return false;
+};
+
+/** How far down a sheet a finger may grab it whatever its content does. */
+const grip = 40;
+
+/** The speed, in pixels per millisecond, at which a short pull closes a sheet. */
+const flick = 0.5;
+
+/** Lets a finger pull sheets down until `signal` aborts. */
+const followFingers = (signal: AbortSignal) => {
+  document.addEventListener(
+    "touchstart",
+    (start) => {
+      const [finger] = start.touches;
+      if (
+        start.touches.length !== 1 ||
+        finger === undefined ||
+        !globalThis.matchMedia(compact).matches
+      ) {
+        return;
+      }
+      const from = document.elementFromPoint(finger.clientX, finger.clientY);
+      const sheet = from?.closest<HTMLElement>(opened) ?? null;
+      if (
+        from === null ||
+        sheet === null ||
+        from.closest("input, textarea, [data-swipe-ignore]") !== null
+      ) {
+        return;
+      }
+      const held = finger.clientY - sheet.getBoundingClientRect().top < grip;
+      if (!held && scrolledIn(sheet, from)) {
+        return;
+      }
+      const gesture = new AbortController();
+      const during = AbortSignal.any([signal, gesture.signal]);
+      let pulling = false;
+      let last = { y: finger.clientY, at: start.timeStamp, speed: 0 };
+      const settle = () => {
+        gesture.abort();
+        delete sheet.dataset.dragging;
+      };
+      sheet.addEventListener(
+        "touchmove",
+        (move) => {
+          const [now] = move.touches;
+          if (now === undefined || move.touches.length !== 1) {
+            sheet.style.removeProperty("--sheet-drag");
+            return settle();
+          }
+          const y = now.clientY - finger.clientY;
+          if (!pulling) {
+            if (y <= Math.abs(now.clientX - finger.clientX)) {
+              return y === 0 ? undefined : settle();
+            }
+            pulling = true;
+            sheet.dataset.dragging = "";
+          }
+          move.preventDefault();
+          const elapsed = Math.max(1, move.timeStamp - last.at);
+          last = {
+            y: now.clientY,
+            at: move.timeStamp,
+            speed: (now.clientY - last.y) / elapsed,
+          };
+          sheet.style.setProperty("--sheet-drag", `${Math.max(0, y)}px`);
+        },
+        { passive: false, signal: during },
+      );
+      const release = (end: TouchEvent) => {
+        settle();
+        if (!pulling) {
+          return;
+        }
+        const pulled = last.y - finger.clientY;
+        const resting = end.timeStamp - last.at > 100;
+        const closes =
+          end.type === "touchend" &&
+          (pulled > sheet.offsetHeight * 0.4 ||
+            (!resting && last.speed > flick && pulled > 16));
+        if (closes) {
+          dismiss(sheet);
+        }
+        // The exit starts where the finger left the sheet. One that stays slides back.
+        requestAnimationFrame(() => {
+          if (sheet.dataset.endingStyle === undefined) {
+            sheet.style.removeProperty("--sheet-drag");
+          }
+        });
+      };
+      sheet.addEventListener("touchend", release, { signal: during });
+      sheet.addEventListener("touchcancel", release, { signal: during });
+    },
+    { capture: true, passive: true, signal },
+  );
+};
+
+/** Gives the sheets of the page a step in its history until `signal` aborts. */
+const followBack = (router: Router.Router, signal: AbortSignal) => {
+  let state = BackStep.none;
+  const index = () => router.location().index;
+  const reconcile = () => {
+    const open = globalThis.matchMedia(compact).matches && top() !== undefined;
+    const [next, action] = BackStep.follow(state, { open, index: index() });
+    state = next;
+    if (action === "push") {
+      const entry = Predicate.isObject(history.state) ? history.state : {};
+      history.pushState({ ...entry, [mark]: true }, "");
+    }
+    if (action === "back") {
+      history.back();
+    }
+  };
+  globalThis.addEventListener(
+    "popstate",
+    (event) => {
+      const [next, arrival] = BackStep.arrive(state, {
+        open: top() !== undefined,
+        index: index(),
+        marked: isMarked(event.state),
+      });
+      state = next;
+      if (arrival === "navigated") {
+        return;
+      }
+      // The router stays where it is, so it must not hear of the move.
+      event.stopImmediatePropagation();
+      if (arrival === "pass") {
+        return history.back();
+      }
+      // The router may have replaced its address on the step, and the entry under it
+      // still has the one before.
+      const { url, hash } = router.location();
+      if (location.pathname + location.search + location.hash !== url + hash) {
+        history.replaceState(history.state, "", url + hash);
+      }
+      if (arrival === "close") {
+        const sheet = top();
+        if (sheet !== undefined) {
+          dismiss(sheet);
+        }
+      }
+      // A sheet that refused to close, or one below it, gets a step of its own.
+      requestAnimationFrame(() => requestAnimationFrame(reconcile));
+    },
+    { capture: true, signal },
+  );
+  document.addEventListener("toggle", reconcile, { capture: true, signal });
+  return reconcile;
+};
+
+/** Gives the page's sheets their gestures. Provide it under the browser's router. */
+export const layer = Layer.effectDiscard(
+  Effect.gen(function* () {
+    const router = yield* Router.Router;
+    const controller = new AbortController();
+    yield* Effect.addFinalizer(() => Effect.sync(() => controller.abort()));
+    followFingers(controller.signal);
+    const reconcile = followBack(router, controller.signal);
+    // A page that goes takes its sheets with it, which no event reports.
+    yield* router.settled.pipe(
+      Stream.runForEach(() => Effect.sync(reconcile)),
+      Effect.forkScoped,
+    );
+  }),
+);
