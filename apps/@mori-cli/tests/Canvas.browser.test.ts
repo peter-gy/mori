@@ -92,6 +92,13 @@ async function phone(file: string, view: "canvas" | "graph") {
     isMobile: true,
   });
   const page = await context.newPage();
+  /** The requests a server refused. */
+  const refused: Array<string> = [];
+  page.on("response", (response) => {
+    if (response.status() >= 400) {
+      refused.push(`${response.url()} ${response.status()}`);
+    }
+  });
   await page.goto(launch);
   const path = await page
     .getByRole("link", { name: new RegExp(`^${file}\\.js`) })
@@ -129,7 +136,7 @@ async function phone(file: string, view: "canvas" | "graph") {
     });
   return {
     context,
-    trouble,
+    refused,
     page,
     card: (at: number) => page.locator(`[data-node]`).nth(at),
     /** Moves fingers from `from` to `to`, and lifts them unless they stay. */
@@ -200,7 +207,7 @@ const boxOf = async (locator: Playwright.Locator) => {
 };
 
 it("opens a phone on the first card and holds only the outputs near the camera", async () => {
-  const { context, page, card, rested, slide, trouble } = await phone("look", "canvas");
+  const { context, page, card, rested, slide, refused } = await phone("look", "canvas");
   try {
     const { zoom, layer } = await rested();
     // The first card is as wide as the screen, less its margins.
@@ -237,7 +244,7 @@ it("opens a phone on the first card and holds only the outputs near the camera",
     }
     // The page asks for nothing a gateway refuses, such as a layout file for a document
     // that keeps its canvas itself.
-    expect(trouble.filter((line) => / [45]\d\d$/.test(line))).toEqual([]);
+    expect(refused).toEqual([]);
   } finally {
     await context.close();
   }
