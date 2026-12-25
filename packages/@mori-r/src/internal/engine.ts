@@ -548,6 +548,9 @@ export function spawn(
       // An interrupt that R ignored still ended the command the cell waited for, so what
       // the cell made of that is no result.
       if (event.status === "cancelled" || interrupted) {
+        if (event.status === "succeeded" && event.table) {
+          NodeFs.rmSync(event.table.path, { force: true });
+        }
         if (task.request.kind === "run") {
           sendLine({ kind: "forget", names: task.request.outputs });
         } else if (task.request.kind === "load") {
@@ -628,10 +631,21 @@ export function spawn(
           data: Media.themeSvg(event.svg, event.alt ?? undefined),
         };
       } else if (event.table !== null && event.table !== undefined) {
-        const built = Media.relation(event.table);
+        const { table } = event;
+        const built = Result.try(() =>
+          Media.relation(table, NodeFs.readFileSync(table.path)),
+        );
 
-        output = built.output;
-        rows = built.rows;
+        NodeFs.rmSync(table.path, { force: true });
+        if (Result.isFailure(built)) {
+          task.resolve({
+            result: refused(`R's table did not reach mori: ${String(built.failure)}`),
+            updated,
+          });
+          pump();
+          return;
+        }
+        ({ output, rows } = built.success);
       }
 
       task.resolve({

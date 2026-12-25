@@ -18,6 +18,27 @@ export const Variable = Schema.Struct({
 
 export type Variable = typeof Variable.Type;
 
+/**
+ * A data frame the worker wrote to the file at `path`, column after column, which the
+ * engine reads and deletes. It holds only the first rows of a table too large to keep.
+ */
+const Frame = Schema.Struct({
+  rows: Schema.Number,
+  path: Schema.String,
+  columns: Schema.Array(
+    Schema.Struct({
+      name: Schema.String,
+      /** Little-endian doubles or 32-bit integers, or one JSON array. */
+      kind: Schema.Literals(["double", "integer", "json"]),
+      bytes: Schema.Number,
+      /** Whether text in the column spells a number that is not finite. */
+      numeric: Schema.Boolean,
+    }),
+  ),
+});
+
+export type Frame = typeof Frame.Type;
+
 /** A cell or scratch execution result returned to the runtime. */
 export type Result =
   | {
@@ -96,16 +117,7 @@ export const WireEvent = Schema.Union([
     output: Schema.optionalKey(Schema.NullOr(Media)),
     svg: Schema.optionalKey(Schema.NullOr(Schema.String)),
     alt: Schema.optionalKey(Schema.NullOr(Schema.String)),
-    table: Schema.optionalKey(
-      Schema.NullOr(
-        Schema.Struct({
-          columns: Schema.Array(Schema.String),
-          /** The columns of numbers, whose text cells spell the ones that are not finite. */
-          numeric: Schema.Array(Schema.String),
-          rows: Schema.Array(Schema.Record(Schema.String, Schema.Json)),
-        }),
-      ),
-    ),
+    table: Schema.optionalKey(Schema.NullOr(Frame)),
     variables: Schema.optionalKey(Schema.Array(Variable)),
     updated: Schema.optionalKey(Schema.Array(Variable)),
     json: Schema.optionalKey(Schema.NullOr(Schema.String)),

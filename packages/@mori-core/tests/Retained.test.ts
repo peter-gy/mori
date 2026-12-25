@@ -36,7 +36,7 @@ it("keeps a table until its cell shows another result or its run is released", (
 });
 
 it("shows a table past the document's limit without rows and says so", () => {
-  const tables = Retained.make(Retained.sizeOf(rows));
+  const tables = Retained.make(Rows.sizeOf(rows));
   const show = (cell: string) =>
     tables.show({
       executionId: Ids.execution(),

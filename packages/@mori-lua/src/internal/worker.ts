@@ -20,11 +20,11 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFs from "node:fs";
 import * as NodeWorker from "node:worker_threads";
 import * as Rows from "@mori/relations";
-import { unviewed } from "@mori/relations/Html";
+import { maxRows as drawnRows, present } from "@mori/relations/Html";
 import * as Console from "@mori/core/Console";
 import * as Table from "@mori/core/Table";
 import * as Transfer from "@mori/core/Transfer";
-import { Result, Schema } from "effect";
+import { Option, Result, Schema } from "effect";
 import { LuaFactory } from "wasmoon";
 import * as Chart from "@mori/design/Chart";
 import * as Media from "./media.ts";
@@ -39,7 +39,7 @@ const revisions = new Map<string, { executionId: string; update: number }>();
 /** Runs cancelled so far, which the shared slot only remembers one of. */
 const cancelled = new Set<number>();
 
-const post = (reply: Messages.Reply) => port?.postMessage(reply);
+const post = (reply: Messages.Reply) => Messages.send(port, reply);
 const append = Console.writer(shared.console, () => post({ kind: "console" }));
 
 /** The execution Lua code runs for, and the generation it stops at. */
@@ -91,15 +91,57 @@ const theme = (() => {
   return `{ ${fields.join(", ")}, series = { ${series.map((color) => text(color)).join(", ")} }, stylesheet = ${text(Chart.stylesheet)} }`;
 })();
 
-lua.global.set("__mori_host", [stopped, write, Media.png]);
-/** The text that stands for NaN in the JSON of rows, which no cell can know. */
+/** The text that stands for NaN in the JSON of exported rows, which no cell can know. */
 const nan = NodeCrypto.randomUUID();
+/** The key of the object that spells a number JSON cannot hold, which no cell can know. */
+const exact = NodeCrypto.randomUUID();
+/** The table the running cell shows, whose columns arrive one by one. */
+let shown: { readonly rows: number; readonly columns: Array<Rows.Column> } | null =
+  null;
+
+/** Begins the table a cell shows and answers how many of its rows to send. */
+const tableOf = (rows: number, columns: number) => {
+  shown = { rows, columns: [] };
+
+  return Rows.refusal(rows, columns) === undefined ? rows : Math.min(rows, drawnRows);
+};
+
+/** The table the cell has shown, whose columns the calls above filled. */
+const taken = () => shown;
+
+const decodeExact = Schema.decodeUnknownOption(
+  Schema.Struct({ [exact]: Schema.String }),
+);
+
+/** Takes one column of that table, as a JSON array of the rows asked for. */
+const columnOf = (name: string, marked: boolean, json: string) => {
+  const values: unknown = JSON.parse(json);
+
+  if (Array.isArray(values)) {
+    shown?.columns.push({
+      name,
+      values: marked
+        ? values.map((value: unknown) => {
+            const spelled = decodeExact(value);
+
+            return Option.isNone(spelled)
+              ? value
+              : /^-?\d+$/.test(spelled.value[exact])
+                ? new Rows.NumberText(spelled.value[exact])
+                : Number(spelled.value[exact]);
+          })
+        : values,
+    });
+  }
+};
+
+lua.global.set("__mori_host", [stopped, write, Media.png, tableOf, columnOf]);
 const [run, bind, exportJson, forget, bound] = decodeEntries(
   lua.doStringSync(
     `local host = __mori_host
      __mori_host = nil
      local prelude = assert(load(${JSON.stringify(prelude)}, "=prelude"))
-     return { prelude(host[1], host[2], host[3], ${theme}, ${JSON.stringify(nan)}) }`,
+     return { prelude(host[1], host[2], host[3], host[4], host[5], ${theme}, ${JSON.stringify(nan)}, ${JSON.stringify(exact)}) }`,
   ),
 );
 const version = String(lua.global.get("_VERSION"));
@@ -111,7 +153,6 @@ const decodeRun = Schema.decodeUnknownSync(
         Schema.Struct({
           status: Schema.Literal("succeeded"),
           output: Schema.NullOr(Messages.Media),
-          records: Schema.NullOr(Schema.String),
           variables: Schema.Array(Messages.Variable),
         }),
         Messages.Result.members[1],
@@ -178,23 +219,6 @@ const failed = (error: unknown): Messages.Result => {
   };
 };
 
-/** Shows records as a relation and, for clients without one, as an HTML table. */
-function records(
-  text: string,
-): Pick<Extract<Messages.Result, { status: "succeeded" }>, "output" | "rows"> {
-  const rows = parseRows(text) ?? [];
-  const columns = [...new Set(rows.flatMap((row) => Object.keys(row)))];
-  const output = { mimetype: "text/html", data: Media.table(rows, columns) };
-
-  try {
-    const snapshot = Rows.fromRecords(rows);
-
-    return snapshot.columns.length > 0 ? { output, rows: snapshot } : { output };
-  } catch (error) {
-    return { output: unviewed(output, error) };
-  }
-}
-
 function evaluate(request: typeof Messages.Run.Type) {
   const context: Context = {
     executionId: request.executionId,
@@ -207,6 +231,7 @@ function evaluate(request: typeof Messages.Run.Type) {
     return { result: { status: "cancelled" as const }, updated: [] };
   }
   current = context;
+  shown = null;
 
   try {
     const reply = decodeRun(
@@ -232,8 +257,9 @@ function evaluate(request: typeof Messages.Run.Type) {
     for (const name of request.outputs) {
       revisions.set(name, { executionId: request.executionId, update: 0 });
     }
-    const { output, records: shown, variables } = reply.result;
-    const display = shown === null ? { output } : records(shown);
+    const { output, variables } = reply.result;
+    const table = taken();
+    const display = table === null ? { output } : present(table.columns, table.rows);
 
     return {
       result: { status: "succeeded" as const, ...display, variables },
@@ -243,6 +269,7 @@ function evaluate(request: typeof Messages.Run.Type) {
     return { result: failed(error), updated: [] };
   } finally {
     current = null;
+    shown = null;
   }
 }
 

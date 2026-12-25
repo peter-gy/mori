@@ -72,18 +72,16 @@ describe("a value's text", () => {
       bytes: Arrow.vectorFromArray([bytes], new Arrow.Binary()),
     });
 
-    expect(ArrowRows.capture(Arrow.tableFromIPC(Arrow.tableToIPC(table))).data).toEqual(
-      [
-        [
-          "2026-01-02 03:04:05.678",
-          "2026-01-02T03:04:05.678Z",
-          "2026-01-02",
-          "01:02:03.5",
-          "0.1",
-          "0x61ff",
-        ],
-      ],
-    );
+    const captured = ArrowRows.capture(Arrow.tableFromIPC(Arrow.tableToIPC(table)));
+
+    expect(captured.values.map((column) => Rows.textAt(column, 0))).toEqual([
+      "2026-01-02 03:04:05.678",
+      "2026-01-02T03:04:05.678Z",
+      "2026-01-02",
+      "01:02:03.5",
+      "0.1",
+      "0x61ff",
+    ]);
   });
 
   it("is whole except in a drawn table, which says where it stops", () => {

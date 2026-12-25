@@ -253,7 +253,7 @@ export function decode(media: Media): Inline | null {
         inline = {
           revision: Relations.Revision.make(revision(type, media.data)),
           columns: table.columns,
-          rows: table.data.length,
+          rows: table.rows,
           query: (request) => Query.query(table, request),
         };
       }

@@ -250,8 +250,13 @@ it("keeps the namespace when an interrupt comes while a large table is encoded",
 
   try {
     await run("kept <- 41", [], ["kept"]);
-    // Reading the rows takes R a fraction of a second, and encoding them several.
-    const shown = run("data.frame(a = seq_len(40000), b = runif(40000))", [], []);
+    // Reading the rows takes R a fraction of a second, and encoding a column of lists,
+    // which it does value by value, several.
+    const shown = run(
+      "d <- data.frame(a = seq_len(1e6))\nd$b <- as.list(d$a)\nd",
+      [],
+      [],
+    );
 
     await NodeTimers.setTimeout(1500);
     engine.interrupt();

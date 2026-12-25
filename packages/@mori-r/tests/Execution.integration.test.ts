@@ -4,7 +4,14 @@ import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
 import * as Chart from "@mori/design/Chart";
 import { describe, expect, it } from "@effect/vitest";
-import { data, cellFile, open, result, until } from "@mori/core/testing/Served";
+import {
+  cellFile,
+  data,
+  greatest,
+  open,
+  result,
+  until,
+} from "@mori/core/testing/Served";
 import { implementation } from "../src/host.ts";
 import * as R from "../src/R.ts";
 
@@ -26,6 +33,30 @@ async function ran(cells: Readonly<Record<string, string>>) {
 }
 
 describe("R execution", () => {
+  it("keeps a data frame of 300,000 rows for the table viewer", async () => {
+    const code = [
+      "id <- seq_len(300000)",
+      "data.frame(id, name = paste0('n', id %% 1000), value = id / 2)",
+    ].join("\n");
+    const shown = await greatest(
+      implementation,
+      { "rows.R": notebookFile({ rows: code }) },
+      "rows",
+    );
+
+    expect(shown).toEqual({
+      relation: {
+        columns: [
+          { name: "id", type: "number" },
+          { name: "name", type: "string" },
+          { name: "value", type: "number" },
+        ],
+        rows: 300_000,
+      },
+      row: ["300000", "n0", "150000"],
+    });
+  });
+
   it("evaluates reactive cells, prints console output, and displays data frames as relations", async () => {
     const state = await ran({
       params: "threshold <- 20\ncat('threshold ready\\n')",

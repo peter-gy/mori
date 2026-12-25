@@ -4,6 +4,7 @@
  *
  * @module
  */
+import type { MessagePort } from "node:worker_threads";
 import * as Rows from "@mori/relations";
 import { Schema } from "effect";
 
@@ -191,3 +192,12 @@ export const Reply = Schema.Union([
 ]);
 
 export type Reply = typeof Reply.Type;
+
+/** Sends a reply to the supervisor and hands over the memory of a table it carries. */
+export const send = (port: MessagePort | null, reply: Reply) =>
+  port?.postMessage(
+    reply,
+    reply.kind === "done" && reply.result.status === "succeeded" && reply.result.rows
+      ? Rows.buffers(reply.result.rows)
+      : [],
+  );
