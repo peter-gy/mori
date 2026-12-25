@@ -13,7 +13,7 @@
  * An identical request whose answer was lost gives its key to the next one, as
  * `RequestKeys.tla.ts` checks, and the tab keeps which key that was.
  *
- * @covers apps/@mori-web/src/views/notebook/Sent.ts 2ff51647cdb465ee
+ * @covers apps/@mori-web/src/views/notebook/Sent.ts eb55c231449f2869
  * @covers packages/@mori-view/src/Notebook.ts#Keys 096cc72d50f26bd1
  * @covers packages/@mori-view/src/Notebook.ts#Settle f6f4e5d98900b0f9
  * @covers apps/@mori-web/src/views/notebook/NotebookView.ts#NotebookViewUpdate.run 6af985bb458d8df8

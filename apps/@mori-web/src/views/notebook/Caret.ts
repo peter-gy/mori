@@ -46,13 +46,16 @@ const lineSpan = (field: HTMLTextAreaElement): Span => {
  *
  * In a compact window the bars lie over the pane, whose padding is as high as they are,
  * also while they are away. Scrolling up brings them back, so their room counts either
- * way, and the dock rests on the lower one.
+ * way, and the dock rests on the lower one. The dock stands beside `sheet`, where looking
+ * for it does not search the whole notebook.
  */
-const free = (pane: Element): Span => {
+const free = (pane: Element, sheet: Element): Span => {
   const area = pane.getBoundingClientRect();
   const style = getComputedStyle(pane);
   const foot = area.bottom - pixels(style.paddingBottom);
-  const dock = pane.querySelector("[data-dock]")?.getBoundingClientRect();
+  const dock = [...(sheet.parentElement?.children ?? [])]
+    .find((part) => part.matches("[data-dock]"))
+    ?.getBoundingClientRect();
   return {
     top: area.top + pixels(style.paddingTop),
     bottom: dock === undefined ? foot : Math.min(dock.top, foot - dock.height),
@@ -74,7 +77,7 @@ export const KeepCaret = Mount.make("KeepCaret", {}, (node: HTMLElement) =>
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
         const field = node.querySelector<HTMLTextAreaElement>("textarea:focus");
-        const by = field === null ? 0 : shift(lineSpan(field), free(pane));
+        const by = field === null ? 0 : shift(lineSpan(field), free(pane, node));
         if (by !== 0) {
           pane.scrollBy({ top: by, behavior: "instant" });
         }
