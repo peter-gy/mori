@@ -67,6 +67,7 @@ Stock marimo keeps the values of its UI elements, such as `mo.ui.slider`, in its
 | `/`                                                 | The connected hosts with their documents, runtime state and attached clients. On the gateway machine, **Add host** registers a host by URL and token. |
 | `/source/:source?panes=database,notebook&cell=<id>` | A file-backed document on a discovered host, with both panes and the selected cell.                                                                   |
 | `/h/:host/n/:notebook`                              | A document on the current host connection.                                                                                                            |
+| `…&view=canvas&sheet=inputs`                        | The view a phone shows, and the one in a sheet over it. A wide window shows `panes`.                                                                  |
 
 Open a file-backed document on a discovered host, then bookmark the `/source/…` address. The bookmark restores the pane order and cell selection when the host restarts at the same API URL. The tab needs a gateway session. JavaScript, SQL scratch, and composite documents served by `mori serve` keep their bookmarks through the host's atomic saves when the host and gateway share the discovery state directory.
 
@@ -79,6 +80,20 @@ Typed code also survives a reload and a crash of the tab. Each tab keeps its own
 Open a document by name, or choose a specific view from its row menu. The default layout pairs Notebook with Database when a document offers a database catalog, with Inputs when it exposes bindings or a pending prompt, and with Graph otherwise. An explicit `panes` selection follows a switch to another document when those views apply. The header says whether the document has reached storage and offers **Save** when the host permits `notebook.save`. The runtime menu starts, interrupts, restarts, and stops the runtime, and Interrupt is available whenever the runtime is ready. **Run document** starts the initial run. **Run stale** runs the stale cells, those that never ran, are outdated, or lost their values with an ended runtime, and leaves out the cells a manual cell holds. Both use the live snapshot, and start the runtime when the host permits it. Avatars list the attached browsers, CLIs, and agents, and the header shows the latest custom events once a client sends any.
 
 The launcher lists connected hosts and their documents. Filter by host, document name, or path. A Lua host carries the Lua mark, and a composite document shows the engines it publishes in its catalog.
+
+### On a phone or a tablet
+
+A window up to 760 pixels wide, or a phone on its side, shows one view at a time. The bar at the bottom switches views: the ones in the document's `panes` come first, and **More** lists those without a tab. On its side, a phone has the same tabs in a rail. The header keeps the document's name, which opens the list of documents, its state, **Save** while there are unsaved changes, and **Run**. The runtime's actions are in the **Document actions** menu. Header and bar slide away while you scroll down and return when you scroll up.
+
+**Inputs** opens as a sheet over the current view, so a chart stays in sight while you change its input. Drag the sheet up to fill the window or down to close it. Menus and dialogs are sheets too. A swipe down, **Escape**, or the system's Back gesture closes the one on top, and the next Back returns to the previous view.
+
+The view you choose on a phone goes into `view` in the address and leaves `panes` alone. The same address opens the document's panes on a desktop, and an agent's `workspace_read` reports both. When you come back to a view, it scrolls to where you left it.
+
+In a wider window, drag the line between two panes to size them, or focus it and press the arrow keys. A pane pushed under 140 pixels folds away. Tap the grip at the edge, or press **Enter** on the line, to bring it back. Sizes last until you reload the page.
+
+To keep mori on a home screen, open it over HTTPS or on the gateway machine and choose the browser's **Install** or **Add to Home Screen**. The installed app starts without a session, so paste the launch link the gateway printed into its first screen. The app has no service worker and needs its gateway to answer.
+
+On a phone the launcher shows the four documents you opened last in this browser before its list of hosts. Tap a host to fold its documents away. A filter also searches folded hosts.
 
 ### Manage documents
 

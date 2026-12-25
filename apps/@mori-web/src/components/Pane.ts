@@ -4,12 +4,13 @@
  *
  * @module
  */
-import { Router, UiSchema } from "effect/ui";
+import { Component, Mount, Router, UiSchema } from "effect/ui";
 import { Select } from "effect/ui/kit";
 import { Html } from "effect/ui/html";
 import { Icon, TipButton, isIconName } from "@mori/design";
 import type * as View from "@mori/view/View";
 import { Schema } from "effect";
+import { KeepPlace } from "./Place.ts";
 
 const PaneMessage = UiSchema.TaggedEnum({
   RequestedOpenViewSelect: {},
@@ -189,33 +190,42 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) =>
                   }),
               ),
             ),
-          h.div.class("pane-body").children(
-            current === undefined || !available
-              ? h.p
-                  .class("pane-missing md-caption")
-                  .attr("role", "status")
-                  .children(unavailable)
-              : current.component(h, {
-                  key: current.id,
-                  props: {
-                    host: h.props.host,
-                    notebook: h.props.notebook,
-                    selected: h.props.selected,
-                  },
-                  onEmit: {
-                    Selected: ({ cell }) => PaneMessage.SelectedCell({ cell }),
-                    Opened: ({ cell, view }) => PaneMessage.OpenedCell({ cell, view }),
-                  },
-                  fallback: (result) =>
-                    result._tag === "Initial"
-                      ? Loading(h, {})
-                      : h.p
-                          .class("pane-missing md-caption")
-                          .children(
-                            `The ${current.title} view stopped. Pick it again to restart it.`,
-                          ),
-                }),
-          ),
+          h.div
+            .key(h.props.view)
+            .class("pane-body")
+            .onMount(
+              KeepPlace({
+                of: JSON.stringify([h.props.host, h.props.notebook, h.props.view]),
+              }).pipe(Mount.map(() => Component.noop)),
+            )
+            .children(
+              current === undefined || !available
+                ? h.p
+                    .class("pane-missing md-caption")
+                    .attr("role", "status")
+                    .children(unavailable)
+                : current.component(h, {
+                    key: current.id,
+                    props: {
+                      host: h.props.host,
+                      notebook: h.props.notebook,
+                      selected: h.props.selected,
+                    },
+                    onEmit: {
+                      Selected: ({ cell }) => PaneMessage.SelectedCell({ cell }),
+                      Opened: ({ cell, view }) =>
+                        PaneMessage.OpenedCell({ cell, view }),
+                    },
+                    fallback: (result) =>
+                      result._tag === "Initial"
+                        ? Loading(h, {})
+                        : h.p
+                            .class("pane-missing md-caption")
+                            .children(
+                              `The ${current.title} view stopped. Pick it again to restart it.`,
+                            ),
+                  }),
+            ),
         );
     },
   });

@@ -129,4 +129,21 @@ h.div.class("md-code").children(
 
 ## Kit parts
 
-`effect/ui/kit` components are headless, so draw their parts with these classes: `md-positioner` and `md-popup` for a `Select` or `Menu` popup, `md-option` for its items, `md-tooltip` for a `Tooltip` popup, `md-toasts` and `md-toast` for a `ToastProvider`, and `md-dialog-backdrop` and `md-dialog` for a `Dialog`. Popups animate through the kit's `data-starting-style` and `data-ending-style` attributes, and `prefers-reduced-motion` shortens every animation and transition to a millisecond.
+`effect/ui/kit` components are headless, so draw their parts with these classes: `md-positioner` and `md-popup` for a `Select` or `Menu` popup, `md-option` for its items, `md-tooltip` for a `Tooltip` popup, `md-toasts` and `md-toast` for a `ToastProvider`, and `md-dialog-backdrop` and `md-dialog` for a `Dialog`. A popup's title that only a sheet needs has the class `md-sheet-title`. Popups animate through the kit's `data-starting-style` and `data-ending-style` attributes, and `prefers-reduced-motion` shortens every animation and transition to a millisecond.
+
+## Fingers and small windows
+
+Under `(pointer: coarse)`, buttons, icon buttons and fields are 44 pixels high, and fields have 16 pixel text, the smallest that iOS doesn't zoom into. Give an element that has to look smaller the class `md-hit`, and it takes touches in 44 by 44 pixels around its center.
+
+In a window that `compact` from `@mori/design/Compact` matches, `md-popup` and `md-dialog` become sheets at the bottom edge. Provide `Sheets.layer` once, under the browser's router, and a sheet follows a finger that pulls it down, while the system's Back gesture closes it and keeps the page:
+
+```ts
+import * as Sheets from "@mori/design/Sheets";
+
+const Main = BrowserHost.mount(App, props, root).pipe(
+  Layer.merge(Sheets.layer),
+  Layer.provide(BrowserRouter.layer({ routes })),
+);
+```
+
+Both ways ask the component to close by sending **Escape** to the sheet, so a dialog that refuses to close while it submits stays open. Set `data-anchored` on the `md-positioner` of a popup that belongs beside its anchor, such as completions at a caret. Set `data-swipe-ignore` on content that a finger drags itself, such as a slider drawn from `div` elements.

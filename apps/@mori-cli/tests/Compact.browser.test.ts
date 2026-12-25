@@ -332,6 +332,24 @@ it("slides the bars away while a view scrolls down, without moving its content",
   });
 });
 
+it("returns to the place in a view that a person left", async () => {
+  await on(phone, async (page) => {
+    await open(page);
+    const body = page.locator(".pane-body");
+    await page.getByRole("article").last().scrollIntoViewIfNeeded();
+    await expect
+      .poll(() => body.evaluate((pane) => pane.scrollTop))
+      .toBeGreaterThan(500);
+    const left = await body.evaluate((pane) => pane.scrollTop);
+    await tab(page, "Canvas").tap();
+    await expect.poll(() => views(page)).toEqual(["Canvas view"]);
+    await tab(page, "Notebook").tap();
+    await expect
+      .poll(() => body.evaluate((pane, top) => Math.abs(pane.scrollTop - top), left))
+      .toBeLessThan(80);
+  });
+});
+
 it("puts the views in a rail beside a phone on its side", async () => {
   await on(side, async (page) => {
     await open(page);

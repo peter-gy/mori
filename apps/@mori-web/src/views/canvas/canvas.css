@@ -18,7 +18,7 @@
   --minimap-selected: var(--ink);
   container: canvas / size;
   position: absolute;
-  inset: 0;
+  inset: var(--pane-top, 0px) 0 var(--pane-bottom, 0px);
   overflow: hidden;
   background: var(--canvas-paper);
   color: var(--ink-body);

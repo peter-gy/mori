@@ -51,7 +51,9 @@ export const outline = View.define({
 });
 ```
 
-A view that shows a cell in a form another view tells better can emit `View.Events.Opened({ cell, view: "notebook" })`. The workspace selects the cell and shows it in a pane of that view, opening one beside the asking pane when none shows it.
+A view that shows a cell in a form another view tells better can emit `View.Events.Opened({ cell, view: "notebook" })`. The workspace selects the cell and shows it in a pane of that view, opening one beside the asking pane when none shows it. A phone, which has room for one view, goes to that view.
+
+The workspace puts a view into a pane that scrolls and that is a CSS container named `pane`. Style a narrow pane with `@container pane (max-width: 560px)`, which matches on a phone and beside another pane on a desktop. On a phone the header and the bar of views lie over the pane, whose padding keeps content, `height: 100%` and `position: sticky` clear of them. A view that covers its pane with `position: absolute` keeps its controls clear with `var(--pane-top, 0px)` and `var(--pane-bottom, 0px)`.
 
 Register `outline` with the built-in views in the web app's [main.ts](../../apps/@mori-web/src/main.ts). Its id appears in workspace URLs, such as `?panes=outline,graph`, and `icon` names an icon from [`@mori/design`](../@mori-design/README.md).
 
