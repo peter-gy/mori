@@ -121,7 +121,7 @@
 
 .results-view .relation-table > .relation-scroll {
   flex: 0 1 auto;
-  min-height: calc(var(--relation-head) + 3 * var(--relation-row, 28px));
+  min-height: calc(var(--relation-head) + 3 * var(--relation-row));
 }
 
 .results-view .relation-table > .relation-inspector {
