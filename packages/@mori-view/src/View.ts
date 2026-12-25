@@ -53,6 +53,11 @@ export const Props = Schema.Struct({
   notebook: Schema.String,
   /** The cell selected in any pane, or null. */
   selected: Schema.NullOr(Schema.String),
+  /**
+   * Where in the view the person is, in the view's own words, such as an open relation.
+   * The app keeps it in the address, and leaves it out while the view shows its start.
+   */
+  place: Schema.optional(Schema.String),
 });
 export type Props = typeof Props.Type;
 
@@ -65,6 +70,11 @@ export const Events = UiSchema.TaggedEnum({
    * select it. A workspace that shows no pane of that view opens one.
    */
   Opened: { cell: Schema.String, view: Schema.String },
+  /**
+   * Asks the app to go to `place` in this view, or back to its start with null. The view
+   * goes there once its props say so, also when the browser's Back leads there.
+   */
+  Placed: { place: Schema.NullOr(Schema.String) },
 });
 export type Events = typeof Events.Type;
 

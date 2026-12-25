@@ -61,7 +61,13 @@ import {
 import { Presence, RuntimeBadge, compactState } from "../../../components/Status.ts";
 import { ViewBar } from "../../../components/ViewBar.ts";
 import * as Visits from "../../../components/Visits.ts";
-import { AppRoute, WorkspaceRoute, workspace } from "../../../routes.ts";
+import {
+  AppRoute,
+  placeAt,
+  placeIn,
+  WorkspaceRoute,
+  workspace,
+} from "../../../routes.ts";
 import { Drafts, DraftsMessage } from "../../../views/notebook/Drafts.ts";
 import { KeptDrafts } from "../../../views/notebook/KeptDrafts.ts";
 import * as Sent from "../../../views/notebook/Sent.ts";
@@ -92,6 +98,10 @@ const WorkspacePageMessage = UiSchema.TaggedEnum({
   RequestedClosePane: { index: Schema.Number },
   SizedPanes: { shares: Shares },
   PickedView: { view: Schema.String },
+  /** Goes to a place in `view`, or back to its start with null. */
+  RequestedPlace: { view: Schema.String, place: Schema.NullOr(Schema.String) },
+  /** The window shows other views, so the last history entry is no longer their start. */
+  LeftView: {},
   RequestedCloseSheet: {},
   SnappedSheet: { snapPoint: DrawerSnapPoint },
   RequestedOpenHostSelect: {},
@@ -242,6 +252,10 @@ const closeSheet = (route: WorkspaceRoute, opened: boolean) =>
     ? Router.Back.make({}).pipe(Command.asNoop)
     : Router.patchSearch(AppRoute, route, { sheet: undefined }).pipe(Command.asNoop);
 
+/** The address without the place in a view and the selection, which name what is open. */
+const openIn = (route: WorkspaceRoute) =>
+  JSON.stringify([route.search.panes, route.search.view, route.search.sheet]);
+
 /** The heights a sheet rests at: the view above stays in sight, or the sheet fills it. */
 const sheetHeights = [0.5, 1] as const;
 
@@ -336,6 +350,8 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
       sheetHeight: DrawerSnapPoint,
       /** Whether the previous history entry is this view without its sheet. */
       sheetOpened: Schema.Boolean,
+      /** Whether the previous history entry is this view at its start. */
+      placed: Schema.Boolean,
     }),
     message: WorkspacePageMessage,
     events: WorkspaceEvents,
@@ -901,8 +917,11 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
       reopened: false,
       sheetHeight: sheetHeights[0],
       sheetOpened: false,
+      placed: false,
       visited: false,
     }),
+    onPropsChange: ({ route }, { route: previous }) =>
+      openIn(route) === openIn(previous) ? undefined : WorkspacePageMessage.LeftView(),
     update: {
       SelectedCell: ($, { cell }) =>
         $.run(
@@ -991,6 +1010,31 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
         $.evolve({ sheetOpened: false }).run(
           closeSheet($.props.route, $.model.sheetOpened),
         ),
+      RequestedPlace: ($, { view, place }) => {
+        const { route } = $.props;
+        if (place === null) {
+          return $.evolve({ placed: false }).run(
+            $.model.placed
+              ? Router.Back.make({}).pipe(Command.asNoop)
+              : Router.patchSearch(AppRoute, route, { at: undefined }).pipe(
+                  Command.asNoop,
+                ),
+          );
+        }
+        // On a phone a place covers the view, so Back returns from it. A wide window
+        // shows both, and the place follows the person as the selection does.
+        const further = placeIn(route, view) !== undefined;
+        const push = $.reads.frame.compact && !further;
+        return $.evolve({ placed: push || (further && $.model.placed) }).run(
+          Router.patchSearch(
+            AppRoute,
+            route,
+            { at: placeAt(view, place) },
+            { history: push ? "push" : "replace" },
+          ).pipe(Command.asNoop),
+        );
+      },
+      LeftView: ($) => $.evolve({ placed: false }),
       SnappedSheet: ($, { snapPoint }) => $.evolve({ sheetHeight: snapPoint }),
       RequestedOpenHostSelect: ($) => $.evolve({ popup: "host" }),
       RequestedCloseHostSelect: ($) => $.evolve({ popup: null }),
@@ -1450,6 +1494,7 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
             host: target.host,
             notebook: target.notebook,
             selected,
+            place: placeIn(route, view),
             choices,
             capabilities,
             canSplit: choices.length > 0 && panes.length < maxPanes,
@@ -1464,6 +1509,7 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
             Selected: ({ cell }) => WorkspacePageMessage.SelectedCell({ cell }),
             Opened: ({ cell, view: next }) =>
               WorkspacePageMessage.OpenedCell({ index, cell, view: next }),
+            Placed: ({ place }) => WorkspacePageMessage.RequestedPlace({ view, place }),
           },
         });
       const endedNotice = AsyncResult.isFailure(result)

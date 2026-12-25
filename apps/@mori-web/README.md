@@ -68,6 +68,7 @@ Stock marimo keeps the values of its UI elements, such as `mo.ui.slider`, in its
 | `/source/:source?panes=database,notebook&cell=<id>` | A file-backed document on a discovered host, with both panes and the selected cell.                                                                   |
 | `/h/:host/n/:notebook`                              | A document on the current host connection.                                                                                                            |
 | `…&view=canvas&sheet=inputs`                        | The view a phone shows, and the one in a sheet over it. A wide window shows `panes`.                                                                  |
+| `…&at=database:<relation>`                          | The relation open in the Database view, by its quoted name such as `"main"."trips"`. On a phone, Back returns to the list of relations.               |
 
 Open a file-backed document on a discovered host, then bookmark the `/source/…` address. The bookmark restores the pane order and cell selection when the host restarts at the same API URL. The tab needs a gateway session. JavaScript, SQL scratch, and composite documents served by `mori serve` keep their bookmarks through the host's atomic saves when the host and gateway share the discovery state directory.
 
