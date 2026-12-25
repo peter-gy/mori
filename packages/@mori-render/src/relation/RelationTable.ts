@@ -74,6 +74,9 @@ const RelationTableModel = Schema.Struct({
   height: Schema.Number,
   /** The height the styles give a row, taller for a finger than for a pointer. */
   rowHeight: Schema.Number,
+  /** The positions of the columns a wide table draws, as `Viewport.Columns` says. */
+  from: Schema.Number,
+  to: Schema.Number,
   total: Schema.NullOr(Schema.Number),
   catalogTotal: Schema.NullOr(Schema.Number),
   jump: Viewport.Jump,
@@ -140,6 +143,8 @@ const RelationTableMessage = UiSchema.TaggedEnum({
     offset: Schema.Number,
     height: Schema.Number,
     rowHeight: Schema.Number,
+    from: Schema.Number,
+    to: Schema.Number,
     jump: Schema.Number,
   },
   ReceivedRows: {},
@@ -434,6 +439,55 @@ function destination(model: RelationTableModel, total: number, row: number) {
     notice: "",
   };
 }
+
+/**
+ * The positions of the columns the grid draws beside the first one, which a narrow table
+ * keeps in view: all of them, or for a wide table those on screen.
+ *
+ * An open column panel hangs on its header, so that column stays drawn.
+ */
+function drawnColumns(model: RelationTableModel): Viewport.Columns {
+  const count = model.columns.length;
+  if (count <= Viewport.drawnWhole) {
+    return { from: 1, to: count };
+  }
+  const panel = model.panel === null ? -1 : model.columns.indexOf(model.panel);
+  const from = Math.max(1, panel < 0 ? model.from : Math.min(model.from, panel));
+  const to = Math.min(count, Math.max(model.to, panel + 1));
+  return { from: Math.min(from, to), to };
+}
+
+const isDrawn = (model: RelationTableModel, position: number) => {
+  const { from, to } = drawnColumns(model);
+  return position === 0 || (position >= from && position < to);
+};
+
+/** Draws the column at `position` before the grid scrolls to it. */
+const reach = (model: RelationTableModel, position: number) =>
+  isDrawn(model, position) ? {} : { from: Math.max(0, position - 8), to: position + 8 };
+
+/**
+ * One row's cells across the grid: `cell` for each column drawn, and `gap` in place of the
+ * columns on either side, which keeps every column at its place.
+ */
+function across<A>(
+  model: RelationTableModel,
+  cell: (position: number) => A,
+  gap: (key: string, columns: number) => A,
+): ReadonlyArray<A> {
+  const count = model.columns.length;
+  const { from, to } = drawnColumns(model);
+  return [
+    ...(count > 0 ? [cell(0)] : []),
+    ...(from > 1 ? [gap("gap-before", from - 1)] : []),
+    ...Array.from({ length: Math.max(0, to - from) }, (_, index) => cell(from + index)),
+    ...(to < count ? [gap("gap-after", count - to)] : []),
+  ];
+}
+
+/** A column's place among all of them, for a table that draws only some. */
+const colIndex = (model: RelationTableModel, position: number) =>
+  model.columns.length > Viewport.drawnWhole ? String(position + 2) : undefined;
 
 const toggleRow = (selected: ReadonlyArray<number>, row: number) =>
   selected.includes(row) ? selected.filter((item) => item !== row) : [...selected, row];
@@ -774,6 +828,8 @@ const update = RelationTableDef.update(($, message) => {
         offset,
         height,
         rowHeight,
+        // A table that draws every column measures none.
+        ...(message.to > 0 && { from: message.from, to: message.to }),
         active:
           model.active &&
           (model.inspecting || model.active.row < 0 || inView(model.active.row))
@@ -834,15 +890,23 @@ const update = RelationTableDef.update(($, message) => {
     }
     case "MovedCell": {
       if (message.row < 0) {
-        return $.evolve({ active: { row: -1, column: message.column }, notice: "" });
+        return $.evolve({
+          active: { row: -1, column: message.column },
+          notice: "",
+          ...reach(model, message.column),
+        });
       }
       const fullRows = Viewport.fullRows(model);
       const offset = Math.min(model.offset, message.row);
       const anchor = Math.max(offset, message.row - fullRows + 1);
       const active = { row: message.row, column: message.column };
       return anchor === model.offset
-        ? $.evolve({ active, notice: "" })
-        : $.evolve({ ...destination(model, model.total ?? 0, anchor), active });
+        ? $.evolve({ active, notice: "", ...reach(model, message.column) })
+        : $.evolve({
+            ...destination(model, model.total ?? 0, anchor),
+            active,
+            ...reach(model, message.column),
+          });
     }
     case "ToggledInspector":
       return $.evolve({
@@ -1104,121 +1168,140 @@ const Header = RelationTableDef.fragment(
                 .on("click", RelationTableMessage.ToggledVisibleRows({ rows: visible }))
                 .children("#"),
             ),
-          model.columns.map((column) => {
-            const { type } = columns[column];
-            const kind = view.kinds[column];
-            const name = view.labels[column];
-            const rank = model.sort.findIndex((sort) => sort.column === column);
-            const direction = model.sort[rank]?.direction;
-            const { profile, result } = view.profile(column);
-            const failed = result !== undefined && AsyncResult.isFailure(result);
-            return h.th
-              .key(String(column))
-              .id(h.id("head", String(column)))
-              .attrs({
-                role: "columnheader",
-                "aria-label": headerLabel(
-                  name,
-                  type,
-                  model.sort,
-                  model.filters.some((filter) => filter.column === column),
-                  column,
-                ),
-                // The summary under the bars: its range or distinct count, and its nulls.
-                "aria-description": profile ? caption(profile, kind, name) : undefined,
-                "aria-selected": activeColumn === column ? "true" : undefined,
-                "data-profile-column": String(column),
-                "data-kind": kind,
-                "data-numeric": numeric(kind) ? "" : undefined,
-                "data-open": model.panel === column ? "" : undefined,
-                "data-active": activeColumn === column ? "" : undefined,
-                "aria-sort":
-                  rank === 0
-                    ? direction === "asc"
-                      ? "ascending"
-                      : "descending"
+          across(
+            model,
+            (position) => {
+              const column = model.columns[position];
+              const { type } = columns[column];
+              const kind = view.kinds[column];
+              const name = view.labels[column];
+              const rank = model.sort.findIndex((sort) => sort.column === column);
+              const direction = model.sort[rank]?.direction;
+              const { profile, result } = view.profile(column);
+              const failed = result !== undefined && AsyncResult.isFailure(result);
+              return h.th
+                .key(String(column))
+                .id(h.id("head", String(column)))
+                .attrs({
+                  role: "columnheader",
+                  "aria-colindex": colIndex(model, position),
+                  "aria-label": headerLabel(
+                    name,
+                    type,
+                    model.sort,
+                    model.filters.some((filter) => filter.column === column),
+                    column,
+                  ),
+                  // The summary under the bars: its range or distinct count, and its nulls.
+                  "aria-description": profile
+                    ? caption(profile, kind, name)
                     : undefined,
-              })
-              .children(
-                h.div.class("relation-head").children(
-                  h.button
-                    .class("relation-name")
-                    .attrs({
-                      type: "button",
-                      // The grid is the Tab stop. Arrow keys reach this header, and Enter sorts.
-                      tabindex: "-1",
-                      title: `${name} · ${type || "unknown type"}\nClick to sort, Shift-click to add a sort`,
-                      "aria-label":
-                        direction === undefined
-                          ? `Sort by ${name}`
-                          : direction === "asc"
-                            ? `Sort by ${name} descending`
-                            : `Remove sort by ${name}`,
-                    })
-                    .on("click", ({ shift, pointerType }) =>
-                      // A finger has no hover to find the chevron, so a tap opens the panel.
-                      pointerType === "touch"
-                        ? RelationTableMessage.OpenedPanel({ column, fromGrid: false })
-                        : RelationTableMessage.CycledSort({ column, add: shift }),
-                    )
-                    .children(
-                      TypeGlyph(h, kind),
-                      h.span.class("relation-name-text").children(name),
-                      h.span
-                        .class("relation-sort-arrow")
-                        .attrs({
-                          "aria-hidden": "true",
-                          "data-direction": direction,
-                        })
-                        .children(
-                          Icon(h, direction === "desc" ? "arrow-down" : "arrow-up", 12),
-                          model.sort.length > 1 &&
-                            rank !== -1 &&
-                            h.small.children(String(rank + 1)),
-                        ),
-                    ),
-                  triggers.get(column),
-                ),
-                view.distributions &&
-                  (profile
-                    ? Bars(h, {
-                        name,
-                        bars: bars(profile, column, kind, name, 12),
-                        filters: model.filters,
-                        rest: caption(profile, kind, name),
-                        pick: (filters) =>
-                          RelationTableMessage.PickedFilters({ filters }),
-                        focusable: false,
+                  "aria-selected": activeColumn === column ? "true" : undefined,
+                  "data-profile-column": String(column),
+                  "data-kind": kind,
+                  "data-numeric": numeric(kind) ? "" : undefined,
+                  "data-open": model.panel === column ? "" : undefined,
+                  "data-active": activeColumn === column ? "" : undefined,
+                  "aria-sort":
+                    rank === 0
+                      ? direction === "asc"
+                        ? "ascending"
+                        : "descending"
+                      : undefined,
+                })
+                .children(
+                  h.div.class("relation-head").children(
+                    h.button
+                      .class("relation-name")
+                      .attrs({
+                        type: "button",
+                        // The grid is the Tab stop. Arrow keys reach this header, and Enter sorts.
+                        tabindex: "-1",
+                        title: `${name} · ${type || "unknown type"}\nClick to sort, Shift-click to add a sort`,
+                        "aria-label":
+                          direction === undefined
+                            ? `Sort by ${name}`
+                            : direction === "asc"
+                              ? `Sort by ${name} descending`
+                              : `Remove sort by ${name}`,
                       })
-                    : h.div
-                        .class("relation-bars relation-bars-pending")
-                        .attr("aria-hidden", "true")
-                        .children(
-                          h.div.class("relation-bars-plot"),
-                          h.span
-                            .class("relation-bars-caption")
-                            .children(failed ? "Summary unavailable" : ""),
-                        )),
-                h.span
-                  .class("relation-resize")
-                  .attrs({
-                    "aria-hidden": "true",
-                    title: "Drag to resize, double-click to fit",
-                  })
-                  .onMount(
-                    ResizeColumn().pipe(
-                      Mount.map((resize) =>
-                        resize.kind === "fit"
-                          ? RelationTableMessage.FittedColumn({ column })
-                          : RelationTableMessage.ResizedColumn({
+                      .on("click", ({ shift, pointerType }) =>
+                        // A finger has no hover to find the chevron, so a tap opens the panel.
+                        pointerType === "touch"
+                          ? RelationTableMessage.OpenedPanel({
                               column,
-                              width: resize.width,
-                            }),
+                              fromGrid: false,
+                            })
+                          : RelationTableMessage.CycledSort({ column, add: shift }),
+                      )
+                      .children(
+                        TypeGlyph(h, kind),
+                        h.span.class("relation-name-text").children(name),
+                        h.span
+                          .class("relation-sort-arrow")
+                          .attrs({
+                            "aria-hidden": "true",
+                            "data-direction": direction,
+                          })
+                          .children(
+                            Icon(
+                              h,
+                              direction === "desc" ? "arrow-down" : "arrow-up",
+                              12,
+                            ),
+                            model.sort.length > 1 &&
+                              rank !== -1 &&
+                              h.small.children(String(rank + 1)),
+                          ),
+                      ),
+                    triggers.get(column),
+                  ),
+                  view.distributions &&
+                    (profile
+                      ? Bars(h, {
+                          name,
+                          bars: bars(profile, column, kind, name, 12),
+                          filters: model.filters,
+                          rest: caption(profile, kind, name),
+                          pick: (filters) =>
+                            RelationTableMessage.PickedFilters({ filters }),
+                          focusable: false,
+                        })
+                      : h.div
+                          .class("relation-bars relation-bars-pending")
+                          .attr("aria-hidden", "true")
+                          .children(
+                            h.div.class("relation-bars-plot"),
+                            h.span
+                              .class("relation-bars-caption")
+                              .children(failed ? "Summary unavailable" : ""),
+                          )),
+                  h.span
+                    .class("relation-resize")
+                    .attrs({
+                      "aria-hidden": "true",
+                      title: "Drag to resize, double-click to fit",
+                    })
+                    .onMount(
+                      ResizeColumn().pipe(
+                        Mount.map((resize) =>
+                          resize.kind === "fit"
+                            ? RelationTableMessage.FittedColumn({ column })
+                            : RelationTableMessage.ResizedColumn({
+                                column,
+                                width: resize.width,
+                              }),
+                        ),
                       ),
                     ),
-                  ),
-              );
-          }),
+                );
+            },
+            (key, columns) =>
+              h.th
+                .key(key)
+                .class("relation-gap")
+                .attrs({ colspan: String(columns), "aria-hidden": "true" }),
+          ),
           h.th.class("relation-filler").attr("aria-hidden", "true"),
         ),
     );
@@ -1231,6 +1314,11 @@ const Body = RelationTableDef.fragment((h, model: RelationTableModel, view: View
   // The row numbers, the columns, and the filler that takes the table's spare width.
   const span = String(model.columns.length + 2);
   const filler = h.td.class("relation-filler").attr("aria-hidden", "true");
+  const gap = (key: string, columns: number) =>
+    h.td
+      .key(key)
+      .class("relation-gap")
+      .attrs({ colspan: String(columns), "aria-hidden": "true" });
   const notice = (key: string, ...children: ReadonlyArray<Child>) =>
     h.tr
       .key(key)
@@ -1285,7 +1373,11 @@ const Body = RelationTableDef.fragment((h, model: RelationTableModel, view: View
           .attr("aria-hidden", "true")
           .children(
             h.th.class("relation-row-index"),
-            model.columns.map((column) => h.td.key(String(column)).children(h.i)),
+            across(
+              model,
+              (position) => h.td.key(String(model.columns[position])).children(h.i),
+              gap,
+            ),
             filler,
           ),
       ),
@@ -1327,11 +1419,14 @@ const Body = RelationTableDef.fragment((h, model: RelationTableModel, view: View
           .attr("aria-hidden", "true")
           .children(
             h.th.class("relation-row-index").children(count(index + 1)),
-            model.columns.map((column, position) =>
-              h.td
-                .key(String(column))
-                .attr("data-numeric", numeric(kinds[position]) ? "" : undefined)
-                .children(h.i),
+            across(
+              model,
+              (position) =>
+                h.td
+                  .key(String(model.columns[position]))
+                  .attr("data-numeric", numeric(kinds[position]) ? "" : undefined)
+                  .children(h.i),
+              gap,
             ),
             filler,
           );
@@ -1353,38 +1448,44 @@ const Body = RelationTableDef.fragment((h, model: RelationTableModel, view: View
             .attrs({ role: "rowheader", title: "Select row" })
             .on("click", RelationTableMessage.ToggledRow({ row: index }))
             .children(count(number)),
-          cells.map((cell, position) => {
-            const id = cellId(index, position);
-            const column = model.columns[position];
-            const shown = display(cell, kinds[position], view.labels[column]);
-            return h.td
-              .key(String(column))
-              .id(id)
-              .attrs({
-                role: "gridcell",
-                "aria-selected": id === active || selected ? "true" : "false",
-                "data-active": id === active ? "" : undefined,
-                "data-tone": shown.tone,
-                "data-numeric": numeric(kinds[position]) ? "" : undefined,
-                title: cell !== null && cell.length > 24 ? cell : undefined,
-              })
-              .on("click", ({ pointerType }) =>
-                RelationTableMessage.ClickedCell({
-                  row: index,
-                  column: position,
-                  inspect: pointerType === "touch",
-                }),
-              )
-              .on(
-                "dblclick",
-                RelationTableMessage.ClickedCell({
-                  row: index,
-                  column: position,
-                  inspect: true,
-                }),
-              )
-              .children(shown.text, shown.muted && h.span.children(shown.muted));
-          }),
+          across(
+            model,
+            (position) => {
+              const cell = cells[position] ?? null;
+              const id = cellId(index, position);
+              const column = model.columns[position];
+              const shown = display(cell, kinds[position], view.labels[column]);
+              return h.td
+                .key(String(column))
+                .id(id)
+                .attrs({
+                  role: "gridcell",
+                  "aria-colindex": colIndex(model, position),
+                  "aria-selected": id === active || selected ? "true" : "false",
+                  "data-active": id === active ? "" : undefined,
+                  "data-tone": shown.tone,
+                  "data-numeric": numeric(kinds[position]) ? "" : undefined,
+                  title: cell !== null && cell.length > 24 ? cell : undefined,
+                })
+                .on("click", ({ pointerType }) =>
+                  RelationTableMessage.ClickedCell({
+                    row: index,
+                    column: position,
+                    inspect: pointerType === "touch",
+                  }),
+                )
+                .on(
+                  "dblclick",
+                  RelationTableMessage.ClickedCell({
+                    row: index,
+                    column: position,
+                    inspect: true,
+                  }),
+                )
+                .children(shown.text, shown.muted && h.span.children(shown.muted));
+            },
+            gap,
+          ),
           filler,
         );
     }),
@@ -1671,6 +1772,8 @@ export const RelationTable = RelationTableDef.make({
     offset: 0,
     height: 288,
     rowHeight: Viewport.rowHeight,
+    from: 0,
+    to: Viewport.drawnWhole,
     total: null,
     catalogTotal: null,
     jump: { row: 0, id: 0 },
@@ -1771,6 +1874,9 @@ export const RelationTable = RelationTableDef.make({
           : rows.some(({ index, cells }) => index === model.active?.row && cells)
             ? h.id("value", `${model.active.row}-${model.active.column}`)
             : null;
+    const shownColumns = model.columns.filter((_, position) =>
+      isDrawn(model, position),
+    );
     // The row-number column is as wide as the largest number drawn.
     const digits = count(Math.max(1, rowRange(model, total).end)).length;
 
@@ -1887,7 +1993,11 @@ export const RelationTable = RelationTableDef.make({
                 "aria-label": `Rows of ${props.label}`,
                 "aria-description":
                   "Arrow keys move between the column headers and cells. On a header, Enter sorts and F opens the column panel. On a row, Enter opens it and Space selects it. Control or Command+A selects the visible rows, and C copies. Slash searches, and G jumps to a row.",
-                "aria-activedescendant": activeId ?? undefined,
+                // An element that is not drawn can't be pointed at.
+                "aria-activedescendant":
+                  model.active !== null && isDrawn(model, model.active.column)
+                    ? (activeId ?? undefined)
+                    : undefined,
                 "aria-colcount": String(model.columns.length + 1),
                 "aria-rowcount": model.total === null ? undefined : String(total + 1),
                 "aria-multiselectable": "true",
@@ -1903,6 +2013,10 @@ export const RelationTable = RelationTableDef.make({
                   active: activeId,
                   total,
                   jump: model.jump,
+                  widths:
+                    model.columns.length > Viewport.drawnWhole
+                      ? model.columns.map((column) => widths[column])
+                      : [],
                 }).pipe(Mount.map(RelationTableMessage.ScrolledGrid)),
               )
               .on("focus", RelationTableMessage.FocusedGrid())
@@ -1923,9 +2037,9 @@ export const RelationTable = RelationTableDef.make({
                     h.colgroup.children(
                       h.col.class("relation-index-col"),
                       model.columns.map((column) =>
-                        h.col
-                          .key(String(column))
-                          .style({ width: `${widths[column] + 2}ch` }),
+                        h.col.key(String(column)).style({
+                          width: `${widths[column] + Viewport.columnRoom}ch`,
+                        }),
                       ),
                       h.col.key("filler"),
                     ),
@@ -1934,7 +2048,7 @@ export const RelationTable = RelationTableDef.make({
                       model,
                       view,
                       new Map(
-                        model.columns.map((column) => [
+                        shownColumns.map((column) => [
                           column,
                           popover
                             .trigger({
