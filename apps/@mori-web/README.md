@@ -372,3 +372,19 @@ MORI_GATEWAY_URL="http://127.0.0.1:<gateway-port>" bun run --cwd apps/@mori-web 
 ```
 
 Vite prints the target it uses for `/api`. Open the printed launch link for `http://localhost:5173` to use the app with hot reload.
+
+### What a first visit loads
+
+The build writes three things into `index.html` before the app: a shell in the app's own classes that shows the parts of the page that never change, the files the address needs, and [boot.ts](src/boot.ts), which sends the first requests while those files load. The app takes their answers through [Early.ts](src/Early.ts). The launcher loads no host protocol, no menus and no view. A document's code comes with [Documents.ts](src/Documents.ts), and the launcher fetches it into the browser's cache once it is idle.
+
+[load.json](../@mori-cli/tests/load.json) records the scripts each page loads in Brotli kilobytes. A test fails and names the scripts that grew when a page passes its record by three percent. Record a deliberate change from the repository root:
+
+```sh
+MORI_RECORD_LOAD=1 bunx vp test run --project browser apps/@mori-cli/tests/Load.browser.test.ts
+```
+
+To measure a running gateway on a slowed phone, pass its launch link and the documents to open:
+
+```sh
+bun run --cwd apps/@mori-cli load '<launch link>' coffee.mori city_bikes.duckdb
+```
