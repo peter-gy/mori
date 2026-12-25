@@ -44,7 +44,7 @@ beforeAll(async () => {
   directory = await NodeFs.mkdtemp(NodePath.join(NodeOs.tmpdir(), "mori-data-views-"));
   const web = inject("web");
   // Each test has a document of its own, which no other test ran.
-  for (const name of ["slide", "scroll", "hold"]) {
+  for (const name of ["slide", "scroll", "hold", "type-view", "type-sheet"]) {
     await NodeFs.writeFile(NodePath.join(directory, `${name}.js`), inputs);
   }
   await NodeFs.writeFile(NodePath.join(directory, "many.js"), many);
@@ -265,6 +265,42 @@ it("repeats a held step button and edits the source once", async () => {
     await page.close();
   }
 }, 60_000);
+
+it.each(["view", "sheet"])(
+  "keeps a focused field above the keyboard with Inputs as a %s",
+  async (form) => {
+    const { page } = await open(`type-${form}`, "inputs");
+    try {
+      if (form === "sheet") {
+        const url = new URL(page.url());
+        url.searchParams.set("panes", "graph");
+        url.searchParams.set("sheet", "inputs");
+        await page.goto(url.href);
+      }
+      const inputs = page.getByRole("region", { name: "Inputs view" });
+      const field = inputs.getByRole("textbox", { name: "caption" });
+      await field.waitFor({ timeout: 30_000 });
+      // The field rests on the bar at the bottom before the keyboard takes its room.
+      await field.evaluate((node) => node.scrollIntoView({ block: "end" }));
+      await field.tap();
+      await page.setViewportSize({ width: 390, height: 508 });
+      const covered = () =>
+        field.evaluate((node) => {
+          const { left, width, top, bottom } = node.getBoundingClientRect();
+          return [top + 2, bottom - 2].filter(
+            (y) => document.elementFromPoint(left + width / 2, y) !== node,
+          );
+        });
+      await expect.poll(covered).toEqual([]);
+      expect(await field.evaluate((node) => node === document.activeElement)).toBe(
+        true,
+      );
+    } finally {
+      await page.close();
+    }
+  },
+  60_000,
+);
 
 it("mounts the runs, names and results near the screen, with targets for a finger", async () => {
   const { page, pane } = await open("many", "runs");
