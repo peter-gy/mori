@@ -171,16 +171,36 @@ export const endStdio = async (): Promise<void> => {
   );
 };
 
+/** What a shutdown has to wait for now, as its notice names it. */
+let underWay: string | undefined;
+
+/** Runs work that a shutdown waits for, so its notice says `once <what>`. */
+export const naming = <A, E, R>(what: string, work: Effect.Effect<A, E, R>) =>
+  Effect.acquireUseRelease(
+    Effect.sync(() => {
+      underWay = what;
+    }),
+    () => work,
+    () =>
+      Effect.sync(() => {
+        underWay = undefined;
+      }),
+  );
+
 /**
  * Schedules a quiet notice on stderr if teardown takes longer than 500ms after a
- * shutdown signal. Returns a cancel callback so fast shutdowns print nothing.
+ * shutdown signal, with what it waits for. Returns a cancel callback so fast shutdowns
+ * print nothing.
  */
 export function scheduleShutdownFeedback(
   delayMs = SHUTDOWN_FEEDBACK_DELAY_MS,
 ): () => void {
   const timer = setTimeout(() => {
+    const notice =
+      underWay === undefined ? "Shutting down..." : `Shutting down once ${underWay}...`;
+
     process.stderr.write(
-      `\n${paint("dim", "Shutting down... Ctrl-C again stops at once.")}\n`,
+      `\n${paint("dim", `${notice} Ctrl-C again stops at once.`)}\n`,
     );
   }, delayMs);
   timer.unref();

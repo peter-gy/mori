@@ -1,7 +1,7 @@
 /** The `mori serve` commands, which run one host until a signal stops it. @module */
 import * as NodeFs from "node:fs";
 import * as NodePath from "node:path";
-import { ComposeHost, Engines } from "@mori/compose";
+import * as Engines from "@mori/compose/Engines";
 import type * as Engine from "@mori/core/Engine";
 import type * as Host from "@mori/core/Host";
 import * as HurlEngine from "@mori/hurl";
@@ -182,6 +182,9 @@ export const compose = (
         );
       }
     }
+    // Only a composite needs all the engines, which take a while to load.
+    const { ComposeHost } = yield* runAsync(() => import("@mori/compose"));
+
     yield* runServe(
       "compose",
       config,
