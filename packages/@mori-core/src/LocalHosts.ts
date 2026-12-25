@@ -316,11 +316,15 @@ export function make(options: Options = {}): Interface {
   return {
     list: () =>
       attempt(async () => {
-        const records = await listing();
+        const records = (await listing()).filter(
+          (record) => stateOf(record) !== "gone",
+        );
         await check(records.filter((record) => stateOf(record) === "unknown"));
 
+        // A check that held as the look began can run out while the others are made. Its
+        // process still runs, and leaving it out would end the work of whoever uses it.
         return records
-          .filter((record) => stateOf(record) === "runs")
+          .filter((record) => stateOf(record) !== "gone")
           .map(({ host }) => host);
       }),
     resolve: (id) => standing(({ host }) => host.id === id),
