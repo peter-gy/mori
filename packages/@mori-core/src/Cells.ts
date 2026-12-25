@@ -66,6 +66,7 @@ import * as Engine from "./Engine.ts";
 import * as FileHost from "./FileHost.ts";
 import type * as Graph from "./Graph.ts";
 import * as Host from "./Host.ts";
+import * as Memo from "./Memo.ts";
 import * as Protocol from "./Protocol.ts";
 import * as Runtime from "./internal/cells.ts";
 import type * as Transfer from "./Transfer.ts";
@@ -289,7 +290,9 @@ export interface Run {
   readonly save?: Backend.Backend["save"];
 }
 
+/** What an engine's documents share: how a cell reads, which its code alone decides. */
 const settle = <C extends Cell>(engine: Engine.Engine, spec: Spec<C>) => ({
+  parse: Memo.byText(spec.parse),
   fingerprint: (code: string) =>
     engine.kind + "-v1:" + NodeCrypto.createHash("sha256").update(code).digest("hex"),
   describe:
@@ -308,12 +311,19 @@ export function backend<C extends Cell>(
   spec: Spec<C>,
   run: Run,
 ): Backend.Make {
-  const { fingerprint, describe } = settle(engine, spec);
+  return backendOf(engine, spec, settle(engine, spec), run);
+}
 
+function backendOf<C extends Cell>(
+  engine: Engine.Engine,
+  spec: Spec<C>,
+  { parse, fingerprint, describe }: ReturnType<typeof settle<C>>,
+  run: Run,
+): Backend.Make {
   return Runtime.make({
     kind: engine.kind,
     syntax: { language: engine.language, describe },
-    parse: spec.parse,
+    parse,
     graph: {
       source: engine.kind,
       transfer: spec.transfer ?? "mori.load and mori.export",
@@ -333,12 +343,13 @@ export function implement<C extends Cell>(
   engine: Engine.Engine,
   spec: Spec<C>,
 ): Engine.Implementation {
-  const { fingerprint, describe } = settle(engine, spec);
+  const settled = settle(engine, spec);
+  const { parse, fingerprint, describe } = settled;
   const format = CellFile.make(spec.comment);
   /** The form of a cell, or null for one that does not parse, which its analysis reports. */
   const formOf = (code: string) => {
     try {
-      return spec.parse(code).form;
+      return parse(code).form;
     } catch {
       return null;
     }
@@ -361,7 +372,7 @@ export function implement<C extends Cell>(
       cells: [{ id: Protocol.Schemas.CellId.make("cell-1"), code: "" }],
       fingerprint,
       backend: (context, save) =>
-        backend(engine, spec, {
+        backendOf(engine, spec, settled, {
           onCellChange: options.onCellChange ?? "autorun",
           spool: options.spool,
           save,
