@@ -3,7 +3,7 @@ import { Locator } from "effect/ui/testing";
 import * as View from "@mori/view/View";
 import { describe, it } from "@effect/vitest";
 import { Effect } from "effect";
-import { GraphView, KeepPlace, TrackWidth } from "../src/views/graph/GraphView.ts";
+import { GraphView, ShowSelected, TrackWidth } from "../src/views/graph/GraphView.ts";
 import { forecast, tier } from "./notebooks.ts";
 
 const props = { host: "py", notebook: "n1", selected: null };
@@ -11,9 +11,9 @@ const node = (label: string) =>
   HtmlLocator.role("button", { name: new RegExp(`^${label},`) });
 const glows = Locator.attr("class", "graph-node-glow");
 
-/** What keeps the graph's place, before the pane's width is known. */
-const kept = (selected: string | null = null) =>
-  KeepPlace({ key: JSON.stringify(["py", "n1"]), drawn: false, selected });
+/** What scrolls to the selected node, before the pane's width is known. */
+const follows = (selected: string | null = null) =>
+  ShowSelected({ key: JSON.stringify(["py", "n1"]), drawn: false, selected });
 
 describe("GraphView", () => {
   it.effect("names the bytes a segment moved in a transfer between engines", () =>
@@ -31,7 +31,7 @@ describe("GraphView", () => {
       scene
         .loaded("notebook", tier("outdated", "outdated"))
         .expectMount(TrackWidth())
-        .expectMount(kept("tier"))
+        .expectMount(follows("tier"))
         .expect(transferred)
         .toHaveAttribute("data-relation", "upstream")
         .expect(transferred)
@@ -52,7 +52,7 @@ describe("GraphView", () => {
 
         s.loaded("notebook", forecast(["current", "current", "current"]))
           .expectMount(TrackWidth())
-          .expectMount(kept())
+          .expectMount(follows())
           .expect(node("summary"))
           .toHaveAttribute("data-status", "current")
           .loaded(
@@ -88,7 +88,7 @@ describe("GraphView", () => {
 
         s.loaded("notebook", forecast(["current", "current", "current"]))
           .expectMount(TrackWidth())
-          .expectMount(kept())
+          .expectMount(follows())
           .expect(glows)
           .toBeAbsent()
           .loaded("notebook", forecast(["current", "current", "current"], "b"))
@@ -105,7 +105,7 @@ describe("GraphView", () => {
 
         s.loaded("notebook", forecast(["current", "current", "current"]))
           .expectMount(TrackWidth())
-          .expectMount(kept())
+          .expectMount(follows())
           .click(node("forecast"))
           .emitted(View.Events.Selected({ cell: "forecast" }));
 
@@ -117,7 +117,7 @@ describe("GraphView", () => {
         selected
           .loaded("notebook", forecast(["current", "current", "current"]))
           .expectMount(TrackWidth())
-          .expectMount(kept("forecast"))
+          .expectMount(follows("forecast"))
           .expect(node("forecast"))
           .toHaveAttribute("data-relation", "selected")
           .expect(node("growth"))

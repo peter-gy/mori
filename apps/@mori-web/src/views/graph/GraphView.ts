@@ -48,12 +48,8 @@ const GraphViewMessage = UiSchema.TaggedEnum({
   ToggledLegend: {},
 });
 
-/** Where each notebook's graph was left: how far its pane had scrolled, and the selection. */
-const places = new Map<string, { top: number; selected: string | null }>();
-
-/** Whether an event's target is an element rather than the document. */
-const isElement = (target: EventTarget | null): target is Element =>
-  target !== null && "scrollTop" in target;
+/** The cell each notebook's graph last showed as the selected one. */
+const shown = new Map<string, string | null>();
 
 /** The space a shown node keeps from the pane's edges. */
 const margin = 12;
@@ -74,11 +70,13 @@ const show = (node: Element, pane: Element) => {
   }
 };
 /**
- * Brings the graph back to where its pane had scrolled when it was last open, and
- * scrolls to a node when its cell becomes the selected one, here or elsewhere.
+ * Scrolls to a node when its cell becomes the selected one, here or in another view.
+ *
+ * The pane returns to where a person left it, so a graph that opens moves only for a cell
+ * that was selected since, and only after the pane had its first layout to return with.
  */
-export const KeepPlace = Mount.make(
-  "KeepGraphPlace",
+export const ShowSelected = Mount.make(
+  "ShowSelectedNode",
   {
     args: {
       key: Schema.String,
@@ -87,54 +85,31 @@ export const KeepPlace = Mount.make(
       selected: Schema.NullOr(Schema.String),
     },
   },
-  (root: HTMLElement, { key }, changes) =>
+  (root: HTMLElement, _args, changes) =>
     Effect.gen(function* () {
-      let selected: string | null | undefined;
-      const left = places.get(key);
-      yield* Effect.acquireRelease(
+      let frame = 0;
+      yield* Effect.addFinalizer(() => Effect.sync(() => cancelAnimationFrame(frame)));
+      yield* Stream.runForEach(changes, ({ key, drawn, selected }) =>
         Effect.sync(() => {
-          const listening = new AbortController();
-          document.addEventListener(
-            "scroll",
-            ({ target }) => {
-              if (
-                selected !== undefined &&
-                isElement(target) &&
-                target.contains(root)
-              ) {
-                places.set(key, { top: target.scrollTop, selected });
-              }
-            },
-            { capture: true, passive: true, signal: listening.signal },
-          );
-          return listening;
-        }),
-        (listening) => Effect.sync(() => listening.abort()),
-      );
-      yield* Stream.runForEach(changes, (next) =>
-        Effect.sync(() => {
-          const pane = Approach.scroller(root);
-          if (!next.drawn || selected === next.selected) {
+          if (!drawn || shown.get(key) === selected) {
             return;
           }
-          const first = selected === undefined;
-          selected = next.selected;
-          if (first && left !== undefined && pane !== null) {
-            pane.scrollTop = left.top;
+          shown.set(key, selected);
+          cancelAnimationFrame(frame);
+          if (selected === null) {
+            return;
           }
-          if (
-            selected !== null &&
-            pane !== null &&
-            !(first && left?.selected === selected)
-          ) {
-            const node = root.querySelector(
-              `[data-graph-cell="${CSS.escape(selected)}"]`,
-            );
-            if (node !== null) {
-              show(node, pane);
-            }
-          }
-          places.set(key, { top: pane?.scrollTop ?? 0, selected });
+          frame = requestAnimationFrame(() => {
+            frame = requestAnimationFrame(() => {
+              const pane = Approach.scroller(root);
+              const node = root.querySelector(
+                `[data-graph-cell="${CSS.escape(selected)}"]`,
+              );
+              if (pane !== null && node !== null) {
+                show(node, pane);
+              }
+            });
+          });
         }),
       );
       return Component.noop;
@@ -486,7 +461,7 @@ export const GraphView = GraphViewDef.make({
           .class("graph")
           .attr("data-composite", snapshot.composite ? "" : undefined)
           .onMount(
-            KeepPlace({
+            ShowSelected({
               key: JSON.stringify([h.props.host, h.props.notebook]),
               drawn: model.width !== null && snapshot.cells.length > 0,
               selected: h.props.selected,
