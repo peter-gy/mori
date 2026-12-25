@@ -1,13 +1,14 @@
 /** Opens an import dialog for projects that accept data files. @module */
 import { Command, Router, UiSchema } from "effect/ui";
-import { Dialog } from "effect/ui/kit";
+import { Dialog, FileDrop, FileDropRejectReason } from "effect/ui/kit";
 import { Html } from "effect/ui/html";
 import { Button, Icon } from "@mori/design";
 import * as Host from "@mori/view/Host";
 import type * as Files from "@mori/protocol/Files";
-import { Schema } from "effect";
+import { ByteSize, Schema } from "effect";
 import { AsyncResult } from "effect/reactivity";
 import { AppRoute, workspace } from "../routes.ts";
+import "./data-import.css";
 
 const Mode = Schema.Literals(["file", "url"]);
 const Message = UiSchema.TaggedEnum({
@@ -15,7 +16,8 @@ const Message = UiSchema.TaggedEnum({
   Closed: {},
   ChangedMode: { mode: Mode },
   ChangedProject: { project: Schema.String },
-  ChoseFile: { file: Schema.NullOr(Schema.File) },
+  ChoseFile: { file: Schema.File },
+  RefusedFile: { reason: FileDropRejectReason, name: Schema.String },
   Submitted: {
     project: Schema.String,
     url: Schema.String,
@@ -33,6 +35,14 @@ const initial = () => ({
   error: "",
   pending: false,
 });
+
+/** A file's size as a person reads it, such as `12.4 MiB`. */
+const sizeOf = (bytes: number) => {
+  const mebibytes = bytes / 1024 ** 2;
+  return mebibytes >= 1
+    ? `${mebibytes.toFixed(mebibytes < 10 ? 1 : 0)} MiB`
+    : `${Math.max(1, Math.round(bytes / 1024))} KiB`;
+};
 
 /** The sentence that names the formats a project imports and its size limit. */
 function accepted({ formats, max_bytes }: Files.Formats) {
@@ -82,6 +92,15 @@ export const DataImport = Html.component({
     ChangedMode: ($, { mode }) =>
       mode === $.model.mode ? $.model : $.evolve({ mode, file: null, error: "" }),
     ChoseFile: ($, { file }) => $.evolve({ file, error: "" }),
+    RefusedFile: ($, { reason, name }) =>
+      $.evolve({
+        error:
+          reason === "file-too-large"
+            ? `${name} is larger than this project imports.`
+            : reason === "too-many-files"
+              ? "Choose one file at a time."
+              : `This project does not import files like ${name}.`,
+      }),
     Submitted: ($, { project, url, filename }) => {
       if ($.model.pending || !$.props.projects.some(({ id }) => id === project)) {
         return $.model;
@@ -113,7 +132,7 @@ export const DataImport = Html.component({
       ),
     Failed: ($, { message }) => $.evolve({ pending: false, error: message }),
   },
-  view: (h, { open, mode, error, pending }) => {
+  view: (h, { open, mode, file, error, pending }) => {
     const formats = AsyncResult.isSuccess(h.queries.formats)
       ? h.queries.formats.value
       : undefined;
@@ -189,22 +208,43 @@ export const DataImport = Html.component({
                         .children("URL"),
                     ),
                   mode === "file"
-                    ? h.label.class("md-field").children(
-                        h.span.class("md-field-label").children("Data file"),
-                        h.input
-                          .class("md-input")
-                          .attrs({
-                            type: "file",
-                            accept: (formats?.formats ?? [])
-                              .map(({ extension }) => extension)
-                              .join(","),
-                            required: "",
-                          })
-                          .disabled(pending || formats === undefined)
-                          .on("change", ({ files }) =>
-                            Message.ChoseFile({ file: files[0] ?? null }),
+                    ? FileDrop(h, {
+                        props: {
+                          accept: (formats?.formats ?? []).map(
+                            ({ extension }) => extension,
                           ),
-                      )
+                          ...(formats !== undefined && {
+                            maxSize: ByteSize.bytes(formats.max_bytes),
+                          }),
+                          disabled: pending || formats === undefined,
+                        },
+                        onEmit: {
+                          Picked: ({ files: [chosen] }) =>
+                            chosen && Message.ChoseFile({ file: chosen }),
+                          Rejected: ({ reason, files: [refused] }) =>
+                            Message.RefusedFile({ reason, name: refused?.name ?? "" }),
+                        },
+                        view: (drop) =>
+                          drop
+                            .root(
+                              drop.trigger(
+                                h.button
+                                  .class("data-import-file")
+                                  .attr("data-chosen", file === null ? undefined : ""),
+                              ),
+                            )
+                            .children(
+                              Icon(h, file === null ? "import" : "check", 18),
+                              file === null
+                                ? h.span.children("Choose a data file, or drop it here")
+                                : h.span.children(
+                                    h.span
+                                      .class("data-import-name")
+                                      .children(file.name),
+                                    h.small.children(`${sizeOf(file.size)} · change`),
+                                  ),
+                            ),
+                      })
                     : [
                         h.label.class("md-field").children(
                           h.span.class("md-field-label").children("File URL"),
@@ -213,6 +253,8 @@ export const DataImport = Html.component({
                             .attrs({
                               name: "url",
                               type: "url",
+                              inputmode: "url",
+                              autocapitalize: "off",
                               required: "",
                               placeholder: "https://example.com/data.csv",
                             })
@@ -237,6 +279,19 @@ export const DataImport = Html.component({
                       ],
                   error !== "" &&
                     h.p.class("form-error").attr("role", "alert").children(error),
+                  // The browser doesn't tell how much of an upload has arrived.
+                  pending &&
+                    h.div
+                      .class("data-import-progress")
+                      .attr("role", "status")
+                      .children(
+                        h.progress.attr("aria-hidden", "true"),
+                        h.span.children(
+                          file === null
+                            ? "Fetching the file and sending it to the host…"
+                            : `Sending ${file.name}, ${sizeOf(file.size)}, to the host…`,
+                        ),
+                      ),
                   h.div.class("dialog-actions").children(
                     dialog
                       .close(Button(h, { variant: "quiet" }))
