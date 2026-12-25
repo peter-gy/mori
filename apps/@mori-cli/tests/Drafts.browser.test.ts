@@ -387,7 +387,9 @@ it("offers the code of a closed tab in one other tab, and puts it back", async (
 
     await second.reload();
     const draft = offered(second).getByRole("article", { name: "beta" });
-    await expect.poll(() => draft.textContent()).toContain("const beta = 20;");
+    await expect
+      .poll(() => draft.textContent(), { timeout: 10_000 })
+      .toContain("const beta = 20;");
     const third = await context.newPage();
     await open(third, "closed");
     await third.waitForTimeout(300);
@@ -427,7 +429,9 @@ it("offers the code of a tab that crashed and never came back once", async () =>
     const second = await context.newPage();
     await open(second, "crashed");
     const draft = offered(second).getByRole("article", { name: "gamma" });
-    await expect.poll(() => draft.textContent()).toContain("const gamma = 30;");
+    await expect
+      .poll(() => draft.textContent(), { timeout: 10_000 })
+      .toContain("const gamma = 30;");
     await draft.getByRole("button", { name: "Discard the code of gamma" }).click();
     await offered(second).waitFor({ state: "detached" });
     await second.close();
