@@ -96,6 +96,8 @@ export default Vite.defineConfig({
     page,
     compress,
   ],
+  // The highlighter's worker loads each grammar as a file of its own.
+  worker: { format: "es" },
   build: {
     outDir: "dist",
     emptyOutDir: true,

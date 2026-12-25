@@ -9,9 +9,7 @@
  * `duckdb.sql("""...""")` sources. Malloy's grammar comes from
  * `@malloydata/syntax-highlight`.
  *
- * Two things keep it out of the way of someone who scrolls or types. {@link load}
- * translates a grammar's patterns in short slices and lets the page draw in between,
- * because Shiki would translate them all at once with the first code it colors. And
+ * It works for as long as Shiki does, so a page runs it in `highlighter.worker.ts`.
  * {@link tokenize} remembers each line by its text and the state it starts in, so a
  * keystroke in a long cell colors the line it changed and not the whole cell.
  *
@@ -21,18 +19,9 @@
  *
  * @module
  */
-import type {
-  GrammarState,
-  LanguageInput,
-  LanguageRegistration,
-  ThemeRegistration,
-} from "shiki/core";
+import type { GrammarState, LanguageInput, ThemeRegistration } from "shiki/core";
 import { createHighlighterCore } from "shiki/core";
-import {
-  createJavaScriptRegexEngine,
-  defaultJavaScriptRegexConstructor,
-} from "shiki/engine/javascript";
-import { Predicate } from "effect";
+import { createJavaScriptRegexEngine } from "shiki/engine/javascript";
 import type { Language } from "./Code.ts";
 
 /** One run of code in one color. */
@@ -174,71 +163,15 @@ const needs: Record<Language, ReadonlyArray<Grammar>> = {
   sql: ["sql"],
 };
 
-/** The patterns translated so far, which the engine reads before it translates one. */
-const patterns = new Map<string, RegExp | Error>();
-
 const highlighter = createHighlighterCore({
   themes: [theme],
   langs: [],
-  engine: createJavaScriptRegexEngine({ cache: patterns }),
+  engine: createJavaScriptRegexEngine(),
 });
-
-/** The longest a load works before the page may draw, in milliseconds. */
-const slice = 6;
-
-/** Lets the page draw and answer before the work goes on. */
-const pause = () =>
-  new Promise<void>((resume) => {
-    setTimeout(resume, 0);
-  });
-
-const patternKeys = new Set(["match", "begin", "end", "while"]);
-
-/** Every pattern a grammar holds. */
-function* patternsOf(node: unknown): Generator<string> {
-  if (Array.isArray(node)) {
-    for (const item of node) {
-      yield* patternsOf(item);
-    }
-  } else if (Predicate.isObject(node)) {
-    for (const [key, value] of Object.entries(node)) {
-      if (typeof value === "string") {
-        if (patternKeys.has(key)) {
-          yield value;
-        }
-      } else {
-        yield* patternsOf(value);
-      }
-    }
-  }
-}
-
-/** Translates a grammar's patterns ahead of the first code that needs them. */
-async function translate(registrations: ReadonlyArray<LanguageRegistration>) {
-  let started = performance.now();
-  for (const pattern of patternsOf(registrations)) {
-    if (patterns.has(pattern)) {
-      continue;
-    }
-    try {
-      patterns.set(pattern, defaultJavaScriptRegexConstructor(pattern));
-    } catch {
-      // Shiki completes some patterns before it uses them, so one that fails here may
-      // still work there. The engine reports one that doesn't.
-    }
-    if (performance.now() - started > slice) {
-      await pause();
-      started = performance.now();
-    }
-  }
-}
 
 const loading = new Map<Language, Promise<void>>();
 const loaded = new Set<Language>();
 let shiki: Awaited<typeof highlighter> | undefined;
-
-const isRegistrations = (value: unknown): value is Array<LanguageRegistration> =>
-  Array.isArray(value);
 
 const grammar = (language: Grammar) => {
   let pending = loading.get(language);
@@ -246,18 +179,7 @@ const grammar = (language: Grammar) => {
   if (pending === undefined) {
     pending = highlighter
       .then(async (resolved) => {
-        const module: unknown = await grammars[language]();
-        const registrations =
-          Predicate.isObject(module) && "default" in module ? module.default : module;
-        if (isRegistrations(registrations)) {
-          await translate(registrations);
-          await resolved.loadLanguage(...registrations);
-          // The browser compiles a grammar's expressions the first time they run, which
-          // would otherwise add to the render of the first cell in color.
-          await pause();
-          resolved.codeToTokensBase("a", { lang: language, theme: "mori" });
-          await pause();
-        }
+        await resolved.loadLanguage(grammars[language]());
         shiki = resolved;
         loaded.add(language);
       })

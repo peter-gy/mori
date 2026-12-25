@@ -5,11 +5,12 @@ import { Effect } from "effect";
 import {
   CodeTokens,
   CodeTokensMessage,
-  LoadLanguage,
+  Color,
   languageOf,
   lineKeys,
 } from "../src/Code.ts";
-import type * as Highlighter from "../src/highlighter.ts";
+import { carry } from "../src/coloring.ts";
+import type { Lines } from "../src/highlighter.ts";
 
 const keywords = Locator.attr("class", "md-tok-keyword");
 
@@ -22,7 +23,7 @@ const loaded = Effect.promise(async () => {
 
 describe("CodeTokens", () => {
   it.effect(
-    "draws code as plain text while its grammar loads, and if it fails to",
+    "draws code as plain text until its colors arrive, and if they never do",
     () =>
       Effect.gen(function* () {
         const s = yield* HtmlScene.make(CodeTokens, {
@@ -32,8 +33,8 @@ describe("CodeTokens", () => {
 
         s.expect(Locator.text("select 1"))
           .toExist()
-          .expectExact(LoadLanguage.make({ language: "sql" }))
-          .resolve(LoadLanguage, CodeTokensMessage.FailedLoadLanguage())
+          .expectExact(Color.make({ code: "select 1", language: "sql" }))
+          .resolve(Color, CodeTokensMessage.FailedColor())
           .expect(Locator.text("select 1"))
           .toExist()
           .expect(keywords)
@@ -97,7 +98,7 @@ describe("CodeTokens", () => {
   );
 });
 
-const kinds = (lines: Highlighter.Lines) =>
+const kinds = (lines: Lines) =>
   lines.map((line) => line.map(({ kind }) => kind ?? "plain").join(" "));
 
 describe("tokenize", () => {
@@ -138,6 +139,59 @@ describe("tokenize", () => {
         );
       }),
   );
+});
+
+/** The code that lines draw. */
+const text = (lines: Lines) =>
+  lines.map((line) => line.map(({ content }) => content).join("")).join("\n");
+
+describe("carry", () => {
+  const before = {
+    code: "select total\nfrom orders\nlimit 5",
+    lines: [
+      [
+        { content: "select", kind: "keyword" },
+        { content: " total", kind: undefined },
+      ],
+      [
+        { content: "from", kind: "keyword" },
+        { content: " orders", kind: undefined },
+      ],
+      [
+        { content: "limit", kind: "keyword" },
+        { content: " ", kind: undefined },
+        { content: "5", kind: "number" },
+      ],
+    ],
+  };
+  it("keeps the colors around what was typed, and the lines it did not reach", () => {
+    const code = "select total\nfrom new_orders\nlimit 5";
+    const lines = carry(before, code);
+
+    assert.strictEqual(text(lines), code);
+    assert.strictEqual(lines[0], before.lines[0]);
+    assert.strictEqual(lines[2], before.lines[2]);
+    assert.deepStrictEqual(lines[1]?.[0], { content: "from", kind: "keyword" });
+  });
+
+  it("colors what continues a token like the token", () => {
+    assert.deepStrictEqual(carry(before, before.code + "0")[2]?.at(-1), {
+      content: "50",
+      kind: "number",
+    });
+  });
+
+  it("draws every edit of a small text as the text is", () => {
+    // Every way to replace a part of the code, which covers joined and split lines.
+    for (const typed of ["", "x", "\n", "a\nb", "tt"]) {
+      for (let from = 0; from <= before.code.length; from++) {
+        for (let to = from; to <= before.code.length; to++) {
+          const code = before.code.slice(0, from) + typed + before.code.slice(to);
+          assert.strictEqual(text(carry(before, code)), code);
+        }
+      }
+    }
+  });
 });
 
 describe("lineKeys", () => {
