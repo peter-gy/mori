@@ -58,6 +58,9 @@ export default Vite.defineConfig({
           globalSetup: ["apps/@mori-cli/tests/bundle.ts"],
           fileParallelism: false,
           testTimeout: 60_000,
+          // A page draws, loads and scrolls while a test waits for it, which takes longer
+          // than Vitest's second on a busy machine.
+          expect: { poll: { timeout: 10_000 } },
           hookTimeout: 120_000,
         },
       },
