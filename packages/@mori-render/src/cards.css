@@ -89,7 +89,7 @@
   border: 0;
   border-radius: var(--radius-xs);
   background: transparent;
-  color: var(--ink-faint);
+  color: var(--ink-muted);
   cursor: pointer;
   opacity: 0;
   transition: opacity var(--duration-fast) var(--ease);

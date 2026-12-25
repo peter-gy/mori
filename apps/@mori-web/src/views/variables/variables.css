@@ -256,7 +256,7 @@
   padding: 0;
   border: 0;
   background: transparent;
-  color: var(--ink-faint);
+  color: var(--ink-muted);
   cursor: pointer;
 }
 

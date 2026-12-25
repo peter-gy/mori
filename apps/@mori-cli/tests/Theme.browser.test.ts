@@ -289,6 +289,27 @@ describe.each(["light", "dark"] as const)("in the %s theme", (theme) => {
     }
   }, 90_000);
 
+  it("shows a field's hint and the handle that moves a cell legibly", async () => {
+    const context = await browser.newContext({ colorScheme: theme });
+    const page = await context.newPage();
+    try {
+      await page.goto(launch);
+      const field = page.getByPlaceholder("Filter documents or hosts");
+      await field.waitFor({ timeout: 30_000 });
+      const hint = await field.evaluate(
+        (node) => getComputedStyle(node, "::placeholder").color,
+      );
+      expect(contrast(hint, await surfaceOf(field))).toBeGreaterThanOrEqual(4.5);
+      await page.getByRole("link", { name: /^idle\.mori/ }).click();
+      const handle = page.locator(".nb-handle").first();
+      await handle.waitFor({ state: "attached", timeout: 30_000 });
+      const grip = await handle.evaluate((node) => getComputedStyle(node).color);
+      expect(contrast(grip, await surfaceOf(handle))).toBeGreaterThanOrEqual(4.5);
+    } finally {
+      await context.close();
+    }
+  }, 60_000);
+
   it("says legibly on a canvas card that it has no output yet", async () => {
     const context = await browser.newContext({
       colorScheme: theme,

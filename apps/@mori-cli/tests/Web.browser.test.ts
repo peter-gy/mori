@@ -2559,6 +2559,10 @@ it("queries and exports a retained table in the normal notebook output", async (
 
     await table.getByRole("button", { name: "Search rows" }).click();
     const search = table.getByRole("searchbox", { name: "Search rows" });
+    // The hint has the design's muted ink, since a browser's own grey is too faint.
+    expect(
+      await search.evaluate((node) => getComputedStyle(node, "::placeholder").color),
+    ).toBe("rgb(104, 115, 109)");
     const [superseded] = await Promise.all([
       page.waitForRequest(
         (request) => request.postData()?.includes('"search":"held query"') === true,

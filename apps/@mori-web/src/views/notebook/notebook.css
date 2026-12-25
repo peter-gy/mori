@@ -162,7 +162,7 @@
   border: 0;
   border-radius: var(--radius-xs);
   background: transparent;
-  color: var(--ink-faint);
+  color: var(--ink-muted);
   cursor: grab;
   opacity: 0;
   touch-action: pan-y;
