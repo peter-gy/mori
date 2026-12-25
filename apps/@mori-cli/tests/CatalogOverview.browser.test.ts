@@ -172,6 +172,15 @@ it.each(scenarios)(
       await full.getByText(/of 150 rows/).waitFor();
       // data_query (`table`) addresses retained execution tables, so workspace_read omits catalog relations.
       expect(await full.getAttribute("data-relation-query")).toBeNull();
+      // The table mounts the rows that fit, also on a phone that turns on its side.
+      const mounted = () => full.getByRole("row").count();
+      expect(await mounted()).toBeLessThan(80);
+      if (width < height) {
+        await page.setViewportSize({ width: height, height: width });
+        await full.getByText(/^1–\d+ of 150 rows$/).waitFor();
+        expect(await mounted()).toBeLessThan(40);
+        await page.setViewportSize({ width, height });
+      }
 
       // A header names its column and type, and describes the summary under its bars.
       const metric = full.getByRole("columnheader", { name: "metric, INTEGER" });
@@ -316,6 +325,11 @@ it.each(scenarios)(
           "requestfailed",
           (failed) => failed === request,
         );
+        // A narrow pane shows the relation in the list's place.
+        const back = database.getByRole("button", { name: "All relations" });
+        if (await back.isVisible()) {
+          await back.click();
+        }
         await database.getByRole("button", { name: /^skewed\s*table$/ }).click();
         expect((await cancelled).failure()?.errorText).toMatch(/abort|cancel/i);
       } finally {
