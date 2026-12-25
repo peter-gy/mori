@@ -121,6 +121,26 @@ describe("tokenize", () => {
     }),
   );
 
+  it.effect("colors what a Python string holds, and SQL keywords of two words", () =>
+    Effect.gen(function* () {
+      const { tokenize } = yield* highlighter;
+      const of = (code: string, language: "python" | "sql", kind: string) =>
+        tokenize(code, language)
+          .flat()
+          .filter((token) => token.kind === kind)
+          .map(({ content }) => content.trim());
+
+      assert.deepStrictEqual(of("a = 'two words'", "python", "string"), [
+        "'two words'",
+      ]);
+      assert.deepStrictEqual(of("select a from t order by a", "sql", "keyword"), [
+        "select",
+        "from",
+        "order by",
+      ]);
+    }),
+  );
+
   it.effect(
     "colors the lines after a string that opens, and again once it closes",
     () =>
