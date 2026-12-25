@@ -588,7 +588,8 @@
   grid-template-columns: minmax(0, 1fr);
   gap: 10px;
   min-width: 0;
-  overflow-x: auto;
+  /* It scrolls sideways only, so an output waits for the pane to bring it near. */
+  overflow: auto hidden;
   transition: opacity var(--duration) var(--ease);
 }
 
