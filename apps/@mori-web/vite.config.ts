@@ -7,6 +7,7 @@ import { install } from "./install.ts";
 import client from "../../vendor/client/package.json";
 import { compress } from "./build/compress.ts";
 import { page } from "./build/page.ts";
+import { worker } from "./build/worker.ts";
 
 const workspaceRoot = NodePath.resolve(import.meta.dirname, "../..");
 
@@ -96,8 +97,7 @@ export default Vite.defineConfig({
     page,
     compress,
   ],
-  // The highlighter's worker loads each grammar as a file of its own.
-  worker: { format: "es" },
+  worker,
   build: {
     outDir: "dist",
     emptyOutDir: true,
