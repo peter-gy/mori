@@ -1,6 +1,18 @@
 /** Creates an example database from its schema, generated rows, and views. @module */
 import { DatabaseSync } from "node:sqlite";
-import { DuckDBInstance, DuckDBTimestampValue, LIST, VARCHAR } from "@duckdb/node-api";
+import {
+  BIGINT,
+  BOOLEAN,
+  DOUBLE,
+  DuckDBDataChunk,
+  DuckDBInstance,
+  DuckDBTimestampValue,
+  LIST,
+  TIMESTAMP,
+  VARCHAR,
+  listValue,
+} from "@duckdb/node-api";
+import type { DuckDBType, DuckDBValue } from "@duckdb/node-api";
 import { Predicate } from "effect";
 
 /** A column value. A `Date` is a DuckDB timestamp or date, and a string array a list. */
@@ -27,6 +39,41 @@ export const byTime =
 const time = (value: Value | undefined) =>
   Predicate.isDate(value) ? value.getTime() : 0;
 
+/** How many rows a DuckDB vector holds. */
+const vectorSize = 2048;
+
+/** The type that holds every value of a column. */
+function columnType(rows: Table["rows"], column: number): DuckDBType {
+  const present = rows.map((row) => row[column]).filter((value) => value !== null);
+
+  if (present.every(Predicate.isDate)) {
+    return TIMESTAMP;
+  }
+  if (present.every(Predicate.isBoolean)) {
+    return BOOLEAN;
+  }
+  if (present.every((value) => Array.isArray(value))) {
+    return LIST(VARCHAR);
+  }
+
+  return !present.every(Predicate.isNumber)
+    ? VARCHAR
+    : present.every((value) => Number.isInteger(value))
+      ? BIGINT
+      : DOUBLE;
+}
+
+const duckdbValue = (value: Value, type: DuckDBType): DuckDBValue =>
+  Predicate.isDate(value)
+    ? new DuckDBTimestampValue(BigInt(value.getTime()) * 1000n)
+    : typeof value === "number"
+      ? type === BIGINT
+        ? BigInt(value)
+        : value
+      : typeof value === "object" && value !== null
+        ? listValue(value)
+        : value;
+
 /** Writes `database` to a new DuckDB file at `path`. */
 export async function duckdb(path: string, database: Database) {
   const instance = await DuckDBInstance.create(path);
@@ -43,21 +90,19 @@ export async function duckdb(path: string, database: Database) {
           : [undefined, table.name];
         const appender = await connection.createAppender(name, schema);
 
-        for (const row of table.rows) {
-          for (const value of row) {
-            if (value === null) {
-              appender.appendNull();
-            } else if (Predicate.isDate(value)) {
-              appender.appendValue(
-                new DuckDBTimestampValue(BigInt(value.getTime()) * 1000n),
-              );
-            } else if (typeof value === "object") {
-              appender.appendList(value, LIST(VARCHAR));
-            } else {
-              appender.appendValue(value);
-            }
-          }
-          appender.endRow();
+        const types = (table.rows[0] ?? []).map((_, column) =>
+          columnType(table.rows, column),
+        );
+
+        // DuckDB casts whole vectors to the table's types, many times faster than values.
+        for (let start = 0; start < table.rows.length; start += vectorSize) {
+          const rows = table.rows.slice(start, start + vectorSize);
+          const chunk = DuckDBDataChunk.create(types, rows.length);
+
+          chunk.setRows(
+            rows.map((row) => row.map((value, i) => duckdbValue(value, types[i]))),
+          );
+          appender.appendDataChunk(chunk);
         }
         appender.closeSync();
       }
