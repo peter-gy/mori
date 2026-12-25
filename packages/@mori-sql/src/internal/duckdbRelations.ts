@@ -1,12 +1,16 @@
 /**
  * Writes and reads DuckDB result vectors in a disk-backed database apart from the notebook's.
  *
- * A session keeps all its results in one such database, each in a schema named by its
- * revision, so keeping a small result or reading a page opens no database of its own.
+ * A session keeps all its results behind one such database, each under the name of its
+ * revision, so reading a page opens no database of its own. A result starts as a schema of
+ * that database, which costs no file. A large one moves to a file attached to it, which
+ * gives its room back when the result goes. Only a few files are attached at once, since
+ * each holds two open. The results beyond them stay, and the shared file reuses their room.
  *
  * @module
  */
 import * as Fs from "node:fs/promises";
+import * as Path from "node:path";
 import { DuckDBInstance, DuckDBTypeId } from "@duckdb/node-api";
 import type {
   DuckDBConnection,
@@ -22,20 +26,65 @@ import { PREVIEW_LIMIT } from "../Render.ts";
 import type { Result } from "../Render.ts";
 import { field, query } from "./relationQuery.ts";
 import type { Read } from "./relationQuery.ts";
-import type { Retention } from "./relationFiles.ts";
+import type { Files, Retention } from "./relationFiles.ts";
+
+/** The name DuckDB gives the shared database, after its file. */
+const SHARED = "results";
+
+/**
+ * The bytes on disk from which a result, or the room of deleted ones, counts as large.
+ *
+ * Freeing room takes a checkpoint of the shared file, so a lower bound would slow down the
+ * deletion of small results.
+ */
+const LARGE = 4 * 1024 * 1024;
+
+/**
+ * The most results a session keeps in files of their own.
+ *
+ * Each holds two files open, and a process may be allowed no more than 1,024.
+ */
+export const MOST_ATTACHED = 16;
 
 /** The database a session keeps its results in. */
 export interface Store {
   readonly connect: () => Promise<DuckDBConnection>;
-  /** The bytes the results take on disk, which grow by what a capture writes. */
+  /** Makes room for the files of large results. */
+  readonly files: Files;
+  /** The revisions with a file of their own. */
+  readonly attached: Set<string>;
+  /** The bytes that results of several chunks take in the shared file. */
+  readonly shared: Map<string, number>;
+  /** The bytes deleted from the shared file since it last made their room free. */
+  deleted: number;
+  /** The bytes the shared file takes, which grow by what a capture writes to it. */
   readonly size: () => Promise<number>;
-  /** Where {@link exportDuckDb} may write, the one directory the database reaches. */
+  /** Where {@link exportDuckDb} may write. */
   readonly exports: string;
   readonly close: () => void;
 }
 
-/** Opens the database at `path`, which reaches no file but those in `exports`. */
-export async function openStore(path: string, exports: string): Promise<Store> {
+const string = (value: string) => "'" + value.replaceAll("'", "''") + "'";
+
+/** The bytes a database takes on disk, with those its log still holds. */
+async function sizeOf(path: string) {
+  const sizes = await Promise.all(
+    [path, path + ".wal"].map((file) =>
+      Fs.stat(file).then(
+        ({ size }) => size,
+        () => 0,
+      ),
+    ),
+  );
+
+  return sizes[0] + sizes[1];
+}
+
+/** Opens the database in the directory of `files`, the one directory it reaches. */
+export async function openStore(files: Files): Promise<Store> {
+  const exports = Path.join(files.root, "exports");
+  const path = Path.join(files.root, SHARED + ".db");
+  await Fs.mkdir(exports, { recursive: true });
   const instance = await DuckDBInstance.create(path, {
     autoload_known_extensions: "false",
     autoinstall_known_extensions: "false",
@@ -44,9 +93,7 @@ export async function openStore(path: string, exports: string): Promise<Store> {
   });
   try {
     const own = await instance.connect();
-    await own.run(
-      "SET allowed_directories = ['" + exports.replaceAll("'", "''") + "']",
-    );
+    await own.run("SET allowed_directories = [" + string(files.root) + "]");
     await own.run("SET enable_external_access = false");
     await own.run("SET GLOBAL TimeZone = 'UTC'");
     // The files go with the session, so nothing has to be written back for a next one.
@@ -54,9 +101,14 @@ export async function openStore(path: string, exports: string): Promise<Store> {
 
     return {
       connect: () => instance.connect(),
+      files,
+      attached: new Set(),
+      shared: new Map(),
+      deleted: 0,
       size: async () => {
         const reader = await own.runAndReadAll(
-          "SELECT used_blocks * block_size FROM pragma_database_size()",
+          "SELECT used_blocks * block_size FROM pragma_database_size() WHERE database_name = " +
+            string(SHARED),
         );
         const log = await Fs.stat(path + ".wal").then(
           (stat) => stat.size,
@@ -93,14 +145,79 @@ export async function within<A>(
   }
 }
 
+/** The schema of a result in the shared database, apart from a file of the same name. */
+const schemaOf = (revision: string) => SHARED + "." + quote(revision);
+
+/** Deletes a result from the shared file and frees its room once that is worth it. */
+async function dropShared(store: Store, db: DuckDBConnection, revision: string) {
+  await db.run("DROP SCHEMA IF EXISTS " + schemaOf(revision) + " CASCADE");
+  store.deleted += store.shared.get(revision) ?? 0;
+  store.shared.delete(revision);
+
+  if (store.deleted >= LARGE) {
+    const { deleted } = store;
+    store.deleted = 0;
+    // DuckDB refuses while another transaction writes, and the next deletion asks again.
+    await db.run("CHECKPOINT " + SHARED).catch(() => {
+      store.deleted += deleted;
+    });
+  }
+}
+
+/** Deletes the file of a result. */
+async function dropAttached(store: Store, db: DuckDBConnection, revision: string) {
+  await db.run("DETACH DATABASE IF EXISTS " + quote(revision));
+  store.attached.delete(revision);
+  await store.files.release(revision);
+}
+
 /** Deletes a result, if the store holds it. */
 export async function drop(store: Store, revision: string) {
   const db = await store.connect();
   try {
-    await db.run("DROP SCHEMA IF EXISTS " + quote(revision) + " CASCADE");
+    if (store.attached.has(revision)) {
+      await dropAttached(store, db, revision);
+    }
+    await dropShared(store, db, revision);
   } finally {
     db.closeSync();
   }
+}
+
+/**
+ * Moves the rows of a large result to a file of their own and answers its path.
+ *
+ * The result stays where it is, and nothing is answered, when enough files are attached
+ * or this one cannot be opened or written.
+ */
+async function separate(
+  store: Store,
+  db: DuckDBConnection,
+  revision: string,
+  fields: string,
+) {
+  if (store.attached.size >= MOST_ATTACHED) {
+    return undefined;
+  }
+  store.attached.add(revision);
+  const table = quote(revision) + ".main.data";
+  let path: string;
+  try {
+    path = await store.files.create(revision);
+    await db.run("ATTACH " + string(path) + " AS " + quote(revision));
+    await db.run("CREATE TABLE " + table + "(" + fields + ")");
+    await db.run(
+      "INSERT INTO " + table + " SELECT * FROM " + schemaOf(revision) + ".data",
+    );
+  } catch {
+    // A process out of open files cannot delete the directory either. It goes with the session.
+    await dropAttached(store, db, revision).catch(() => undefined);
+
+    return undefined;
+  }
+  await dropShared(store, db, revision);
+
+  return path;
 }
 
 function typeName(type: DuckDBType): string {
@@ -196,7 +313,8 @@ export async function consume(
  *
  * A result of one chunk is written in one transaction. A longer one commits the chunks
  * appended so far before it reads on, at intervals that keep the store's growth between
- * two size checks near 1/64 of the budget. A capture that fails leaves nothing.
+ * two size checks near 1/64 of the budget. The caller {@link drop}s what a failed capture
+ * leaves.
  */
 export async function capture(
   store: Store,
@@ -209,14 +327,14 @@ export async function capture(
   const db = await store.connect();
   try {
     const { types, columns } = describe(result);
-    const fields = types.map((type, i) => field(i) + " " + typeName(type));
+    const fields = types.map((type, i) => field(i) + " " + typeName(type)).join(", ");
     let open = true;
     await db.run("BEGIN TRANSACTION");
-    await db.run("CREATE SCHEMA " + quote(revision));
-    await db.run(
-      "CREATE TABLE " + quote(revision) + ".data(" + fields.join(", ") + ")",
-    );
-    const appender = await db.createAppender("data", revision);
+    await db.run("CREATE SCHEMA " + schemaOf(revision));
+    await db.run("CREATE TABLE " + schemaOf(revision) + ".data(" + fields + ")");
+    let appender = await db.createAppender("data", revision, SHARED);
+    let path: string | undefined;
+    let settled = false;
     const rows: Array<Array<string | null>> = [];
     let count = 0;
     let before = 0;
@@ -236,7 +354,21 @@ export async function capture(
             await db.run("COMMIT");
             open = false;
           }
-          size = (await store.size()) - before;
+          if (path === undefined) {
+            size = (await store.size()) - before;
+            store.shared.set(revision, size);
+          } else {
+            size = await sizeOf(path);
+          }
+          if (!settled && size >= LARGE) {
+            settled = true;
+            appender.closeSync();
+            path = await separate(store, db, revision, fields);
+            appender =
+              path === undefined
+                ? await db.createAppender("data", revision, SHARED)
+                : await db.createAppender("data", "main", revision);
+          }
           pending = 0;
           const chunkBytes = (size / count) * chunk.rowCount;
           interval = Math.max(

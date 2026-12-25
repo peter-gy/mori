@@ -24,8 +24,6 @@
  *
  * @module
  */
-import * as Fs from "node:fs/promises";
-import * as Path from "node:path";
 import * as Arrow from "apache-arrow";
 import { DuckDBTypeId } from "@duckdb/node-api";
 import type { DuckDBResult, DuckDBType, DuckDBValue } from "@duckdb/node-api";
@@ -43,7 +41,8 @@ export interface Store {
   /**
    * Copies the leading rows of `result` under `revision` and answers its preview and
    * relation. A result that passes the store's bounds carries `truncated`. A failed
-   * capture keeps nothing.
+   * capture keeps nothing. When the store cannot open its files, the preview comes without
+   * a relation, since the statement has run and its answer is worth more than its pages.
    */
   readonly capture: (
     revision: string,
@@ -77,16 +76,11 @@ export interface Store {
 export const open = Effect.fnUntraced(function* (
   retain: RelationFiles.Retention = RelationFiles.retention,
 ) {
-  const { root } = yield* RelationFiles.open();
+  const files = yield* RelationFiles.open();
   let opened: Promise<Retained.Store> | undefined;
   /** Opens the database once a first result needs it, and again after it could not open. */
   const database = () => {
-    opened ??= (async () => {
-      const exports = Path.join(root, "exports");
-      await Fs.mkdir(exports, { recursive: true });
-
-      return Retained.openStore(Path.join(root, "results.db"), exports);
-    })().catch((error: unknown) => {
+    opened ??= Retained.openStore(files).catch((error: unknown) => {
       opened = undefined;
       throw error;
     });
@@ -118,7 +112,10 @@ export const open = Effect.fnUntraced(function* (
   };
   const store: Store = {
     async capture(revision, result, signal) {
-      const store = await database();
+      const store = await database().catch(() => undefined);
+      if (store === undefined) {
+        return Retained.consume(result, signal);
+      }
       try {
         return await Retained.capture(store, revision, result, signal, retain);
       } catch (error) {

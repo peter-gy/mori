@@ -45,3 +45,6 @@ export const open = Effect.fnUntraced(function* () {
     },
   };
 });
+
+/** The directory a session's results live in. */
+export type Files = Effect.Success<ReturnType<typeof open>>;
