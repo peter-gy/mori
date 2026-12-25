@@ -39,7 +39,7 @@
 
 .canvas-node-empty {
   margin: 0;
-  color: var(--ink-faint);
+  color: var(--ink-muted);
   font-size: 12px;
 }
 
@@ -184,7 +184,7 @@
 
 .canvas-tile-meta {
   margin-left: auto;
-  color: var(--ink-faint);
+  color: var(--ink-muted);
   font-size: 11px;
   font-variant-numeric: tabular-nums;
 }

@@ -3,7 +3,7 @@
  * JavaScript `chart.bar`, a Lua drawing with axes, and a Vega-Lite chart drawn as
  * the web draws one. In each theme, a chart's title reads as text, its first series
  * reads as a mark, and its gridlines stay quieter than the data, against what the
- * chart is drawn on.
+ * chart is drawn on. A canvas card without an output says so in legible text.
  */
 import * as Fs from "node:fs/promises";
 import * as Os from "node:os";
@@ -179,6 +179,7 @@ beforeAll(async () => {
   // Each theme opens its own copy, so each starts from a fresh run.
   await Fs.writeFile(Path.join(compose, "light.mori"), notebook);
   await Fs.writeFile(Path.join(compose, "dark.mori"), notebook);
+  await Fs.writeFile(Path.join(compose, "idle.mori"), notebook);
   vega = await Vega.svg({
     mimetype: "application/vnd.vegalite.v5+json",
     data: JSON.stringify({
@@ -287,4 +288,33 @@ describe.each(["light", "dark"] as const)("in the %s theme", (theme) => {
       await context.close();
     }
   }, 90_000);
+
+  it("says legibly on a canvas card that it has no output yet", async () => {
+    const context = await browser.newContext({
+      colorScheme: theme,
+      viewport: { width: 1440, height: 900 },
+    });
+    const page = await context.newPage();
+    try {
+      await page.goto(launch);
+      await page.getByRole("link", { name: /^idle\.mori/ }).click();
+      const url = new URL(page.url());
+      url.searchParams.set("panes", "canvas");
+      await page.goto(url.href);
+      const says = page.locator(
+        ".canvas-node :is(.canvas-node-empty, .canvas-node-waiting)",
+      );
+      await says.first().waitFor({ timeout: 30_000 });
+      for (const text of await says.all()) {
+        const color = await text.evaluate((node) => getComputedStyle(node).color);
+        const surface = await surfaceOf(text);
+        expect(
+          contrast(color, surface),
+          `${await text.textContent()} in ${color} on ${surface}`,
+        ).toBeGreaterThanOrEqual(4.5);
+      }
+    } finally {
+      await context.close();
+    }
+  }, 60_000);
 });
