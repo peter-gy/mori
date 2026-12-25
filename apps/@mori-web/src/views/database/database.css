@@ -1,10 +1,20 @@
+/* The relations scroll with the pane until one is open. Then a wide pane splits, and
+   each side scrolls on its own. A narrow pane shows the relation in their place. */
 .db {
-  container-type: inline-size;
-  padding: 14px;
-  color: var(--ink-body);
   display: grid;
-  gap: 12px;
+  grid-template-columns: minmax(0, 1fr);
+  color: var(--ink-body);
 }
+
+.db-browse {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 10px;
+  min-width: 0;
+  padding: 12px 14px 32px;
+}
+
 .db-toolbar,
 .db-engine,
 .db-filter,
@@ -13,89 +23,146 @@
 .db-bar {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
   gap: 8px;
 }
+
 .db-toolbar {
   justify-content: space-between;
 }
+
 .db-engine {
   font-weight: 600;
 }
+
 .db :is(small, .db-empty) {
   color: var(--ink-muted);
 }
+
 .db-engine small {
   font: var(--text-caption) var(--font-mono);
 }
+
+.db-filter {
+  flex-wrap: wrap;
+}
+
 .db-filter input {
   flex: 1 1 12rem;
   min-width: 0;
 }
+
 .db-filter select {
+  flex: 0 1 auto;
+  width: auto;
   max-width: 100%;
 }
-.db-body {
-  display: grid;
-  grid-template-columns: minmax(9rem, 1fr) minmax(0, 2fr);
-  gap: 14px;
-  align-items: start;
-}
+
 .db-relations {
   min-width: 0;
-  max-height: 31rem;
-  overflow: auto;
-  border: 1px solid var(--hairline);
-  border-radius: var(--radius-xs);
-  padding: 4px;
 }
+
 .db-relations h3 {
-  margin: 8px 6px 2px;
-  font-size: var(--text-caption);
+  margin: 10px 0 4px;
   color: var(--ink-muted);
+  font-size: var(--text-caption);
   overflow-wrap: anywhere;
 }
-.db-relations button {
+
+.db-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr));
+  column-gap: 16px;
+  margin: 0 -8px;
+  padding: 0;
+  list-style: none;
+}
+
+.db-relation {
   display: flex;
-  width: 100%;
-  gap: 6px;
+  gap: 10px;
   align-items: center;
-  text-align: start;
-  padding: 5px 6px;
-  margin-block: 2px;
-  border: 1px solid transparent;
-  border-radius: var(--radius-xs);
+  width: 100%;
+  min-height: 34px;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: var(--radius-sm);
   background: transparent;
   color: var(--ink-body);
   font: inherit;
+  text-align: start;
   cursor: pointer;
 }
-.db-relations button span {
+
+.db-relation > .md-icon {
+  color: var(--ink-muted);
+}
+
+.db-relation-name {
+  display: grid;
   flex: 1;
+  gap: 2px;
+  min-width: 0;
+  color: var(--ink);
   font-family: var(--font-mono);
   overflow-wrap: anywhere;
 }
-.db-relations button small {
+
+.db-relation-name small {
+  color: var(--data);
+}
+
+.db-relation > small {
   flex: none;
 }
-.db-relations button:is(:hover, [aria-pressed="true"]) {
-  border-color: var(--hairline);
-  background: var(--surface);
-  color: var(--ink);
+
+.db-relation[aria-pressed="true"] {
+  background: var(--selected-wash);
 }
-/* One column that never grows past the pane: a wide definition scrolls in its own box. */
+
+/* The rows fill what the head leaves of the pane's height. */
 .db-detail {
-  --relation-grid-height: max(280px, calc(100dvh - 330px));
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  min-width: 0;
+  --relation-grid-height: none;
+
+  display: flex;
+  flex-direction: column;
   gap: 10px;
+  min-width: 0;
+  min-height: 0;
+  padding: 12px 14px;
 }
+
+.db-detail > *,
+.db-sections > * {
+  flex: none;
+  min-width: 0;
+}
+
 .db-relation-head h2 {
-  font-size: 1rem;
   margin: 0;
-  overflow-wrap: anywhere;
+  overflow: hidden;
+  font-size: 1rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
+
+.db-back {
+  display: none;
+}
+
+.db-back .md-icon {
+  transform: scaleX(-1);
+}
+
+.db-close {
+  margin-left: auto;
+}
+
+.db-reference {
+  overflow-wrap: anywhere;
+  color: var(--ink-muted);
+  font-size: 11px;
+}
+
 .db-columns {
   overflow: auto;
   border: 1px solid var(--hairline);
@@ -127,14 +194,20 @@
   margin-inline-end: 4px;
 }
 .db-sections {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
   gap: 10px;
   min-width: 0;
+  min-height: 0;
+}
+.db-detail > .db-sections {
+  flex: 0 1 auto;
 }
 .db-bar {
+  flex-wrap: wrap;
   justify-content: space-between;
-  row-gap: 6px;
+  row-gap: 8px;
 }
 .db-tabs {
   display: inline-flex;
@@ -144,6 +217,7 @@
   background: var(--surface-sunken);
 }
 .db-tab {
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -170,13 +244,18 @@
   outline: 2px solid var(--focus-ring);
   outline-offset: -2px;
 }
-@media (hover: hover) and (pointer: fine) {
-  .db-tab:not([data-active]):hover {
-    color: var(--ink);
-  }
-}
 .db-panel {
   min-width: 0;
+}
+.db-sections > .db-panel:has(.relation-table) {
+  display: flex;
+  flex: 0 1 auto;
+  flex-direction: column;
+  min-height: 0;
+}
+.db-panel[hidden],
+.db-sections > .db-panel[hidden] {
+  display: none;
 }
 .db-definition .md-code {
   max-width: 100%;
@@ -190,16 +269,152 @@
 .db-empty {
   margin: 4px;
 }
-@container (max-width: 480px) {
-  .db-body {
-    grid-template-columns: minmax(0, 1fr);
+@container pane (min-width: 560.02px) {
+  .db[data-open] {
+    grid-template-rows: minmax(0, 1fr);
+    grid-template-columns: minmax(200px, 1fr) minmax(0, 2.6fr);
+    height: 100%;
   }
-  .db-relations {
-    max-height: 12rem;
+
+  .db[data-open] > * {
+    overflow: hidden auto;
+    overscroll-behavior: contain;
+  }
+
+  .db[data-open] > .db-browse {
+    border-right: 1px solid var(--hairline-faint);
   }
 }
 
-.db-reference {
-  overflow-wrap: anywhere;
-  font-size: 0.8125rem;
+@container pane (max-width: 560px) {
+  .db[data-open] {
+    height: 100%;
+  }
+
+  .db[data-open] > .db-browse,
+  .db-close {
+    display: none;
+  }
+
+  .db-browse {
+    padding-inline: 16px;
+  }
+
+  .db-filter input {
+    flex-basis: 100%;
+  }
+
+  .db-filter select {
+    flex: 1;
+  }
+
+  .db-back {
+    display: inline-grid;
+    margin: -4px -4px -4px -10px;
+  }
+
+  .db-bar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .db-tab,
+  .db-actions .md-button {
+    flex: 1;
+    justify-content: center;
+  }
+}
+
+@media (pointer: coarse) {
+  .db-filter .md-input,
+  .db-actions .md-button,
+  .db-panel > section > header .md-button {
+    height: 44px;
+  }
+
+  .db-toolbar .md-icon-button,
+  .db-relation-head .md-icon-button {
+    width: 44px;
+    height: 44px;
+  }
+
+  .db-relation {
+    min-height: 48px;
+  }
+
+  .db-tab {
+    height: 40px;
+  }
+
+  .db-tab::after {
+    position: absolute;
+    inset: -2px 0;
+    content: "";
+  }
+}
+
+@media (hover: hover) {
+  .db-relation:not([aria-pressed="true"]):hover {
+    background: var(--hover-wash);
+  }
+
+  .db-tab:not([data-active]):hover {
+    color: var(--ink);
+  }
+}
+
+.db-relation:active {
+  background: var(--press-wash);
+}
+
+/* A table takes the height the relation's head leaves, and its rows scroll in it. */
+.db-panel > section {
+  display: flex;
+  flex: 0 1 auto;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.db-panel > section > * {
+  flex: none;
+}
+
+.db-panel .relation-table {
+  display: flex;
+  flex: 0 1 auto;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.db-panel .relation-table > * {
+  flex: none;
+}
+
+.db-panel .relation-table > .relation-scroll {
+  flex: 0 1 auto;
+  min-height: calc(var(--relation-head) + 3 * var(--relation-row, 28px));
+}
+
+.db-panel .relation-table > .relation-inspector {
+  max-height: 45%;
+}
+
+/* On a phone on its side the rows keep a useful height, and the relation scrolls. The
+   height has a limit, because the table mounts as many rows as fit into it. */
+@media (max-height: 500px) {
+  .db-detail {
+    --relation-grid-height: 240px;
+  }
+
+  .db-reference {
+    display: none;
+  }
+
+  .db-detail > .db-sections,
+  .db-sections > .db-panel:has(.relation-table),
+  .db-panel > section,
+  .db-panel .relation-table,
+  .db-panel .relation-table > .relation-scroll {
+    flex-shrink: 0;
+  }
 }

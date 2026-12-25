@@ -1,7 +1,10 @@
 /** What the data views mount of a large document, and draw again for one event. */
+import { HtmlLocator } from "effect/ui/html/testing";
+import * as Sql from "@mori/protocol/Sql";
+import * as Notebook from "@mori/view/Notebook";
 import { assert, it } from "@effect/vitest";
-import { Effect } from "effect";
-import { results, runs, variables } from "../src/views/registry.ts";
+import { Effect, Layer, Stream } from "effect";
+import { database, results, runs, variables } from "../src/views/registry.ts";
 import { busy, following } from "./live.ts";
 import { forecast } from "./notebooks.ts";
 
@@ -75,6 +78,57 @@ it.layer(resultsOf.layer, { buildPerTest: true })(
         assert.strictEqual(total(other, "ResultOutput", "ResultPicker"), 0);
         const own = yield* drawn(show(after("c7")));
         assert.strictEqual(total(own, "ResultOutput"), 1);
+      }),
+    );
+  },
+);
+
+/** A catalog of 300 tables, each with a hundred columns. */
+const catalog = Layer.mergeAll(
+  Notebook.SqlCatalog.toLayer(() =>
+    Effect.succeed({
+      dialect: "duckdb",
+      version: "1",
+      schemas: ["main"],
+      relations: Array.from({ length: 300 }, (_, index) => ({
+        schema: "main",
+        name: `t${index}`,
+        kind: "table" as const,
+        reference: `main.t${index}`,
+        revision: Sql.Revision.make("1"),
+        columns: Array.from({ length: 100 }, (_item, column) => ({
+          name: `c${column}`,
+          type: "INTEGER",
+        })),
+        definition: "",
+        cell: null,
+      })),
+    }),
+  ),
+  Notebook.ScratchRun.toLayer(() => Stream.empty),
+  Notebook.Execute.toLayer(() => Effect.never),
+);
+const operations = ["mori.sql.catalog", "mori.sql.catalog.query"];
+const databaseOf = following(database, { ...large, operations });
+it.layer(Layer.provideMerge(catalog, databaseOf.layer), { buildPerTest: true })(
+  "Database of many relations",
+  (it) => {
+    it.effect("reads no rows until a relation is chosen, and leads back", () =>
+      Effect.gen(function* () {
+        const { play, mounted, show, drawn } = yield* databaseOf.open;
+        const first = yield* mounted;
+        assert.strictEqual(first.get("RelationTable"), undefined);
+        const rows = first.get("RelationRow") ?? 0;
+        assert.isTrue(rows > 2 && rows <= 20, `mounted ${rows} relations`);
+        const event = yield* drawn(show({ ...after("c3"), operations }));
+        assert.strictEqual(total(event, "RelationTree", "RelationRow"), 0);
+
+        const opened = yield* drawn(
+          play.click(HtmlLocator.role("button", { name: /^t2\s*table$/ })),
+        );
+        assert.strictEqual(opened.get("RelationTable"), 1);
+        yield* play.click(HtmlLocator.role("button", { name: "All relations" }));
+        yield* play.expect(HtmlLocator.role("heading", { name: "t2" })).toBeAbsent();
       }),
     );
   },

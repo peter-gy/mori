@@ -113,11 +113,14 @@ it.layer(Layer.provideMerge(sql, queried.layer), { buildPerTest: true })(
         const play = yield* open();
         const submitting = Locator.text("Submitting SQL…");
         const preview = HtmlLocator.role("button", { name: "Preview rows" });
+        const relation = HtmlLocator.role("button", { name: /^sales/ });
+        yield* play.click(relation);
         yield* play.click(preview);
         yield* play.expect(submitting).toExist();
         yield* leave(play);
         yield* back;
         yield* play.expect(submitting).toBeAbsent();
+        yield* play.click(relation);
         yield* play.click(preview);
         yield* play.expect(submitting).toExist();
       }),
