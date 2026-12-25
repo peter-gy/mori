@@ -1249,32 +1249,32 @@ samp {
     box-shadow: var(--shadow-popup);
     overscroll-behavior: contain;
     opacity: 1;
-    transition: translate 260ms var(--ease);
-    translate: 0 var(--sheet-drag, 0px);
+    /* Sheets move by `transform` alone. The build merges a `translate` beside it into
+       it, and then the two ends of the movement are in different properties. */
+    transform: translateY(var(--sheet-drag, 0px));
+    transition: transform 260ms var(--ease);
   }
 
   .md-positioner:not([data-anchored]) > .md-popup {
     max-height: calc(100dvh - var(--safe-top) - 56px);
     padding: 0 8px calc(12px + var(--sheet-bottom));
-    transform: none;
   }
 
   .md-dialog {
     inset: auto 0 0;
     max-height: calc(100dvh - var(--safe-top) - 24px);
     padding: 0 20px calc(20px + var(--sheet-bottom));
-    transform: none;
   }
 
   .md-positioner:not([data-anchored])
     > .md-popup:is([data-starting-style], [data-ending-style]),
   .md-dialog:is([data-starting-style], [data-ending-style]) {
     opacity: 1;
-    transform: none;
-    translate: 0 100%;
+    transform: translateY(100%);
   }
 
-  :is(.md-popup, .md-dialog)[data-dragging] {
+  .md-positioner:not([data-anchored]) > .md-popup[data-dragging],
+  .md-dialog[data-dragging] {
     transition: none;
   }
 

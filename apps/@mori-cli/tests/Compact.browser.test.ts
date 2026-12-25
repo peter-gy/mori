@@ -349,6 +349,83 @@ it("closes a menu's sheet with a swipe, Escape and Back, and stays on the page",
   });
 });
 
+/** Stops the next sheet of a role on its way up, however slow the machine is. */
+const holdNext = (page: Playwright.Page, role: string) =>
+  page.evaluate((wanted) => {
+    const hold = () => {
+      const rises = [...document.querySelectorAll(`[role="${wanted}"]`)].flatMap(
+        (sheet) => sheet.getAnimations(),
+      );
+      for (const rise of rises) {
+        document.removeEventListener("transitionrun", hold);
+        rise.pause();
+        rise.currentTime = 80;
+      }
+    };
+    document.addEventListener("transitionrun", hold);
+  }, role);
+
+/** Pulls a sheet a little and lets it go. Returns how far it was from the finger. */
+const pull = (sheet: Playwright.Locator) =>
+  sheet.evaluate(async (node) => {
+    const top = () => node.getBoundingClientRect().top;
+    const from = top();
+    const send = (type: string, y?: number) =>
+      node.dispatchEvent(
+        Object.assign(new Event(type, { bubbles: true, cancelable: true }), {
+          touches: y === undefined ? [] : [{ clientX: 200, clientY: from + 12 + y }],
+        }),
+      );
+    send("touchstart", 0);
+    const strays = [20, 40, 60].map((by) => {
+      send("touchmove", by);
+      return Math.abs(top() - from - by);
+    });
+    // A finger that rests before it lifts does not flick the sheet away.
+    await new Promise((resolve) => {
+      setTimeout(resolve, 150);
+    });
+    send("touchend");
+    return Math.max(...strays);
+  });
+
+it("raises a sheet from below the window, and keeps it under the finger that pulls it", async () => {
+  await on(phone, async (page) => {
+    await open(page);
+    const menu = page.getByRole("menu");
+    const dialog = page.getByRole("dialog", { name: "Rename document" });
+    for (const { role, sheet, by } of [
+      {
+        role: "menu",
+        sheet: menu,
+        by: page.getByRole("button", { name: "Document actions" }),
+      },
+      {
+        role: "dialog",
+        sheet: dialog,
+        by: page.getByRole("menuitem", { name: "Rename document" }),
+      },
+    ]) {
+      await holdNext(page, role);
+      await by.tap();
+      await expect
+        .poll(() =>
+          sheet.evaluate((node) =>
+            node.getAnimations().some(({ playState }) => playState === "paused"),
+          ),
+        )
+        .toBe(true);
+      const box = await sheet.boundingBox();
+      expect(box?.y).toBeLessThan(phone.height);
+      expect((box?.y ?? 0) + (box?.height ?? 0)).toBeGreaterThan(phone.height + 20);
+      expect(await pull(sheet)).toBeLessThan(1);
+      await settled(sheet);
+      expect(await pull(sheet)).toBeLessThan(1);
+      await settled(sheet);
+    }
+  });
+});
+
 it("forgets a pull that closed a sheet once the sheet opens again, in WebKit", async () => {
   const webkit = await Playwright.webkit.launch();
   try {

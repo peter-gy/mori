@@ -108,6 +108,8 @@ const followFingers = (signal: AbortSignal) => {
       pull?.abort();
       pull = gesture;
       let pulling = false;
+      // How far below its place the sheet is when the pull begins, as while it opens.
+      let below = 0;
       let last = { y: finger.clientY, at: start.timeStamp, speed: 0 };
       const settle = () => {
         gesture.abort();
@@ -127,6 +129,7 @@ const followFingers = (signal: AbortSignal) => {
               return y === 0 ? undefined : settle();
             }
             pulling = true;
+            below = new DOMMatrixReadOnly(getComputedStyle(sheet).transform).m42;
             sheet.dataset.dragging = "";
           }
           move.preventDefault();
@@ -136,7 +139,7 @@ const followFingers = (signal: AbortSignal) => {
             at: move.timeStamp,
             speed: (now.clientY - last.y) / elapsed,
           };
-          sheet.style.setProperty("--sheet-drag", `${Math.max(0, y)}px`);
+          sheet.style.setProperty("--sheet-drag", `${Math.max(0, below + y)}px`);
         },
         { passive: false, signal: gesture.signal },
       );
