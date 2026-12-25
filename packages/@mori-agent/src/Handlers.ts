@@ -669,6 +669,16 @@ const ready = (
     if (now?.state.status === "ready") {
       return now;
     }
+    const closed = Runs.closed(opened);
+    if (closed !== null) {
+      return yield* Effect.fail(
+        Failure.local(
+          "The notebook's stream closed",
+          `The call no longer sees whether the runtime starts. ${closed}`,
+          "Call notebook_read, which opens the stream again and shows the runtime.",
+        ),
+      );
+    }
     if (now !== null && now.state.status !== "ended") {
       return yield* Effect.fail(
         Failure.local(

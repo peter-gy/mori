@@ -13,11 +13,12 @@
  * @covers packages/@mori-agent/src/internal/waits.ts 81f9a4946a0e780b
  * @covers packages/@mori-agent/src/Runs.ts#runtime 24ce348c01b1728f
  * @covers packages/@mori-agent/src/Runs.ts#startingOver 651e14a2545c2a22
- * @covers packages/@mori-agent/src/Handlers.ts#ready 33b5536d3cc231d4
+ * @covers packages/@mori-agent/src/Handlers.ts#ready 2b6315eeb297f861
  * @bounds one call, two restarts by a person, one restart of the host
  * @omits a runtime that fails to start, which ends as one that stopped, a start that a host
  *   refuses because of another one, which the call then follows as if a person had restarted
- *   it, and the run, whose end is the session's to tell
+ *   it, the run, whose end is the session's to tell, and a stream that closes for good, which
+ *   fails the call at once with that as the cause
  * @mutation waitsForOneRuntime deadlock a call follows whichever runtime the notebook has, so a restart does not strand it
  * @mutation trustsTheOldRuntime refusedOnlyForACause the runtime that had ended before the start does not count as the new one
  * @mutation takesTheGapForTheEnd refusedOnlyForACause no runtime on show means a gap between two, unless the stream started over

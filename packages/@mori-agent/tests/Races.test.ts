@@ -367,6 +367,47 @@ describe("a runtime someone else starts", () => {
   );
 });
 
+describe("a run whose stream closes under the call", () => {
+  it.live("is not said to go on", () =>
+    Effect.gen(function* () {
+      const { call, person, leave } = yield* open();
+      yield* call(Any, "notebook_read", everything);
+      yield* call(Edited, "notebook_edit", cells(replace("tax", "sleep 20000")));
+      const running = yield* Effect.forkChild(
+        call(Any, "notebook_run", { cells: ["tax"] }),
+      );
+      yield* Effect.promise(() =>
+        person.waitFor((state) =>
+          state.runs.values().some((run) => run.state.status === "running"),
+        ),
+      );
+      yield* leave;
+
+      const { run, next } = yield* Fiber.join(running);
+      expect(run).toMatchObject({ status: "unknown" });
+      expect(next).toContain("stream closed before the run ended");
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("before its runtime is ready is not told that the runtime is gone", () =>
+    Effect.gen(function* () {
+      const { refused, person, leave } = yield* open({
+        backend: { startDelay: 5000 },
+      });
+      const running = yield* Effect.forkChild(
+        refused("notebook_run", { cells: ["price"] }),
+      );
+      yield* Effect.promise(() =>
+        person.waitFor((state) => state.runtime?.state.status === "starting"),
+      );
+      yield* leave;
+
+      const { problem: why } = yield* Fiber.join(running);
+      expect(why.title).toBe("The notebook's stream closed");
+    }).pipe(Effect.scoped),
+  );
+});
+
 describe("a call's budget", () => {
   it.live("covers a change the host never answers", () =>
     Effect.gen(function* () {

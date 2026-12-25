@@ -306,6 +306,10 @@ export const open = (options: Options = {}) =>
       reaches,
       register,
       sent,
+      /** Closes the agent's streams of the notebook, as when its host is gone. */
+      leave: Effect.flatMap(Hosts.Service, (hosts) => hosts.close(target)).pipe(
+        Effect.provide(context),
+      ),
       /** Holds what the agent's stream delivers from now on, and lets it go on. */
       stream: { hold: gate.hold, release: gate.release },
       /**

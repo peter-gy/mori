@@ -9,8 +9,10 @@
  *
  * @module
  */
+import { StreamRefused } from "@mori/clients/Client";
+import { SessionTimeout } from "@mori/clients/Session";
 import type { NotebookState } from "@mori/clients/Session";
-import { Context, Effect } from "effect";
+import { Context, Effect, Schema } from "effect";
 import * as Digest from "./Digest.ts";
 import type * as Hosts from "./Hosts.ts";
 import * as Waits from "./internal/waits.ts";
@@ -61,9 +63,18 @@ export const answered = <A, E, Req, Late>(
 /** How long a change waits for a run it may cause to appear. */
 const onset = 1500;
 
+/** Why a wait ran out of time: the host said nothing, or was still out of reach. */
+const isLate = Schema.is(Schema.Union([SessionTimeout, StreamRefused]));
+
+/** Whether the notebook's stream ended for good, so that a wait on it hears nothing more. */
+const over = ({ session }: Hosts.Watched) => session.state.status === "closed";
+
 /**
- * Waits for `predicate` on the notebook's stream, answering whether it held in time: for
- * `timeout` at most, and never past the deadline of the call.
+ * Waits for `predicate` on the notebook's stream, answering whether it held: for `timeout`
+ * at most, and never past the deadline of the call.
+ *
+ * It answers false at once when the stream ends for good, as {@link finished} tells the
+ * agent. A predicate that throws is a defect.
  */
 export const until = (
   opened: Hosts.Watched,
@@ -80,7 +91,12 @@ export const until = (
         )
         .then(
           () => true,
-          () => false,
+          (error: unknown) => {
+            if (over(opened) || isLate(error)) {
+              return false;
+            }
+            throw error;
+          },
         ),
     ),
   );
@@ -172,9 +188,26 @@ const next = (state: NotebookState, run: ReturnType<typeof Digest.runs>) => {
     : null;
 };
 
+/** Why the notebook's stream ended for good, or null while it goes on. */
+export const closed = (opened: Hosts.Watched) => {
+  const { error } = opened.session;
+  return !over(opened)
+    ? null
+    : error instanceof Error
+      ? error.message
+      : "It closes when the host stops or can no longer be found.";
+};
+
+/** What to do about a run whose end the notebook's stream closed too early to show. */
+const unseen = (opened: Hosts.Watched) =>
+  `The notebook's stream closed before the run ended, so what became of the run is unknown. ${closed(opened)} Call notebook_read, which opens the stream again, before you run anything.`;
+
 /**
  * The run's results once it completes or asks for input, or how to follow it. With
  * `brief`, each result is a line and the values it bound.
+ *
+ * A run whose stream closed under the wait has the status `unknown`, with the results that
+ * arrived until then: nobody waits for it any more, so it is not said to go on.
  */
 export const finished = (
   opened: Hosts.Watched,
@@ -187,6 +220,14 @@ export const finished = (
     yield* until(opened, (state) => settled(state, runId) || isDropped());
     const { state, cursor } = opened.session;
     const record = state.runs.get(runId);
+    if (over(opened) && !settled(state, runId)) {
+      const shown = record === undefined ? null : Digest.runs(state, [record], options);
+      return {
+        run: { id: runId, executions: [], ...shown, status: "unknown" },
+        cursor,
+        next: unseen(opened),
+      };
+    }
     if (record === undefined) {
       return {
         run: { id: runId, status: "unknown", executions: [] },
@@ -258,6 +299,9 @@ export const followups = (
       );
     }
     const { state, cursor } = session;
-    const run = Digest.runs(state, caused(state, change), options);
-    return { run, cursor, next: next(state, run) };
+    const runs = caused(state, change);
+    const run = Digest.runs(state, runs, options);
+    return run !== null && over(opened) && !runs.every(({ id }) => settled(state, id))
+      ? { run: { ...run, status: "unknown" }, cursor, next: unseen(opened) }
+      : { run, cursor, next: next(state, run) };
   });
