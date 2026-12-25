@@ -94,7 +94,10 @@ beforeAll(async () => {
     const timer = setInterval(() => {
       const link = /web\s+(http:\/\/\S+#key=\S+)/.exec(output)?.[1];
 
-      if (link !== undefined) {
+      if (
+        link !== undefined &&
+        output.includes("Done running the documents that others link to.")
+      ) {
         clearInterval(timer);
         resolve(link);
       }

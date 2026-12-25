@@ -1611,7 +1611,7 @@ describe("mori demo", () => {
     );
     const run = await launch(
       ["demo", examples, "--port", "0", "--no-discovery", "--web", await webBuild()],
-      /Ctrl-C to stop/,
+      /Done running the documents that others link to/,
     );
 
     expect(run.output()).toMatch(

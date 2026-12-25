@@ -141,7 +141,7 @@ Configure a reverse proxy to point at the gateway's loopback address and pass th
 
 ## Embedding
 
-`serveHost` in [Serve.ts](src/Serve.ts) serves any layer that provides `Host.Service`, and `engines` in [main.ts](src/main.ts) names the engines `mori serve` can run. [Web.ts](src/Web.ts) runs the web app with managed hosts.
+`serveHost` in [Serve.ts](src/Serve.ts) serves any layer that provides `Host.Service`. [main.ts](src/main.ts) declares every command with its flags and loads nothing else, so `mori --help` and an agent's calls start fast. Each command imports the module that does its work, such as [Serving.ts](src/Serving.ts) for `mori serve` and [Agents.ts](src/Agents.ts) for `mori agent`. [Web.ts](src/Web.ts) runs the web app with managed hosts.
 
 `mori serve compose ./notebooks --grant mori-js:pricing.js` permits value reads from `pricing.js` on the local JavaScript host. Use the exact project-relative path shown in the host catalog. Repeat `--grant` for each additional document. Custom hosts can participate by advertising `mori.value.read` on the document. The CLI uses the discovery name with a leading `mori-` stripped as the link qualifier, so `--grant mori-lua:physics.lua` admits `%%link lua:../lua/physics.lua` when those paths resolve to the same document. A grant on a `marimo` host, such as `--grant marimo:queueing.py`, permits `runtime.execute` instead: the composite samples that marimo document by running scratch code there, which its clients see in the document's runs. Each host name must resolve to one live discovery record, and each path must identify one document that permits the operation its grant uses. Composite documents served by one host link each other without a grant.
 
