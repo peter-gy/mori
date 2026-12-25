@@ -94,6 +94,12 @@ describe("NumberControl", () => {
     }
     assert.strictEqual(parse("abc", { step: 1 }), "Enter a number.");
     assert.strictEqual(parse("-3", { step: 1, min: 0 }), "Enter 0 or more.");
-    assert.strictEqual(parse("3.125", { step: 1 }), 3.125);
+    const literal = { kind: "number", value: 13, integer: true } as const;
+    assert.strictEqual(parse("3.125", { step: 1, literal }), 3.125);
+    assert.strictEqual(parse("9007199254740991", { step: 1, literal }), 2 ** 53 - 1);
+    assert.strictEqual(
+      parse("9007199254740993", { step: 1, literal }),
+      "This value does not fit the literal.",
+    );
   });
 });
