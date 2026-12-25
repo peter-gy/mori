@@ -259,7 +259,8 @@ export const reasonOf = Effect.fnUntraced(function* (
   return { code: problem.code, message: problem.error ?? fallback };
 });
 
-const readJson = <S extends Schema.Top>(schema: S) =>
+/** Reads a JSON answer of the gateway, and fails when it is not what `schema` says. */
+export const readJson = <S extends Schema.Top>(schema: S) =>
   Effect.fnUntraced(function* (response: Response) {
     const body = yield* Effect.tryPromise({
       try: () => response.text(),

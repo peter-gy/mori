@@ -36,10 +36,10 @@ import * as Guide from "@mori/protocol/Guide";
 import * as Graph from "@mori/clients/Graph";
 import * as Session from "@mori/clients/Session";
 import { DateTime, Option, Schema } from "effect";
+import { Attachment, Runtime } from "@mori/clients/Catalog";
 import { share } from "./internal/share.ts";
-import { Attachment, Runtime } from "./Presence.ts";
 
-export { Attachment, Runtime } from "./Presence.ts";
+export { Attachment, Runtime } from "@mori/clients/Catalog";
 
 /**
  * What the views show of a cell's latest result: its freshness by the protocol's rules,
