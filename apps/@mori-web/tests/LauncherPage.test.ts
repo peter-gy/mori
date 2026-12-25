@@ -31,6 +31,26 @@ it("says how to get back in after the gateway started again", () => {
 const link = (name: string) =>
   HtmlLocator.role("link", { name: new RegExp(`^${name}`) });
 
+const catalog = (document: string): Host.Catalog => ({
+  phase: "live",
+  connection: "connected",
+  operations: [],
+  projects: [],
+  notebooks: [
+    {
+      id: document,
+      name: document,
+      path: null,
+      project: "p",
+      operations: [],
+      engines: [],
+      runtime: null,
+      attachments: [],
+      modifiedAt: null,
+    },
+  ],
+});
+
 describe("the launcher of a phone", () => {
   const hosts = ["First", "Second"].map((name) => ({
     id: name.toLowerCase(),
@@ -41,25 +61,6 @@ describe("the launcher of a phone", () => {
     description: null,
     pid: 1,
   }));
-  const catalog = (document: string): Host.Catalog => ({
-    phase: "live",
-    connection: "connected",
-    operations: [],
-    projects: [],
-    notebooks: [
-      {
-        id: document,
-        name: document,
-        path: null,
-        project: "p",
-        operations: [],
-        engines: [],
-        runtime: null,
-        attachments: [],
-        modifiedAt: null,
-      },
-    ],
-  });
   const open = () =>
     HtmlScene.start(LauncherPage, { views: [], canRegisterHosts: false })
       .shared(Frame, { ...wide, compact: true })
