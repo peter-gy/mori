@@ -46,6 +46,7 @@ import type {
 import * as Freshness from "./Freshness.ts";
 import * as Executions from "./internal/executions.ts";
 import * as Lost from "./internal/lost.ts";
+import { Owned } from "./internal/owned.ts";
 import * as Records from "./internal/records.ts";
 import * as MarimoSyntax from "./MarimoSyntax.ts";
 import { Effect, Result as EffectResult, Schema } from "effect";
@@ -149,19 +150,19 @@ export function connect(connection: Connection): Client {
 export type Status = "connecting" | "connected" | "closed";
 
 /** Calls a listener with each state, and settles waits on it. */
-class Listeners<State, Event> {
-  readonly #listeners = new Set<(state: State, event: Event | null) => void>();
+class Listeners<Event> {
+  readonly #listeners = new Set<(event: Event | null) => void>();
 
-  add(listener: (state: State, event: Event | null) => void): () => void {
+  add(listener: (event: Event | null) => void): () => void {
     this.#listeners.add(listener);
 
     return () => this.#listeners.delete(listener);
   }
 
-  notify(state: State, event: Event | null): void {
+  notify(event: Event | null): void {
     for (const listener of this.#listeners) {
       try {
-        listener(state, event);
+        listener(event);
       } catch (error) {
         queueMicrotask(() => {
           throw error;
@@ -194,8 +195,9 @@ interface StreamFailure {
 }
 
 function until<State, Event>(
-  current: () => State,
-  listeners: Listeners<State, Event>,
+  /** The state now, which `look` does not hold and `take` hands to the caller. */
+  states: { readonly look: () => State; readonly take: () => State },
+  listeners: Listeners<Event>,
   failure: () => StreamFailure | undefined,
   /** Why the host refuses the stream now, which says more than that time ran out. */
   refusal: () => StreamRefused | undefined,
@@ -208,8 +210,8 @@ function until<State, Event>(
       reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
       return;
     }
-    if (predicate(current())) {
-      resolve(current());
+    if (predicate(states.look())) {
+      resolve(states.take());
       return;
     }
     const stopped = failure();
@@ -241,7 +243,7 @@ function until<State, Event>(
       );
     }, timeout);
 
-    const remove = listeners.add((state, event) => {
+    const remove = listeners.add((event) => {
       const error = failure();
 
       if (event === null && error !== undefined) {
@@ -251,9 +253,9 @@ function until<State, Event>(
       }
 
       try {
-        if (predicate(state)) {
+        if (predicate(states.look())) {
           cleanup();
-          resolve(state);
+          resolve(states.take());
         }
       } catch (error_) {
         cleanup();
@@ -264,6 +266,18 @@ function until<State, Event>(
     signal?.addEventListener("abort", onAbort, { once: true });
   });
 }
+
+// ---- records ----------------------------------------------------------
+
+/** The records of a state in maps the session still writes, which it hands out read-only. */
+type Reduced<State> = {
+  readonly [K in keyof Omit<State, "status">]: State[K] extends ReadonlyMap<
+    string,
+    infer T
+  >
+    ? Map<string, T>
+    : State[K];
+};
 
 // ---- catalog ----------------------------------------------------------
 
@@ -282,8 +296,8 @@ export interface CatalogState {
   readonly attachments: ReadonlyMap<string, AttachmentOutput>;
 }
 
-type CatalogReduced = Omit<CatalogState, "status">;
-const emptyCatalog: CatalogReduced = {
+type CatalogReduced = Reduced<CatalogState>;
+const emptyCatalog = (): CatalogReduced => ({
   phase: "snapshot",
   host: null,
   projects: new Map(),
@@ -292,10 +306,12 @@ const emptyCatalog: CatalogReduced = {
   attachments: new Map(),
   composites: new Map(),
   guides: new Map(),
-};
+});
+
 function reduceCatalog(
   s: CatalogReduced,
   e: Exclude<CatalogStreamEvent, { readonly event: "reset" }>,
+  maps: Owned,
 ): CatalogReduced {
   switch (e.event) {
     case "ready":
@@ -303,33 +319,33 @@ function reduceCatalog(
     case "host":
       return { ...s, host: e.data.host };
     case "mori.composite":
-      return { ...s, composites: put(s.composites, e.data["mori.composite"]) };
+      return { ...s, composites: maps.put(s.composites, e.data["mori.composite"]) };
     case "mori.composite.removed":
-      return { ...s, composites: drop(s.composites, e.data.id) };
+      return { ...s, composites: maps.drop(s.composites, e.data.id) };
     case "mori.guide":
-      return { ...s, guides: put(s.guides, e.data["mori.guide"]) };
+      return { ...s, guides: maps.put(s.guides, e.data["mori.guide"]) };
     case "mori.guide.removed":
-      return { ...s, guides: drop(s.guides, e.data.id) };
+      return { ...s, guides: maps.drop(s.guides, e.data.id) };
     case "project":
-      return { ...s, projects: put(s.projects, e.data.project) };
+      return { ...s, projects: maps.put(s.projects, e.data.project) };
     case "project.removed":
-      return { ...s, projects: drop(s.projects, e.data.id) };
+      return { ...s, projects: maps.drop(s.projects, e.data.id) };
     case "notebook":
-      return { ...s, notebooks: put(s.notebooks, e.data.notebook) };
+      return { ...s, notebooks: maps.put(s.notebooks, e.data.notebook) };
     case "notebook.removed":
       return {
         ...s,
-        notebooks: drop(s.notebooks, e.data.id),
-        composites: drop(s.composites, e.data.id),
+        notebooks: maps.drop(s.notebooks, e.data.id),
+        composites: maps.drop(s.composites, e.data.id),
       };
     case "runtime":
-      return { ...s, runtimes: put(s.runtimes, e.data.runtime) };
+      return { ...s, runtimes: maps.put(s.runtimes, e.data.runtime) };
     case "runtime.removed":
-      return { ...s, runtimes: drop(s.runtimes, e.data.id) };
+      return { ...s, runtimes: maps.drop(s.runtimes, e.data.id) };
     case "attachment":
-      return { ...s, attachments: put(s.attachments, e.data.attachment) };
+      return { ...s, attachments: maps.put(s.attachments, e.data.attachment) };
     case "attachment.removed":
-      return { ...s, attachments: drop(s.attachments, e.data.id) };
+      return { ...s, attachments: maps.drop(s.attachments, e.data.id) };
     case "unknown":
       return s;
   }
@@ -347,8 +363,9 @@ export class HostSession {
   /** Settles with the state at the end of the first snapshot. */
   readonly ready: Promise<CatalogState>;
   readonly #events;
-  readonly #listeners = new Listeners<CatalogState, CatalogStreamEvent>();
-  #records: Records.Records<CatalogReduced> = { current: emptyCatalog, held: null };
+  readonly #maps = new Owned();
+  readonly #listeners = new Listeners<CatalogStreamEvent>();
+  #records: Records.Records<CatalogReduced> = { current: emptyCatalog(), held: null };
   #status: Status = "connecting";
   #connected = false;
   #closed = false;
@@ -370,8 +387,11 @@ export class HostSession {
       (event) => {
         this.#records =
           event.event === "reset"
-            ? Records.reset(this.#records, emptyCatalog)
-            : Records.fold(this.#records, reduceCatalog(this.#records.current, event));
+            ? Records.reset(this.#records, emptyCatalog())
+            : Records.fold(
+                this.#records,
+                reduceCatalog(this.#records.current, event, this.#maps),
+              );
         this.#publish(event);
       },
       (error) => {
@@ -384,13 +404,18 @@ export class HostSession {
     this.ready.catch(() => {});
   }
 
-  /** The state after the latest event. */
+  /** The state after the latest event, which later events leave as it is. */
   get state(): CatalogState {
+    this.#maps.releaseAll();
+
     return this.#state;
   }
 
-  /** Calls `listener` after every event with the new state. Returns a function that stops it. */
-  subscribe(listener: (state: CatalogState, event: CatalogStreamEvent | null) => void) {
+  /**
+   * Calls `listener` after every event, which can read the new {@link state}. Returns a
+   * function that stops it.
+   */
+  subscribe(listener: (event: CatalogStreamEvent | null) => void) {
     return this.#listeners.add(listener);
   }
 
@@ -402,7 +427,7 @@ export class HostSession {
    */
   waitFor(predicate: (state: CatalogState) => boolean, timeout = 10_000) {
     return until(
-      () => this.#state,
+      { look: () => this.#state, take: () => this.state },
       this.#listeners,
       () => this.#stopped(),
       () => this.#refusal,
@@ -437,7 +462,7 @@ export class HostSession {
   #onStatus(status: Status) {
     // A reconnect keeps confirmed state, but it is a replay until the next `ready`.
     if (status === "connecting" && this.#connected) {
-      this.#records = Records.reconnect(this.#records, emptyCatalog);
+      this.#records = Records.reconnect(this.#records, emptyCatalog());
     }
 
     if (status === "connected") {
@@ -450,7 +475,7 @@ export class HostSession {
 
   #publish(event: CatalogStreamEvent | null) {
     this.#state = this.#view();
-    this.#listeners.notify(this.#state, event);
+    this.#listeners.notify(event);
   }
 
   #view(): CatalogState {
@@ -607,42 +632,9 @@ export interface NotebookSessionOptions {
   readonly customLimit?: number | undefined;
 }
 
-function put<T extends { readonly id: string }>(
-  map: ReadonlyMap<string, T>,
-  record: T,
-): ReadonlyMap<string, T> {
-  const next = new Map(map);
-  next.set(record.id, record);
+type NotebookReduced = Reduced<NotebookState>;
 
-  return next;
-}
-
-function drop<T>(map: ReadonlyMap<string, T>, id: string): ReadonlyMap<string, T> {
-  if (!map.has(id)) {
-    return map;
-  }
-  const next = new Map(map);
-  next.delete(id);
-
-  return next;
-}
-
-function removeWhere<T>(
-  items: ReadonlyMap<string, T>,
-  matches: (item: T) => boolean,
-): ReadonlyMap<string, T> {
-  let next: Map<string, T> | undefined;
-  for (const [id, item] of items) {
-    if (matches(item)) {
-      next ??= new Map(items);
-      next.delete(id);
-    }
-  }
-  return next ?? items;
-}
-
-type NotebookReduced = Omit<NotebookState, "status">;
-const emptyNotebook: NotebookReduced = {
+const emptyNotebook = (): NotebookReduced => ({
   phase: "snapshot",
   notebook: null,
   document: null,
@@ -665,17 +657,19 @@ const emptyNotebook: NotebookReduced = {
   variables: new Map(),
   inputs: new Map(),
   custom: [],
-};
+});
+
 function reduceNotebook(
   s: NotebookReduced,
   e: Exclude<NotebookStreamEvent, { readonly event: "reset" }>,
   limit: number,
+  maps: Owned,
 ): NotebookReduced {
   switch (e.event) {
     case "ready":
       return { ...s, phase: "live" };
     case "notebook.removed":
-      return s.notebook?.id === e.data.id ? { ...emptyNotebook, phase: s.phase } : s;
+      return s.notebook?.id === e.data.id ? { ...emptyNotebook(), phase: s.phase } : s;
     case "notebook":
       return { ...s, notebook: e.data.notebook };
     case "document":
@@ -687,9 +681,9 @@ function reduceNotebook(
     case "mori.composite.removed":
       return { ...s, composite: null };
     case "mori.binding":
-      return { ...s, bindings: put(s.bindings, e.data["mori.binding"]) };
+      return { ...s, bindings: maps.put(s.bindings, e.data["mori.binding"]) };
     case "mori.binding.removed":
-      return { ...s, bindings: drop(s.bindings, e.data.id) };
+      return { ...s, bindings: maps.drop(s.bindings, e.data.id) };
     case "mori.links":
       return { ...s, links: e.data["mori.links"] };
     case "mori.syntax":
@@ -699,9 +693,9 @@ function reduceNotebook(
     case "marimo.configuration":
       return { ...s, configuration: e.data["marimo.configuration"] };
     case "mori.segment":
-      return { ...s, segments: put(s.segments, e.data["mori.segment"]) };
+      return { ...s, segments: maps.put(s.segments, e.data["mori.segment"]) };
     case "mori.segment.removed":
-      return { ...s, segments: drop(s.segments, e.data.id) };
+      return { ...s, segments: maps.drop(s.segments, e.data.id) };
     case "runtime":
       return { ...s, runtime: e.data.runtime };
     case "runtime.removed":
@@ -722,57 +716,60 @@ function reduceNotebook(
           : [],
       };
     case "input":
-      return { ...s, inputs: put(s.inputs, e.data.input) };
+      return { ...s, inputs: maps.put(s.inputs, e.data.input) };
     case "cell":
-      return { ...s, cells: put(s.cells, e.data.cell) };
+      return { ...s, cells: maps.put(s.cells, e.data.cell) };
     case "cell.removed":
-      return { ...s, cells: drop(s.cells, e.data.id) };
+      return { ...s, cells: maps.drop(s.cells, e.data.id) };
     case "attachment":
-      return { ...s, attachments: put(s.attachments, e.data.attachment) };
+      return { ...s, attachments: maps.put(s.attachments, e.data.attachment) };
     case "attachment.removed":
-      return { ...s, attachments: drop(s.attachments, e.data.id) };
+      return { ...s, attachments: maps.drop(s.attachments, e.data.id) };
     case "run": {
       const { run, request_id: key } = e.data;
       return {
         ...s,
-        runs: put(s.runs, run),
+        runs: maps.put(s.runs, run),
         // A later request, such as a cancel, can carry its own key on the same run.
         requests:
           key === undefined || s.runs.has(run.id)
             ? s.requests
-            : new Map(s.requests).set(run.id, key),
+            : maps.own(s.requests).set(run.id, key),
       };
     }
     case "run.removed":
       return {
         ...s,
-        runs: drop(s.runs, e.data.id),
-        requests: drop(s.requests, e.data.id),
+        runs: maps.drop(s.runs, e.data.id),
+        requests: maps.drop(s.requests, e.data.id),
       };
     case "execution":
-      return { ...s, executions: Executions.publish(s.executions, e.data.execution) };
+      return {
+        ...s,
+        executions: Executions.publish(maps.own(s.executions), e.data.execution),
+      };
     case "execution.removed": {
       const belongs = (item: { readonly execution_id: string }) =>
         item.execution_id === e.data.id;
       return {
         ...s,
-        executions: drop(s.executions, e.data.id),
-        outputs: removeWhere(s.outputs, belongs),
-        consoles: removeWhere(s.consoles, belongs),
-        variables: removeWhere(s.variables, belongs),
-        inputs: removeWhere(s.inputs, belongs),
+        executions: maps.drop(s.executions, e.data.id),
+        outputs: maps.dropWhere(s.outputs, belongs),
+        consoles: maps.dropWhere(s.consoles, belongs),
+        variables: maps.dropWhere(s.variables, belongs),
+        inputs: maps.dropWhere(s.inputs, belongs),
       };
     }
     case "output":
-      return { ...s, outputs: put(s.outputs, e.data.output) };
+      return { ...s, outputs: maps.put(s.outputs, e.data.output) };
     case "console":
-      return { ...s, consoles: put(s.consoles, e.data.console) };
+      return { ...s, consoles: maps.put(s.consoles, e.data.console) };
     case "console.removed":
-      return { ...s, consoles: drop(s.consoles, e.data.id) };
+      return { ...s, consoles: maps.drop(s.consoles, e.data.id) };
     case "variable":
-      return { ...s, variables: put(s.variables, e.data.variable) };
+      return { ...s, variables: maps.put(s.variables, e.data.variable) };
     case "variable.removed":
-      return { ...s, variables: drop(s.variables, e.data.id) };
+      return { ...s, variables: maps.drop(s.variables, e.data.id) };
     case "unknown":
       return s;
   }
@@ -795,8 +792,9 @@ export class NotebookSession {
   readonly #customLimit: number;
   readonly #groups: boolean;
   readonly #events;
-  readonly #listeners = new Listeners<NotebookState, NotebookStreamEvent>();
-  #records: Records.Records<NotebookReduced> = { current: emptyNotebook, held: null };
+  readonly #maps = new Owned();
+  readonly #listeners = new Listeners<NotebookStreamEvent>();
+  #records: Records.Records<NotebookReduced> = { current: emptyNotebook(), held: null };
   #status: Status = "connecting";
   #connected = false;
   #closed = false;
@@ -835,10 +833,15 @@ export class NotebookSession {
         const before = Records.shown(this.#records).runs;
         this.#records =
           event.event === "reset"
-            ? Records.reset(this.#records, emptyNotebook)
+            ? Records.reset(this.#records, emptyNotebook())
             : Records.fold(
                 this.#records,
-                reduceNotebook(this.#records.current, event, this.#customLimit),
+                reduceNotebook(
+                  this.#records.current,
+                  event,
+                  this.#customLimit,
+                  this.#maps,
+                ),
               );
         this.#position = Records.after(this.#position, event);
         if (event.event === "run.removed") {
@@ -862,8 +865,10 @@ export class NotebookSession {
     this.ready.catch(() => {});
   }
 
-  /** The state after the latest event. */
+  /** The state after the latest event, which later events leave as it is. */
   get state(): NotebookState {
+    this.#maps.releaseAll();
+
     return this.#state;
   }
 
@@ -885,10 +890,11 @@ export class NotebookSession {
     return this.#failure?.reason;
   }
 
-  /** Calls `listener` after every event with the new state. Returns a function that stops it. */
-  subscribe(
-    listener: (state: NotebookState, event: NotebookStreamEvent | null) => void,
-  ) {
+  /**
+   * Calls `listener` after every event, which can read the new {@link state}. Returns a
+   * function that stops it.
+   */
+  subscribe(listener: (event: NotebookStreamEvent | null) => void) {
     return this.#listeners.add(listener);
   }
 
@@ -904,7 +910,7 @@ export class NotebookSession {
     signal?: AbortSignal,
   ) {
     return until(
-      () => this.#state,
+      { look: () => this.#state, take: () => this.state },
       this.#listeners,
       () => this.#stopped(),
       () => this.#refusal,
@@ -1027,7 +1033,7 @@ export class NotebookSession {
   #onStatus(status: Status) {
     // A reconnect keeps confirmed state while the stream replays what it missed.
     if (status === "connecting" && this.#connected) {
-      this.#records = Records.reconnect(this.#records, emptyNotebook);
+      this.#records = Records.reconnect(this.#records, emptyNotebook());
     }
 
     if (status === "connected") {
@@ -1040,7 +1046,17 @@ export class NotebookSession {
 
   #publish(event: NotebookStreamEvent | null) {
     this.#state = this.#view(event);
-    this.#listeners.notify(this.#state, event);
+    // The cells on show stay as they are until the document that ends an edit, so the
+    // first cell of an edit goes into a map of its own, which the others then join.
+    const { cells } = Records.shown(this.#records);
+    if (
+      this.#groups &&
+      this.#state.phase !== "snapshot" &&
+      this.#state.cells === cells
+    ) {
+      this.#maps.release(cells);
+    }
+    this.#listeners.notify(event);
   }
 
   #view(event?: NotebookStreamEvent | null): NotebookState {
@@ -1049,7 +1065,11 @@ export class NotebookSession {
     return {
       status: this.#status,
       ...(this.#groups
-        ? Records.grouped(this.#state, this.#records, event?.event)
+        ? Records.grouped<Omit<NotebookState, "status">>(
+            this.#state,
+            this.#records,
+            event?.event,
+          )
         : Records.shown(this.#records)),
     };
   }

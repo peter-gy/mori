@@ -391,7 +391,8 @@ it("shows an edited link unresolved under the document that holds the edit", asy
     "link",
     "%%link ./rates.mori\nrenamed = other",
   );
-  session.subscribe((state) => {
+  session.subscribe(() => {
+    const { state } = session;
     if (state.links?.document_etag === edited.etag) {
       const link = state.links.links.link;
       seen.push([link?.status, link?.grant, link?.names.renamed?.source]);

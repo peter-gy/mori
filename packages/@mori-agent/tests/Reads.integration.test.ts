@@ -95,7 +95,7 @@ it("asks for a fresh read once the agent's own notebook stream resets", async ()
         .pipe(Effect.flatMap(Stream.runLast));
       const opened = yield* hosts.open(target);
       const reset = new Promise<void>((resolve) => {
-        opened.session.subscribe((_state, event) => {
+        opened.session.subscribe((event) => {
           if (event?.event === "reset") {
             resolve();
           }

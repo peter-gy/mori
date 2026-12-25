@@ -253,7 +253,7 @@ const collect = (
     const over = () =>
       options.run !== undefined &&
       options.session.state.runs.get(options.run)?.state.status === "completed";
-    const unsubscribe = options.session.subscribe((_state, event) => {
+    const unsubscribe = options.session.subscribe((event) => {
       if (event?.event === "run" && over()) {
         settle();
       }
@@ -446,7 +446,8 @@ const watching = <A>(
       const first = view(session.state);
       const values = [first];
       const digests = [digest(first)];
-      const stop = session.subscribe((state) => {
+      const stop = session.subscribe(() => {
+        const { state } = session;
         const value = view(state);
         if (digest(value) !== digests.at(-1)) {
           values.push(value);
@@ -999,7 +1000,7 @@ export const layer = Tools.toolkit.toLayer(
         const key = readKey(opened);
         if (!watched.has(session)) {
           watched.add(session);
-          session.subscribe((_state, event) => {
+          session.subscribe((event) => {
             if (event?.event === "reset") {
               Effect.runSync(reads.forget(key));
             }

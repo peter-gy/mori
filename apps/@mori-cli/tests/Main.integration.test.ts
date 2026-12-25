@@ -1655,7 +1655,8 @@ describe("mori demo", () => {
           const notebook = await notebookAt(host, path);
           // checkout.mori asks for the hourly cost of a till once.
           const answered = new Set<string>();
-          const answer = notebook.subscribe((state) => {
+          const answer = notebook.subscribe(() => {
+            const { state } = notebook;
             for (const input of state.inputs.values()) {
               if (input.status === "pending" && !answered.has(input.id)) {
                 answered.add(input.id);

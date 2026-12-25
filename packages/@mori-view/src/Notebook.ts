@@ -223,7 +223,7 @@ const follow = (open: Effect.Effect<Session.NotebookSession, never, Scope.Scope>
       };
       yield* Effect.acquireRelease(
         Effect.sync(() =>
-          session.subscribe((_, event) => {
+          session.subscribe((event) => {
             if (session.error !== undefined) {
               cancel();
               Queue.failCauseUnsafe(queue, Cause.fail(disconnected(session.error)));

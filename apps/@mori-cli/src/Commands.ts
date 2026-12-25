@@ -347,7 +347,8 @@ export async function watch(flags: Connect.Flags, workspace?: string): Promise<v
   let before = session.state;
   let fresh = new Map<string, string>();
 
-  const stop = session.subscribe((state, event) => {
+  const stop = session.subscribe((event) => {
+    const { state } = session;
     if (state.phase !== "live") {
       before = state;
 
@@ -575,7 +576,8 @@ export async function query(
     const runId = run.data.id;
     const seen = new Map<string, string>();
 
-    const stop = session.subscribe((current) => {
+    const stop = session.subscribe(() => {
+      const { state: current } = session;
       for (const execution of current.executions.values()) {
         if (execution.run_id !== runId) {
           continue;

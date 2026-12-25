@@ -126,7 +126,7 @@ describe("Client protocol forward compatibility and attribution", () => {
     });
     const session = new Session.NotebookSession(client.notebook("n1"));
     const seen: Array<NotebookStreamEvent> = [];
-    session.subscribe((_state, event) => {
+    session.subscribe((event) => {
       if (event !== null) {
         seen.push(event);
       }

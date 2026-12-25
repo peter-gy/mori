@@ -55,7 +55,7 @@ it("refuses a sample whose start the stream never showed", async () => {
   const listeners = new Set<() => void>();
   vi.spyOn(session, "state", "get").mockImplementation(() => shown);
   vi.spyOn(session, "subscribe").mockImplementation((listener) => {
-    const call = () => listener(shown, null);
+    const call = () => listener(null);
     listeners.add(call);
     return () => listeners.delete(call);
   });

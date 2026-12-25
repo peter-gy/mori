@@ -9,7 +9,7 @@
  * decision that the run is lost is the shipped code.
  *
  * @covers packages/@mori-clients/src/internal/lost.ts e2d39b4e98005a44
- * @covers packages/@mori-clients/src/Session.ts#NotebookSession.constructor 8a07fae9ed45c012
+ * @covers packages/@mori-clients/src/Session.ts#NotebookSession.constructor c8effc68c48fa1a5
  * @covers packages/@mori-clients/src/Session.ts#NotebookSession.settled 4ae8e8c7e1f1eabb
  * @covers packages/@mori-clients/src/Session.ts#NotebookSession.dropped 8c72026d11613096
  * @covers packages/@mori-clients/src/Session.ts#NotebookSession.#ask 0d6b5e004452aa4a

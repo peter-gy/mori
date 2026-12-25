@@ -4,17 +4,18 @@
  * The host keeps the latest record of each object with its position, and the last
  * removal, as `Records.ts` in @mori/core does. It answers a request for a stream with
  * what came after the cursor, or with `reset` and a snapshot when the cursor is another
- * process's. Every event then travels on its own, so
- * a connection may drop between any two. The client's side is the shipped code: where
+ * process's. A reader that falls behind is handed nothing more until it took what it
+ * holds, and is then answered the same way on the connection it has. Every event travels
+ * on its own, so a connection may drop between any two. The client's side is the shipped code: where
  * it resumes, and what it folds and shows.
  *
  * An edit changes both cells of the document and ends with the document, whose etag is
  * the edit. A run leaves the host, or is lost with the process that had it.
  *
  * @covers packages/@mori-clients/src/internal/records.ts 7c8c68c10edb4b6a
- * @covers packages/@mori-clients/src/Session.ts#NotebookSession 94275e1a37fe235b
- * @covers packages/@mori-clients/src/Client.ts#follow 51e9f107810d5ed1
- * @covers packages/@mori-core/src/Records.ts#make f628f63badf7e6e8
+ * @covers packages/@mori-clients/src/Session.ts#NotebookSession c0f1b76e6ba0f3b9
+ * @covers packages/@mori-clients/src/Client.ts#follow aa34f1a956b4cef5
+ * @covers packages/@mori-core/src/Records.ts#make eee87eca23b6f7c3
  * @bounds two cells, one edit, one run, one restart, one dropped connection
  * @omits Refusals, backoff and deadlines: they decide when a request goes out, which here is at any time.
  * @omits A cursor older than the removals a host keeps, which it answers as it does another process's.
@@ -22,6 +23,7 @@
  * @mutation showsEachCell oneRevisionAtATime The session would show each cell of an edit as it arrives.
  * @mutation forgetsOnReset neverGoesBlank A reset would take the notebook off the screen until the snapshot ends.
  * @mutation ignoresReset quietMeansCurrent Records of the last process would stay among those of the next.
+ * @mutation neverCatchesUp deadlock A reader that fell behind would hear nothing more.
  * @mutation neverResumes deadlock A client that lost its connection would not ask for another.
  * @module
  */
@@ -32,6 +34,7 @@ const variant = "none" as
   | "showsEachCell"
   | "forgetsOnReset"
   | "ignoresReset"
+  | "neverCatchesUp"
   | "neverResumes";
 
 interface Frame {
@@ -71,6 +74,9 @@ let link: "closed" | "asked" | "open" = "closed";
 let asked: string | undefined = undefined;
 let wire: ReadonlyArray<Frame> = [];
 let drops = 0;
+// The last position a reader that fell behind was handed, and how often one fell behind.
+let behind: number | "none" = "none";
+let slowdowns = 0;
 
 // The client.
 let position = Records.from(undefined);
@@ -80,7 +86,7 @@ let view: State = blank;
 const idAt = (at: number) => String(epoch) + "-" + String(at);
 
 const send = (frames: ReadonlyArray<Frame>) => {
-  if (link === "open") {
+  if (link === "open" && behind === "none") {
     wire = [...wire, ...frames];
   }
 };
@@ -130,6 +136,7 @@ const disconnect = () => {
   link = "closed";
   asked = undefined;
   wire = [];
+  behind = "none";
 };
 
 export const drop = () => {
@@ -174,31 +181,55 @@ const since = (cursor: string | undefined) => {
   return -1;
 };
 
-/**
- * open(): what the reader missed, or a snapshot, then `ready`.
- */
-export const open = () => {
-  if (link !== "asked") {
-    return;
-  }
-  const from = since(asked);
+/** opening(): what a reader missed since `from`, or a snapshot, then `ready`. */
+const opening = (from: number, isNew: boolean): ReadonlyArray<Frame> => {
   const removal: Frame = { event: "run.removed", id: idAt(removedAt), edit: 0 };
   const ready: Frame = { event: "ready", id: idAt(last), edit: 0 };
   if (from >= 0) {
     const cells = written(true).filter((_, index) => editedAt + index > from);
     const gone = removedAt > from ? [removal] : [];
-    wire =
-      removedAt > editedAt ? [...cells, ...gone, ready] : [...gone, ...cells, ready];
-  } else {
-    const reset: ReadonlyArray<Frame> =
-      asked === undefined ? [] : [{ event: "reset", id: undefined, edit: 0 }];
-    const runs: ReadonlyArray<Frame> = run
-      ? [{ event: "run", id: undefined, edit: 0 }]
-      : [];
-    wire = [...reset, ...written(false), ...runs, ready];
+    return removedAt > editedAt
+      ? [...cells, ...gone, ready]
+      : [...gone, ...cells, ready];
   }
+  const reset: ReadonlyArray<Frame> = isNew
+    ? []
+    : [{ event: "reset", id: undefined, edit: 0 }];
+  const runs: ReadonlyArray<Frame> = run
+    ? [{ event: "run", id: undefined, edit: 0 }]
+    : [];
+  return [...reset, ...written(false), ...runs, ready];
+};
+
+/** open(): the host answers a request for the stream. */
+export const open = () => {
+  if (link !== "asked") {
+    return;
+  }
+  wire = opening(since(asked), asked === undefined);
   link = "open";
   asked = undefined;
+};
+
+/** write(): the reader holds as much as it may, so it is handed nothing from here on. */
+export const fallBehind = () => {
+  if (link !== "open" || behind !== "none" || slowdowns === 1) {
+    return;
+  }
+  slowdowns = 1;
+  behind = last;
+};
+
+/**
+ * open(): the reader took what it held, and is sent what it missed, or a snapshot when the
+ * host no longer keeps a removal since then.
+ */
+export const catchUp = (forgotten: boolean) => {
+  if (behind === "none" || wire.length > 0 || variant === "neverCatchesUp") {
+    return;
+  }
+  wire = opening(forgotten ? -1 : behind, false);
+  behind = "none";
 };
 
 const reduce = (state: State, frame: Frame): State => {
@@ -238,7 +269,7 @@ export const deliver = () => {
   show(frame.event);
 };
 
-const quiet = () => link === "open" && wire.length === 0;
+const quiet = () => link === "open" && wire.length === 0 && behind === "none";
 
 // Rules
 

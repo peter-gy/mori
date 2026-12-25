@@ -800,7 +800,8 @@ export class World {
     this.#say(`${person.name} opens ${notebook.path}`);
     let connected = false;
 
-    session.subscribe((state, event) => {
+    session.subscribe((event) => {
+      const { state } = session;
       if (event === null) {
         if (state.status === "connecting" && connected) {
           connected = false;
