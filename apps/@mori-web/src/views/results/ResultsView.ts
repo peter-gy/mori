@@ -1,11 +1,18 @@
-/** Browse the current outputs of the cells in a notebook. @module */
+/**
+ * Browse the current outputs of the cells in a notebook, one at a time.
+ *
+ * The bar names the cell whose output shows and steps to the one before and after it.
+ * The bar and the output are components of their own, so an event of another cell
+ * leaves both as they are.
+ *
+ * @module
+ */
 import { Command, Component, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
-import { sx } from "@mori/design/sx";
-import { colors, radii, space, text, tones } from "@mori/design/tokens.stylex";
+import { Icon, IconButton } from "@mori/design";
 import * as Notebook from "@mori/view/Notebook";
+import * as Snapshot from "@mori/view/Snapshot";
 import * as View from "@mori/view/View";
-import * as stylex from "@stylexjs/stylex";
 import { Schema } from "effect";
 import { AsyncResult } from "effect/reactivity";
 import { CellOutputView } from "@mori/render/Media";
@@ -16,37 +23,83 @@ import {
 } from "../../components/SaveDecision.ts";
 import "./results.css";
 
-const styles = stylex.create({
-  picker: {
-    display: "flex",
-    flexWrap: "wrap",
-    alignItems: "center",
-    gap: space.s2,
-    color: colors.inkMuted,
-    fontSize: text.caption,
+const PickerMessage = UiSchema.TaggedEnum({ Picked: { cell: Schema.String } });
+
+/** Names the cell on show among those with a result, and moves to another. */
+const Picker = Html.component({
+  name: "ResultPicker",
+  props: Schema.Struct({
+    selected: Schema.String,
+    cells: Schema.Array(Schema.Struct({ id: Schema.String, label: Schema.String })),
+  }),
+  model: Schema.Null,
+  message: PickerMessage,
+  events: PickerMessage,
+}).make({
+  init: () => null,
+  update: { Picked: ($, { cell }) => $.emit(PickerMessage.Picked({ cell })) },
+  view: (h) => {
+    const { selected, cells } = h.props;
+    const at = cells.findIndex(({ id }) => id === selected);
+    const step = (to: number, label: string) => {
+      const cell = cells[to];
+      return IconButton(h, { label, icon: "chevron-down" })
+        .attr("data-step", to < at ? "back" : "on")
+        .disabled(cell === undefined)
+        .on("click", PickerMessage.Picked({ cell: cell?.id ?? selected }));
+    };
+    return h.div.class("results-bar").children(
+      step(at - 1, "Previous output"),
+      h.label.class("results-picker").children(
+        h.span.class("results-picker-label").children("Cell output"),
+        h.select
+          .class("md-input")
+          .value(selected)
+          .on("change", ({ value }) => PickerMessage.Picked({ cell: value }))
+          .children(
+            cells.map(({ id, label }) =>
+              h.option.key(id).attr("value", id).children(label),
+            ),
+          ),
+        Icon(h, "chevron-down", 14),
+      ),
+      h.span.class("results-count md-data").children(`${at + 1} of ${cells.length}`),
+      step(at + 1, "Next output"),
+    );
   },
-  select: {
-    minHeight: "32px",
-    maxWidth: "100%",
-    paddingBlock: space.s1,
-    paddingInline: space.s2,
-    borderWidth: "1px",
-    borderStyle: "solid",
-    borderColor: colors.hairlineStrong,
-    borderRadius: radii.sm,
-    color: colors.inkBody,
-    backgroundColor: colors.surface,
-    fontFamily: "inherit",
-    fontSize: "inherit",
-    lineHeight: "inherit",
-  },
-  error: {
-    margin: 0,
-    padding: space.s2,
-    borderRadius: radii.sm,
-    color: tones.failed,
-    backgroundColor: tones.failedWash,
-    whiteSpace: "pre-wrap",
+});
+
+const OutputMessage = UiSchema.TaggedEnum({
+  /** A table's query became a cell of its own. */
+  AddedQuery: { cell: Schema.String, accepted: Notebook.Accepted },
+});
+
+/** The output or the error of one cell. */
+const Output = Html.component({
+  name: "ResultOutput",
+  props: Schema.Struct({
+    target: Notebook.Target,
+    id: Schema.String,
+    label: Schema.String,
+    output: Schema.NullOr(Snapshot.Media),
+    error: Schema.NullOr(Schema.String),
+    operations: Schema.Array(Schema.String),
+  }),
+  model: Schema.Null,
+  message: OutputMessage,
+  events: OutputMessage,
+}).make({
+  init: () => null,
+  update: { AddedQuery: ($, added) => $.emit(OutputMessage.AddedQuery(added)) },
+  view: (h) => {
+    const { target, id, label, output, error, operations } = h.props;
+    return h.div.class("results-output").children(
+      error !== null &&
+        h.pre.class("results-error").attr("role", "status").children(error),
+      CellOutputView(h, target, { id, label, output }, operations, (added) =>
+        OutputMessage.AddedQuery(added),
+      ),
+    );
   },
 });
 
@@ -111,30 +164,27 @@ export const ResultsView = Html.component({
             .children("Cell outputs appear here as the document runs.");
         }
         return h.div.class("results-view").children(
-          sx(h.label, stylex.attrs(styles.picker)).children(
-            h.span.children("Cell output"),
-            sx(h.select, stylex.attrs(styles.select))
-              .value(result.id)
-              .on("change", ({ value }) =>
-                ResultsViewMessage.SelectedResult({ cell: value }),
-              )
-              .children(
-                results.map((cell) =>
-                  h.option.key(cell.id).attr("value", cell.id).children(cell.label),
-                ),
-              ),
-          ),
-          result.error !== null &&
-            sx(h.pre, stylex.attrs(styles.error))
-              .attr("role", "status")
-              .children(result.error.message),
-          CellOutputView(
-            h,
-            View.target(h.props),
-            result,
-            snapshot.operations,
-            (added) => ResultsViewMessage.AddedQuery(added),
-          ),
+          Picker(h, {
+            props: {
+              selected: result.id,
+              cells: results.map(({ id, label }) => ({ id, label })),
+            },
+            onEmit: {
+              Picked: ({ cell }) => ResultsViewMessage.SelectedResult({ cell }),
+            },
+          }),
+          Output(h, {
+            key: result.id,
+            props: {
+              target: View.target(h.props),
+              id: result.id,
+              label: result.label,
+              output: result.output,
+              error: result.error?.message ?? null,
+              operations: snapshot.operations,
+            },
+            onEmit: { AddedQuery: (added) => ResultsViewMessage.AddedQuery(added) },
+          }),
         );
       },
     }),
