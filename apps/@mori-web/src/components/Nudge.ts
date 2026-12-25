@@ -89,6 +89,11 @@ const HoldToRepeat = Mount.makeStream(
           },
           { signal, capture: true },
         );
+        // A finger that rests steps on. A cell around the button would open its menu.
+        button.addEventListener("touchstart", (event) => event.stopPropagation(), {
+          signal,
+          passive: true,
+        });
         // A finger that rests would open the browser's menu.
         button.addEventListener(
           "contextmenu",

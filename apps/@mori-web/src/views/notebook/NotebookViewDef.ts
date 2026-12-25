@@ -19,6 +19,7 @@ import {
   TouchedCells,
   resultsOf,
 } from "../../components/Afterglow.ts";
+import { Frame } from "../../components/Frame.ts";
 import { ScratchRequest, isLeft } from "../database/ScratchResult.ts";
 import type * as CellOrder from "./CellOrder.ts";
 import { Draft, Drafts } from "./Drafts.ts";
@@ -83,6 +84,8 @@ const PendingOrder: Schema.Codec<CellOrder.Pending> = Schema.Struct({
 
 export const NotebookViewMessage = UiSchema.TaggedEnum({
   ClickedCell: { cell: Schema.String },
+  FocusedCode: { cell: Schema.String },
+  BlurredCode: { cell: Schema.String },
   SelectedProducer: { cell: Schema.String },
   UpdatedDraft: { cell: Schema.String, code: Schema.String },
   PressedRunShortcut: { cell: Schema.String },
@@ -176,6 +179,7 @@ export const NotebookViewDef = Html.component({
     livePreview: null,
     menu: null,
     context: null,
+    focused: null,
     lifted: null,
     pending: null,
     notice: null,
@@ -191,6 +195,8 @@ export const NotebookViewDef = Html.component({
     menu: Schema.NullOr(Schema.String),
     /** The cell whose context menu is open. */
     context: Schema.NullOr(Schema.String),
+    /** The cell whose code has focus, which the dock of a compact window acts on. */
+    focused: Schema.NullOr(Schema.String),
     /** Cells past the first `eagerCells` that came near enough to edit. */
     near: Schema.ReadonlySet(Schema.String),
     /** The cell a pointer or the keyboard picked up. */
@@ -219,7 +225,7 @@ export const NotebookViewDef = Html.component({
   }),
   message: NotebookViewMessage,
   events: View.Events,
-  reads: { drafts: Drafts, sent: Sent.Sent },
+  reads: { drafts: Drafts, sent: Sent.Sent, frame: Frame },
   queries: {
     notebook: {
       query: Notebook.Live,
@@ -270,3 +276,26 @@ export const activeRun = (
           (execution) => execution.run === run.id && execution.cell === cell,
         )),
   );
+
+/**
+ * The run each cell waits on or runs in, by cell, as {@link activeRun} finds it for a
+ * cell with no selection of its own.
+ */
+export function activeRuns(snapshot: Snapshot.Snapshot): ReadonlyMap<string, string> {
+  const found = new Map<string, string>();
+  for (const run of snapshot.runs) {
+    if (run.status === "completed") {
+      continue;
+    }
+    const executed = snapshot.executions.flatMap((execution) =>
+      execution.run === run.id && execution.cell !== null ? [execution.cell] : [],
+    );
+    for (const cell of [...run.cells, ...executed]) {
+      if (!found.has(cell)) {
+        found.set(cell, run.id);
+      }
+    }
+  }
+
+  return found;
+}

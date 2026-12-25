@@ -13,7 +13,7 @@
  * @module
  */
 import { pick } from "@mori/render/Media";
-import type * as Snapshot from "@mori/view/Snapshot";
+import * as Snapshot from "@mori/view/Snapshot";
 
 /** Overrides set in this view, by cell id: `true` shows the code, `false` hides it. */
 export type Overrides = ReadonlyMap<string, boolean>;
@@ -73,7 +73,7 @@ export function prune(
   selected: string | null,
 ): Overrides {
   const kept = [...overrides].filter(([id, override]) => {
-    const cell = snapshot.cells.find((candidate) => candidate.id === id);
+    const cell = Snapshot.cell(snapshot, id);
     return cell !== undefined && matters(cell, override, id === selected);
   });
 

@@ -128,6 +128,11 @@ const FollowSlider = Mount.makeStream(
           listener: (event: HTMLElementEventMap[K]) => void,
         ) => slider.addEventListener(type, listener, { signal });
 
+        // A finger may rest on the thumb. A cell around it would open its menu.
+        slider.addEventListener("touchstart", (event) => event.stopPropagation(), {
+          signal,
+          passive: true,
+        });
         on("pointerdown", (event) => {
           if (
             current.blocked ||

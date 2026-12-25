@@ -70,6 +70,14 @@ afterAll(async () => {
   }
 });
 
+/** Scrolls to the cell the tests edit, since an editor mounts once someone is near it. */
+const reach = async (pane: Playwright.Locator, engine: (typeof engines)[number]) => {
+  const label = relations[engine].replace("Code of ", "");
+  await pane
+    .getByRole("article", { name: new RegExp(`: ${label}$`) })
+    .scrollIntoViewIfNeeded();
+};
+
 it.each(engines)(
   "completes scoped SQL and session metadata in the %s editor",
   async (engine) => {
@@ -96,6 +104,7 @@ it.each(engines)(
         .click();
       await metadata;
       const pane = page.getByRole("region", { name: "Notebook view" });
+      await reach(pane, engine);
       const editor = pane.getByRole("textbox", {
         name: relations[engine],
         exact: true,
@@ -198,6 +207,7 @@ const openEditor = async (page: Playwright.Page, engine: (typeof engines)[number
     .getByRole("link", { name: new RegExp(`^${databases[engine]}\\.${engine}`) })
     .click();
   const pane = page.getByRole("region", { name: "Notebook view" });
+  await reach(pane, engine);
   const editor = pane.getByRole("textbox", {
     name: relations[engine],
     exact: true,

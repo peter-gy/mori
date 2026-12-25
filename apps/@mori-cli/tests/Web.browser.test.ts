@@ -891,6 +891,8 @@ it.skipIf(process.env.MARIMO_CHECKOUT === undefined)(
       const peerCell = peer
         .getByRole("region", { name: "Notebook view" })
         .locator(`article[data-cell="${created}"]`);
+      // The cell is the document's last, and its editor mounts once someone is near it.
+      await peerCell.scrollIntoViewIfNeeded();
       const peerEditor = peerCell.getByRole("textbox", { name: /^Code of / });
       await expect.poll(() => peerEditor.inputValue()).toBe(source);
       await editor.fill('print("Stale draft")');
@@ -2626,8 +2628,12 @@ it("queries and exports a retained table in the normal notebook output", async (
     }
 
     const article = page.getByRole("article", { name: /records/ });
-    await article.hover();
-    await article.getByRole("button", { name: "Run cell", exact: true }).click();
+    // A phone has the actions of the selected cell in a bar at the notebook's foot.
+    await article.getByRole("button", { name: "records", exact: true }).tap();
+    await page
+      .getByRole("toolbar", { name: "Actions for records" })
+      .getByRole("button", { name: "Run cell", exact: true })
+      .tap();
     // A rerun with the same columns keeps the search and the filter.
     await expect.poll(() => article.getAttribute("data-status")).toBe("current");
     await table.getByText(/^1–\d+ of 339 rows · 680 total$/).waitFor();

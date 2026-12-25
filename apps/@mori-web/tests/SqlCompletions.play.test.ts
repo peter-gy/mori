@@ -12,6 +12,7 @@ import { assert, it } from "@effect/vitest";
 import { Deferred, Effect, Layer, Queue, Schema, Stream } from "effect";
 import * as Calls from "@mori/agent/Calls";
 import * as Bridge from "../src/agent/Bridge.ts";
+import { Frame, wide } from "../src/components/Frame.ts";
 import { SaveDecisionProvider } from "../src/components/SaveDecision.ts";
 import {
   Drafts,
@@ -103,6 +104,7 @@ const Workspace = Html.component({
   })
   .pipe(
     Component.provide([
+      { provider: Frame, props: () => ({ initial: wide }) },
       Drafts,
       Layer.mergeAll(StoreDrafts.layer, TakeOffers.layer, SettleOffers.layer).pipe(
         Layer.provide(DraftTabs.layer),

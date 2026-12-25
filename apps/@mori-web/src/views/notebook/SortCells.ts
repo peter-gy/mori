@@ -201,7 +201,8 @@ function sortable(
   const reduced = () => view.matchMedia("(prefers-reduced-motion: reduce)").matches;
   const cells = () => [...list.querySelectorAll<HTMLElement>(":scope > [data-cell]")];
   const slot = () => list.querySelector<HTMLElement>(":scope > [data-slot]");
-  const gapOf = () => Number.parseFloat(view.getComputedStyle(list).rowGap) || 0;
+  const gapOf = () =>
+    Number.parseFloat(view.getComputedStyle(list).getPropertyValue("--nb-gap")) || 0;
 
   /** Each cell's top as last laid out, and the shift drawn on top of it. */
   const tops = new Map<string, number>();
@@ -621,7 +622,8 @@ function sortable(
     }
   });
 
-  measure();
+  // The observer reports each cell once the page has laid out, which takes the first
+  // measure. Measuring here would lay out a page that is still being built.
   observe();
   reordered.observe(list, { childList: true });
   signal.addEventListener("abort", () => {

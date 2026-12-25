@@ -385,22 +385,29 @@ it.each([
       await expect
         .poll(() => total.locator(".nb-output").textContent(), { timeout: 15_000 })
         .toBe("30");
-      const controls = [pane.getByRole("button", { name: "Show all code" })];
+      const controls = [pane.getByRole("button", { name: /^(Show|Hide) all code$/ })];
 
       for (const [cell, name] of [
         [base, "base"],
         [total, "total"],
       ] as const) {
-        await cell.hover();
+        // A compact window has the tools of the selected cell in a dock at its foot.
+        const holder =
+          width < 760
+            ? pane.getByRole("toolbar", { name: `Actions for ${name}` })
+            : cell;
+        await (width < 760
+          ? cell.getByRole("button", { name, exact: true }).click()
+          : cell.hover());
         const tools = [
-          cell.getByRole("button", { name: /^(Show|Hide) code$/ }),
-          cell.getByRole("button", { name: "Run cell" }),
-          cell.getByRole("button", { name: `Actions for ${name}` }),
+          holder.getByRole("button", { name: /^(Show|Hide) code$/ }),
+          holder.getByRole("button", { name: "Run cell" }),
+          holder.getByRole("button", { name: `Actions for ${name}` }),
         ];
         for (const tool of tools) {
           const a = await box(tool);
           if (touch) {
-            expect(Math.min(a.width, a.height)).toBeGreaterThanOrEqual(36);
+            expect(Math.min(a.width, a.height)).toBeGreaterThanOrEqual(44);
           }
           for (const control of controls) {
             const b = await box(control);
@@ -464,8 +471,9 @@ it("keeps the page still while a SQL parameter changes", async () => {
     const parameter = pane
       .getByRole("article", { name: /: months_after$/ })
       .getByRole("spinbutton", { name: "months_after" });
-    await output.locator(".relation-data-row").first().waitFor();
+    // A table reads its rows once someone is near it.
     await retention.scrollIntoViewIfNeeded();
+    await output.locator(".relation-data-row").first().waitFor();
     await watch(page, [retention]);
     await settle(page);
 
