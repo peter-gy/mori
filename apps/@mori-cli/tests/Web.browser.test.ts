@@ -945,7 +945,11 @@ it("opens the game and its inputs together, runs its scene, and navigates direct
     await game.getByRole("article", { name: /: scene$/ }).scrollIntoViewIfNeeded();
     const ball = game.getByRole("img", { name: "Bouncing balls at gravity 240" });
     await ball.waitFor();
-    // Inputs opens once the runtime declares its live inputs.
+    // Inputs lies over the game, which stays in sight.
+    await page
+      .getByRole("navigation", { name: "Views" })
+      .getByRole("button", { name: "Inputs" })
+      .click();
     await inputs.waitFor();
     expect(streams).toHaveLength(1);
     expect(runs).toEqual([202]);
@@ -1085,7 +1089,7 @@ it("filters the notebook catalog while keeping a direct link to each match", asy
 }, 30_000);
 
 it.each([390, 1440])(
-  "keeps every host card's header and actions apart at %i px",
+  "keeps every host's header and actions apart at %i px",
   async (width) => {
     const sites = [
       await serve({
@@ -1102,9 +1106,11 @@ it.each([390, 1440])(
 
       try {
         await page.goto(link);
-        await page.locator(".host-card").first().waitFor();
+        // A phone lists its hosts in sections, a wider window in cards.
+        const hosts = page.locator(".host-card, .host-section");
+        await hosts.first().waitFor();
         await expect.poll(() => page.getByText("Reading the catalog…").count()).toBe(0);
-        const collisions = await page.locator(".host-card").evaluateAll((cards) =>
+        const collisions = await hosts.evaluateAll((cards) =>
           cards.flatMap((card) => {
             const title = card.querySelector("h2")?.textContent ?? "";
             const bounds = card.getBoundingClientRect();
@@ -1860,7 +1866,7 @@ it("selects the cell that bound a variable with the keyboard", async () => {
 
 it("offers every view but Database without a catalog, names an unregistered pane, and keeps Graph's legend clear on a phone", async () => {
   const site = await serve({ js: ["model.js"] });
-  const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  const page = await browser.newPage({ viewport: { width: 1100, height: 844 } });
 
   try {
     await page.goto(site.open);
@@ -1883,6 +1889,8 @@ it("offers every view but Database without a catalog, names an unregistered pane
       )
       .toBe("true");
     expect(await graph.getByRole("region", { name: "Selected cell" }).count()).toBe(0);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect.poll(async () => (await graph.boundingBox())?.width).toBe(390);
     const legend = await graph.getByRole("list", { name: "Legend" }).boundingBox();
     const drawing = await graph.locator(".graph-scroll").boundingBox();
     if (legend === null || drawing === null) {
@@ -1890,6 +1898,7 @@ it("offers every view but Database without a catalog, names an unregistered pane
     }
     expect(legend.y + legend.height).toBeLessThanOrEqual(drawing.y);
 
+    await page.setViewportSize({ width: 1100, height: 844 });
     await graph.getByRole("combobox", { name: "View: Graph" }).click();
     const offered = (title: string) =>
       page.getByRole("option", { name: new RegExp(`^${title}\\b`) }).count();

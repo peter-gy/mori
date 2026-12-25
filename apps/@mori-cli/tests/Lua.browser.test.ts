@@ -143,6 +143,13 @@ it.each([
       expect(box?.width).toBeGreaterThan(300);
       expect((box?.x ?? 0) + (box?.width ?? 0)).toBeLessThanOrEqual(width);
 
+      // A phone opens Inputs as a sheet over the scene.
+      if (width === 390) {
+        await page
+          .getByRole("navigation", { name: "Views" })
+          .getByRole("button", { name: "Inputs" })
+          .click();
+      }
       await gravity.focus();
       const started = performance.now();
       await gravity.press("ArrowUp");

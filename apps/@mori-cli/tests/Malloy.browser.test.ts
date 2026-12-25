@@ -148,6 +148,13 @@ it.each([
         await page.evaluate(() => document.documentElement.scrollWidth),
       ).toBeLessThanOrEqual(width);
 
+      // A phone opens Inputs as a sheet over the notebook.
+      if (width === 390) {
+        await page
+          .getByRole("navigation", { name: "Views" })
+          .getByRole("button", { name: "Inputs" })
+          .click();
+      }
       const inputs = page.getByRole("region", { name: "Inputs view" });
       const region = inputs.getByRole("textbox", { name: "region" });
 
