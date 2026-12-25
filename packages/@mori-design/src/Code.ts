@@ -88,6 +88,14 @@ export function editorSize(code: string) {
   return { rows: String(lines.length), cols: String(longest + 1) };
 }
 
+/**
+ * The style by which an `md-code` surface knows its height before it is laid out, which
+ * lets the browser skip it while it is off screen.
+ */
+export const codeHeight = (code: string) => ({
+  "--code-lines": String(code.split("\n").length),
+});
+
 /** The highlighter module once a Command has loaded it. */
 let highlighter: typeof Highlighter | undefined;
 
@@ -139,11 +147,48 @@ const kinds = new Set([
   "type",
 ]);
 
+/** One line of code, as text and a `span` for each token with a kind. */
+const lineView = <M>(
+  h: Html.H<M>,
+  line: Highlighter.Lines[number],
+  key: string,
+  last: boolean,
+) =>
+  h.span
+    .key(key)
+    .class("md-code-line")
+    .children(
+      line.map((token) =>
+        token.kind !== undefined && kinds.has(token.kind)
+          ? h.span.class(`md-tok-${token.kind}`).children(token.content)
+          : token.content,
+      ),
+      last ? "" : "\n",
+    );
+
+/**
+ * A key for each line of `code`: its text, and which of the equal lines it is. A line that
+ * is added or removed therefore leaves the elements of the others alone.
+ */
+export function lineKeys(code: string): ReadonlyArray<string> {
+  const seen = new Map<string, number>();
+  return code.split("\n").map((text) => {
+    const count = seen.get(text) ?? 0;
+    seen.set(text, count + 1);
+    return `${count}:${text}`;
+  });
+}
+
+/** Code as lines without colors. */
+const plain = (code: string): Highlighter.Lines =>
+  code.split("\n").map((content) => [{ content, kind: undefined }]);
+
 /**
  * Code drawn in mori's syntax colors as a `pre.md-code-tokens`.
  *
- * Each token is a `span` with a class for its kind, such as `md-tok-keyword`, and
- * plain code is text. The tokens are hidden from assistive technology, since they
+ * Each line is a `span`, before its colors load too, so nothing moves when they arrive
+ * and a keystroke draws the line it changed. Each token in it is a `span` with a class for
+ * its kind, such as `md-tok-keyword`, and plain code is text. The tokens are hidden from assistive technology, since they
  * draw for the eye what the element they sit under, such as a `textarea`, carries.
  */
 export const CodeTokens = Html.component({
@@ -166,22 +211,16 @@ export const CodeTokens = Html.component({
     const lines =
       language !== "text" && model.ready && highlighter !== undefined
         ? highlighter.tokenize(code, language)
-        : undefined;
+        : plain(code);
+    const keys = lineKeys(code);
 
     return h.pre
       .class("md-code-tokens")
       .attrs({ "aria-hidden": "true", "data-language": language })
       .children(
-        lines === undefined
-          ? code
-          : lines.flatMap((line, at) => [
-              ...line.map((token) =>
-                token.kind !== undefined && kinds.has(token.kind)
-                  ? h.span.class(`md-tok-${token.kind}`).children(token.content)
-                  : token.content,
-              ),
-              at < lines.length - 1 ? "\n" : "",
-            ]),
+        lines.map((line, index) =>
+          h.lazy(lineView, line, keys[index], index === lines.length - 1),
+        ),
         // A pre draws no line after a final newline, which a textarea does, so a space
         // holds that line open and both layers keep the same height.
         code.endsWith("\n") ? " " : "",

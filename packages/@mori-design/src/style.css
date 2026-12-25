@@ -414,12 +414,27 @@ samp {
    Both layers share every metric below, so each glyph the textarea lays out sits on
    the glyph the tokens draw. Change one only together with the other. */
 
+/* Code wider than its surface scrolls inside it and never drags the page. A shade at an
+   edge says that there is more: it stays at the edge, under a cover that scrolls with the
+   code and hides it once the end is reached. */
 .md-code {
+  --code-ground: var(--code-surface);
+  --code-shade: color-mix(in srgb, var(--ink) 14%, transparent);
+
   position: relative;
   overflow-x: auto;
+  overscroll-behavior-x: contain;
   border-radius: var(--radius-sm);
-  background: var(--code-surface);
-  transition: background-color var(--duration-fast) var(--ease);
+  background:
+    linear-gradient(to right, var(--code-ground) 40%, transparent) left / 32px 100%
+      no-repeat local,
+    linear-gradient(to left, var(--code-ground) 40%, transparent) right / 32px 100%
+      no-repeat local,
+    linear-gradient(to right, var(--code-shade), transparent) left / 10px 100% no-repeat
+      scroll,
+    linear-gradient(to left, var(--code-shade), transparent) right / 10px 100% no-repeat
+      scroll,
+    var(--code-ground);
 }
 
 .md-code-stack {
@@ -455,6 +470,12 @@ samp {
   user-select: none;
 }
 
+/* Under an editor each line is laid out by itself, so a keystroke lays out one of them.
+   Code that is only read stays one text, which copies with its line breaks as they are. */
+.md-code-tokens:has(+ .md-code-input) > .md-code-line {
+  display: block;
+}
+
 .md-code-input {
   display: block;
   justify-self: stretch;
@@ -473,8 +494,16 @@ samp {
   background: var(--code-selection);
 }
 
+/* Code off screen is neither laid out nor painted. Its lines say how high it is, so the
+   page keeps its height, and searching the page still finds it. */
+.md-code[style*="--code-lines"] {
+  content-visibility: auto;
+  contain-intrinsic-height: auto calc(var(--code-lines) * var(--leading-code) + 20px);
+}
+
 .md-code:focus-within {
-  background: var(--code-surface-focus);
+  --code-ground: var(--code-surface-focus);
+
   box-shadow: inset 0 0 0 1px var(--tone-current-quiet);
 }
 
