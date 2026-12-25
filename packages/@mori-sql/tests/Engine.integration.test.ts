@@ -669,8 +669,13 @@ describe.each([
       );
       const held: Driver = {
         ...driver,
-        exportRelation: (relation, selection) =>
-          driver.exportRelation(relation, selection, fifo),
+        exportRelation: (relation, selection) => {
+          const file = Path.join(dir, "written.parquet");
+          return Effect.andThen(
+            driver.exportRelation(relation, selection, file),
+            Effect.promise(async () => Fs.writeFile(fifo, await Fs.readFile(file))),
+          );
+        },
       };
       const doc = Document.make({
         notebookId: Protocol.Schemas.NotebookId.make("db"),
