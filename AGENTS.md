@@ -391,6 +391,6 @@ pixi run test              # every project in turn
 pixi run test-pure
 pixi run test-coverage     # pure, with V8 coverage
 pixi run test-integration  # needs MARIMO_CHECKOUT for the Python tests
-pixi run test-browser      # needs `bunx playwright install chromium` in apps/@mori-cli
+pixi run test-browser      # needs `bunx playwright install chromium webkit` in apps/@mori-cli
 pixi run conformance r     # one host against marimo's conformance suite
 ```

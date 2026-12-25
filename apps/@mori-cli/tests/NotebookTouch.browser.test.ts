@@ -59,6 +59,16 @@ const pictures = Array.from(
   (_, index) =>
     `// @cell picture${index}\nhtml\`<svg width="300" height="200"><rect width="${100 + index}" height="200"/></svg>\`;\n`,
 ).join("\n");
+/** A table with far more columns than a phone shows, whose first row counts them. */
+const wide = [
+  "// @cell wide",
+  "Array.from({ length: 200 }, (_, row) =>",
+  "  Object.fromEntries(",
+  "    Array.from({ length: 100 }, (_, column) => [`col_${column}`, row * 1000 + column]),",
+  "  ),",
+  ");",
+  "",
+].join("\n");
 let browser: Playwright.Browser;
 let directory: string;
 let launch: string;
@@ -78,6 +88,7 @@ beforeAll(async () => {
       caret: tall,
       live,
       pictures,
+      wide,
     }).map(([name, source]) =>
       NodeFs.writeFile(NodePath.join(notebooks, `${name}.js`), source),
     ),
@@ -127,8 +138,9 @@ afterAll(async () => {
 const onPhone = async (
   notebook: string,
   visit: (page: Playwright.Page) => Promise<void>,
+  engine = browser,
 ) => {
-  const context = await browser.newContext({
+  const context = await engine.newContext({
     viewport: { width: 390, height: 844 },
     hasTouch: true,
     isMobile: true,
@@ -302,6 +314,61 @@ it("opens a notebook without asking for a layout before the browser makes one", 
     await shown.waitFor({ timeout: 30_000 });
     expect(await page.locator("html").getAttribute("data-forced")).toBeNull();
   }));
+
+it.each(["chromium", "webkit"] as const)(
+  "fills a phone with the columns of a wide table wherever it rests, in %s",
+  async (name) => {
+    const engine = name === "webkit" ? await Playwright.webkit.launch() : browser;
+    try {
+      await onPhone(
+        "wide",
+        async (page) => {
+          const grid = page.getByRole("grid");
+          const row = grid.locator(".relation-data-row").first();
+          // The host keeps the result, so only the first engine finds something to run.
+          const run = page.locator(".run-stale:enabled");
+          await row.or(run).first().waitFor();
+          if ((await row.count()) === 0) {
+            await run.tap();
+          }
+          await row.waitFor({ timeout: 30_000 });
+          /** The cells of the first row in view, by their text, or "gap" for one. */
+          const view = () =>
+            grid.evaluate((node) => {
+              const { left, right } = node.getBoundingClientRect();
+              return [
+                ...node.querySelectorAll(
+                  ".relation-data-row:nth-child(1) > td:not(.relation-filler)",
+                ),
+              ].flatMap((cell) => {
+                const box = cell.getBoundingClientRect();
+                return box.right <= left + 1 || box.left >= right - 1
+                  ? []
+                  : [cell.matches(".relation-gap") ? "gap" : (cell.textContent ?? "")];
+              });
+            });
+          const last: Array<number> = [];
+          for (const part of [0, 0.3, 0.5, 0.8, 1]) {
+            await grid.evaluate((node, share) => {
+              node.scrollLeft = (node.scrollWidth - node.clientWidth) * share;
+            }, part);
+            await expect.poll(view).not.toContain("gap");
+            last.push(Number((await view()).at(-1)));
+          }
+          expect(last.at(-1)).toBe(99);
+          for (const [index, part] of [0, 0.3, 0.5, 0.8].entries()) {
+            expect(Math.abs((last[index] ?? 0) - (3 + part * 96))).toBeLessThan(3);
+          }
+        },
+        engine,
+      );
+    } finally {
+      if (engine !== browser) {
+        await engine.close();
+      }
+    }
+  },
+);
 
 /** Where the caret's line is, and what is free between the header and the dock. */
 const caret = (page: Playwright.Page) =>

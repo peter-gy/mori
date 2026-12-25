@@ -132,23 +132,23 @@ export const TrackGridScroll = Mount.makeStream(
         let args = initial;
         let frame = 0;
         let last: Measurement | undefined;
-        /** The pixels of one `ch` in a column, read again when the grid's size changes. */
-        let ch: number | undefined;
+        /**
+         * The columns in view, or none for a grid that draws all of them or has no size.
+         *
+         * The first column's header, which is always drawn, says how many pixels a `ch`
+         * takes. Its `col` can't, since WebKit computes the width of every `col` as 0.
+         */
         const columns = (): Columns => {
           const { widths } = args;
           const [first] = widths;
-          if (first === undefined) {
+          const head = node.querySelector("thead th + th");
+          const width = head?.getBoundingClientRect().width ?? 0;
+          if (first === undefined || width === 0) {
             return { from: 0, to: 0 };
-          }
-          if (ch === undefined) {
-            const col = node.querySelector("col + col");
-            const width =
-              col === null ? 0 : Number.parseFloat(getComputedStyle(col).width);
-            ch = width > 0 ? width / (first + columnRoom) : 7;
           }
           return columnsIn(
             widths,
-            ch,
+            width / (first + columnRoom),
             node.scrollLeft,
             node.scrollLeft + node.clientWidth,
           );
@@ -208,10 +208,7 @@ export const TrackGridScroll = Mount.makeStream(
             // The observer reports the first size once the page has laid out, so
             // mounting measures nothing. Several tables that each measured themselves
             // while the page was still being built would lay it out once per table.
-            const observer = new ResizeObserver(() => {
-              ch = undefined;
-              report();
-            });
+            const observer = new ResizeObserver(report);
             observer.observe(node);
             node.addEventListener("scroll", report, { passive: true });
             if (args.jump.row !== 0) {
