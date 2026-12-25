@@ -40,6 +40,8 @@ const PaneProps = Schema.Struct({
   capabilities: Schema.Literals(["loading", "ready", "failed"]),
   canSplit: Schema.Boolean,
   canClose: Schema.Boolean,
+  /** Whether the workspace names and switches the view elsewhere, as a phone does. */
+  bare: Schema.optional(Schema.Boolean),
 });
 
 // Keep the route unsettled until the lazy view has replaced its fallback.
@@ -89,7 +91,7 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) =>
             ? `Checking whether ${title} is available…`
             : h.props.capabilities === "failed"
               ? `Could not check whether ${title} is available.`
-              : `${title} is unavailable for this document. Choose another view above.`;
+              : `${title} is unavailable for this document. Choose another view.`;
 
       return h.section
         .class("pane")
@@ -99,93 +101,94 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) =>
           "aria-label": `${current?.title ?? "Unknown"} view`,
         })
         .children(
-          h.header.class("pane-head").children(
-            Select(h, {
-              props: {
-                open: model.picking,
-                value: available ? h.props.view : null,
-                items,
-                alignItemWithTrigger: false,
-                side: "bottom",
-                align: "start",
-                sideOffset: 6,
-              },
-              onEmit: {
-                RequestedOpen: () => PaneMessage.RequestedOpenViewSelect(),
-                RequestedClose: () => PaneMessage.RequestedCloseViewSelect(),
-                Picked: ({ value }) =>
-                  typeof value === "string"
-                    ? PaneMessage.PickedViewSelectChoice({ view: value })
-                    : undefined,
-                Settled: () => undefined,
-              },
-              view: (select) =>
-                h.div.class("pane-picker").children(
-                  select
-                    .trigger(
-                      h.button
-                        .class("pane-picker-trigger")
-                        .attrs({ type: "button", "aria-label": `View: ${title}` }),
-                    )
-                    .children(
-                      current !== undefined && isIconName(current.icon)
-                        ? Icon(h, current.icon)
-                        : null,
-                      available
-                        ? select.value(h.span.class("pane-picker-value"))
-                        : h.span.class("pane-picker-value").children(title),
-                      select
-                        .icon(h.span.class("pane-picker-chevron"))
-                        .children(Icon(h, "chevron-down", 14)),
-                    ),
-                  select.positioner(h.div.class("md-positioner")).children(
-                    select.popup(h.div.class("md-popup view-menu")).children(
-                      model.picking &&
-                        choices.map((view) =>
-                          select
-                            .item({
-                              element: h.div.class("md-option"),
-                              value: view.id,
-                            })
-                            .children(
-                              isIconName(view.icon) ? Icon(h, view.icon) : null,
-                              h.span
-                                .class("md-option-text")
-                                .children(
-                                  select.itemText(h.div).children(view.title),
-                                  h.span
-                                    .class("md-option-hint")
-                                    .children(view.description),
+          h.props.bare !== true &&
+            h.header.class("pane-head").children(
+              Select(h, {
+                props: {
+                  open: model.picking,
+                  value: available ? h.props.view : null,
+                  items,
+                  alignItemWithTrigger: false,
+                  side: "bottom",
+                  align: "start",
+                  sideOffset: 6,
+                },
+                onEmit: {
+                  RequestedOpen: () => PaneMessage.RequestedOpenViewSelect(),
+                  RequestedClose: () => PaneMessage.RequestedCloseViewSelect(),
+                  Picked: ({ value }) =>
+                    typeof value === "string"
+                      ? PaneMessage.PickedViewSelectChoice({ view: value })
+                      : undefined,
+                  Settled: () => undefined,
+                },
+                view: (select) =>
+                  h.div.class("pane-picker").children(
+                    select
+                      .trigger(
+                        h.button
+                          .class("pane-picker-trigger")
+                          .attrs({ type: "button", "aria-label": `View: ${title}` }),
+                      )
+                      .children(
+                        current !== undefined && isIconName(current.icon)
+                          ? Icon(h, current.icon)
+                          : null,
+                        available
+                          ? select.value(h.span.class("pane-picker-value"))
+                          : h.span.class("pane-picker-value").children(title),
+                        select
+                          .icon(h.span.class("pane-picker-chevron"))
+                          .children(Icon(h, "chevron-down", 14)),
+                      ),
+                    select.positioner(h.div.class("md-positioner")).children(
+                      select.popup(h.div.class("md-popup view-menu")).children(
+                        model.picking &&
+                          choices.map((view) =>
+                            select
+                              .item({
+                                element: h.div.class("md-option"),
+                                value: view.id,
+                              })
+                              .children(
+                                isIconName(view.icon) ? Icon(h, view.icon) : null,
+                                h.span
+                                  .class("md-option-text")
+                                  .children(
+                                    select.itemText(h.div).children(view.title),
+                                    h.span
+                                      .class("md-option-hint")
+                                      .children(view.description),
+                                  ),
+                                h.span.class("md-option-check").children(
+                                  select
+                                    .itemIndicator({
+                                      element: h.span,
+                                      value: view.id,
+                                    })
+                                    ?.children(Icon(h, "check", 14)),
                                 ),
-                              h.span.class("md-option-check").children(
-                                select
-                                  .itemIndicator({
-                                    element: h.span,
-                                    value: view.id,
-                                  })
-                                  ?.children(Icon(h, "check", 14)),
                               ),
-                            ),
-                        ),
+                          ),
+                      ),
                     ),
                   ),
-                ),
-            }),
-            h.div.class("pane-actions").children(
-              h.props.canSplit &&
-                TipButton(h, {
-                  key: "split",
-                  props: { label: "Add a pane", icon: "split" },
-                  onEmit: { Pressed: () => PaneMessage.PressedSplit() },
-                }),
-              h.props.canClose &&
-                TipButton(h, {
-                  key: "close",
-                  props: { label: "Close this pane", icon: "close" },
-                  onEmit: { Pressed: () => PaneMessage.PressedClose() },
-                }),
+              }),
+              h.div.class("pane-actions").children(
+                h.props.canSplit &&
+                  TipButton(h, {
+                    key: "split",
+                    props: { label: "Add a pane", icon: "split" },
+                    onEmit: { Pressed: () => PaneMessage.PressedSplit() },
+                  }),
+                h.props.canClose &&
+                  TipButton(h, {
+                    key: "close",
+                    props: { label: "Close this pane", icon: "close" },
+                    onEmit: { Pressed: () => PaneMessage.PressedClose() },
+                  }),
+              ),
             ),
-          ),
           h.div.class("pane-body").children(
             current === undefined || !available
               ? h.p

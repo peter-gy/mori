@@ -1113,8 +1113,23 @@
     height: 48px;
   }
 
-  .pane-picker-trigger {
+  .pane-picker-trigger,
+  .crumb-trigger,
+  .runtime-trigger {
     height: 44px;
+  }
+
+  .ws-crumbs .app-home {
+    padding: 12px;
+  }
+
+  .hint-nudge,
+  .nudge {
+    height: 44px;
+  }
+
+  .nudge {
+    width: 44px;
   }
 }
 
@@ -1131,11 +1146,23 @@
   opacity: 1;
 }
 
+@media (hover: none) {
+  .pane-actions {
+    opacity: 1;
+  }
+}
+
+/* The one scroller of a view. In a compact window the bars lie over it, and its padding
+   keeps the content, percent heights and sticky children clear of them. */
 .pane-body {
+  container: pane / inline-size;
   position: relative;
+  box-sizing: border-box;
   flex: 1;
   min-height: 0;
+  padding: var(--pane-top, 0px) 0 var(--pane-bottom, 0px);
   overflow: auto;
+  overscroll-behavior: contain;
 }
 
 .pane-missing {
@@ -1164,35 +1191,483 @@
   }
 }
 
-/* Below this width the crumbs and the controls no longer share a row. */
-@media (max-width: 860px) {
+/* A tablet keeps the header in one row: the words give way to their marks first. */
+@media (max-width: 960px) {
   .ws-bar {
-    flex-wrap: wrap;
-    gap: 4px 8px;
-    padding: 8px 10px;
+    gap: 8px;
+    padding: 0 8px;
   }
 
   .ws-crumbs {
-    width: 100%;
+    flex: 1;
   }
 
   .crumb-trigger {
-    max-width: 40vw;
+    max-width: 100%;
   }
 
   .ws-controls {
-    flex-wrap: wrap;
-    justify-content: flex-start;
-    width: 100%;
+    flex: none;
   }
 
-  .ws-controls .runtime-menu {
-    margin-left: auto;
-  }
-
-  .ws-controls .ticker {
+  .ws-controls .ticker,
+  .save-state[data-saved],
+  .ws-status > :not(.md-dot) {
     display: none;
   }
+}
+
+/* A compact window shows one view between a header and a bar of views. Both lie over
+   the view, so they can slide away without moving what it shows. */
+
+.workspace[data-compact] {
+  --bar-top: 48px;
+  --bar-bottom: 56px;
+  --pane-top: calc(var(--bar-top) + var(--safe-top));
+  --pane-bottom: calc(var(--bar-bottom) + var(--safe-bottom));
+
+  position: fixed;
+  inset: 0 0 auto;
+  height: calc(100dvh - var(--keyboard-inset, 0px));
+  background: var(--surface);
+  overscroll-behavior: none;
+}
+
+.workspace[data-compact] > .ws-bar {
+  position: absolute;
+  inset: 0 0 auto;
+  z-index: 6;
+  gap: 0;
+  height: var(--pane-top);
+  min-height: 0;
+  padding: var(--safe-top) calc(2px + var(--safe-right)) 0 calc(2px + var(--safe-left));
+  border-bottom-color: var(--hairline-faint);
+  transition: transform var(--duration) var(--ease);
+}
+
+/* The clock and the battery of the phone keep a ground of their own. */
+.workspace[data-compact]::before {
+  position: absolute;
+  inset: 0 0 auto;
+  z-index: 7;
+  height: var(--safe-top);
+  background: var(--surface);
+  content: "";
+}
+
+.workspace[data-compact] .app-home {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+}
+
+.ws-title {
+  position: relative;
+  display: grid;
+  flex: 1;
+  align-content: center;
+  min-width: 0;
+  height: 100%;
+}
+
+.ws-title .crumb {
+  display: flex;
+  min-width: 0;
+}
+
+.ws-title .crumb-trigger {
+  position: static;
+  gap: 6px;
+  height: 21px;
+  padding: 0 4px;
+  background: none;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+/* The name, its state and the space beside them open the switcher as one target. */
+.ws-title .crumb-trigger::after {
+  position: absolute;
+  inset: 2px 0;
+  border-radius: var(--radius);
+  content: "";
+}
+
+.ws-title .crumb-trigger:active::after,
+.ws-title .crumb-trigger[data-popup-open]::after {
+  background: var(--hover-wash);
+}
+
+.ws-state {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  height: 16px;
+  margin: 0;
+  padding: 0 4px;
+  color: var(--ink-muted);
+  font-size: 11.5px;
+  line-height: 16px;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.ws-state > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ws-state .md-dot {
+  width: 6px;
+  height: 6px;
+}
+
+.ws-state[data-tone="outdated"] {
+  color: var(--signal-ink);
+}
+
+.ws-state[data-tone="failed"] {
+  color: var(--tone-failed);
+}
+
+.ws-state[data-tone="running"] {
+  color: var(--data);
+}
+
+.workspace[data-compact] .md-icon-button,
+.view-sheet-head .md-icon-button {
+  flex: none;
+  width: 44px;
+  height: 44px;
+}
+
+.ws-save {
+  color: var(--signal-ink);
+}
+
+.ws-bar .ws-interrupt {
+  color: var(--data);
+}
+
+.workspace[data-compact] .ws-bar .run-stale {
+  position: relative;
+  flex: none;
+  height: 34px;
+  margin: 0 2px;
+  padding: 0 12px;
+}
+
+.workspace[data-compact] .ws-bar .run-stale::after {
+  position: absolute;
+  inset: -5px 0;
+  content: "";
+}
+
+.workspace[data-compact] .ws-panes {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+}
+
+.workspace[data-compact] .ws-panes > .pane {
+  flex: 1;
+}
+
+.workspace[data-compact] .ws-ended {
+  padding: var(--pane-top) 0 var(--pane-bottom);
+}
+
+/* Code that a closed tab left asks to be read, so it takes its place in the flow. */
+.workspace[data-compact] > .kept-drafts {
+  flex: none;
+  margin-top: var(--pane-top);
+}
+
+.workspace[data-compact]:has(> .kept-drafts) > .ws-panes {
+  --pane-top: 0px;
+}
+
+/* The bar of views */
+
+.view-bar {
+  position: absolute;
+  inset: auto 0 0;
+  z-index: 6;
+  display: flex;
+  height: var(--pane-bottom);
+  padding: 0 calc(4px + var(--safe-right)) var(--safe-bottom)
+    calc(4px + var(--safe-left));
+  border-top: 1px solid var(--hairline-faint);
+  background: var(--surface);
+  transition: transform var(--duration) var(--ease);
+}
+
+.view-more {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+}
+
+.view-tab {
+  display: grid;
+  flex: 1;
+  align-content: center;
+  justify-items: center;
+  gap: 3px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  color: var(--ink-muted);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 13px;
+  cursor: pointer;
+}
+
+.view-tab-icon {
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 26px;
+  border-radius: var(--radius-full);
+  transition: background-color var(--duration-fast) var(--ease);
+}
+
+.view-tab-title {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.view-tab:is([aria-current="page"], [aria-expanded="true"], [data-popup-open]) {
+  color: var(--ink);
+}
+
+.view-tab[aria-current="page"] .view-tab-icon {
+  background: var(--press-wash);
+}
+
+.view-tab:active .view-tab-icon {
+  background: var(--press-wash);
+}
+
+.view-tab:focus-visible {
+  outline-offset: -2px;
+}
+
+.workspace[data-compact] .view-menu,
+.workspace[data-compact] .notebook-popup {
+  width: 100%;
+}
+
+.workspace[data-bars="away"]:not([data-sheet]) > .ws-bar {
+  transform: translateY(calc(-1 * var(--bar-top)));
+}
+
+.workspace[data-bars="away"]:not([data-sheet]) > .view-bar {
+  transform: translateY(100%);
+}
+
+/* An open keyboard leaves the room to what is typed. */
+.app[style*="--keyboard-inset"] .workspace[data-compact] {
+  --pane-bottom: 0px;
+}
+
+.app[style*="--keyboard-inset"] .view-bar {
+  visibility: hidden;
+}
+
+/* The sheet of a view, such as Inputs, over the one shown */
+
+.view-sheet-viewport {
+  position: absolute;
+  inset: 0 0 calc(var(--bar-bottom) + var(--safe-bottom));
+  z-index: 5;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.view-sheet {
+  position: absolute;
+  inset: auto 0 0;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  height: calc(100% - var(--pane-top));
+  max-width: 640px;
+  margin: 0 auto;
+  padding-bottom: var(--drawer-snap-point-offset, 0px);
+  border-radius: 16px 16px 0 0;
+  background: var(--surface);
+  box-shadow: var(--shadow-popup);
+  pointer-events: auto;
+  transform: translateY(
+    calc(var(--drawer-snap-point-offset, 0px) + var(--drawer-swipe-movement-y, 0px))
+  );
+  transition: transform 260ms var(--ease);
+}
+
+.view-sheet:is([data-starting-style], [data-ending-style]) {
+  transform: translateY(100%);
+}
+
+.view-sheet-head {
+  display: grid;
+  flex: none;
+  grid-template-columns: 44px minmax(0, 1fr) 44px;
+  align-items: center;
+  height: 48px;
+  padding: 0 4px;
+  touch-action: none;
+}
+
+.view-sheet-grip {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  width: 96px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: grab;
+  transform: translateX(-50%);
+}
+
+.view-sheet-grip::before {
+  position: absolute;
+  top: 7px;
+  left: 50%;
+  width: 36px;
+  height: 4px;
+  border-radius: var(--radius-full);
+  background: var(--hairline-strong);
+  content: "";
+  transform: translateX(-50%);
+}
+
+.view-sheet-title {
+  grid-column: 2;
+  margin: 8px 0 0;
+  color: var(--ink);
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  text-align: center;
+  pointer-events: none;
+}
+
+.view-sheet > .pane {
+  --pane-top: 0px;
+  --pane-bottom: 0px;
+
+  flex: 1;
+  background: none;
+}
+
+/* What the sheet covers can still be scrolled into the part above it. */
+.workspace[data-sheet="half"]:not([data-landscape]) .ws-panes > .pane {
+  --pane-bottom: calc(50% + var(--bar-bottom));
+}
+
+/* A phone on its side: height is what it lacks, so the views stand in a rail. */
+
+.workspace[data-landscape] {
+  --bar-top: 44px;
+  --bar-side: 64px;
+  --pane-bottom: var(--safe-bottom);
+
+  padding-left: calc(var(--bar-side) + var(--safe-left));
+}
+
+.workspace[data-landscape] > .ws-bar {
+  left: calc(var(--bar-side) + var(--safe-left));
+  padding-left: 8px;
+}
+
+.workspace[data-landscape] > .ws-bar .app-home {
+  position: fixed;
+  top: var(--safe-top);
+  left: calc(10px + var(--safe-left));
+}
+
+.workspace[data-landscape] .ws-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.workspace[data-landscape] > .view-bar {
+  inset: 0 auto 0 0;
+  flex-direction: column;
+  justify-content: flex-start;
+  width: calc(var(--bar-side) + var(--safe-left));
+  height: auto;
+  padding: calc(44px + var(--safe-top)) 0 var(--safe-bottom) var(--safe-left);
+  border-top: 0;
+  border-right: 1px solid var(--hairline-faint);
+}
+
+.workspace[data-landscape] :is(.view-tab, .view-more) {
+  max-height: 60px;
+}
+
+.workspace[data-landscape] .view-tab {
+  gap: 1px;
+  width: 100%;
+  font-size: 10.5px;
+}
+
+.workspace[data-landscape][data-bars="away"]:not([data-sheet]) > .view-bar {
+  transform: none;
+}
+
+.workspace[data-landscape] .ws-panes > .pane {
+  padding-right: var(--safe-right);
+}
+
+.workspace[data-landscape] .view-sheet-viewport {
+  inset: 0;
+}
+
+.workspace[data-landscape] .view-sheet {
+  inset: var(--pane-top) 0 0 auto;
+  width: calc(320px + var(--safe-right));
+  height: auto;
+  padding: 0 var(--safe-right) 0 0;
+  border-radius: 0;
+  transform: translateX(var(--drawer-swipe-movement-x, 0px));
+}
+
+.workspace[data-landscape] .view-sheet:is([data-starting-style], [data-ending-style]) {
+  transform: translateX(100%);
+}
+
+.workspace[data-landscape][data-sheet] .ws-panes > .pane {
+  padding-right: calc(320px + var(--safe-right));
+}
+
+/* The document menu holds the runtime where the header has no room for it. */
+.menu-runtime {
+  display: grid;
+  gap: 2px;
+  padding: 4px 12px 8px;
+  color: var(--ink);
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.menu-runtime .runtime-message {
+  margin: 0;
+  font-weight: 400;
 }
 
 @media (max-width: 760px) {
@@ -1212,70 +1687,5 @@
   }
   .host-grid {
     gap: 16px;
-  }
-
-  .notebook-choice .md-icon-button {
-    min-width: 44px;
-    min-height: 44px;
-  }
-
-  .workspace {
-    height: auto;
-    min-height: 100vh;
-    overflow: visible;
-  }
-
-  .hint {
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr) auto;
-    align-items: start;
-    gap: 8px 10px;
-    padding: 10px 10px 10px 14px;
-  }
-
-  .hint-mark {
-    padding-top: 3px;
-  }
-
-  .hint > .md-icon-button {
-    grid-row: 1;
-    grid-column: 3;
-  }
-
-  .hint-nudge {
-    grid-column: 2 / 4;
-    justify-self: start;
-  }
-
-  .ws-panes {
-    grid-auto-flow: row;
-  }
-
-  .pane + .pane {
-    box-shadow: inset 0 1px 0 var(--hairline);
-  }
-
-  .pane-body {
-    min-height: 320px;
-    max-height: 78vh;
-  }
-}
-
-@media (max-width: 480px) {
-  .crumb-trigger {
-    max-width: 100%;
-  }
-
-  .ws-crumbs .crumb:first-of-type {
-    max-width: 36%;
-  }
-
-  .ws-crumbs .crumb-sep,
-  .ws-crumbs .app-home {
-    flex: none;
-  }
-
-  .ws-status {
-    margin-left: 2px;
   }
 }

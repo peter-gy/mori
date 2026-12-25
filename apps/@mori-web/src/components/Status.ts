@@ -1,9 +1,9 @@
 /**
- * How the web app's pages name runtimes and attached clients.
+ * How the web app's pages name runtimes, documents and attached clients.
  *
  * @module
  */
-import type { IconName } from "@mori/design";
+import type { IconName, Tone } from "@mori/design";
 import { Dot, Icon } from "@mori/design";
 import { SrOnly } from "@mori/design/Kit";
 import type { Html } from "effect/ui/html";
@@ -43,6 +43,60 @@ export function runtimeTone(runtime: Snapshot.Runtime | null) {
       return runtime.failed ? ("failed" as const) : ("unexecuted" as const);
   }
 }
+
+/**
+ * What a compact header says under the document's name: the one thing that matters
+ * most, trouble first.
+ */
+export const compactState = ({
+  away,
+  snapshot,
+  ended,
+  saving,
+  savable,
+  running,
+  sending,
+}: {
+  readonly away: boolean;
+  readonly snapshot: Snapshot.Snapshot;
+  readonly ended: string | null;
+  readonly saving: boolean;
+  readonly savable: boolean;
+  readonly running: number;
+  readonly sending: boolean;
+}): readonly [tone: Tone, text: string] => {
+  if (ended !== null) {
+    return ["failed", ended];
+  }
+  if (snapshot.phase !== "live") {
+    return away
+      ? ["outdated", "Host stopped"]
+      : [
+          "queued",
+          snapshot.phase === "snapshot"
+            ? "Connecting…"
+            : snapshot.connection === "connected"
+              ? "Catching up…"
+              : "Reconnecting…",
+        ];
+  }
+  if (saving) {
+    return ["queued", "Saving…"];
+  }
+  if (savable && snapshot.document?.saved === false) {
+    return ["outdated", "Unsaved changes"];
+  }
+  if (running > 0) {
+    return ["running", `Running ${running}`];
+  }
+  if (sending) {
+    return ["queued", "Sending…"];
+  }
+  const outdated = snapshot.cells.filter((cell) => cell.status === "outdated").length;
+  return outdated > 0
+    ? ["outdated", `${outdated} outdated`]
+    : [runtimeTone(snapshot.runtime), runtimeText(snapshot.runtime)];
+};
 
 /** The icon for an attached client's kind. */
 function attachmentIcon(kind: string): IconName {

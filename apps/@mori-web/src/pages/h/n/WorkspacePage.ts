@@ -14,13 +14,26 @@
  * can read and type, and the page tells its parent, which looks for the notebook again.
  * Once the stream ends for good, the page says why and lists the code nobody sent.
  *
+ * A compact window, such as a phone, shows one view: the route's `view`, or the first of
+ * `panes`. Its header keeps the document, its state, Save and Run, and moves the rest
+ * into the document menu. A `ViewBar` switches views, and a view that needs little width,
+ * such as Inputs, opens as a sheet over the one shown. None of this changes `panes`, so
+ * the same address keeps its panes in a wide window.
+ *
  * @module
  */
-import { Command, Head, Router, UiSchema } from "effect/ui";
-import { Dialog, Menu, Select, ToastProvider } from "effect/ui/kit";
+import { Command, Component, Head, Mount, Router, UiSchema } from "effect/ui";
+import {
+  Dialog,
+  Drawer,
+  DrawerSnapPoint,
+  Menu,
+  Select,
+  ToastProvider,
+} from "effect/ui/kit";
 import { Html } from "effect/ui/html";
 import * as Brand from "@mori/brand";
-import { Button, Dot, EngineMark, Icon, Logo } from "@mori/design";
+import { Button, Dot, EngineMark, Icon, IconButton, Logo } from "@mori/design";
 import { DangerButton } from "@mori/design/Kit";
 import { engineOf, notebookFileLogo } from "../../../engines.ts";
 import * as Gateway from "@mori/view/Gateway";
@@ -32,6 +45,8 @@ import { Option, Schema } from "effect";
 import { AsyncResult } from "effect/reactivity";
 import * as Agent from "../../../agent/Agent.ts";
 import * as Bridge from "../../../agent/Bridge.ts";
+import { SlideBars } from "../../../components/Bars.ts";
+import { Frame } from "../../../components/Frame.ts";
 import { NotebookMenu } from "../../../components/NotebookMenu.ts";
 import { failure, notice } from "../../../components/Notice.ts";
 import * as Pane from "../../../components/Pane.ts";
@@ -41,7 +56,8 @@ import {
   overtaken,
   withdraw,
 } from "../../../components/SaveDecision.ts";
-import { Presence, RuntimeBadge } from "../../../components/Status.ts";
+import { Presence, RuntimeBadge, compactState } from "../../../components/Status.ts";
+import { ViewBar } from "../../../components/ViewBar.ts";
 import { AppRoute, WorkspaceRoute, workspace } from "../../../routes.ts";
 import { Drafts, DraftsMessage } from "../../../views/notebook/Drafts.ts";
 import { KeptDrafts } from "../../../views/notebook/KeptDrafts.ts";
@@ -71,6 +87,9 @@ const WorkspacePageMessage = UiSchema.TaggedEnum({
   RequestedPaneView: { index: Schema.Number, view: Schema.String },
   RequestedSplitPane: { index: Schema.Number },
   RequestedClosePane: { index: Schema.Number },
+  PickedView: { view: Schema.String },
+  RequestedCloseSheet: {},
+  SnappedSheet: { snapPoint: DrawerSnapPoint },
   RequestedOpenHostSelect: {},
   RequestedCloseHostSelect: {},
   PickedHostSelectChoice: { host: Schema.String },
@@ -161,6 +180,25 @@ const runtimeActions = [
   { value: "stop", label: "Stop runtime", icon: "stop", operation: "runtime.stop" },
 ] as const;
 
+/** The runtime actions the host permits, and which of them make sense now. */
+const runtimeChoices = (snapshot: Snapshot.Snapshot, ready: boolean) => {
+  const { runtime } = snapshot;
+  const live = runtime !== null && runtime.status !== "ended";
+  // Interrupt also stops work without a run, such as a cell's background thread, so it
+  // is offered whenever the runtime is ready.
+  const enabled = {
+    start: !live,
+    interrupt: runtime?.status === "ready",
+    restart: live,
+    stop: live,
+  };
+  return runtimeActions.flatMap(({ value, label, icon, operation }) =>
+    View.permits(snapshot, operation)
+      ? [{ value, label, icon, disabled: !ready || !enabled[value] }]
+      : [],
+  );
+};
+
 /** The file mark beside a notebook in the picker. */
 const NotebookLogo = <M>(
   h: Pick<Html.H<M>, "img">,
@@ -180,9 +218,21 @@ const setPanes = (route: WorkspaceRoute, panes: ReadonlyArray<string>) =>
   ).pipe(Command.asNoop);
 
 const go = (route: WorkspaceRoute, host: string, notebook: string) =>
-  Router.push(AppRoute, workspace(host, notebook, route.search.panes)).pipe(
-    Command.asNoop,
-  );
+  Router.push(AppRoute, workspace(host, notebook, route.search)).pipe(Command.asNoop);
+
+/**
+ * Closes the sheet. When it was the last step, that step is undone, so Back doesn't
+ * open the sheet again.
+ */
+const closeSheet = (route: WorkspaceRoute, opened: boolean) =>
+  opened
+    ? Router.Back.make({}).pipe(Command.asNoop)
+    : Router.patchSearch(AppRoute, route, { sheet: undefined }).pipe(Command.asNoop);
+
+const slideBars = SlideBars().pipe(Mount.map(() => Component.noop));
+
+/** The heights a sheet rests at: the view above stays in sight, or the sheet fills it. */
+const sheetHeights = [0.5, 1] as const;
 
 /** The hint's number as the person left it, and whether it takes another nudge. */
 const hinted = (
@@ -198,6 +248,7 @@ const hinted = (
 /** Builds the workspace page around the views its panes offer. */
 export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
   const PaneOf = Pane.make(views);
+  const infos = views.map(({ component: _component, ...info }) => info);
   const layout = (
     route: WorkspaceRoute,
     result: AsyncResult.AsyncResult<Snapshot.Snapshot, Notebook.Disconnected>,
@@ -225,6 +276,16 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
         requested.length > 0
           ? requested
           : View.defaults(views, notebook).map((view) => view.id),
+      get current() {
+        return route.search.view ?? this.panes[0] ?? choices[0] ?? "";
+      },
+      /** The view over the current one, when it is offered and not the current one. */
+      get sheet() {
+        const { sheet } = route.search;
+        return sheet !== undefined && sheet !== this.current && choices.includes(sheet)
+          ? sheet
+          : null;
+      },
       capabilities:
         notebook !== undefined
           ? ("ready" as const)
@@ -256,6 +317,10 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
       lost: Schema.Boolean,
       /** Whether drafts from before the host restarted were given to the cells. */
       reopened: Schema.Boolean,
+      /** The height the sheet rests at. */
+      sheetHeight: DrawerSnapPoint,
+      /** Whether the previous history entry is this view without its sheet. */
+      sheetOpened: Schema.Boolean,
     }),
     message: WorkspacePageMessage,
     events: WorkspaceEvents,
@@ -270,7 +335,7 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
       lost: false,
       reopened: false,
     }),
-    reads: { sent: Sent.Sent },
+    reads: { sent: Sent.Sent, frame: Frame },
     queries: {
       notebook: {
         query: Notebook.Live,
@@ -530,22 +595,11 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
       ready: boolean,
     ) => {
       const runtime = snapshot.runtime;
-      const live = runtime !== null && runtime.status !== "ended";
-      // Interrupt also stops work without a run, such as a cell's background thread,
-      // so it is offered whenever the runtime is ready.
-      const enabled = {
-        start: !live,
-        interrupt: runtime?.status === "ready",
-        restart: live,
-        stop: live,
-      };
-      const actions = runtimeActions.filter((action) =>
-        View.permits(snapshot, action.operation),
-      );
-      const items = actions.map((action) => ({
-        value: action.value,
-        label: action.label,
-        disabled: !ready || !enabled[action.value],
+      const actions = runtimeChoices(snapshot, ready);
+      const items = actions.map(({ value, label, disabled }) => ({
+        value,
+        label,
+        disabled,
       }));
 
       if (actions.length === 0) {
@@ -827,6 +881,8 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
       host: null,
       lost: false,
       reopened: false,
+      sheetHeight: sheetHeights[0],
+      sheetOpened: false,
     }),
     update: {
       SelectedCell: ($, { cell }) =>
@@ -837,6 +893,18 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
         ),
       OpenedCell: ($, { index, cell, view }) => {
         const { choices, panes } = layout($.props.route, $.queries.notebook);
+        if ($.reads.frame.compact) {
+          return choices.includes(view)
+            ? $.run(
+                Router.patchSearch(
+                  AppRoute,
+                  $.props.route,
+                  { view, cell, sheet: undefined },
+                  { history: "push" },
+                ).pipe(Command.asNoop),
+              )
+            : $.model;
+        }
         // A pane that already shows the view takes the cell. Otherwise the view opens
         // beside the asking pane, or in place of another pane when the row is full.
         const shown = panes.includes(view) || !choices.includes(view);
@@ -881,6 +949,29 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
 
         return panes.length === 0 ? $.model : $.run(setPanes($.props.route, panes));
       },
+      PickedView: ($, { view }) => {
+        const { route } = $.props;
+        const { current, sheet } = layout(route, $.queries.notebook);
+        if (view === sheet || (view === current && sheet !== null)) {
+          return $.evolve({ sheetOpened: false }).run(
+            closeSheet(route, $.model.sheetOpened),
+          );
+        }
+        if (view === current) {
+          return $.model;
+        }
+        const over = views.find(({ id }) => id === view)?.width === "compact";
+        return $.evolve({ sheetHeight: sheetHeights[0], sheetOpened: over }).run(
+          Router.patchSearch(AppRoute, route, over ? { sheet: view } : { view }, {
+            history: "push",
+          }).pipe(Command.asNoop),
+        );
+      },
+      RequestedCloseSheet: ($) =>
+        $.evolve({ sheetOpened: false }).run(
+          closeSheet($.props.route, $.model.sheetOpened),
+        ),
+      SnappedSheet: ($, { snapPoint }) => $.evolve({ sheetHeight: snapPoint }),
       RequestedOpenHostSelect: ($) => $.evolve({ popup: "host" }),
       RequestedCloseHostSelect: ($) => $.evolve({ popup: null }),
       PickedHostSelectChoice: ($, { host }) => {
@@ -1223,7 +1314,8 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
           (entry._tag === "Some" && AsyncResult.isSuccess(entry.value.result))
         );
       });
-      const { choices, panes, capabilities } = layout(route, result);
+      const { choices, panes, capabilities, current, sheet } = layout(route, result);
+      const { compact, landscape } = h.reads.frame;
       // The notebook and Inputs panes edit source parameters themselves.
       const showsSourceParameters = [Registry.notebook.id, Registry.inputs.id].some(
         (id) => panes.includes(id) && choices.includes(id),
@@ -1254,19 +1346,272 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
       const identity =
         Sent.isRunning(h.reads.sent, h.props.target) || h.isRunning(Notebook.Edit);
 
+      // A runtime ends with the process that served it.
+      const present = h.props.away ? { ...snapshot, runtime: null } : snapshot;
+      const ended = AsyncResult.isFailure(result)
+        ? Notebook.stopped(result).reason === "removed"
+          ? "No longer on its host"
+          : "Lost the document's stream"
+        : null;
+      const canRun = View.permits(snapshot, "runtime.run");
+      const runBlocked =
+        stale.length === 0 ||
+        live === undefined ||
+        Sent.isRunning(h.reads.sent, target) ||
+        !Snapshot.canRun(snapshot);
+      const never = snapshot.cells.every((cell) => cell.status === "unexecuted");
+      const documentMenu = NotebookMenu(h, {
+        key: target.notebook,
+        props: {
+          host: target.host,
+          projects: catalog === undefined ? [] : Host.creatable(catalog),
+          operations: catalog?.operations ?? [],
+          panes: route.search.panes,
+          inWorkspace: true,
+          runtime: compact
+            ? {
+                runtime: present.runtime,
+                actions: runtimeChoices(present, live !== undefined),
+              }
+            : undefined,
+          notebook:
+            notebook === undefined || live === undefined
+              ? undefined
+              : {
+                  ...notebook,
+                  name: live.name ?? notebook.name,
+                  path: live.path,
+                  operations: notebook.operations.filter((operation) =>
+                    live.operations.includes(operation),
+                  ),
+                  sourceVisible:
+                    live.document !== null &&
+                    live.cells.every((cell) => cell.code !== null),
+                },
+        },
+        onEmit: {
+          PickedRuntimeAction: ({ action }) =>
+            WorkspacePageMessage.PickedRuntimeAction({ action }),
+        },
+      });
+      const homeLink = h.a.class("app-home").attrs({
+        href: AppRoute.print(AppRoute.Launcher()),
+        "aria-label": "All hosts",
+      });
+      const pane = (view: string, index: number, bare: boolean) =>
+        PaneOf(h, {
+          key: bare ? `only:${view}` : `${index}`,
+          props: {
+            view,
+            host: target.host,
+            notebook: target.notebook,
+            selected,
+            choices,
+            capabilities,
+            canSplit: choices.length > 0 && panes.length < maxPanes,
+            canClose: panes.length > 1,
+            bare,
+          },
+          onEmit: {
+            RequestedView: ({ view: next }) =>
+              WorkspacePageMessage.RequestedPaneView({ index, view: next }),
+            RequestedSplit: () => WorkspacePageMessage.RequestedSplitPane({ index }),
+            RequestedClose: () => WorkspacePageMessage.RequestedClosePane({ index }),
+            Selected: ({ cell }) => WorkspacePageMessage.SelectedCell({ cell }),
+            Opened: ({ cell, view: next }) =>
+              WorkspacePageMessage.OpenedCell({ index, cell, view: next }),
+          },
+        });
+      const endedNotice = AsyncResult.isFailure(result)
+        ? h.div
+            .class("ws-ended")
+            .children(
+              h.p.class("view-empty").children(Notebook.stopped(result).message),
+              KeptDrafts(h, { props: { address: target } }),
+            )
+        : null;
+      const closedTabs =
+        live !== undefined &&
+        KeptDrafts(h, {
+          key: "closed-tabs",
+          props: { address: target, open: { target, cells: seenOf(live) } },
+        });
+      const dialogs = [
+        AgentDelete(h, model.consent !== null, snapshot),
+        AgentRun(h, model.runConsent !== null, model.runCells, model.runCode),
+      ];
+
+      if (compact) {
+        const document = snapshot.document;
+        const savable = canSave && document?.saved === false;
+        const [tone, text] = compactState({
+          away: h.props.away,
+          snapshot,
+          ended,
+          saving: h.isRunning(Notebook.Save),
+          savable,
+          running: counts.running,
+          sending: identity,
+        });
+        const interruptible =
+          counts.running > 0 &&
+          runtimeChoices(present, live !== undefined).some(
+            ({ value, disabled }) => value === "interrupt" && !disabled,
+          );
+        const over = views.find(({ id }) => id === sheet);
+
+        return h.div
+          .class("workspace")
+          .attrs({
+            "data-compact": "",
+            "data-landscape": landscape ? "" : undefined,
+            "data-sheet":
+              over === undefined
+                ? undefined
+                : model.sheetHeight === 1
+                  ? "full"
+                  : "half",
+          })
+          .onMount(slideBars)
+          .children(
+            h.header.class("ws-bar").children(
+              homeLink.children(Brand.Mark(h, { size: 24 })),
+              h.div
+                .class("ws-title")
+                .children(
+                  NotebookSwitcher(h, model, hosts, snapshot),
+                  h.p
+                    .class("ws-state")
+                    .attrs({ role: "status", "data-tone": tone })
+                    .children(Dot(h, tone), h.span.children(text)),
+                ),
+              savable &&
+                h.button
+                  .class("md-icon-button ws-save")
+                  .attrs({ type: "button", "aria-label": "Save" })
+                  .disabled(h.isRunning(Notebook.Save) || live === undefined)
+                  .on("click", WorkspacePageMessage.ClickedSave())
+                  .children(Icon(h, "save", 20)),
+              interruptible
+                ? IconButton(h, { label: "Interrupt", icon: "stop" })
+                    .class("ws-interrupt")
+                    .on(
+                      "click",
+                      WorkspacePageMessage.PickedRuntimeAction({ action: "interrupt" }),
+                    )
+                : canRun &&
+                    Button(h, { variant: stale.length > 0 ? "primary" : "quiet" })
+                      .class("run-stale")
+                      .attrs({
+                        "data-stale": stale.length > 0 ? "" : undefined,
+                        "aria-label": `${never ? "Run document" : "Run stale"} ${stale.length}`,
+                      })
+                      .disabled(runBlocked)
+                      .on("click", WorkspacePageMessage.ClickedRunStale())
+                      .children(
+                        Icon(h, "play", 14),
+                        stale.length > 0 && "Run",
+                        stale.length > 0 &&
+                          h.span
+                            .class("run-stale-count")
+                            .children(String(stale.length)),
+                      ),
+              documentMenu,
+            ),
+            closedTabs,
+            endedNotice ??
+              h.div
+                .key("panes")
+                .class("ws-panes")
+                .children(
+                  pane(current, Math.max(0, panes.indexOf(current)), true),
+                  Drawer(h, {
+                    key: "sheet",
+                    props: {
+                      open: over !== undefined,
+                      modal: false,
+                      topLayer: false,
+                      disablePointerDismissal: true,
+                      swipeDirection: landscape ? "right" : "down",
+                      snapPoints: landscape ? [] : sheetHeights,
+                      snapPoint: landscape ? null : model.sheetHeight,
+                    },
+                    onEmit: {
+                      RequestedOpen: () => undefined,
+                      RequestedClose: () => WorkspacePageMessage.RequestedCloseSheet(),
+                      Settled: () => undefined,
+                      Snapped: ({ snapPoint }) =>
+                        WorkspacePageMessage.SnappedSheet({ snapPoint }),
+                    },
+                    view: (drawer) =>
+                      h.div
+                        .class("view-sheet-anchor")
+                        .children(
+                          drawer
+                            .portal(h.div)
+                            ?.children(
+                              drawer
+                                .viewport(h.div.class("view-sheet-viewport"))
+                                .children(
+                                  drawer
+                                    .popup(h.div.class("view-sheet"))
+                                    .children(
+                                      h.div
+                                        .class("view-sheet-head")
+                                        .children(
+                                          !landscape &&
+                                            drawer
+                                              .snapTrigger(
+                                                h.button.class("view-sheet-grip"),
+                                              )
+                                              .attr(
+                                                "aria-label",
+                                                model.sheetHeight === 1
+                                                  ? "Show half of the sheet"
+                                                  : "Show the whole sheet",
+                                              ),
+                                          drawer
+                                            .title(h.h2.class("view-sheet-title"))
+                                            .children(over?.title ?? ""),
+                                          drawer
+                                            .close(
+                                              h.button
+                                                .class("md-icon-button")
+                                                .attr("aria-label", "Close"),
+                                            )
+                                            .children(Icon(h, "close", 18)),
+                                        ),
+                                      over !== undefined && pane(over.id, 0, true),
+                                    ),
+                                ),
+                            ),
+                        ),
+                  }),
+                ),
+            endedNotice === null &&
+              ViewBar(h, {
+                key: "views",
+                props: {
+                  views: infos.filter(({ id }) => choices.includes(id)),
+                  open: panes,
+                  current,
+                  sheet,
+                },
+                onEmit: {
+                  Picked: ({ view }) => WorkspacePageMessage.PickedView({ view }),
+                },
+              }),
+            ...dialogs,
+          );
+      }
+
       return h.div.class("workspace").children(
         h.header.class("ws-bar").children(
           h.nav
             .class("ws-crumbs")
             .attr("aria-label", "Document")
             .children(
-              h.a
-                .class("app-home")
-                .attrs({
-                  href: AppRoute.print(AppRoute.Launcher()),
-                  "aria-label": "All hosts",
-                })
-                .children(Brand.Mark(h)),
+              homeLink.children(Brand.Mark(h)),
               h.span.class("crumb-sep").attr("aria-hidden", "true").children("/"),
               HostSwitcher(h, model, hosts),
               h.span.class("crumb-sep").attr("aria-hidden", "true").children("/"),
@@ -1288,10 +1633,8 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
                   h.span
                     .class("ws-status-text")
                     .children(
-                      AsyncResult.isFailure(result)
-                        ? Notebook.stopped(result).reason === "removed"
-                          ? "No longer on its host"
-                          : "Lost the document's stream"
+                      ended !== null
+                        ? ended
                         : snapshot.phase === "live"
                           ? `Live · ${counts.cells} ${counts.cells === 1 ? "cell" : "cells"}`
                           : h.props.away
@@ -1327,53 +1670,17 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
             snapshot.document !== null &&
               (editable || canSave) &&
               SaveState(h, snapshot.document, canSave, live !== undefined),
-            NotebookMenu(h, {
-              key: target.notebook,
-              props: {
-                host: target.host,
-                projects: catalog === undefined ? [] : Host.creatable(catalog),
-                operations: catalog?.operations ?? [],
-                panes: route.search.panes,
-                inWorkspace: true,
-                notebook:
-                  notebook === undefined || live === undefined
-                    ? undefined
-                    : {
-                        ...notebook,
-                        name: live.name ?? notebook.name,
-                        path: live.path,
-                        operations: notebook.operations.filter((operation) =>
-                          live.operations.includes(operation),
-                        ),
-                        sourceVisible:
-                          live.document !== null &&
-                          live.cells.every((cell) => cell.code !== null),
-                      },
-              },
-            }),
-            RuntimeMenu(
-              h,
-              model,
-              // A runtime ends with the process that served it.
-              h.props.away ? { ...snapshot, runtime: null } : snapshot,
-              live !== undefined,
-            ),
-            View.permits(snapshot, "runtime.run") &&
+            documentMenu,
+            RuntimeMenu(h, model, present, live !== undefined),
+            canRun &&
               Button(h, { variant: stale.length > 0 ? "primary" : "quiet" })
                 .class("run-stale")
                 .attr("data-stale", stale.length > 0 ? "" : undefined)
-                .disabled(
-                  stale.length === 0 ||
-                    live === undefined ||
-                    Sent.isRunning(h.reads.sent, h.props.target) ||
-                    !Snapshot.canRun(snapshot),
-                )
+                .disabled(runBlocked)
                 .on("click", WorkspacePageMessage.ClickedRunStale())
                 .children(
                   Icon(h, "play", 13),
-                  snapshot.cells.every((cell) => cell.status === "unexecuted")
-                    ? "Run document"
-                    : "Run stale",
+                  never ? "Run document" : "Run stale",
                   h.span.class("run-stale-count").children(String(stale.length)),
                 ),
           ),
@@ -1388,53 +1695,14 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
             value: hint.value,
             blocked: live === undefined || !hint.ready,
           }),
-        live !== undefined &&
-          KeptDrafts(h, {
-            key: "closed-tabs",
-            props: { address: target, open: { target, cells: seenOf(live) } },
-          }),
-        AsyncResult.isFailure(result)
-          ? h.div
-              .class("ws-ended")
-              .children(
-                h.p.class("view-empty").children(Notebook.stopped(result).message),
-                KeptDrafts(h, { props: { address: target } }),
-              )
-          : h.div
-              .key("panes")
-              .class("ws-panes")
-              .attr("data-count", String(panes.length))
-              .children(
-                panes.map((view, index) =>
-                  PaneOf(h, {
-                    key: `${index}`,
-                    props: {
-                      view,
-                      host: target.host,
-                      notebook: target.notebook,
-                      selected,
-                      choices,
-                      capabilities,
-                      canSplit: choices.length > 0 && panes.length < maxPanes,
-                      canClose: panes.length > 1,
-                    },
-                    onEmit: {
-                      RequestedView: ({ view: next }) =>
-                        WorkspacePageMessage.RequestedPaneView({ index, view: next }),
-                      RequestedSplit: () =>
-                        WorkspacePageMessage.RequestedSplitPane({ index }),
-                      RequestedClose: () =>
-                        WorkspacePageMessage.RequestedClosePane({ index }),
-                      Selected: ({ cell }) =>
-                        WorkspacePageMessage.SelectedCell({ cell }),
-                      Opened: ({ cell, view }) =>
-                        WorkspacePageMessage.OpenedCell({ index, cell, view }),
-                    },
-                  }),
-                ),
-              ),
-        AgentDelete(h, model.consent !== null, snapshot),
-        AgentRun(h, model.runConsent !== null, model.runCells, model.runCode),
+        closedTabs,
+        endedNotice ??
+          h.div
+            .key("panes")
+            .class("ws-panes")
+            .attr("data-count", String(panes.length))
+            .children(panes.map((view, index) => pane(view, index, false))),
+        ...dialogs,
       );
     },
   });

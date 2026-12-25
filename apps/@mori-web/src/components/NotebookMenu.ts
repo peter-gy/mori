@@ -7,9 +7,11 @@ import { LinkButton } from "@mori/design/Kit";
 import { cellEngineLabel, cellLogo } from "../engines.ts";
 import type { IconName } from "@mori/design";
 import * as Host from "@mori/view/Host";
+import * as Snapshot from "@mori/view/Snapshot";
 import * as View from "@mori/view/View";
 import { Schema } from "effect";
 import { AppRoute, workspace } from "../routes.ts";
+import { RuntimeBadge } from "./Status.ts";
 
 const Action = Schema.Literals(["new", "rename", "duplicate", "delete", "close"]);
 type Action = typeof Action.Type;
@@ -42,6 +44,11 @@ const NotebookMenuMessage = UiSchema.TaggedEnum({
   FailedManageNotebook: { error: Host.NotebookActionFailed },
 });
 
+/** What the menu asks of the workspace it is in. */
+export const NotebookMenuEvents = UiSchema.TaggedEnum({
+  PickedRuntimeAction: { action: Schema.String },
+});
+
 const NotebookMenuProps = Schema.Struct({
   host: Schema.String,
   projects: Schema.Array(Host.Project),
@@ -60,6 +67,20 @@ const NotebookMenuProps = Schema.Struct({
   views: Schema.optional(Schema.Array(View.Info)),
   inWorkspace: Schema.optional(Schema.Boolean),
   panes: Schema.optional(Schema.String),
+  /** The runtime's state and actions, for a header without room for their own menu. */
+  runtime: Schema.optional(
+    Schema.Struct({
+      runtime: Schema.NullOr(Snapshot.Runtime),
+      actions: Schema.Array(
+        Schema.Struct({
+          value: Schema.String,
+          label: Schema.String,
+          icon: Schema.String,
+          disabled: Schema.Boolean,
+        }),
+      ),
+    }),
+  ),
 });
 type NotebookMenuProps = typeof NotebookMenuProps.Type;
 
@@ -98,12 +119,15 @@ const offered = ({
   return actions;
 };
 
+/** A runtime action's value among the menu's items. */
+const runtimeValue = (action: string) => `runtime:${action}`;
+
 const copyPath = (path: string) =>
   path.replace(/([^/\\]+?)(\.[^./\\]+)?$/, "$1 copy$2");
 
 const close = () => Router.replace(AppRoute, AppRoute.Launcher()).pipe(Command.asNoop);
 const openNotebook = ({ host, panes }: NotebookMenuProps, id: string) =>
-  Router.push(AppRoute, workspace(host, id, panes)).pipe(Command.asNoop);
+  Router.push(AppRoute, workspace(host, id, { panes })).pipe(Command.asNoop);
 
 const NotebookMenuModel = Schema.Struct({
   menu: Schema.Boolean,
@@ -122,6 +146,7 @@ export const NotebookMenu = Html.component({
   props: NotebookMenuProps,
   model: NotebookMenuModel,
   message: NotebookMenuMessage,
+  events: NotebookMenuEvents,
   restore: false,
 }).make({
   init: () => ({
@@ -136,6 +161,14 @@ export const NotebookMenu = Html.component({
     RequestedOpenMenu: ($) => $.evolve({ menu: true }),
     RequestedCloseMenu: ($) => $.evolve({ menu: false }),
     PickedMenuItem: ($, { value }) => {
+      const runtime = $.props.runtime?.actions.find(
+        (each) => runtimeValue(each.value) === value,
+      );
+      if (runtime !== undefined) {
+        return $.evolve({ menu: false }).emit(
+          NotebookMenuEvents.PickedRuntimeAction({ action: runtime.value }),
+        );
+      }
       const action = actionOf(value);
 
       if (action._tag === "None" || !offered($.props).includes(action.value)) {
@@ -270,7 +303,9 @@ export const NotebookMenu = Html.component({
         : (h.props.views ?? []).map((view) => ({
             view,
             value: "view:" + view.id,
-            href: AppRoute.print(workspace(h.props.host, notebook.id, view.id)),
+            href: AppRoute.print(
+              workspace(h.props.host, notebook.id, { panes: view.id }),
+            ),
           }));
     // A touch screen has no hover to fan out a row's engines, so the menu names them.
     const engines = inWorkspace
@@ -279,7 +314,14 @@ export const NotebookMenu = Html.component({
           const logo = cellLogo(engine);
           return logo === undefined ? [] : [{ logo, label: cellEngineLabel(engine) }];
         });
+    const runtime = h.props.runtime;
+    const runtimeActions = runtime?.actions ?? [];
     const items = [
+      ...runtimeActions.map(({ value, label, disabled }) => ({
+        value: runtimeValue(value),
+        label,
+        disabled,
+      })),
       ...views.map(({ view, value }) => ({ value, label: view.title })),
       ...actions.map((action) => ({ value: action, label: labels[action] })),
     ];
@@ -357,6 +399,33 @@ export const NotebookMenu = Html.component({
                                 ),
                             ),
                           ),
+                      model.menu &&
+                        runtime !== undefined &&
+                        h.div
+                          .class("menu-runtime")
+                          .children(
+                            RuntimeBadge(h, runtime.runtime),
+                            runtime.runtime !== null &&
+                              runtime.runtime.message !== null &&
+                              h.p
+                                .class("runtime-message md-caption")
+                                .children(runtime.runtime.message),
+                          ),
+                      model.menu &&
+                        runtimeActions.map(({ value, label, icon }) =>
+                          menu
+                            .item({
+                              element: h.div.class("md-option"),
+                              value: runtimeValue(value),
+                            })
+                            .children(
+                              isIconName(icon) && Icon(h, icon, 16),
+                              h.span.class("md-option-text").children(label),
+                            ),
+                        ),
+                      model.menu &&
+                        runtime !== undefined &&
+                        h.div.class("md-separator"),
                       model.menu &&
                         views.map(({ view, value, href }) =>
                           menu
@@ -523,7 +592,9 @@ export const NotebookMenu = Html.component({
                             .attr(
                               "href",
                               AppRoute.print(
-                                workspace(h.props.host, opened, h.props.panes),
+                                workspace(h.props.host, opened, {
+                                  panes: h.props.panes,
+                                }),
                               ),
                             )
                             .children(

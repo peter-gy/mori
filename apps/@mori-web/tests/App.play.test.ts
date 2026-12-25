@@ -197,7 +197,7 @@ it.layer(restricted.layer, { buildPerTest: true })("Unavailable view link", (it)
           Locator.inside(
             region("Database view"),
             Locator.text(
-              "Database is unavailable for this document. Choose another view above.",
+              "Database is unavailable for this document. Choose another view.",
             ),
           ),
         )

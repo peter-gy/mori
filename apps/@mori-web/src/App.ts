@@ -7,8 +7,16 @@
  *
  * @module
  */
-import { Command, Component, Head, Router, Subscription, UiSchema } from "effect/ui";
-import { ToastProvider } from "effect/ui/kit";
+import {
+  Command,
+  Component,
+  Head,
+  Mount,
+  Router,
+  Subscription,
+  UiSchema,
+} from "effect/ui";
+import { ToastProvider, VirtualKeyboard } from "effect/ui/kit";
 import { Html, HtmlHead } from "effect/ui/html";
 import * as Brand from "@mori/brand";
 import { Button, Icon } from "@mori/design";
@@ -22,6 +30,7 @@ import { Effect, Layer, Match, Schema, Stream } from "effect";
 import * as Agent from "./agent/Agent.ts";
 import { AppRoute, WorkspaceRoute } from "./routes.ts";
 import { Boards, CanvasChanges, KeepBoards } from "./views/canvas/CanvasChanges.ts";
+import { Frame, Room } from "./components/Frame.ts";
 import { SaveDecisionDialog, SaveDecisionProvider } from "./components/SaveDecision.ts";
 import { DraftTabs } from "./views/notebook/DraftTabs.ts";
 import * as Sent from "./views/notebook/Sent.ts";
@@ -120,6 +129,11 @@ const LauncherPage = Component.lazy("LauncherPage", () =>
 
 const KeptDrafts = Component.lazy("KeptDrafts", () =>
   import("./views/notebook/KeptDrafts.ts").then((module) => module.KeptDrafts),
+);
+
+/** Writes the on-screen keyboard's height as `--keyboard-inset` for the styles. */
+const trackKeyboard = VirtualKeyboard.TrackKeyboard().pipe(
+  Mount.map(() => Component.noop),
 );
 
 const Session = Schema.Literals(["checking", "ready", "required", "unreachable"]);
@@ -316,6 +330,8 @@ const root = <R, Services>(
       route: AppRoute,
       /** The key from the launch link's fragment, traded for a session once. */
       initialLaunchKey: Schema.NullOr(Schema.String),
+      /** The room the window had when the page loaded. */
+      initialRoom: Schema.optional(Room),
       /** The unsent code the tab stored before the page loaded. */
       initialDrafts: Schema.optional(StoredDrafts),
       /** The canvas changes the tab kept before the page loaded. */
@@ -412,68 +428,76 @@ const root = <R, Services>(
                 key: "sent",
                 props: { initial: h.props.initialSent },
                 view: () =>
-                  h.div.class("app").children(
-                    AppRoute.match(model.route, {
-                      Launcher: (route) =>
-                        LauncherPage(h, {
-                          key: AppRoute.printPath(route),
-                          props: {
-                            views: infos,
-                            canRegisterHosts: model.canRegisterHosts,
-                          },
-                        }),
-                      Workspace: showWorkspace,
-                      SavedWorkspace: showWorkspace,
-                      NotFound: () =>
-                        h.main
-                          .class("gate")
-                          .children(
-                            h.div
-                              .class("gate-card md-card")
-                              .children(
-                                h.h1.class("md-heading").children("Nothing lives here"),
-                                LinkButton(h, { variant: "secondary" })
-                                  .attr("href", AppRoute.print(AppRoute.Launcher()))
-                                  .children("All hosts"),
-                              ),
-                          ),
-                    }),
-                    toastProvider.viewport(h.div.class("md-toasts")).children(
-                      toastProvider.toasts.map((toast) =>
-                        toastProvider
-                          .root({ element: h.div.class("md-toast"), toast })
-                          .children(
-                            h.span
-                              .class("toast-mark")
-                              .attr("data-type", toast.type)
-                              .children(
-                                Icon(h, toast.type === "error" ? "alert" : "check"),
-                              ),
-                            toastProvider.content({ element: h.div, toast }).children(
-                              toastProvider
-                                .title({ element: h.p.class("md-toast-title"), toast })
-                                .children(toast.title ?? ""),
-                              toast.description !== undefined &&
+                  h.div
+                    .class("app")
+                    .onMount(trackKeyboard)
+                    .children(
+                      AppRoute.match(model.route, {
+                        Launcher: (route) =>
+                          LauncherPage(h, {
+                            key: AppRoute.printPath(route),
+                            props: {
+                              views: infos,
+                              canRegisterHosts: model.canRegisterHosts,
+                            },
+                          }),
+                        Workspace: showWorkspace,
+                        SavedWorkspace: showWorkspace,
+                        NotFound: () =>
+                          h.main
+                            .class("gate")
+                            .children(
+                              h.div
+                                .class("gate-card md-card")
+                                .children(
+                                  h.h1
+                                    .class("md-heading")
+                                    .children("Nothing lives here"),
+                                  LinkButton(h, { variant: "secondary" })
+                                    .attr("href", AppRoute.print(AppRoute.Launcher()))
+                                    .children("All hosts"),
+                                ),
+                            ),
+                      }),
+                      toastProvider.viewport(h.div.class("md-toasts")).children(
+                        toastProvider.toasts.map((toast) =>
+                          toastProvider
+                            .root({ element: h.div.class("md-toast"), toast })
+                            .children(
+                              h.span
+                                .class("toast-mark")
+                                .attr("data-type", toast.type)
+                                .children(
+                                  Icon(h, toast.type === "error" ? "alert" : "check"),
+                                ),
+                              toastProvider.content({ element: h.div, toast }).children(
                                 toastProvider
-                                  .description({
-                                    element: h.p.class("md-toast-description"),
+                                  .title({
+                                    element: h.p.class("md-toast-title"),
                                     toast,
                                   })
-                                  .children(toast.description),
+                                  .children(toast.title ?? ""),
+                                toast.description !== undefined &&
+                                  toastProvider
+                                    .description({
+                                      element: h.p.class("md-toast-description"),
+                                      toast,
+                                    })
+                                    .children(toast.description),
+                              ),
+                              toastProvider
+                                .close({
+                                  element: h.button
+                                    .class("md-icon-button")
+                                    .attr("aria-label", "Dismiss"),
+                                  toast,
+                                })
+                                .children(Icon(h, "close", 14)),
                             ),
-                            toastProvider
-                              .close({
-                                element: h.button
-                                  .class("md-icon-button")
-                                  .attr("aria-label", "Dismiss"),
-                                toast,
-                              })
-                              .children(Icon(h, "close", 14)),
-                          ),
+                        ),
                       ),
+                      SaveDecisionDialog(h, {}),
                     ),
-                    SaveDecisionDialog(h, {}),
-                  ),
               }),
           }),
       });
@@ -482,6 +506,7 @@ const root = <R, Services>(
 
   // Unsent code and canvas changes outlive the views they were made in.
   return Component.provide(App, [
+    { provider: Frame, props: (props) => ({ initial: props.initialRoom }) },
     { provider: Drafts, props: (props) => ({ initial: props.initialDrafts }) },
     Layer.mergeAll(StoreDrafts.layer, TakeOffers.layer, SettleOffers.layer).pipe(
       Layer.provide(DraftTabs.layer),
