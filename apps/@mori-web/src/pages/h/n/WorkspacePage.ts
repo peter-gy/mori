@@ -483,6 +483,9 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
       snapshot: Snapshot.Snapshot,
     ) => {
       const { host, notebook } = h.props.target;
+      // An id tells a person nothing, so it waits until the document has no name.
+      const title =
+        snapshot.name ?? (snapshot.phase === "snapshot" ? "Opening…" : notebook);
       const rows = hosts.flatMap((summary) => {
         const entry = h.queries.catalogs.get({ host: summary.id });
         const catalog =
@@ -508,7 +511,7 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
           value,
           items: items.some((item) => item.value === value)
             ? items
-            : [...items, { value, label: snapshot.name ?? notebook }],
+            : [...items, { value, label: title }],
           alignItemWithTrigger: false,
           side: "bottom",
           align: "start",
@@ -529,7 +532,7 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
               .trigger(
                 h.button
                   .class("crumb-trigger")
-                  .attr("aria-label", `Document: ${snapshot.name ?? notebook}`),
+                  .attr("aria-label", `Document: ${title}`),
               )
               .children(
                 NotebookLogo(h, snapshot),
