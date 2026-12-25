@@ -51,6 +51,38 @@ it("keeps no more characters than its limit", () => {
   ]);
 });
 
+/** A revision of a cell of 100 kB. */
+const large = (revision: number) => `${revision}:`.padEnd(100_000, "x");
+
+it("lets the revisions of a large cell go and keeps a thousand small cells", () => {
+  const { read, memo } = counted();
+  const small = Array.from({ length: 1000 }, (_, i) => `SELECT ${i} AS a FROM cells`);
+
+  for (let revision = 0; revision < 50; revision++) {
+    memo(large(revision));
+  }
+  read.length = 0;
+
+  for (let revision = 49; revision >= 0; revision--) {
+    memo(large(revision));
+  }
+  expect(50 - read.length).toBeLessThanOrEqual(5);
+
+  small.forEach(memo);
+  read.length = 0;
+  small.forEach(memo);
+  expect(read).toEqual([]);
+});
+
+it("remembers the newest text however long it is", () => {
+  const { read, memo } = counted({ characters: 10 });
+
+  memo("longer than ten characters");
+  memo("longer than ten characters");
+
+  expect(read).toEqual(["longer than ten characters"]);
+});
+
 it("reads a text again after a reading that threw", () => {
   let calls = 0;
   const memo = Memo.byText((text) => {
