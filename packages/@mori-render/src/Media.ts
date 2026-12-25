@@ -473,16 +473,25 @@ const OutputBody = <M>(
 };
 
 /**
- * The table a cell shows, drawn as an outline at its size while nobody is near it, or
- * null for a cell that shows no table.
+ * The place of an output nobody is near, or null for one that is drawn as it is: a table's
+ * outline at its size, and an empty frame for HTML and charts, which wait anyway.
  */
-export const TableOutlineView = <M>(
+export const WaitingOutputView = <M>(
   h: Html.H<M>,
   cell: Pick<Snapshot.Cell, "output" | "label">,
   operations: ReadonlyArray<string>,
 ) => {
+  if (cell.output === null) {
+    return null;
+  }
   const data = Table.source(cell.output, operations);
-  return data === null ? null : RelationOutline(h, { data, label: cell.label });
+  if (data !== null) {
+    return RelationOutline(h, { data, label: cell.label });
+  }
+  const { id } = kindOf(pick(cell.output));
+  return cell.output.exchange === undefined && (id === "html" || id === "vega")
+    ? h.div.class("media media-frame")
+    : null;
 };
 
 /** Finds the tables on a page that show no rows yet or could not read them. */

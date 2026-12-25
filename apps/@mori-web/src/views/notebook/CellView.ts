@@ -26,7 +26,11 @@ import type * as Notebook from "@mori/view/Notebook";
 import * as Snapshot from "@mori/view/Snapshot";
 import { LinkedSource } from "../../components/LinkedSource.ts";
 import { delayOf } from "../../components/Afterglow.ts";
-import { CellOutputView, ConsoleEntryView, TableOutlineView } from "@mori/render/Media";
+import {
+  CellOutputView,
+  ConsoleEntryView,
+  WaitingOutputView,
+} from "@mori/render/Media";
 import { Reveal } from "../../components/Reveal.ts";
 import { duration, explain, skippedText, statusText } from "@mori/render/Result";
 import { BindingEditor } from "../inputs/BindingEditor.ts";
@@ -638,7 +642,7 @@ export const CellContent = NotebookViewDef.fragment(
                     h.strong.children(cell.error.name ?? "Error"),
                     h.pre.children(cell.error.message),
                   ),
-              (props.near ? null : TableOutlineView(h, cell, operations)) ??
+              (props.near ? null : WaitingOutputView(h, cell, operations)) ??
                 CellOutputView(h, target, cell, operations, ({ cell, accepted }) =>
                   NotebookViewMessage.SucceededCreate({ cell, accepted }),
                 ),

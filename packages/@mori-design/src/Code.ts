@@ -90,13 +90,20 @@ export function editorSize(code: string) {
   return { rows: String(lines.length), cols: String(longest + 1) };
 }
 
+/** The fewest lines that are worth skipping while they are off screen. */
+const longCode = 60;
+
 /**
- * The style by which an `md-code` surface knows its height before it is laid out, which
- * lets the browser skip it while it is off screen.
+ * The style by which an `md-code` surface of long code knows its height before it is laid
+ * out, which lets the browser skip it while it is off screen.
+ *
+ * The browser checks each such surface in every frame of a scroll. In a notebook of a
+ * thousand short cells the checks cost more than the few lines they skip.
  */
-export const codeHeight = (code: string) => ({
-  "--code-lines": String(code.split("\n").length),
-});
+export const codeHeight = (code: string) => {
+  const lines = code.split("\n").length;
+  return lines < longCode ? {} : { "--code-lines": String(lines) };
+};
 
 /** The colors of some code, which compare as one value. */
 const Colored = Schema.declare(
