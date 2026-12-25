@@ -9,6 +9,7 @@
     ".": "./src/index.ts",
     "./Chart": "./src/Chart.ts",
     "./Code": "./src/Code.ts",
+    "./Compact": "./src/Compact.ts",
     "./Kit": "./src/Kit.ts",
     "./Tokens": "./src/tokens.ts",
     "./sx": "./src/sx.ts",

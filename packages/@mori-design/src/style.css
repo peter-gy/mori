@@ -120,6 +120,12 @@
   --space-18: 72px;
   --page-max-width: 1120px;
 
+  /* What the device's rounded corners, notch and home indicator cover. */
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+
   /* Shape */
   --radius: 8px;
   --radius-sm: 6px;
@@ -169,6 +175,7 @@
 
 html {
   -webkit-text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
 }
 
 body {
@@ -190,6 +197,21 @@ textarea,
 select {
   font: inherit;
   color: inherit;
+}
+
+/* A tap acts at once instead of waiting for a second one that would zoom. */
+a,
+button,
+input,
+label,
+select,
+summary,
+textarea,
+[role="button"],
+[role="menuitem"],
+[role="option"],
+[role="tab"] {
+  touch-action: manipulation;
 }
 
 code,
@@ -584,6 +606,18 @@ samp {
   box-shadow: none;
 }
 
+.md-button:is(
+    [data-variant="quiet"],
+    [data-variant="secondary"],
+    [data-variant="control"]
+  ):active:not(:disabled) {
+  background: var(--press-wash);
+}
+
+.md-button:is([data-variant="primary"], [data-variant="accent"]):active:not(:disabled) {
+  filter: brightness(1.18);
+}
+
 .md-button:disabled {
   cursor: default;
   opacity: 0.42;
@@ -615,16 +649,55 @@ samp {
   color: var(--ink);
 }
 
+.md-icon-button:active:not(:disabled) {
+  background: var(--press-wash);
+  color: var(--ink);
+}
+
 .md-icon-button:disabled {
   cursor: default;
   opacity: 0.35;
 }
 
-/* A finger needs a larger target than a pointer. */
+/* An element that looks smaller than a fingertip and still catches one: it takes
+   touches in 44 by 44 pixels around its center. */
+.md-hit {
+  position: relative;
+}
+
 @media (pointer: coarse) {
+  .md-hit::after {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: max(100%, 44px);
+    height: max(100%, 44px);
+    content: "";
+    transform: translate(-50%, -50%);
+  }
+
+  /* A finger needs a larger target than a pointer. */
   .md-icon-button {
-    width: 36px;
-    height: 36px;
+    width: 44px;
+    height: 44px;
+  }
+
+  .md-button,
+  .md-button[data-size="sm"] {
+    height: 44px;
+    padding: 0 14px;
+  }
+
+  .md-input {
+    height: 44px;
+  }
+
+  /* iOS zooms the page into a field whose text is smaller. The code editor keeps the
+     size of the tokens it lies on. */
+  input:not([type="checkbox"], [type="radio"], [type="range"]),
+  textarea:not(.md-code-input),
+  select {
+    font-size: 16px !important;
   }
 }
 
@@ -889,6 +962,16 @@ samp {
   color: var(--ink);
 }
 
+.md-option:active:not([data-disabled]) {
+  background: var(--press-wash);
+}
+
+@media (pointer: coarse) {
+  .md-option {
+    min-height: 44px;
+  }
+}
+
 .md-option[data-selected] {
   color: var(--ink);
   font-weight: 500;
@@ -1070,6 +1153,128 @@ samp {
 .md-dialog[data-ending-style] {
   opacity: 0;
   transform: translate(-50%, calc(-50% + 6px));
+}
+
+/* Sheets: in a compact window, popups and dialogs rise from the bottom edge. The
+   conditions are those of Compact.ts, and Sheets.ts adds the swipe and the Back gesture.
+   A popup that belongs to its anchor, such as completions at a caret, opts out with
+   `data-anchored` on its positioner. */
+
+.md-sheet-title {
+  display: none;
+}
+
+@media (max-width: 760px), (max-height: 500px) and (max-width: 1000px) {
+  .md-positioner:not([data-anchored]):has(> .md-popup) {
+    position: fixed !important;
+    inset: auto 0 0 !important;
+    width: 100% !important;
+    max-width: none !important;
+    transform: none !important;
+  }
+
+  .md-positioner:not([data-anchored]):has(> .md-popup)::backdrop {
+    background: var(--backdrop-wash);
+    transition: opacity var(--duration) var(--ease);
+  }
+
+  .md-positioner:not([data-anchored]):has(
+      > .md-popup:is([data-starting-style], [data-ending-style])
+    )::backdrop {
+    opacity: 0;
+  }
+
+  .md-positioner:not([data-anchored]) > .md-popup,
+  .md-dialog {
+    --sheet-bottom: max(var(--safe-bottom), var(--keyboard-inset, 0px));
+
+    box-sizing: border-box;
+    width: 100%;
+    min-width: 0;
+    max-width: 560px;
+    margin: 0 auto;
+    overflow: hidden auto;
+    border-radius: 16px 16px 0 0;
+    background: var(--surface);
+    box-shadow: var(--shadow-popup);
+    overscroll-behavior: contain;
+    opacity: 1;
+    transition: translate 260ms var(--ease);
+    translate: 0 var(--sheet-drag, 0px);
+  }
+
+  .md-positioner:not([data-anchored]) > .md-popup {
+    max-height: calc(100dvh - var(--safe-top) - 56px);
+    padding: 0 8px calc(12px + var(--sheet-bottom));
+    transform: none;
+  }
+
+  .md-dialog {
+    inset: auto 0 0;
+    max-height: calc(100dvh - var(--safe-top) - 24px);
+    padding: 0 20px calc(20px + var(--sheet-bottom));
+    transform: none;
+  }
+
+  .md-positioner:not([data-anchored])
+    > .md-popup:is([data-starting-style], [data-ending-style]),
+  .md-dialog:is([data-starting-style], [data-ending-style]) {
+    opacity: 1;
+    transform: none;
+    translate: 0 100%;
+  }
+
+  :is(.md-popup, .md-dialog)[data-dragging] {
+    transition: none;
+  }
+
+  /* The handle stays in reach while a long sheet scrolls. */
+  .md-positioner:not([data-anchored]) > .md-popup::before,
+  .md-dialog::before {
+    position: sticky;
+    top: 0;
+    z-index: 3;
+    display: block;
+    flex: none;
+    height: 24px;
+    margin: 0 -20px;
+    background:
+      radial-gradient(circle at 2px 2px, var(--hairline-strong) 2px, transparent 2.4px)
+        calc(50% - 16px) 9px / 4px 4px no-repeat,
+      radial-gradient(circle at 2px 2px, var(--hairline-strong) 2px, transparent 2.4px)
+        calc(50% + 16px) 9px / 4px 4px no-repeat,
+      linear-gradient(var(--hairline-strong) 0 0) 50% 9px / 32px 4px no-repeat,
+      var(--surface);
+    content: "";
+    touch-action: none;
+  }
+
+  .md-dialog::before {
+    margin-bottom: -12px;
+  }
+
+  .md-positioner:not([data-anchored]) > .md-popup .md-option {
+    min-height: 48px;
+    padding: 8px 12px;
+    gap: 14px;
+    font-size: 15px;
+  }
+
+  .md-sheet-title {
+    display: block;
+    margin: 0;
+    padding: 0 12px 8px;
+    overflow: hidden;
+    color: var(--ink);
+    font-size: 15px;
+    font-weight: 600;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .md-dialog .dialog-actions .md-button {
+    flex: 1;
+  }
 }
 
 /* Motion */
