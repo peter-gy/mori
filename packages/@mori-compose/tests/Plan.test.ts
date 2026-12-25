@@ -115,6 +115,7 @@ function plan(
   };
 
   return Plan.make({
+    contained: (engine) => engine === "sql" || engine === "lua",
     document,
     analysis,
     requested,
@@ -161,6 +162,31 @@ describe("a run's plan", () => {
     expect(plan({ ...shape, recreated: ["a"] }, ["b"], "lazy").cells).toEqual([
       "a",
       "b",
+    ]);
+  });
+
+  it("runs contained engines beside all others, which keep their order", () => {
+    const { steps } = plan(
+      {
+        parents: { write: [], count: [], draw: [], read: [], total: ["read"] },
+        engines: {
+          write: "python",
+          count: "sql",
+          draw: "lua",
+          read: "r",
+          total: "sql",
+        },
+      },
+      ["write", "count", "draw", "read", "total"],
+      "lazy",
+    );
+
+    expect(steps).toEqual([
+      { engine: "python", cells: ["write"], after: [] },
+      { engine: "sql", cells: ["count"], after: [] },
+      { engine: "lua", cells: ["draw"], after: [] },
+      { engine: "r", cells: ["read"], after: [0] },
+      { engine: "sql", cells: ["total"], after: [1, 3] },
     ]);
   });
 
@@ -337,6 +363,21 @@ describe("a run's plan", () => {
                               engineOf(parent) === engineOf(id) ||
                               cells.includes(parent),
                           ),
+                      ),
+                      "orders the steps an engine or a value orders": steps.every(
+                        ({ after }, at) =>
+                          steps
+                            .slice(0, at)
+                            .every(
+                              (before, index) =>
+                                after.includes(index) ===
+                                (before.engine === steps[at]?.engine ||
+                                  before.cells.some((parent) =>
+                                    steps[at]?.cells.some((id) =>
+                                      parentsOf(id).includes(parent),
+                                    ),
+                                  )),
+                            ),
                       ),
                       "gives every cell one step":
                         steps.flatMap((step) => step.cells).join() === cells.join(),

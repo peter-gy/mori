@@ -21,6 +21,8 @@ export const engine: Engine.Engine = {
   language: "lua",
   logos: ["lua"],
   extensions: ["lua"],
+  // The Lua state lives in WebAssembly, whose file system is empty and its own.
+  contained: true,
   guides: {
     host: {
       title: "Lua notebooks with live bindings and drawings",

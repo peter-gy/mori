@@ -4,8 +4,9 @@
  * Each engine evaluates the composite's cells of its kind in private child notebooks,
  * and the coordinator mirrors what the children report as the composite's own runs,
  * executions, and variables, under public ids it mints. A composite run plans against
- * the document it was accepted in, then runs one engine segment at a time in a scope
- * the run owns, so the notebook lock is free while it works. Between segments a value
+ * the document it was accepted in, then runs its engine segments in a scope the run
+ * owns, so the notebook lock is free while it works. Segments of different engines that
+ * share no value go on side by side, and an engine works on one at a time. Between segments a value
  * crosses as immutable bytes: an export cell captures it in the producer's child run,
  * and a bridge cell materializes a fresh copy in the consumer's.
  *
@@ -1462,6 +1463,54 @@ export const make =
         yield* finish(run, "failed", describe(Cause.squash(cause)));
       });
 
+      /** Runs one step of a plan, which its segment's record follows. */
+      const work = Effect.fnUntraced(function* (
+        run: RunState,
+        step: Plan.Step,
+        record: Segment,
+      ) {
+        yield* begin(run, record);
+
+        if (step.engine === "md") {
+          for (const exec of yield* locked(gate(run, step.cells))) {
+            // The start reads the fence in the same step, so a cancelled run starts
+            // nothing.
+            yield* locked(
+              Effect.suspend(() => (run.fenced ? Effect.void : markdown(run, exec))),
+            );
+          }
+        } else if (step.engine === "link") {
+          for (const exec of yield* locked(gate(run, step.cells))) {
+            const cell = run.document.cells.get(exec.cell);
+            const generation = runtime?.id;
+            if (!cell || !generation || run.fenced) {
+              continue;
+            }
+            yield* results.start(exec);
+            const result = yield* Effect.result(
+              unlessFenced(run, links.run(cell, generation, exec)),
+            );
+            yield* results.complete(
+              exec,
+              run.fenced
+                ? { kind: "cancelled" }
+                : Result.isFailure(result)
+                  ? Run.failure(
+                      result.failure.kind === "link-cycle" ? "link-cycle" : "link",
+                      result.failure.message,
+                    )
+                  : { kind: "succeeded" },
+            );
+          }
+        } else if (step.engine === "blocked") {
+          yield* locked(gate(run, step.cells));
+        } else {
+          yield* segment(run, step, record);
+        }
+
+        yield* complete(run, record);
+      });
+
       const orchestrate = Effect.fnUntraced(function* (run: RunState) {
         const analysis = yield* unlessFenced(run, analyzer.hold(run.document)).pipe(
           Effect.result,
@@ -1487,6 +1536,7 @@ export const make =
               analysis: result,
               requested: run.requested,
               mode: options.onCellChange,
+              contained: (kind) => projections.get(kind)?.engine.contained === true,
               state: {
                 latest: results.latest,
                 revision: (name) => results.binding(name)?.revision,
@@ -1522,54 +1572,38 @@ export const make =
           }),
         );
 
-        for (const [index, step] of plan.steps.entries()) {
-          const record = run.segments[index];
+        // Steps go on side by side where the plan lets them. One lets go of those that wait
+        // for it however it ends, also when the fence kept it from beginning.
+        const ended = plan.steps.map(() => Deferred.makeUnsafe<void>());
 
-          if (run.fenced || record === undefined) {
-            break;
-          }
+        yield* Effect.forEach(
+          plan.steps.entries(),
+          ([index, step]) => {
+            const record = run.segments[index];
 
-          yield* begin(run, record);
-
-          if (step.engine === "md") {
-            for (const exec of yield* locked(gate(run, step.cells))) {
-              // The start reads the fence in the same step, so a cancelled run starts
-              // nothing.
-              yield* locked(
-                Effect.suspend(() => (run.fenced ? Effect.void : markdown(run, exec))),
-              );
-            }
-          } else if (step.engine === "link") {
-            for (const exec of yield* locked(gate(run, step.cells))) {
-              const cell = run.document.cells.get(exec.cell);
-              const generation = runtime?.id;
-              if (!cell || !generation || run.fenced) {
-                continue;
-              }
-              yield* results.start(exec);
-              const result = yield* Effect.result(
-                unlessFenced(run, links.run(cell, generation, exec)),
-              );
-              yield* results.complete(
-                exec,
-                run.fenced
-                  ? { kind: "cancelled" }
-                  : Result.isFailure(result)
-                    ? Run.failure(
-                        result.failure.kind === "link-cycle" ? "link-cycle" : "link",
-                        result.failure.message,
-                      )
-                    : { kind: "succeeded" },
-              );
-            }
-          } else if (step.engine === "blocked") {
-            yield* locked(gate(run, step.cells));
-          } else {
-            yield* segment(run, step, record);
-          }
-
-          yield* complete(run, record);
-        }
+            return Effect.forEach(
+              step.after,
+              (before) => (ended[before] ? Deferred.await(ended[before]) : Effect.void),
+              { discard: true },
+            ).pipe(
+              Effect.andThen(
+                Effect.suspend(() =>
+                  run.fenced || record === undefined
+                    ? Effect.void
+                    : work(run, step, record),
+                ),
+              ),
+              Effect.ensuring(
+                Effect.suspend(() =>
+                  ended[index]
+                    ? Deferred.succeed(ended[index], undefined)
+                    : Effect.void,
+                ),
+              ),
+            );
+          },
+          { concurrency: "unbounded", discard: true },
+        );
 
         yield* finish(
           run,

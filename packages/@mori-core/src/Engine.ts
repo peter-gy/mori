@@ -68,6 +68,14 @@ export interface Engine {
    * first names the files a composite host creates for the engine's cells.
    */
   readonly extensions: ReadonlyArray<string>;
+  /**
+   * Whether the engine's cells reach nothing in a composite document but the names they
+   * read: no files, no network, and no other program. A composite host runs such cells
+   * beside those of any other engine. Cells of the others can share something that no
+   * name tells, such as a file that one writes and another reads, so they keep their
+   * order. Defaults to false.
+   */
+  readonly contained?: boolean | undefined;
   /** What an agent needs to know about the engine's documents, as Markdown. */
   readonly guides: {
     /**

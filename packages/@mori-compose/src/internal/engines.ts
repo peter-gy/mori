@@ -76,6 +76,8 @@ export interface Engine {
     context: Launch,
   ) => Effect.Effect<Connection, Protocol.Problems.InternalProblem, Scope.Scope>;
   readonly forms: Forms;
+  /** Whether its cells reach nothing but the names they read. */
+  readonly contained: boolean;
   /** Describes one cell's body for clients, as the engine's own host does. */
   readonly describe: (code: string) => Syntax.Description;
   /** What an agent needs to know about this engine's cells, published as `mori.guide`. */
@@ -131,6 +133,7 @@ export const embed = (
       kind: declaration.kind,
       guide: Declared.cellGuide(declaration),
       forms: implementation.forms,
+      contained: declaration.contained === true,
       describe: implementation.describe,
       launch: ({ root, directory, spool }) =>
         Effect.gen(function* () {
@@ -190,5 +193,6 @@ export const python = (
   guide: Declared.cellGuide(declaration),
   launch: (context) => Marimo.engine({ ...context, ...options }),
   forms: Python.forms,
+  contained: false,
   describe: MarimoSyntax.describe,
 });

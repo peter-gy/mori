@@ -1,4 +1,5 @@
 import * as Session from "@mori/clients/Session";
+import * as Engines from "../src/Engines.ts";
 import { expect, it } from "vite-plus/test";
 import { document, open } from "./host.ts";
 
@@ -124,13 +125,16 @@ it("publishes each engine segment of a run with its executions and transfers", a
 }, 60_000);
 
 it("completes the segments a cancelled run never reached", async () => {
-  const compose = await open({
-    "hold.mori": document({
-      hold: "%%js\nconst hold = await new Promise((resolve) => setTimeout(() => resolve(1), 1500));",
-      after: "%%sql\nafter = 1",
-      tail: "%%js\nconst tail = after + hold;",
-    }),
-  });
+  const compose = await open(
+    {
+      "hold.mori": document({
+        hold: "%%js\nconst hold = await new Promise((resolve) => setTimeout(() => resolve(1), 1500));",
+        after: "%%lua\nlocal after = hold + 1",
+        tail: "%%js\nconst tail = after + hold;",
+      }),
+    },
+    { engines: [Engines.sql, Engines.js, Engines.lua] },
+  );
 
   try {
     const nb = await compose.notebook("hold.mori");
@@ -157,13 +161,72 @@ it("completes the segments a cancelled run never reached", async () => {
           segment.state.status === "completed" && segment.state.started_at === null,
       );
 
-      expect(unreached.length).toBeGreaterThan(0);
+      expect(
+        unreached.length,
+        JSON.stringify(segmentsOf(state, runId)),
+      ).toBeGreaterThan(0);
       // The segment the cancellation reached and those it never did end cancelled.
       expect(
         segmentsOf(state, runId).map((segment) =>
           segment.state.status === "completed" ? segment.state.outcome.kind : null,
         ),
       ).toEqual(segmentsOf(state, runId).map(() => "cancelled"));
+    } finally {
+      session.close();
+    }
+  } finally {
+    await compose.close();
+  }
+}, 60_000);
+
+const pause = (name: string) =>
+  `%%js\nconst ${name} = await new Promise((resolve) => setTimeout(() => resolve(1), 700));`;
+
+it("runs a contained engine beside another one, and each one's cells in turn", async () => {
+  const compose = await open(
+    {
+      "wide.mori": document({
+        slow: pause("slow"),
+        other: "%%lua\nlocal other = 2",
+        reader: "%%lua\nlocal reader = slow + other",
+        next: pause("next"),
+      }),
+    },
+    { engines: [Engines.sql, Engines.js, Engines.lua] },
+  );
+
+  try {
+    const nb = await compose.notebook("wide.mori");
+    const session = watch(compose.client.url, nb.id);
+
+    try {
+      await session.ready;
+      await nb.start();
+      const run = await nb.run("slow", "other", "reader", "next");
+      const state = await session.waitFor((s) => {
+        const found = segmentsOf(s, run.id);
+
+        return (
+          found.length > 0 &&
+          found.every((segment) => segment.state.status === "completed")
+        );
+      });
+      const times = segmentsOf(state, run.id).map(({ engine, state: at }) => ({
+        engine,
+        from: at.status === "completed" ? Date.parse(at.started_at ?? "") : Number.NaN,
+        to: at.status === "completed" ? Date.parse(at.completed_at) : Number.NaN,
+      }));
+      const [js, lua] = ["js", "lua"].map((engine) =>
+        times.filter((segment) => segment.engine === engine),
+      );
+
+      // Lua's first cell waits for nothing that JavaScript binds.
+      expect(lua?.[0]?.to).toBeLessThan(js?.[0]?.to ?? 0);
+      for (const own of [js ?? [], lua ?? []]) {
+        for (const [index, segment] of own.slice(1).entries()) {
+          expect(segment.from).toBeGreaterThanOrEqual(own[index]?.to ?? 0);
+        }
+      }
     } finally {
       session.close();
     }

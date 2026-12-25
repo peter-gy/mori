@@ -35,6 +35,8 @@ export const make = (settings: Settings = {}): Engine.Engine => ({
   language: "sql",
   logos: ["duckdb", "sqlite"],
   extensions: ["duckdb", "sqlite", "sqlite3", "db"],
+  // A composite's cells run on a database in memory that may open no file.
+  contained: true,
   guides: {
     host: {
       title: "SQL notebooks on DuckDB and SQLite",

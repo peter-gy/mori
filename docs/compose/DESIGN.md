@@ -596,8 +596,17 @@ The setting is a `ComposeHost.layer` option and a `--on-cell-change` flag, a run
 like marimo's `on_cell_change`, kept out of the document (#11252).
 
 The composite publishes the plan as queued executions when the run starts. A **segment** is a
-maximal stretch of the plan with one engine. `%%md` cells form local steps the coordinator
-renders itself, and from slice 3 link cells form segments of their own. Before each step the
+stretch of the plan with one engine, and a cell that reads from a segment the stretch does not
+wait for yet begins another one. `%%md` cells form local steps the coordinator
+renders itself, and from slice 3 link cells form segments of their own.
+
+Steps that nothing orders go on side by side. A step waits for every earlier one of its
+engine and for every one with a cell it reads from. Two cells can also share something that no
+name tells: a file that Python writes and R reads, a service that a `%%hurl` POST changes, or a
+document that a link reads. So steps of engines that reach outside the document keep their
+order among themselves. An engine declares that it is `contained` when its cells cannot, as
+SQL does, whose database in memory may open no file, and Lua, whose file system is empty and
+its own. `RunSteps.tla.ts` checks the order against a cancellation. Before each step the
 orchestration completes every planned cell whose cause makes it skip: `disabled` below a
 disabled cell, and the cause's reason below a cell that failed or was skipped in this run,
 across engines. A planned cell whose analysis in `D` holds an error, such as a name two
@@ -842,15 +851,15 @@ the same lock. The fence makes an admission or an adoption that waits for the sp
 the lock. Once a cancellation holds the lock, an attempt was admitted and its child run is
 known, or the fence came first and nothing was admitted.
 
-| From       | Event                                                                                                      | To         | Effect                                                                                                                                       |
-| ---------- | ---------------------------------------------------------------------------------------------------------- | ---------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| admission  | the run's fence is set, or the composite runtime ended                                                     | none       | nothing is admitted, and the run's unfinished executions complete `cancelled` with it                                                        |
-| admission  | the child refuses the run                                                                                  | none       | the segment's cells fail with the child's message                                                                                            |
-| admission  | the child answers with its run                                                                             | `admitted` | the run waits for the attempt                                                                                                                |
-| `admitted` | the child's record of that run's completion                                                                | `ended`    | the run goes on to its next step. A planned public execution the child run never reported fails `indeterminate` unless the run was cancelled |
-| `admitted` | the shutdown of its composite runtime saw the child runtime end, or deleted a child whose stop was refused | `ended`    | the run cannot go on                                                                                                                         |
+| From       | Event                                                                                                      | To         | Effect                                                                                                                                             |
+| ---------- | ---------------------------------------------------------------------------------------------------------- | ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| admission  | the run's fence is set, or the composite runtime ended                                                     | none       | nothing is admitted, and the run's unfinished executions complete `cancelled` with it                                                              |
+| admission  | the child refuses the run                                                                                  | none       | the segment's cells fail with the child's message                                                                                                  |
+| admission  | the child answers with its run                                                                             | `admitted` | the run waits for the attempt                                                                                                                      |
+| `admitted` | the child's record of that run's completion                                                                | `ended`    | the steps that wait for this one begin. A planned public execution the child run never reported fails `indeterminate` unless the run was cancelled |
+| `admitted` | the shutdown of its composite runtime saw the child runtime end, or deleted a child whose stop was refused | `ended`    | the run cannot go on                                                                                                                               |
 
-A run waits for its attempt before it goes on, runs reach the coordinator one at a time, and
+A step waits for the earlier steps of its engine, runs reach the coordinator one at a time, and
 a composite runtime starts no child runtime while an earlier runtime's shutdown is under way.
 So an engine holds at most one attempt, and no generation runs beside another.
 
