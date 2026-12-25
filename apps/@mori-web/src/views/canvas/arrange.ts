@@ -115,6 +115,20 @@ export function shownOf(cell: Snapshot.Cell, operations: ReadonlyArray<string>):
   return shown;
 }
 
+/**
+ * The size of `cell`'s card: as measured, or as expected when the card shows another kind
+ * of output than the one it was measured with, whose width differs.
+ */
+export function sizeOf(
+  cell: Snapshot.Cell,
+  operations: ReadonlyArray<string>,
+  measured: ReadonlyMap<string, Size>,
+): Size {
+  const { size } = shownOf(cell, operations);
+  const known = measured.get(cell.id);
+  return known?.width === size.width ? known : size;
+}
+
 /** The size of a frame that was never drawn. */
 export const frameSize: Size = { width: 720, height: 420 };
 
@@ -153,7 +167,7 @@ function arrangeCells(
 ): Arranged {
   const nodes = snapshot.cells.map((cell) => ({
     id: cell.id,
-    ...(measured.get(cell.id) ?? shownOf(cell, snapshot.operations).size),
+    ...sizeOf(cell, snapshot.operations, measured),
   }));
   switch (arrangement) {
     case "down":

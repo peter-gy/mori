@@ -41,7 +41,7 @@ interface Link {
 }
 
 /** What the view asks of the stage, once, named by `key`. */
-export interface Request {
+interface Request {
   readonly key: string;
   /**
    * `frame` fits the named cells, `read` shows the first of them to read, `fit` shows
@@ -229,7 +229,6 @@ const isArrow = (key: string): key is keyof typeof arrows => Object.hasOwn(arrow
 
 /** Whether an output still loads, so its card keeps the size it was given. */
 const loading = (node: Element) =>
-  node.hasAttribute("data-pending") ||
   node.querySelector(
     ".relation-table[data-incomplete], .media-frame:not([data-settled]), .media-vega:not([data-settled])",
   ) !== null;
@@ -251,9 +250,6 @@ const carrier = (node: Element) => {
     drop: () => animation.cancel(),
   };
 };
-
-/** A length the browser computed, or 0 for a keyword. */
-const pixels = (value: string) => Number.parseFloat(value) || 0;
 
 /** The lines of a box that others snap to: its edges and its middle. */
 const across = (at: Box) => [at.x, at.x + at.width / 2, at.x + at.width];
@@ -326,6 +322,8 @@ export function stage(
   const layer = must("layer");
   const sheet = must("sheet");
   const map = must("minimap");
+  /** Takes the place the controls, bars and sheets leave free. */
+  const free = must("room");
   const find = <E extends Element>(selector: string) => root.querySelector<E>(selector);
   const picture = map.querySelector("canvas");
   const mapView = map.querySelector<HTMLElement>("[data-map-view]");
@@ -353,12 +351,11 @@ export function stage(
   let width = viewport.clientWidth;
   let height = viewport.clientHeight;
   let origin: Point = { x: 0, y: 0 };
-  let lowest = Camera.least(null, {
-    width,
-    height,
-    room: { x: 0, y: 0, width, height },
-  });
+  let room: Box = { x: 0, y: 0, width, height };
+  let lowest = Camera.least(null, { width, height, room });
   let revealed = false;
+  /** Whether nobody moved the camera since the canvas opened, so it still opens. */
+  let fresh = false;
   let gesture: Gesture = { kind: "idle" };
   let space = false;
   let frame = 0;
@@ -406,6 +403,9 @@ export function stage(
     }
   >();
   const sizes = new Map<string, { width: number; height: number }>();
+  /** The cards whose output was loading when their size changed. */
+  const unsettled = new Set<Element>();
+  let settling: ReturnType<typeof setTimeout> | undefined;
   const glides = new Map<string, Animation>();
   const touches = new Map<number, Point>();
 
@@ -421,22 +421,20 @@ export function stage(
     y: event.clientY - origin.y,
   });
   const visible = () => Camera.seen(camera, { width, height });
-  /** The viewport's size and the room its controls leave, which its padding names. */
-  const screen = (): Camera.Screen => {
-    const style = getComputedStyle(viewport);
-
-    const left = pixels(style.scrollPaddingLeft);
-    const top = pixels(style.scrollPaddingTop);
-    return {
-      width,
-      height,
-      room: {
-        x: left,
-        y: top,
-        width: Math.max(80, width - left - pixels(style.scrollPaddingRight)),
-        height: Math.max(80, height - top - pixels(style.scrollPaddingBottom)),
-      },
+  /** The viewport's size and the room the controls, bars and sheets over it leave. */
+  const screen = (): Camera.Screen => ({ width, height, room });
+  /** The middle of that room, which is where the camera looks. */
+  const middle = () => Camera.middle(room);
+  const measureRoom = () => {
+    width = viewport.clientWidth;
+    height = viewport.clientHeight;
+    room = {
+      x: free.offsetLeft,
+      y: free.offsetTop,
+      width: Math.max(80, free.offsetWidth),
+      height: Math.max(80, free.offsetHeight),
     };
+    lowest = Camera.least(Camera.bounds(targets.values()), screen());
   };
   const compact = () => Camera.isCompact({ width, height });
 
@@ -729,12 +727,21 @@ export function stage(
     remember();
     approach();
   };
-  /** Keeps where the camera looks, from the corner of the card closest to its middle. */
+  /** The card someone looks at: the selected one in view, or the closest to the middle. */
+  const looked = () => {
+    const chosen = scene.selected === null ? undefined : drawn.get(scene.selected);
+    return scene.selected !== null &&
+      chosen !== undefined &&
+      Camera.overlaps(chosen, visible())
+      ? scene.selected
+      : nearestToCenter();
+  };
+  /** Keeps where the camera looks, from the corner of the card someone looks at. */
   const remember = () => {
-    const center = Camera.toCanvas(camera, { x: width / 2, y: height / 2 });
-    const card = nearestToCenter();
+    const center = Camera.toCanvas(camera, middle());
+    const card = looked();
     const at = card === undefined ? undefined : drawn.get(card);
-    if (revealed && !whole && card !== undefined && at !== undefined) {
+    if (revealed && !fresh && !whole && card !== undefined && at !== undefined) {
       places.keep({
         card,
         x: Math.round(center.x - at.x),
@@ -812,11 +819,13 @@ export function stage(
     }
   };
   const stop = () => {
+    fresh = false;
     motion = null;
     arrived();
   };
   /** Moves the camera to `next`, through the zoom levels between at an even pace. */
   const fly = (next: Camera.Camera, duration = 420) => {
+    fresh = false;
     motion = null;
     if (reduced.matches || width === 0) {
       look(next);
@@ -824,9 +833,9 @@ export function stage(
       return;
     }
     const from = camera;
-    const middle = { x: width / 2, y: height / 2 };
-    const a = Camera.toCanvas(from, middle);
-    const b = Camera.toCanvas(next, middle);
+    const center = middle();
+    const a = Camera.toCanvas(from, center);
+    const b = Camera.toCanvas(next, center);
     const start = performance.now();
     const began = drift;
     motion = (now) => {
@@ -838,7 +847,7 @@ export function stage(
             x: a.x + (b.x - a.x) * t + drift.x - began.x,
             y: a.y + (b.y - a.y) * t + drift.y - began.y,
           },
-          middle,
+          center,
           from.zoom * (next.zoom / from.zoom) ** t,
         ),
       );
@@ -872,8 +881,8 @@ export function stage(
     }
   };
   const zoomTo = (zoom: number) => {
-    const middle = { x: width / 2, y: height / 2 };
-    fly(Camera.holding(Camera.toCanvas(camera, middle), middle, zoomed(zoom)), 220);
+    const center = middle();
+    fly(Camera.holding(Camera.toCanvas(camera, center), center, zoomed(zoom)), 220);
   };
   const isFitted = () => {
     const all = Camera.bounds(targets.values());
@@ -883,7 +892,7 @@ export function stage(
     );
   };
   const nearestToCenter = () => {
-    const center = Camera.toCanvas(camera, { x: width / 2, y: height / 2 });
+    const center = Camera.toCanvas(camera, middle());
     let best: { id: string; distance: number } | undefined;
     for (const [id, box] of drawn) {
       const distance = Math.hypot(
@@ -1023,9 +1032,13 @@ export function stage(
     const view = visible();
     const moving: Array<{ id: string; from: Point; to: Point }> = [];
     for (const [id, target] of targets) {
-      const size = sizes.get(id) ?? target;
       const at = drawn.get(id);
-      const next = { x: target.x, y: target.y, width: size.width, height: size.height };
+      const next = {
+        x: target.x,
+        y: target.y,
+        width: target.width,
+        height: target.height,
+      };
       if (
         at !== undefined &&
         (Math.abs(at.x - next.x) > 0.5 || Math.abs(at.y - next.y) > 0.5) &&
@@ -1070,14 +1083,9 @@ export function stage(
    * when other cards take a new size.
    */
   const anchor = () => {
-    const view = visible();
-    const chosen = scene.selected === null ? undefined : drawn.get(scene.selected);
-    const id =
-      chosen !== undefined && Camera.overlaps(chosen, view)
-        ? scene.selected
-        : nearestToCenter();
-    const at = id === null || id === undefined ? undefined : drawn.get(id);
-    const target = id === null || id === undefined ? undefined : targets.get(id);
+    const id = looked();
+    const at = id === undefined ? undefined : drawn.get(id);
+    const target = id === undefined ? undefined : targets.get(id);
     if (at === undefined || target === undefined) {
       return;
     }
@@ -1898,7 +1906,7 @@ export function stage(
       x: (event.clientX - box.left - mapScale.x) / mapScale.scale,
       y: (event.clientY - box.top - mapScale.y) / mapScale.scale,
     };
-    const next = Camera.holding(at, { x: width / 2, y: height / 2 }, camera.zoom);
+    const next = Camera.holding(at, middle(), camera.zoom);
     if (event.type === "pointerdown") {
       map.setPointerCapture(event.pointerId);
       fly(next, 260);
@@ -1930,42 +1938,51 @@ export function stage(
       sizes: [...sizes].map(([id, size]) => ({ id, ...size })),
     });
   };
+  /**
+   * Keeps what the camera looks at in the middle when the pane changes its size, or a
+   * bar or a sheet covers another part of it.
+   */
+  const refit = () => {
+    const was = { width, height, middle: middle(), fitted: revealed && isFitted() };
+    measureRoom();
+    if (!revealed || was.width === 0) {
+      open();
+      return;
+    }
+    const { x, y } = middle();
+    const next = {
+      ...camera,
+      x: camera.x + x - was.middle.x,
+      y: camera.y + y - was.middle.y,
+    };
+    if (fresh) {
+      look(afresh());
+      drawMap();
+    } else if (was.width !== width || was.height !== height) {
+      look(next);
+      drawMap();
+    } else if (was.fitted) {
+      fit();
+    } else if (x !== was.middle.x || y !== was.middle.y) {
+      fly(next, 220);
+    }
+  };
   const resize = new ResizeObserver((entries) => {
     let changed = false;
+    let resized = false;
     for (const entry of entries) {
       const target = entry.target;
-      if (target === viewport) {
-        const was = { width, height };
-        width = entry.contentRect.width;
-        height = entry.contentRect.height;
-        if (width > 0) {
-          lowest = Camera.least(Camera.bounds(targets.values()), screen());
-        }
-        if (was.width > 0 && revealed) {
-          look({
-            ...camera,
-            x: camera.x + (width - was.width) / 2,
-            y: camera.y + (height - was.height) / 2,
-          });
-          drawMap();
-        }
-        open();
-        continue;
-      }
-      const id = isHtml(target) ? target.dataset.node : undefined;
-      if (id === undefined || !isHtml(target) || loading(target)) {
+      if (target === viewport || target === free) {
+        resized = true;
         continue;
       }
       const box = entry.borderBoxSize[0];
-      const size = {
-        width: Math.round(box?.inlineSize ?? target.offsetWidth),
-        height: Math.round(box?.blockSize ?? target.offsetHeight),
-      };
-      const known = sizes.get(id);
-      if (known?.width !== size.width || known.height !== size.height) {
-        sizes.set(id, size);
-        changed = true;
-      }
+      changed =
+        measure(target, box === undefined ? null : [box.inlineSize, box.blockSize]) ||
+        changed;
+    }
+    if (resized) {
+      refit();
     }
     if (changed) {
       clearTimeout(measuring);
@@ -1976,7 +1993,57 @@ export function stage(
       }
     }
   });
+  /**
+   * Takes a card's size and says whether it is a new one. An output that still loads is
+   * asked again, since it may settle at the very size its card was given.
+   */
+  const measure = (
+    node: Element,
+    size: readonly [width: number, height: number] | null,
+  ): boolean => {
+    const id = isHtml(node) ? node.dataset.node : undefined;
+    if (id === undefined || !isHtml(node) || node.hasAttribute("data-pending")) {
+      return false;
+    }
+    if (loading(node)) {
+      unsettled.add(node);
+      if (settling === undefined) {
+        settling = setTimeout(settle, 150);
+      }
+      return false;
+    }
+    const [width, height] = size ?? [node.offsetWidth, node.offsetHeight];
+    const next = { width: Math.round(width), height: Math.round(height) };
+    const known = sizes.get(id);
+    if (known?.width === next.width && known.height === next.height) {
+      return false;
+    }
+    sizes.set(id, next);
+    return true;
+  };
+  const settle = () => {
+    settling = undefined;
+    const nodes = [...unsettled];
+    unsettled.clear();
+    let changed = false;
+    for (const node of nodes) {
+      changed = (node.isConnected && measure(node, null)) || changed;
+    }
+    if (changed) {
+      measured();
+    }
+  };
 
+  /** The camera the canvas opens with, on the selected card or the first. */
+  const afresh = () => {
+    const all = Camera.bounds(targets.values());
+    const first = targets.get(scene.selected ?? "") ?? scene.places[0];
+    return all === null
+      ? camera
+      : whole
+        ? Camera.fitting(all, screen())
+        : Camera.opening(all, first, screen());
+  };
   /** Shows the canvas once its places are known, where the camera was or afresh. */
   const open = () => {
     if (revealed || !scene.ready || width === 0 || targets.size === 0) {
@@ -1989,28 +2056,23 @@ export function stage(
     }
     revealed = true;
     place(false);
-    const all = Camera.bounds(targets.values());
     const left = whole ? null : places.recall();
     const card = left === null ? undefined : targets.get(left.card);
-    if (all !== null) {
-      const chosen = scene.selected === null ? undefined : targets.get(scene.selected);
-      const afresh = Camera.opening(all, chosen ?? scene.places[0], screen());
-      camera = whole
-        ? Camera.fitting(all, screen())
-        : left === null || card === undefined
-          ? afresh
-          : Camera.holding(
-              { x: card.x + left.x, y: card.y + left.y },
-              { x: width / 2, y: height / 2 },
-              zoomed(left.zoom),
-            );
-    }
+    fresh = left === null || card === undefined;
+    camera =
+      left === null || card === undefined
+        ? afresh()
+        : Camera.holding(
+            { x: card.x + left.x, y: card.y + left.y },
+            middle(),
+            zoomed(left.zoom),
+          );
     bake();
     paint();
     root.dataset.scale = String(camera.zoom);
     root.setAttribute("data-ready", "");
     // A cell selected since the last visit comes into view, and any other stays put.
-    if (scene.selected !== null && scene.selected !== left?.selected) {
+    if (!fresh && scene.selected !== null && scene.selected !== left?.selected) {
       reveal(scene.selected);
     }
     follow();
@@ -2038,7 +2100,9 @@ export function stage(
   map.addEventListener("pointerdown", onMinimap, { signal });
   map.addEventListener("pointermove", onMinimap, { signal });
   dark.addEventListener("change", drawMap, { signal });
+  measureRoom();
   resize.observe(viewport);
+  resize.observe(free);
 
   return {
     /** Takes the view's latest scene. */
@@ -2061,15 +2125,15 @@ export function stage(
       }
       if (!revealed) {
         for (const [id, target] of targets) {
-          const size = sizes.get(id) ?? target;
-          drawn.set(id, { ...target, width: size.width, height: size.height });
+          drawn.set(id, { ...target });
           position(id);
         }
         open();
         return;
       }
       const arranged = previous.arrangement !== next.arrangement;
-      if (!arranged && gesture.kind !== "drag") {
+      fresh &&= !arranged;
+      if (!arranged && !fresh && gesture.kind !== "drag") {
         anchor();
       }
       // A new arrangement that moves no node, as Free seeded from the current places,
@@ -2080,8 +2144,14 @@ export function stage(
           const at = drawn.get(id);
           return at !== undefined && Math.hypot(at.x - target.x, at.y - target.y) > 1;
         });
-      place(true);
-      if (rearranged) {
+      place(!fresh);
+      if (fresh) {
+        // Outputs that arrive change the cards the canvas opened on.
+        const next = afresh();
+        if (!Camera.isNear(camera, next)) {
+          look(next);
+        }
+      } else if (rearranged) {
         fit();
       }
       if (next.selected !== previous.selected) {
@@ -2098,7 +2168,7 @@ export function stage(
       cancelAnimationFrame(approaching);
       stop();
       remember();
-      for (const timer of [resting, measuring, aiming, gliding]) {
+      for (const timer of [resting, measuring, settling, aiming, gliding]) {
         clearTimeout(timer);
       }
       for (const carry of [...Object.values(carried), ...carries.values()]) {

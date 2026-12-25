@@ -136,7 +136,7 @@
   stroke-width: 1.5;
 }
 
-.graph-link[data-relation="dim"] {
+.graph-svg[data-selecting] .graph-link:not([data-relation]) {
   opacity: 0.2;
 }
 
@@ -278,7 +278,7 @@
   fill: var(--ink);
 }
 
-.graph-node[data-relation="dim"] {
+.graph-svg[data-selecting] .graph-node:not([data-relation]) {
   opacity: 0.3;
 }
 
