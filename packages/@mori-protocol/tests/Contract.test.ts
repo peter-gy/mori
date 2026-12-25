@@ -9,11 +9,11 @@ import {
   ClientApi,
   decodeUnknownProblem,
   FilesApi,
-  proxyAllowlist,
   SqlApi,
   UnknownProblem,
   UnknownStreamEvent,
 } from "../src/Contract.ts";
+import * as Proxy from "../src/Proxy.ts";
 import { parquetMediaType } from "../src/extensions/relations.ts";
 import { mediaTypes } from "../src/extensions/values.ts";
 
@@ -107,7 +107,7 @@ describe("mori's host contract", () => {
       clientDoc.paths["/extensions/marimo.breakpoints/notebooks/{notebook_id}"]?.put,
     ).toBeDefined();
 
-    expect(proxyAllowlist.requestHeaders).toEqual(
+    expect(Proxy.allowlist.requestHeaders).toEqual(
       expect.arrayContaining([
         "accept",
         "content-type",
@@ -120,7 +120,7 @@ describe("mori's host contract", () => {
         "marimo-session-id",
       ]),
     );
-    expect(proxyAllowlist.responseHeaders).toEqual(
+    expect(Proxy.allowlist.responseHeaders).toEqual(
       expect.arrayContaining([
         "cache-control",
         "content-type",
@@ -131,12 +131,12 @@ describe("mori's host contract", () => {
         "mori-digest",
       ]),
     );
-    expect(proxyAllowlist.mediaTypes.has(parquetMediaType)).toBe(true);
-    expect(proxyAllowlist.mediaTypes.has(mediaTypes.arrow)).toBe(true);
-    expect(proxyAllowlist.mediaTypes.has("application/json")).toBe(true);
-    expect(proxyAllowlist.mediaTypes.has("application/problem+json")).toBe(true);
-    expect(proxyAllowlist.mediaTypes.has("text/event-stream")).toBe(true);
-    expect(proxyAllowlist.mediaTypes.has("text/html")).toBe(false);
+    expect(Proxy.allowlist.mediaTypes.has(parquetMediaType)).toBe(true);
+    expect(Proxy.allowlist.mediaTypes.has(mediaTypes.arrow)).toBe(true);
+    expect(Proxy.allowlist.mediaTypes.has("application/json")).toBe(true);
+    expect(Proxy.allowlist.mediaTypes.has("application/problem+json")).toBe(true);
+    expect(Proxy.allowlist.mediaTypes.has("text/event-stream")).toBe(true);
+    expect(Proxy.allowlist.mediaTypes.has("text/html")).toBe(false);
   });
 
   it("decodes forward-compatible unknown stream events and problem payloads", () => {

@@ -47,8 +47,8 @@ import * as NodeHttp from "node:http";
 import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
 import * as NodeZlib from "node:zlib";
-import { proxyAllowlist } from "@mori/protocol";
 import type * as Canvas from "@mori/protocol/Canvas";
+import * as Proxy from "@mori/protocol/Proxy";
 import { parquetMediaType } from "@mori/protocol/Relations";
 import * as Access from "@mori/core/Access";
 import { stateDir } from "@mori/core/Discovery";
@@ -274,9 +274,9 @@ function acceptsGzip(header: string | undefined) {
 
 // Request headers, response headers, and media types derived from the protocol contract.
 // Everything else, cookies included, stays on the gateway origin.
-const forwarded = proxyAllowlist.requestHeaders;
-const returned = proxyAllowlist.responseHeaders;
-const protocolTypes = proxyAllowlist.mediaTypes;
+const forwarded = Proxy.allowlist.requestHeaders;
+const returned = Proxy.allowlist.responseHeaders;
+const protocolTypes = Proxy.allowlist.mediaTypes;
 
 const mediaType = (header: string | null) =>
   (header ?? "").split(";")[0]?.trim().toLowerCase() ?? "";
