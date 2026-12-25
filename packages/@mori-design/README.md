@@ -136,14 +136,13 @@ h.div.class("md-code").children(
 
 Under `(pointer: coarse)`, buttons, icon buttons and fields are 44 pixels high, and fields have 16 pixel text, the smallest that iOS doesn't zoom into. Give an element that has to look smaller the class `md-hit`, and it takes touches in 44 by 44 pixels around its center.
 
-In a window that `compact` from `@mori/design/Compact` matches, `md-popup` and `md-dialog` become sheets at the bottom edge. Provide `Sheets.layer` once, under the browser's router, and a sheet follows a finger that pulls it down, while the system's Back gesture closes it and keeps the page:
+In a window that `compact` from `@mori/design/Compact` matches, `md-popup` and `md-dialog` become sheets at the bottom edge. Wrap the browser's router in `Sheets.layer`, and a sheet follows a finger that pulls it down, while the system's Back gesture closes it and keeps the page:
 
 ```ts
 import * as Sheets from "@mori/design/Sheets";
 
 const Main = BrowserHost.mount(App, props, root).pipe(
-  Layer.merge(Sheets.layer),
-  Layer.provide(BrowserRouter.layer({ routes })),
+  Layer.provide(Sheets.layer(BrowserRouter.layer({ routes }))),
 );
 ```
 

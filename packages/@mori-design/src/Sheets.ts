@@ -13,8 +13,7 @@
  * import * as Sheets from "@mori/design/Sheets";
  *
  * BrowserHost.mount(App, props, root).pipe(
- *   Layer.provide(Sheets.layer),
- *   Layer.provide(BrowserRouter.layer({ routes })),
+ *   Layer.provide(Sheets.layer(BrowserRouter.layer({ routes }))),
  * );
  * ```
  *
@@ -171,7 +170,10 @@ const followFingers = (signal: AbortSignal) => {
   );
 };
 
-/** Gives the sheets of the page a step in its history until `signal` aborts. */
+/**
+ * Gives the sheets of the page a step in its history until `signal` aborts. The page
+ * calls `arrive` for each `popstate`, before the router hears of it.
+ */
 const followBack = (router: Router.Router, signal: AbortSignal) => {
   let state = BackStep.none;
   const index = () => router.location().index;
@@ -186,56 +188,71 @@ const followBack = (router: Router.Router, signal: AbortSignal) => {
       history.back();
     }
   };
-  globalThis.addEventListener(
-    "popstate",
-    (event) => {
-      const [next, arrival] = BackStep.arrive(state, {
-        open: top() !== undefined,
-        index: index(),
-      });
-      state = next;
-      if (arrival === "navigated") {
-        return;
+  const arrive = (event: PopStateEvent) => {
+    const [next, arrival] = BackStep.arrive(state, {
+      open: top() !== undefined,
+      index: index(),
+    });
+    state = next;
+    if (arrival === "navigated") {
+      return;
+    }
+    // The router stays where it is, so it must not hear of the move.
+    event.stopImmediatePropagation();
+    if (arrival === "pass") {
+      return history.back();
+    }
+    // The router may have replaced its address on the step, and the entry under it
+    // still has the one before.
+    const { url, hash } = router.location();
+    if (location.pathname + location.search + location.hash !== url + hash) {
+      history.replaceState(history.state, "", url + hash);
+    }
+    if (arrival === "close") {
+      const sheet = top();
+      if (sheet !== undefined) {
+        dismiss(sheet);
       }
-      // The router stays where it is, so it must not hear of the move.
-      event.stopImmediatePropagation();
-      if (arrival === "pass") {
-        return history.back();
-      }
-      // The router may have replaced its address on the step, and the entry under it
-      // still has the one before.
-      const { url, hash } = router.location();
-      if (location.pathname + location.search + location.hash !== url + hash) {
-        history.replaceState(history.state, "", url + hash);
-      }
-      if (arrival === "close") {
-        const sheet = top();
-        if (sheet !== undefined) {
-          dismiss(sheet);
-        }
-      }
-      // A sheet that refused to close, or one below it, gets a step of its own.
-      requestAnimationFrame(() => requestAnimationFrame(reconcile));
-    },
-    { capture: true, signal },
-  );
+    }
+    // A sheet that refused to close, or one below it, gets a step of its own.
+    requestAnimationFrame(() => requestAnimationFrame(reconcile));
+  };
   document.addEventListener("toggle", reconcile, { capture: true, signal });
-  return reconcile;
+  return { arrive, reconcile };
 };
 
-/** Gives the page's sheets their gestures. Provide it under the browser's router. */
-export const layer = Layer.effectDiscard(
-  Effect.gen(function* () {
-    const router = yield* Router.Router;
-    const controller = new AbortController();
-    yield* Effect.addFinalizer(() => Effect.sync(() => controller.abort()));
-    followFingers(controller.signal);
-    const reconcile = followBack(router, controller.signal);
-    // A page that goes takes its sheets with it, which no event reports, and Back may
-    // have arrived on a step that a navigation left behind.
-    yield* router.settled.pipe(
-      Stream.runForEach(() => Effect.sync(reconcile)),
-      Effect.forkScoped,
-    );
-  }),
-);
+/**
+ * Gives the page's sheets their gestures, with `router` as the browser's router.
+ *
+ * It takes the router's layer to listen for the browser's moves before the router does.
+ * Chromium calls the `popstate` listeners of a window in the order they came, capturing
+ * or not.
+ */
+export const layer = <A, E, R>(router: Layer.Layer<A | Router.Router, E, R>) =>
+  Layer.unwrap(
+    Effect.gen(function* () {
+      const controller = new AbortController();
+      const { signal } = controller;
+      yield* Effect.addFinalizer(() => Effect.sync(() => controller.abort()));
+      let arrive: ((event: PopStateEvent) => void) | undefined;
+      globalThis.addEventListener("popstate", (event) => arrive?.(event), {
+        capture: true,
+        signal,
+      });
+      const gestures = Layer.effectDiscard(
+        Effect.gen(function* () {
+          const built = yield* Router.Router;
+          followFingers(signal);
+          const steps = followBack(built, signal);
+          arrive = steps.arrive;
+          // A page that goes takes its sheets with it, which no event reports, and Back
+          // may have arrived on a step that a navigation left behind.
+          yield* built.settled.pipe(
+            Stream.runForEach(() => Effect.sync(steps.reconcile)),
+            Effect.forkScoped,
+          );
+        }),
+      );
+      return gestures.pipe(Layer.provideMerge(router));
+    }),
+  );

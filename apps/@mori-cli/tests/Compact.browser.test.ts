@@ -349,7 +349,7 @@ it("closes a menu's sheet with a swipe, Escape and Back, and stays on the page",
   });
 });
 
-/** Stops the next sheet of a role on its way up, however slow the machine is. */
+/** Stops the next sheet of a role that rises or leaves, however slow the machine is. */
 const holdNext = (page: Playwright.Page, role: string) =>
   page.evaluate((wanted) => {
     const hold = () => {
@@ -425,6 +425,99 @@ it("raises a sheet from below the window, and keeps it under the finger that pul
     }
   });
 });
+
+/** Pulls a sheet by more than half its height. WebKit takes no finger from outside. */
+const pullShut = (sheet: Playwright.Locator) =>
+  sheet.evaluate((node) => {
+    const { top, height } = node.getBoundingClientRect();
+    for (const [type, y] of [
+      ["touchstart", 0],
+      ["touchmove", height * 0.3],
+      ["touchmove", height * 0.6],
+      ["touchend", undefined],
+    ] as const) {
+      node.dispatchEvent(
+        Object.assign(new Event(type, { bubbles: true, cancelable: true }), {
+          touches: y === undefined ? [] : [{ clientX: 200, clientY: top + 12 + y }],
+        }),
+      );
+    }
+  });
+
+it.each(["chromium", "webkit"] as const)(
+  "selects the cell someone taps while a sheet still leaves, in %s",
+  async (engine) => {
+    const own = await Playwright[engine].launch();
+    try {
+      const page = await own.newPage({ viewport: phone, hasTouch: true });
+      await page.goto(launch);
+      await open(page);
+      const menu = page.getByRole("menu");
+      // Its title goes with the form as soon as it closes.
+      const dialog = page.locator(".md-dialog");
+      const openMenu = async () => {
+        await page.getByRole("button", { name: "Document actions" }).tap();
+        await settled(menu);
+      };
+      const openDialog = async () => {
+        await openMenu();
+        await page.getByRole("menuitem", { name: "Rename document" }).tap();
+        await settled(dialog);
+      };
+      const outside = () => page.touchscreen.tap(200, 100);
+      const escape = () => page.keyboard.press("Escape");
+      const back = () => page.goBack();
+      let taps = 0;
+      for (const { role, sheet, show, closes } of [
+        {
+          role: "menu",
+          sheet: menu,
+          show: openMenu,
+          closes: { outside, escape, back, pull: () => pullShut(menu) },
+        },
+        {
+          role: "dialog",
+          sheet: dialog,
+          show: openDialog,
+          closes: {
+            outside,
+            escape,
+            back,
+            pull: () => pullShut(dialog),
+            button: () => dialog.getByRole("button", { name: "Cancel" }).tap(),
+          },
+        },
+      ]) {
+        for (const [way, close] of Object.entries(closes)) {
+          const cell = `step${taps % 2}`;
+          taps += 1;
+          await show();
+          await holdNext(page, role);
+          await close();
+          await sheet.and(page.locator("[data-ending-style]")).waitFor();
+          await page.getByRole("button", { name: cell, exact: true }).tap();
+          const toolbar = page.getByRole("toolbar", { name: `Actions for ${cell}` });
+          await toolbar.waitFor({ timeout: 5000 }).catch(() => {
+            throw new Error(`No toolbar after a ${role} closed by ${way}`);
+          });
+          await sheet.evaluate((node) => {
+            for (const exit of node.getAnimations()) {
+              exit.finish();
+            }
+          });
+          await sheet.waitFor({ state: "hidden" });
+          expect([way, await toolbar.isVisible()]).toEqual([way, true]);
+          expect(new URL(page.url()).searchParams.has("cell")).toBe(true);
+        }
+      }
+      // The sheets left no step behind.
+      await page.goBack();
+      await page.getByRole("heading", { name: "Documents", exact: true }).waitFor();
+    } finally {
+      await own.close();
+    }
+  },
+);
 
 it("forgets a pull that closed a sheet once the sheet opens again, in WebKit", async () => {
   const webkit = await Playwright.webkit.launch();

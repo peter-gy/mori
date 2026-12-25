@@ -58,9 +58,8 @@ const Main = BrowserHost.mount(
   }),
   root,
 ).pipe(
-  Layer.merge(Sheets.layer),
   Layer.provide([
-    BrowserRouter.layer({ routes: AppRoute }),
+    Sheets.layer(BrowserRouter.layer({ routes: AppRoute })),
     Gateway.layerBrowser({ fetch: Early.fetch }),
   ]),
 );
