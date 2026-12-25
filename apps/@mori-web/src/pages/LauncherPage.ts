@@ -538,7 +538,7 @@ export const LauncherPage = LauncherPageDef.make({
       return operations === undefined || offered === $.model.offered
         ? $.model
         : $.evolve({ offered }).run(
-            Bridge.OfferTools.make({ route: Agent.launcherRoute, operations }).pipe(
+            Bridge.OfferTools.make({ route: Bridge.launcherRoute, operations }).pipe(
               Command.asNoop,
             ),
           );

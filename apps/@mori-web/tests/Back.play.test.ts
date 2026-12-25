@@ -10,7 +10,6 @@ import * as Notebook from "@mori/view/Notebook";
 import type * as View from "@mori/view/View";
 import { assert, it } from "@effect/vitest";
 import { Effect, Layer, Option, Stream } from "effect";
-import * as Agent from "../src/agent/Agent.ts";
 import * as Bridge from "../src/agent/Bridge.ts";
 import * as App from "../src/App.ts";
 import { AppRoute } from "../src/routes.ts";
@@ -86,7 +85,7 @@ it.layer(Layer.provideMerge(Layer.merge(sql, silent), nudged.layer), {
           Effect.timeoutOption("1 second"),
           Effect.map(Option.flatten),
         );
-      const document = Agent.workspaceRoute({ host: "py", notebook: "n1" });
+      const document = Bridge.workspaceRoute({ host: "py", notebook: "n1" });
       const count = Option.some(live.operations.length);
       assert.deepStrictEqual(yield* offered(document), count);
       yield* leave(play);
@@ -95,7 +94,7 @@ it.layer(Layer.provideMerge(Layer.merge(sql, silent), nudged.layer), {
       assert.deepStrictEqual(yield* offered(document), count);
       yield* Effect.flatMap(router, (service) => service.forward);
       yield* play.expect(HtmlLocator.role("link", { name: /^forecast/ })).toExist();
-      assert.isTrue(Option.isSome(yield* offered(Agent.launcherRoute)));
+      assert.isTrue(Option.isSome(yield* offered(Bridge.launcherRoute)));
     }),
   );
 });

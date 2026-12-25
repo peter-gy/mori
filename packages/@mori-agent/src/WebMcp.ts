@@ -8,11 +8,8 @@
  * leaving a route does, unregisters them and the browser fires `toolchange`. A page
  * without WebMCP registers nothing.
  *
- * Supports both the latest W3C `window.toolManager` (`ToolManagerTool` with
- * `naturalLanguageProperties`, `title`, `inputSchema`, `outputSchema`, `annotations`)
- * and current Chromium / `@w3c/webmcp-polyfill` `document.modelContext` /
- * `navigator.modelContext` flat registrations. Everything shaped by the WebMCP
- * specification stays encapsulated in this module.
+ * `Provider` finds what the browser offers and holds the shapes of the WebMCP
+ * specification.
  *
  * @example
  * ```ts
@@ -50,130 +47,9 @@ import type { Toolkit } from "effect/ai";
 import { Calls } from "./Calls.ts";
 import * as Failure from "./Failure.ts";
 import * as Instructions from "./Instructions.ts";
+import type { Annotations, Execute } from "./Provider.ts";
+import { Current } from "./Provider.ts";
 import * as Tools from "./Tools.ts";
-
-/** WebMCP's hints about what a call does. */
-export interface Annotations {
-  readonly readOnlyHint: boolean;
-  readonly untrustedContentHint: boolean;
-  readonly consequentialHint: boolean;
-}
-
-/** Natural-language metadata carried by W3C `ToolManagerTool`. */
-export interface NaturalLanguageProperties {
-  readonly title: string;
-  readonly description: string;
-  readonly inputSchema: JsonSchema.JsonSchema;
-  readonly outputSchema: JsonSchema.JsonSchema;
-  readonly annotations: Annotations;
-}
-
-/** A tool callback executed by WebMCP. */
-export type Execute = (
-  input: Schema.JsonObject,
-  options?: { readonly signal: AbortSignal },
-) => Promise<Schema.Json>;
-
-/** A tool registered on `document.modelContext` / `navigator.modelContext`. */
-export interface Definition {
-  readonly name: string;
-  readonly title: string;
-  readonly description: string;
-  readonly inputSchema: JsonSchema.JsonSchema;
-  readonly outputSchema: JsonSchema.JsonSchema;
-  readonly annotations: Annotations;
-  /**
-   * Runs a call. The browser passes the call's abort signal in `options`, which
-   * Chrome 149 leaves out, so a call there runs until it ends.
-   */
-  readonly execute: Execute;
-}
-
-/** A tool registered on W3C `window.toolManager`. */
-export interface ToolManagerTool {
-  readonly name: string;
-  readonly naturalLanguageProperties: NaturalLanguageProperties;
-  readonly execute: Execute;
-}
-
-/** As much of `document.modelContext` / `navigator.modelContext` as {@link register} uses. */
-export interface ModelContext {
-  /**
-   * Registers `tool` until `signal` aborts. The draft specification returns a promise
-   * that settles once the tool is registered, or rejects when the browser refuses it.
-   * Chrome 149 returns nothing and throws instead.
-   */
-  readonly registerTool: (
-    tool: Definition,
-    options: { readonly signal: AbortSignal },
-  ) => Promise<void> | undefined;
-  readonly waitForToolsUntil?: ((promise: Promise<void>) => void) | undefined;
-}
-
-/** As much of W3C `window.toolManager` as {@link register} uses. */
-export interface ToolManager {
-  readonly registerTool: (
-    tool: ToolManagerTool,
-    options: { readonly signal: AbortSignal },
-  ) => Promise<void> | undefined;
-  readonly waitForToolsUntil?: ((promise: Promise<void>) => void) | undefined;
-}
-
-/** The active browser WebMCP registration target, if any. */
-export type Provider =
-  | { readonly kind: "toolManager"; readonly manager: ToolManager }
-  | { readonly kind: "modelContext"; readonly context: ModelContext };
-
-const isToolManager = (value: unknown): value is ToolManager =>
-  Predicate.hasProperty(value, "registerTool") &&
-  Predicate.isFunction(value.registerTool);
-
-const isModelContext = (value: unknown): value is ModelContext =>
-  Predicate.hasProperty(value, "registerTool") &&
-  Predicate.isFunction(value.registerTool);
-
-const toolManagerOf = (holder: unknown): ToolManager | undefined =>
-  Predicate.hasProperty(holder, "toolManager") && isToolManager(holder.toolManager)
-    ? holder.toolManager
-    : undefined;
-
-const contextOf = (holder: unknown): ModelContext | undefined =>
-  Predicate.hasProperty(holder, "modelContext") && isModelContext(holder.modelContext)
-    ? holder.modelContext
-    : undefined;
-
-const detectProvider = (): Provider | undefined => {
-  const manager = toolManagerOf(typeof window === "undefined" ? undefined : window);
-  if (manager !== undefined) {
-    return { kind: "toolManager", manager };
-  }
-  const context =
-    contextOf(typeof document === "undefined" ? undefined : document) ??
-    contextOf(typeof navigator === "undefined" ? undefined : navigator);
-  return context === undefined ? undefined : { kind: "modelContext", context };
-};
-
-/**
- * The page's WebMCP provider: W3C `window.toolManager` when available, otherwise
- * `document.modelContext` (Chrome 153+ / `@w3c/webmcp-polyfill`) or
- * `navigator.modelContext` (Chrome 149). Undefined in a browser without WebMCP.
- */
-export const CurrentProvider = Context.Reference<Provider | undefined>(
-  "@mori/agent/WebMcp/CurrentProvider",
-  { defaultValue: detectProvider },
-);
-
-/** Convenience helper for tests injecting a `ModelContext` mock. */
-export const modelContext = (context: ModelContext): Provider => ({
-  kind: "modelContext",
-  context,
-});
-
-/** Convenience helper for tests injecting a W3C `ToolManager` mock. */
-export const toolManager = (manager: ToolManager): Provider => ({
-  kind: "toolManager",
-  manager,
-});
 
 /** A step of a call that waits for the person in the page. */
 export type Question =
@@ -437,7 +313,7 @@ export const register = Effect.fnUntraced(function* <
   ToolSet extends Record<string, Tool.Any>,
   R = never,
 >(toolkit: Toolkit.Toolkit<ToolSet>, options: Options<R> = {}) {
-  const provider = yield* CurrentProvider;
+  const provider = yield* Current;
   if (provider === undefined) {
     return;
   }

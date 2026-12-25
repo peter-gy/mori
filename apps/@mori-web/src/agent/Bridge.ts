@@ -18,6 +18,7 @@
  */
 import { WorkspaceRoute } from "../routes.ts";
 import * as Failure from "@mori/agent/Failure";
+import type * as Notebook from "@mori/view/Notebook";
 import type * as Snapshot from "@mori/view/Snapshot";
 import * as Table from "@mori/view/Table";
 import {
@@ -340,6 +341,13 @@ export class FramedCanvas extends Command.Service<FramedCanvas>()(
     }),
   );
 }
+
+/** The route the launcher offers its tools under. */
+export const launcherRoute = "launcher";
+
+/** The route a workspace offers its tools under. */
+export const workspaceRoute = ({ host, notebook }: Notebook.Target) =>
+  JSON.stringify([host, notebook]);
 
 /** Tells the tools of `route` which operations its target advertises. */
 export class OfferTools extends Command.Service<OfferTools>()("web/Agent/OfferTools", {
