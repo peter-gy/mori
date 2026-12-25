@@ -12,6 +12,7 @@
  */
 import { cellEngineLabel } from "../../engines.ts";
 import type * as Snapshot from "@mori/view/Snapshot";
+import * as Table from "@mori/view/Table";
 import { kindOf, widths } from "@mori/render/Cards";
 import type { Kind } from "@mori/render/Cards";
 import * as Canvas from "@mori/protocol/Canvas";
@@ -32,27 +33,90 @@ export interface Size {
   readonly height: number;
 }
 
-/** How tall a node is expected to be before it is measured. */
-const heights: Record<Kind, number> = {
-  table: 400,
-  frame: 260,
-  image: 340,
-  prose: 180,
-  text: 110,
-  error: 120,
-  console: 140,
-  empty: 64,
+/** What a cell's card shows, as far as its place and its cost depend on it. */
+export interface Shown {
+  readonly kind: Kind;
+  /** The size to expect until the card is measured. */
+  readonly size: Size;
+  /** Whether the output costs enough that it waits until the camera comes near. */
+  readonly heavy: boolean;
+  /** Whether the output may outgrow its card, which then cuts it off. */
+  readonly clipped: boolean;
+}
+
+/** The parts of a card, in canvas units: its head and edges, and its body's most. */
+const head = 36;
+const padding = { table: 18, empty: 20, other: 26 };
+const tallest = 460;
+
+/** The rows of text `length` characters take at `perLine` a line. */
+const lines = (text: string, perLine: number) =>
+  text
+    .split("\n", 40)
+    .reduce((sum, line) => sum + Math.max(1, Math.ceil(line.length / perLine)), 0);
+
+/** The height of what a card shows, without its padding. */
+const bodyOf = (cell: Snapshot.Cell, kind: Kind, rows: number | null) => {
+  switch (kind) {
+    case "table":
+      // A caption, a header and rows of 28, in a grid that scrolls past 300.
+      return 38 + Math.min(300, 34 + 28 * (rows ?? 10));
+    case "frame":
+      return 230;
+    case "image":
+      return 240;
+    case "prose":
+      return lines(cell.output?.data ?? "", 60) * 24;
+    case "text":
+      return lines(cell.output?.data.trim() ?? "", 48) * 20;
+    case "error":
+      return lines(cell.error?.message ?? "", 52) * 19;
+    case "console":
+      return Math.min(8, cell.console.length) * 19;
+    case "empty":
+      return 18;
+  }
 };
 
-/** The size of `cell`'s node: measured, or expected from what it shows. */
-const sizeOf = (
-  cell: Snapshot.Cell,
-  operations: ReadonlyArray<string>,
-  measured: ReadonlyMap<string, Size>,
-): Size => {
+const known = new WeakMap<
+  Snapshot.Cell,
+  { readonly operations: ReadonlyArray<string>; readonly shown: Shown }
+>();
+
+/** What `cell`'s card shows, computed once for each state of the cell. */
+export function shownOf(cell: Snapshot.Cell, operations: ReadonlyArray<string>): Shown {
+  const found = known.get(cell);
+  if (found !== undefined && found.operations === operations) {
+    return found.shown;
+  }
   const kind = kindOf(cell, operations);
-  return measured.get(cell.id) ?? { width: widths[kind], height: heights[kind] };
-};
+  const rows =
+    kind === "table" ? (Table.source(cell.output, operations)?.rows ?? null) : null;
+  const pad = kind === "table" || kind === "empty" ? padding[kind] : padding.other;
+  const reason = cell.status === "outdated" && cell.detail !== null ? 30 : 0;
+  const body = Math.round(bodyOf(cell, kind, rows) + pad);
+  const heavy =
+    kind === "table" ||
+    kind === "frame" ||
+    kind === "image" ||
+    (cell.output?.data.length ?? 0) > 4000 ||
+    (kind === "console" && cell.console.some((entry) => entry.media !== null));
+  const shown: Shown = {
+    kind,
+    size: {
+      width: widths[kind],
+      height: head + reason + Math.min(tallest, body),
+    },
+    heavy,
+    // An estimate may fall short by a few lines.
+    clipped: heavy || body > tallest * 0.7,
+  };
+  known.set(cell, { operations, shown });
+  return shown;
+}
+
+/** The size of a frame that was never drawn. */
+export const frameSize: Size = { width: 720, height: 420 };
 
 /** The engine lanes in order of each engine's first cell. */
 export function engines(cells: ReadonlyArray<Snapshot.Cell>) {
@@ -79,7 +143,7 @@ export interface Arranged {
   readonly lanes: ReadonlyArray<Lane>;
 }
 
-const padding = 40;
+const margin = 40;
 
 function arrangeCells(
   snapshot: Pick<Snapshot.Snapshot, "cells" | "edges" | "operations">,
@@ -89,7 +153,7 @@ function arrangeCells(
 ): Arranged {
   const nodes = snapshot.cells.map((cell) => ({
     id: cell.id,
-    ...sizeOf(cell, snapshot.operations, measured),
+    ...(measured.get(cell.id) ?? shownOf(cell, snapshot.operations).size),
   }));
   switch (arrangement) {
     case "down":
@@ -98,7 +162,7 @@ function arrangeCells(
         direction: arrangement === "down" ? "down" : "right",
         gap: arrangement === "down" ? 48 : 40,
         layerGap: arrangement === "down" ? 96 : 120,
-        padding,
+        padding: margin,
       });
       return { places: drawn.boxes, routes: drawn.routes, lanes: [] };
     }
@@ -115,7 +179,7 @@ function arrangeCells(
           layerGap: 96,
           lanes: lanes.length,
           laneGap: 32,
-          padding: padding + 120,
+          padding: margin + 120,
         },
       );
       return {
@@ -134,7 +198,7 @@ function arrangeCells(
       };
     }
     case "document": {
-      const drawn = Layout.grid(nodes, { gap: 56, padding });
+      const drawn = Layout.grid(nodes, { gap: 56, padding: margin });
       return {
         places: drawn.boxes,
         routes: Layout.connect(drawn.boxes, snapshot.edges),
@@ -154,10 +218,10 @@ function arrangeCells(
       }
       // Cells the user hasn't placed yet line up below what they arranged.
       const below = Math.max(
-        padding,
+        margin,
         ...[...places.values()].map((box) => box.y + box.height + 96),
       );
-      const left = Math.min(...[...places.values()].map((box) => box.x), padding);
+      const left = Math.min(...[...places.values()].map((box) => box.x), margin);
       let x = left;
       for (const node of loose) {
         places.set(node.id, { ...node, x, y: below, layer: 0 });
@@ -196,7 +260,7 @@ export function arrange(
     cells,
     frames: frames.map((frame) => ({
       id: frame.id,
-      ...(measured.get(Spec.nodeOf(frame.id)) ?? { width: 720, height: 420 }),
+      ...(measured.get(Spec.nodeOf(frame.id)) ?? frameSize),
     })),
     positions,
     free: arrangement === "free",

@@ -1,6 +1,6 @@
 /* The canvas is a sheet of dotted paper under white cards. Each card keeps the
    Graph view's language: a hairline edge and a thin mark in its state's color, quiet
-   while current. The stage moves one layer, so nothing here animates per frame. */
+   while current. The stage moves the layer, so nothing here changes during a gesture. */
 
 .canvas {
   --canvas-paper: var(--surface-sunken);
@@ -18,10 +18,16 @@
   --minimap-selected: var(--ink);
   container: canvas / size;
   position: absolute;
-  inset: var(--pane-top, 0px) 0 var(--pane-bottom, 0px);
+  /* The ground reaches under the bars. The controls and the camera keep clear of them. */
+  inset: 0;
   overflow: hidden;
   background: var(--canvas-paper);
   color: var(--ink-body);
+}
+
+.canvas-area {
+  position: absolute;
+  inset: 0;
 }
 
 .canvas-viewport {
@@ -29,16 +35,32 @@
   inset: 0;
   overflow: hidden;
   outline: none;
-  background-image: radial-gradient(circle, var(--canvas-dot) 1px, transparent 1.3px);
-  background-size: 24px 24px;
   cursor: default;
   touch-action: none;
   user-select: none;
   -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  /* What the controls cover. The camera keeps what it shows clear of it. */
+  scroll-padding: calc(var(--pane-top, 0px) + 60px) 12px
+    calc(var(--pane-bottom, 0px) + 60px);
+}
+
+/* The dots repeat, so moving them by less than one step keeps them under the camera. */
+.canvas-ground {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: calc(100% + 56px);
+  height: calc(100% + 56px);
+  background-image: radial-gradient(circle, var(--canvas-dot) 1px, transparent 1.3px);
+  background-size: 24px 24px;
+  pointer-events: none;
+  will-change: transform;
 }
 
 .canvas-viewport:focus-visible {
-  box-shadow: inset 0 0 0 2px var(--focus-ring);
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
 }
 
 .canvas[data-space] .canvas-viewport {
@@ -53,6 +75,8 @@
   cursor: crosshair;
 }
 
+/* The layer composites for good, so a gesture moves the picture the browser has. The
+   sheet inside carries the zoom that picture is drawn at. */
 .canvas-layer {
   position: absolute;
   top: 0;
@@ -60,6 +84,7 @@
   width: 0;
   height: 0;
   transform-origin: 0 0;
+  will-change: transform;
   opacity: 0;
   transition: opacity var(--duration) var(--ease);
 }
@@ -68,13 +93,13 @@
   opacity: 1;
 }
 
-/* While the camera moves, the layer composites as one texture instead of repainting
-   every output. It sharpens again once the camera rests. */
-.canvas[data-moving] .canvas-layer {
-  will-change: transform;
+.canvas-sheet {
+  width: 0;
+  height: 0;
+  transform-origin: 0 0;
 }
 
-.canvas[data-moving] .canvas-node-output {
+.canvas[data-moving] [data-live] .canvas-node-output {
   pointer-events: none;
 }
 
@@ -92,19 +117,14 @@
   outline: none;
   visibility: hidden;
   contain: layout style;
-  container-type: inline-size;
   transition:
     border-color var(--duration) var(--ease),
     box-shadow var(--duration) var(--ease),
     opacity var(--duration) var(--ease);
 }
 
-.canvas-node[data-placed] {
+.canvas-node[data-placed]:not([data-away]) {
   visibility: visible;
-}
-
-.canvas-node[data-placed][data-culled] {
-  visibility: hidden;
 }
 
 .canvas-node:focus-visible {
@@ -131,6 +151,7 @@
 .canvas-node[data-dragging] {
   z-index: 2;
   box-shadow: var(--shadow-raised);
+  will-change: transform;
 }
 
 .canvas-node[data-relation="dim"] {
@@ -167,12 +188,10 @@
 }
 
 .canvas-node-label {
-  overflow: hidden;
   color: var(--ink);
   font-family: var(--font-mono);
   font-size: 12px;
   font-weight: 500;
-  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
@@ -212,7 +231,39 @@
   position: relative;
   max-height: 460px;
   padding: 12px 14px 14px;
+}
+
+/* A clip costs the compositor a layer to sort for each card, so only cards whose output
+   can outgrow them have one. */
+.canvas-node[data-clipped] .canvas-node-body {
   overflow: hidden;
+}
+
+.canvas-node:not([data-clipped]) .canvas-node-output > :is(.media-text, .media-json) {
+  max-height: none;
+  overflow: visible;
+  overflow-wrap: anywhere;
+}
+
+/* An output that still loads keeps the room its card was given, so nothing moves. */
+.canvas-node-body:has(
+  .relation-table[data-incomplete],
+  .media-frame:not([data-settled]),
+  .media-vega:not([data-settled])
+) {
+  box-sizing: border-box;
+  min-height: calc(var(--node-height) - 36px);
+}
+
+/* Until the camera comes near, a card says what its output holds. */
+.canvas-node-waiting {
+  display: grid;
+  place-items: center;
+  height: calc(100% - 35px);
+  padding: 0 14px;
+  box-sizing: border-box;
+  color: var(--ink-faint);
+  font-size: 13px;
 }
 
 .canvas-node[data-kind="table"] .canvas-node-body {
@@ -227,14 +278,21 @@
   pointer-events: none;
 }
 
+/* A frame would take a finger's pan and pinch for itself. */
+@media (pointer: coarse) {
+  .canvas .media-html {
+    pointer-events: none;
+  }
+}
+
 .canvas-node[data-live] .canvas-node-output {
   user-select: text;
   -webkit-user-select: text;
 }
 
 /* Far out, a node trades its output for its name and a phrase about it, large
-   enough to read. The output stays laid out and painted beneath, so frames keep
-   reporting their height and nothing moves. */
+   enough to read. The output stays laid out beneath, so frames keep reporting their
+   height and nothing moves. */
 .canvas-node-summary {
   position: absolute;
   inset: 0;
@@ -247,41 +305,32 @@
   background: var(--surface);
   box-shadow: inset 8px 0 0 var(--summary-mark, var(--tone-current-quiet));
   z-index: 2;
-  container: summary / size;
 }
 
 .canvas[data-zoom="far"] .canvas-node-summary {
   display: flex;
 }
 
-@container summary (max-height: 120px) {
-  .canvas-node-summary-text {
-    display: none;
-  }
+.canvas[data-zoom="far"] .canvas-node-body {
+  visibility: hidden;
+}
 
-  .canvas-node-summary-label {
-    font-size: max(
-      16px,
-      min(
-        calc(13px / var(--canvas-zoom, 0.4)),
-        calc((100cqw - 64px) / (var(--label-length, 12) * 0.62)),
-        62cqh
-      )
-    );
-  }
+/* A low card has room for its name alone. */
+.canvas-node[data-low] .canvas-node-summary-text {
+  display: none;
 }
 
 .canvas-node-summary-label {
   overflow: hidden;
   color: var(--ink);
   font-family: var(--font-mono);
-  /* As large as 13 screen pixels, within the node's width. */
+  /* As large as 13 screen pixels, within the node's size. */
   font-size: max(
     16px,
     min(
       calc(13px / var(--canvas-zoom, 0.4)),
-      calc((100cqw - 64px) / (var(--label-length, 12) * 0.62)),
-      48cqh
+      calc((var(--node-width) - 64px) / (var(--label-length, 12) * 0.62)),
+      calc(var(--node-height) * 0.5)
     )
   );
   font-weight: 500;
@@ -293,7 +342,10 @@
 .canvas-node-summary-text {
   overflow: hidden;
   color: var(--ink-muted);
-  font-size: max(12px, min(calc(10px / var(--canvas-zoom, 0.4)), 40px, 20cqh));
+  font-size: max(
+    12px,
+    min(calc(10px / var(--canvas-zoom, 0.4)), 40px, calc(var(--node-height) * 0.2))
+  );
   line-height: 1.2;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -433,8 +485,14 @@
   stroke-linejoin: round;
 }
 
+.canvas-edges {
+  transition: opacity var(--duration) var(--ease);
+}
+
+/* The edges come back once the nodes they join have arrived. */
 .canvas[data-gliding] .canvas-edges {
-  opacity: 0.55;
+  opacity: 0;
+  transition: none;
 }
 
 .canvas-edge[data-state="outdated"] {
@@ -504,6 +562,7 @@
 
 .canvas[data-arrangement="document"] .canvas-edge-label:not([data-relation]),
 .canvas-edge-label[data-hidden],
+.canvas-edges [data-away],
 .canvas[data-zoom="far"] .canvas-edge-label {
   display: none;
 }
@@ -576,7 +635,7 @@
 }
 
 .canvas-toolbar {
-  top: 12px;
+  top: calc(var(--pane-top, 0px) + 12px);
   left: 12px;
   max-width: calc(100% - 24px);
 }
@@ -630,7 +689,7 @@
 }
 
 .canvas-zoom {
-  bottom: 12px;
+  bottom: calc(var(--pane-bottom, 0px) + 12px);
   left: 12px;
 }
 
@@ -656,14 +715,157 @@
 .canvas-minimap {
   position: absolute;
   right: 12px;
-  bottom: 12px;
+  bottom: calc(var(--pane-bottom, 0px) + 12px);
   width: 184px;
   height: 120px;
+  overflow: hidden;
   border-radius: var(--radius);
   background: var(--canvas-chrome);
   box-shadow: var(--shadow-card);
   cursor: pointer;
   touch-action: none;
+}
+
+.canvas-minimap canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.canvas-minimap-view {
+  position: absolute;
+  top: 0;
+  left: 0;
+  box-sizing: border-box;
+  border: 1px solid var(--minimap-view);
+  pointer-events: none;
+  will-change: transform;
+}
+
+/* Why the canvas keeps no change, or takes none. */
+.canvas-note {
+  position: absolute;
+  top: calc(var(--pane-top, 0px) + 60px);
+  left: 12px;
+  max-width: min(480px, calc(100% - 24px));
+  box-sizing: border-box;
+  margin: 0;
+  padding: 6px 10px;
+  border-radius: var(--radius);
+  background: var(--canvas-chrome);
+  box-shadow: var(--shadow-card);
+  color: var(--ink-muted);
+  font-size: var(--text-caption);
+  line-height: 1.45;
+}
+
+/* A narrow or low pane has one control, in reach of a thumb. */
+.canvas-pill {
+  position: absolute;
+  bottom: calc(var(--pane-bottom, 0px) + 12px);
+  left: 50%;
+  display: none;
+  align-items: center;
+  max-width: calc(100% - 24px);
+  padding: 3px;
+  border-radius: 999px;
+  background: var(--canvas-chrome);
+  box-shadow: var(--shadow-popup);
+  transform: translateX(-50%);
+}
+
+.canvas-pill button {
+  height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink-body);
+  font: inherit;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.canvas-pill button:active,
+.canvas-pill [data-popup-open] {
+  background: var(--selected-wash);
+}
+
+.canvas-pill button:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+
+.canvas-pill .canvas-pill-button {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 44px;
+}
+
+.canvas-pill [data-camera="previous"] .md-icon {
+  transform: rotate(90deg);
+}
+
+.canvas-pill [data-camera="next"] .md-icon {
+  transform: rotate(-90deg);
+}
+
+.canvas-pill .canvas-pill-card {
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  width: 124px;
+  min-width: 0;
+  padding: 0 4px;
+  line-height: 1.25;
+}
+
+.canvas-pill-label {
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.canvas-pill-count {
+  color: var(--ink-muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.canvas-menu {
+  min-width: 208px;
+}
+
+/* Fingers get the same controls in their size. */
+@media (pointer: coarse) {
+  .canvas-viewport {
+    scroll-padding-block: calc(var(--pane-top, 0px) + 74px)
+      calc(var(--pane-bottom, 0px) + 74px);
+  }
+
+  .canvas-arrangement,
+  .canvas-zoom button {
+    height: 44px;
+  }
+
+  .canvas-zoom .canvas-zoom-button {
+    width: 44px;
+  }
+
+  .canvas-note {
+    top: calc(var(--pane-top, 0px) + 76px);
+  }
+
+  .canvas-spec-text {
+    font-size: 16px;
+  }
 }
 
 @container canvas (max-width: 720px) {
@@ -675,11 +877,32 @@
     width: 30px;
     padding: 0;
   }
+
+  @media (pointer: coarse) {
+    .canvas-arrangement {
+      width: 44px;
+    }
+  }
 }
 
 @container canvas (max-width: 560px) or (max-height: 420px) {
+  .canvas-toolbar,
+  .canvas-zoom,
   .canvas-minimap {
     display: none;
+  }
+
+  .canvas-pill {
+    display: flex;
+  }
+
+  .canvas-viewport {
+    scroll-padding-block: calc(var(--pane-top, 0px) + 12px)
+      calc(var(--pane-bottom, 0px) + 74px);
+  }
+
+  .canvas-note {
+    top: calc(var(--pane-top, 0px) + 12px);
   }
 }
 
@@ -731,12 +954,8 @@
   contain: layout style;
 }
 
-.canvas-frame[data-placed] {
+.canvas-frame[data-placed]:not([data-away]) {
   visibility: visible;
-}
-
-.canvas-frame[data-placed][data-culled] {
-  visibility: hidden;
 }
 
 .canvas-frame[data-picked] {
@@ -747,6 +966,7 @@
 .canvas-frame[data-dragging] {
   z-index: 2;
   box-shadow: var(--shadow-raised);
+  will-change: transform;
 }
 
 .canvas-toolbar-sep {
@@ -765,9 +985,10 @@
 
 .canvas-spec {
   position: absolute;
-  top: 12px;
+  z-index: 1;
+  top: calc(var(--pane-top, 0px) + 12px);
   right: 12px;
-  bottom: 12px;
+  bottom: calc(var(--pane-bottom, 0px) + 12px);
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -831,6 +1052,6 @@
   justify-content: flex-end;
 }
 
-.render-canvas :is(.canvas-toolbar, .canvas-zoom, .canvas-minimap) {
+.render-canvas :is(.canvas-toolbar, .canvas-zoom, .canvas-minimap, .canvas-pill) {
   display: none;
 }

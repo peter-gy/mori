@@ -27,6 +27,7 @@ import { Component } from "effect/ui";
 import type { Renderer } from "effect/ui";
 import { Effect, Layer, Schema, Stream } from "effect";
 import * as Bridge from "./agent/Bridge.ts";
+import * as Near from "./views/canvas/near.ts";
 
 /** The state the server embedded with `HtmlServer.serializeState`. */
 const decodeState = Schema.decodeUnknownSync(
@@ -76,6 +77,7 @@ const finish = <E, R>(program: Effect.Effect<void, E, R>) =>
     ),
     Effect.andThen(Effect.never),
     Effect.provideService(Approach.Near, Approach.eager),
+    Effect.provideService(Near.Whole, true),
     Effect.catchCause((cause) =>
       Effect.sync(() => {
         document.documentElement.dataset.ready = "failed";
