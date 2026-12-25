@@ -28,7 +28,7 @@
  * @covers packages/@mori-core/src/internal/executions.ts#Executions.display c68bb56d74468feb
  * @covers packages/@mori-core/src/internal/executions.ts#Executions.#retire fe6864b0333ff004
  * @covers packages/@mori-core/src/Notebook.ts#make.publishChanged d5129422c93bb1c9
- * @covers packages/@mori-clients/src/Session.ts#NotebookSession.#view a9976bb89a6cb1b9
+ * @covers packages/@mori-clients/src/Session.ts#NotebookSession.#view e2c5f303c07c5c6e
  * @covers packages/@mori-clients/src/internal/records.ts#grouped f37115ed026a4a61
  * @covers packages/@mori-clients/src/Session.ts#describe afa821c538a86397
  * @bounds one edit in either order, one rerun that displays tables r2 and r3 and media at most once each, then retires the first execution

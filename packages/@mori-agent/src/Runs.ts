@@ -122,7 +122,7 @@ const startingOver = ({ session }: Hosts.Watched) =>
   Effect.acquireRelease(
     Effect.sync(() => {
       let reset = session.state.phase !== "live";
-      const stop = session.subscribe((_state, event) => {
+      const stop = session.subscribe((event) => {
         reset ||= event?.event === "reset";
       });
       return { stop, happened: () => reset };

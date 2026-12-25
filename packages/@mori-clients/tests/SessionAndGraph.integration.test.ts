@@ -116,7 +116,8 @@ describe("HostSession", () => {
     cleanup.push(() => catalog.close());
     await catalog.ready;
     const phases: Array<string> = [];
-    catalog.subscribe((state) => {
+    catalog.subscribe(() => {
+      const { state } = catalog;
       if (phases.at(-1) !== state.phase) {
         phases.push(state.phase);
       }
@@ -349,7 +350,8 @@ describe("NotebookSession", () => {
       code: string | null | undefined;
       revision: string | undefined;
     }> = [];
-    session.subscribe((state, event) => {
+    session.subscribe((event) => {
+      const { state } = session;
       if (event?.event === "cell" || event?.event === "document") {
         observed.push({
           event: event.event,
@@ -395,7 +397,8 @@ describe("NotebookSession", () => {
     const session = follow(served);
     const before = await session.ready;
     const described: Array<boolean> = [];
-    session.subscribe((state) => {
+    session.subscribe(() => {
+      const { state } = session;
       const etag = state.cells.get("anchor")?.etag;
       described.push(state.syntax?.cells["anchor"]?.etag === etag);
     });
@@ -434,7 +437,8 @@ describe("NotebookSession", () => {
     const applied = (kind: string) =>
       new Promise<{ state: Session.NotebookState; id: string | undefined }>(
         (resolve) => {
-          const stop = session.subscribe((state, event) => {
+          const stop = session.subscribe((event) => {
+            const { state } = session;
             if (event?.event === kind) {
               stop();
               resolve({ state, id: event.id });
@@ -551,7 +555,7 @@ describe("NotebookSession", () => {
 
     const session = follow(served, { fetch: held });
     const seen: Array<string> = [];
-    session.subscribe((_state, event: NotebookStreamEvent | null) => {
+    session.subscribe((event: NotebookStreamEvent | null) => {
       if (event) {
         seen.push(event.event);
       }

@@ -10,6 +10,7 @@
  */
 import type { NotebookStreamEvent } from "../Client.ts";
 import type { DocumentOutput, RuntimeOutput } from "@mori/protocol/Schemas";
+import type { Owned } from "./owned.ts";
 
 /** What a stream or a reply says of the document. */
 type Document = Pick<
@@ -36,41 +37,44 @@ export interface Shown {
   readonly runtime: Runtime | null;
 }
 
-export const empty: Shown = {
+/** The records of a stream that is still read, in a map and a set its reader writes. */
+export interface Seen extends Shown {
+  readonly cells: Map<string, number>;
+  readonly runs: Set<string>;
+}
+
+export const empty = (): Seen => ({
   complete: false,
   document: null,
   cells: new Map(),
   runs: new Set(),
   runtime: null,
-};
+});
 
-/** Takes in one event of the stream. */
-export const see = (shown: Shown, event: NotebookStreamEvent): Shown => {
+/** Takes in one event of the stream, writing into what `maps` still owns. */
+export const see = (shown: Seen, event: NotebookStreamEvent, maps: Owned): Seen => {
   switch (event.event) {
     case "reset":
-      return empty;
+      return empty();
     case "ready":
       return { ...shown, complete: true };
     case "document":
       return { ...shown, document: event.data.document };
     case "cell": {
       const { id, version } = event.data.cell;
-      return { ...shown, cells: new Map(shown.cells).set(id, version) };
+      return { ...shown, cells: maps.own(shown.cells).set(id, version) };
     }
     case "cell.removed":
-      return {
-        ...shown,
-        cells: new Map([...shown.cells].filter(([id]) => id !== event.data.id)),
-      };
+      return { ...shown, cells: maps.drop(shown.cells, event.data.id) };
     case "run":
       return shown.runs.has(event.data.run.id)
         ? shown
-        : { ...shown, runs: new Set(shown.runs).add(event.data.run.id) };
-    case "run.removed":
-      return {
-        ...shown,
-        runs: new Set([...shown.runs].filter((id) => id !== event.data.id)),
-      };
+        : { ...shown, runs: maps.ownSet(shown.runs).add(event.data.run.id) };
+    case "run.removed": {
+      const runs = maps.ownSet(shown.runs);
+      runs.delete(event.data.id);
+      return { ...shown, runs };
+    }
     case "runtime":
       return { ...shown, runtime: event.data.runtime };
     default:

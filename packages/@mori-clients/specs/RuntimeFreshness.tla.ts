@@ -30,8 +30,8 @@
  * @covers packages/@mori-clients/src/Freshness.ts#boundSince d8655b309989dee2
  * @covers packages/@mori-clients/src/Freshness.ts#residency c972689d3ecbf1c1
  * @covers packages/@mori-clients/src/Freshness.ts#needsRun 7a246a7768412c62
- * @covers packages/@mori-clients/src/internal/executions.ts a667314c96d9e4f9
- * @covers packages/@mori-clients/src/Session.ts#reduceNotebook fd72a3f09368b5fb
+ * @covers packages/@mori-clients/src/internal/executions.ts 3c992a5583844009
+ * @covers packages/@mori-clients/src/Session.ts#reduceNotebook 8abe3cd672db1b2f
  * @covers packages/@mori-core/src/internal/executions.ts#Executions.plan d7e050ba46a51517
  * @covers packages/@mori-core/src/internal/executions.ts#Executions.complete 402ed7dbef8a5d76
  * @covers packages/@mori-core/src/internal/executions.ts#Executions.bind cfc7f1e0c38493eb
@@ -136,7 +136,7 @@ const publish = (cell: CellId, execution: Execution) => {
   held =
     variant === "keepsItsPlace"
       ? new Map(held).set(published.id, published)
-      : Executions.publish(held, published);
+      : Executions.publish(new Map(held), published);
 };
 
 /** endRuntime(): completes the unfinished execution and forgets every binding. */

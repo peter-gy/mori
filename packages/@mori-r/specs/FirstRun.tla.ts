@@ -8,10 +8,10 @@
  * @covers packages/@mori-r/src/internal/session.ts#launch 2c21d94b1f69c60b
  * @covers packages/@mori-core/src/internal/cells.ts#make.shutdown d4aeb8223ee4e34e
  * @covers packages/@mori-core/src/internal/cells.ts#make.launch 6298be4275330d31
- * @covers packages/@mori-clients/src/Session.ts#until b8769c736e261304
+ * @covers packages/@mori-clients/src/Session.ts#until 4c7b1745626154bb
  * @covers packages/@mori-clients/src/Session.ts#changing e5d8265d1f355c80
  * @covers packages/@mori-clients/src/Session.ts#readyRuntime cc1d957a853d346e
- * @covers packages/@mori-clients/src/Client.ts#follow 51e9f107810d5ed1
+ * @covers packages/@mori-clients/src/Client.ts#follow aa34f1a956b4cef5
  * @covers packages/@mori-view/src/Notebook.ts#runWithRuntime 63c80673bc3f892c
  * @bounds One click on a document whose last runtime ended, one stop, one dropped event stream, and a wait that times out at any moment.
  * @omits The run's dispatch once the host accepted it, which `RunDispatch.tla.ts` checks.

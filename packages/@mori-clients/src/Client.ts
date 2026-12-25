@@ -23,6 +23,7 @@ import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http";
 import * as Events from "./Events.ts";
 import * as Already from "./internal/already.ts";
 import * as Records from "./internal/records.ts";
+import { Owned } from "./internal/owned.ts";
 import * as Shown from "./internal/shown.ts";
 import * as Mutations from "./Mutations.ts";
 
@@ -242,8 +243,11 @@ const web = (response: HttpClientResponse.HttpClientResponse) =>
 
 /** The request that caused an event, when one did. */
 const decodeCause = Schema.decodeUnknownOption(
-  Schema.fromJsonString(Schema.Struct({ request_id: Schema.String })),
+  Schema.Struct({ request_id: Schema.String }),
 );
+
+/** The data of an event whose schema then decodes it. */
+const parseData = Schema.decodeUnknownResult(Schema.fromJsonString(Schema.Unknown));
 
 function follow<A, E>(
   request: (
@@ -269,7 +273,8 @@ function follow<A, E>(
   ): Effect.Effect<void, EventUnreadable> => {
     const id = frame.id === undefined ? {} : { id: frame.id };
     if (known.has(frame.event)) {
-      const event = EffectResult.flatMap(decodeJsonResult(frame.data), (data) =>
+      const parsed = parseData(frame.data);
+      const event = EffectResult.flatMap(parsed, (data) =>
         decode({ event: frame.event, data, ...id }),
       );
       if (EffectResult.isFailure(event)) {
@@ -280,7 +285,8 @@ function follow<A, E>(
           }),
         );
       }
-      seen(event.success, Option.getOrUndefined(decodeCause(frame.data))?.request_id);
+      const cause = Option.flatMap(EffectResult.getSuccess(parsed), decodeCause);
+      seen(event.success, Option.getOrUndefined(cause)?.request_id);
       onEvent(event.success);
     } else {
       onEvent({
@@ -467,7 +473,7 @@ export class Client {
   readonly #clock;
   readonly #mutations;
   /** What each open stream that carries a whole notebook has shown, by notebook id. */
-  readonly #shown = new Map<string, Set<{ current: Shown.Shown }>>();
+  readonly #shown = new Map<string, Set<{ readonly read: () => Shown.Shown }>>();
   /** The notebooks that the streams have shown, or that this client deleted. */
   readonly #known = new Set<string>();
   #sequence = 0;
@@ -542,7 +548,7 @@ export class Client {
 
   /** What the streams have shown of a notebook until now, for {@link Client.#anew}. */
   #views(id: string) {
-    return Array.from(this.#shown.get(id) ?? [], ({ current }) => current);
+    return Array.from(this.#shown.get(id) ?? [], ({ read }) => read());
   }
 
   #send<A, E>(effect: Effect.Effect<A, E>, runtimeSession?: string) {
@@ -630,7 +636,16 @@ export class Client {
       cursor: string | undefined,
     ) => Effect.Effect<HttpClientResponse.HttpClientResponse, unknown>,
   ) {
-    const view = { current: Shown.empty };
+    const maps = new Owned();
+    const view = {
+      current: Shown.empty(),
+      /** What the stream shows now, which later events leave as it is. */
+      read: () => {
+        maps.releaseAll();
+
+        return view.current;
+      },
+    };
     const stream = follow(
       request,
       Schema.decodeUnknownResult(Events.NotebookStreamEvent),
@@ -640,7 +655,7 @@ export class Client {
         onRequest: () => {
           // A snapshot that broke off starts again, and its records with it.
           if (!view.current.complete) {
-            view.current = Shown.empty;
+            view.current = Shown.empty();
           }
           options.onRequest?.();
         },
@@ -648,7 +663,7 @@ export class Client {
       this.#clock,
       (event, key) => {
         this.#seen(event, key);
-        view.current = Shown.see(view.current, event);
+        view.current = Shown.see(view.current, event, maps);
       },
       id,
     );

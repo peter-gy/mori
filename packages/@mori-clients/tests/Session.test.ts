@@ -1,4 +1,4 @@
-import { assert, describe, it } from "@effect/vitest";
+import { assert, describe, it, vi } from "@effect/vitest";
 import { Effect, Fiber, Schema } from "effect";
 import {
   Client,
@@ -296,7 +296,8 @@ describe("reset", () => {
       connections[0]?.send(...documentOf("a", "b"), ready("1"));
       yield* flush;
       const seen: Array<string> = [];
-      session.subscribe((state) => {
+      session.subscribe(() => {
+        const { state } = session;
         seen.push(`${state.phase} ${[...state.cells.keys()].join()}`);
       });
 
@@ -339,7 +340,8 @@ describe("reset", () => {
       connections[0]?.send(...documentOf("a"), ready("1"));
       yield* flush;
       const shown = new Set<string>();
-      session.subscribe((state) => {
+      session.subscribe(() => {
+        const { state } = session;
         shown.add(`${state.document?.etag} ${[...state.cells.keys()].join()}`);
       });
       // An edit adds a cell, and its document never arrives.
@@ -633,7 +635,7 @@ describe("a closed session", () => {
       Effect.gen(function* () {
         const { connections, session } = yield* open;
         const seen: Array<string> = [];
-        session.subscribe((_state, event) => {
+        session.subscribe((event) => {
           if (event !== null) {
             seen.push(event.event);
             session.close();
@@ -701,6 +703,46 @@ describe("a cell's old result published again behind the new one", () => {
       yield* flush;
 
       assert.include(latest(), { status: "current", executionId: "e2" });
+    }),
+  );
+});
+
+describe("the maps of a state", () => {
+  it.effect("are copied once for each time somebody reads them", () =>
+    Effect.gen(function* () {
+      const { connections, session } = yield* open;
+      const ids = Array.from({ length: 300 }, (_, i) => `c${i}`);
+      // Copying a map sets each of its entries again.
+      using set = vi.spyOn(Map.prototype, "set");
+
+      connections[0]?.send(...ids.flatMap((id) => documentOf(id)), ready("1"));
+      yield* Effect.promise(() => session.ready);
+
+      assert.strictEqual(session.state.cells.size, 300);
+      assert.isBelow(set.mock.calls.length, 20 * ids.length);
+    }),
+  );
+
+  it.effect("stay as they were once somebody read them, also within a snapshot", () =>
+    Effect.gen(function* () {
+      const { connections, session } = yield* open;
+
+      connections[0]?.send(...documentOf("a"));
+      yield* flush;
+      const partial = session.state;
+
+      connections[0]?.send(...documentOf("b"), ready("1"));
+      yield* flush;
+      const complete = session.state;
+
+      connections[0]?.send(...documentOf("c"));
+      yield* flush;
+
+      assert.strictEqual(partial.phase, "snapshot");
+      assert.deepStrictEqual(
+        [partial, complete, session.state].map((state) => [...state.cells.keys()]),
+        [["a"], ["a", "b"], ["a", "b", "c"]],
+      );
     }),
   );
 });

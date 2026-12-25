@@ -73,7 +73,8 @@ describe("audit", () => {
     ]);
 
     const kinds = new Set<string>();
-    human.subscribe((state) => {
+    human.subscribe(() => {
+      const { state } = human;
       for (const attachment of state.attachments.values()) {
         kinds.add(`${attachment.kind}:${attachment.name}`);
       }

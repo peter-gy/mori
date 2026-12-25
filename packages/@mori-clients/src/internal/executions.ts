@@ -12,24 +12,36 @@ import type { Execution } from "../Freshness.ts";
  * host may keep a cell's last result while the next execution runs, and publish that
  * result again when the cell's code updates a value, so after a resume the old one can
  * have arrived behind the new one.
+ *
+ * `executions` changes in place, so a caller passes a map that is its own.
  */
 export const publish = <E extends Execution>(
-  executions: ReadonlyMap<string, E>,
+  executions: Map<string, E>,
   execution: E,
-): ReadonlyMap<string, E> => {
-  const next = new Map(executions);
+): Map<string, E> => {
   const held = executions.get(execution.id);
-  const last = [...executions.values()].findLast(
-    ({ cell_id }) => cell_id === execution.cell_id,
-  );
+
   if (
     held !== undefined &&
     held.state.status !== "completed" &&
     execution.state.status === "completed" &&
     execution.cell_id !== null &&
-    last?.id !== execution.id
+    lastOf(executions, execution.cell_id) !== execution.id
   ) {
-    next.delete(execution.id);
+    executions.delete(execution.id);
   }
-  return next.set(execution.id, execution);
+  return executions.set(execution.id, execution);
 };
+
+/** The id of the last execution of a cell. */
+function lastOf(executions: ReadonlyMap<string, Execution>, cellId: string) {
+  let last: string | undefined;
+
+  for (const { id, cell_id } of executions.values()) {
+    if (cell_id === cellId) {
+      last = id;
+    }
+  }
+
+  return last;
+}

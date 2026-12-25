@@ -294,7 +294,8 @@ it("runs a source once when two composites need the same name from it", async ()
       Session.connect({ url: compose.client.url, token: "compose" }).notebook(rates.id),
     );
     const admitted = new Set<string>();
-    session.subscribe((state) => {
+    session.subscribe(() => {
+      const { state } = session;
       for (const id of state.runs.keys()) {
         admitted.add(id);
       }
@@ -356,7 +357,8 @@ it("runs a reader once for two samples that arrive before its run begins", async
       await session.waitFor(shows("total", "2"));
       const busy = reader.run("busy");
       const scheduled = new Set<string>();
-      session.subscribe((state) => {
+      session.subscribe(() => {
+        const { state } = session;
         for (const run of state.runs.values()) {
           if (run.origin.kind === "runtime" && run.state.status !== "completed") {
             scheduled.add(run.id);
