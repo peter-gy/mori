@@ -23,7 +23,9 @@
  *
  * The cells are ordered so each follows its parents, staying in the current engine
  * when it can and breaking the remaining ties by document order, and grouped into
- * steps of one engine each.
+ * steps of one engine each. A cell that has to wait for another engine longer than the
+ * cells before it begins a step of its own. A step names the ones it has to wait for, so
+ * steps of different engines that share no value go on side by side.
  *
  * @module
  */
@@ -55,6 +57,8 @@ export interface Step {
   /** The engine kind, or `md`. */
   readonly engine: string;
   readonly cells: ReadonlyArray<string>;
+  /** The earlier steps that have to end before this one begins, by their index. */
+  readonly after: ReadonlyArray<number>;
 }
 
 /** What a plan needs. */
@@ -64,6 +68,8 @@ export interface Input {
   readonly requested: ReadonlyArray<string>;
   readonly mode: "autorun" | "lazy";
   readonly state: State;
+  /** Whether the cells of an engine reach nothing but the names they read. */
+  readonly contained: (engine: string) => boolean;
 }
 
 const same = (
@@ -94,7 +100,7 @@ const engineOf = (analysis: Analysis.Result, id: string) => {
  * settings such as a cell's column do not change what a cell computes, so they leave
  * its result current, as they leave its public freshness.
  */
-function current(input: Omit<Input, "requested" | "mode">) {
+function current(input: Pick<Input, "document" | "analysis" | "state">) {
   const { document, analysis, state } = input;
   const memo = new Map<string, boolean>();
 
@@ -413,18 +419,76 @@ export function make(input: Input): Planned {
     }
   }
 
-  const steps: Array<Step> = [];
+  const steps: Array<{ readonly engine: string; readonly cells: Array<string> }> = [];
+  const placed = new Map<string, number>();
+  /** The steps of other engines that the last step waits for. */
+  let waits = new Set<number>();
 
   for (const id of cells) {
     const kind = engineOf(analysis, id) ?? "blocked";
     const last = steps.at(-1);
+    const foreign = parentsOf(id).flatMap((parent) => {
+      const step = placed.get(parent);
 
-    if (last?.engine === kind) {
-      steps[steps.length - 1] = { engine: kind, cells: [...last.cells, id] };
+      return step === undefined || steps[step]?.engine === kind ? [] : [step];
+    });
+
+    // A cell that reads from a step its neighbors do not wait for has one of its own, so
+    // they begin without it.
+    if (last?.engine === kind && foreign.every((step) => waits.has(step))) {
+      last.cells.push(id);
     } else {
       steps.push({ engine: kind, cells: [id] });
+      waits = new Set(foreign);
     }
+    placed.set(id, steps.length - 1);
   }
 
-  return { cells, steps, waiting };
+  return {
+    cells,
+    steps: ordered(steps, parentsOf, input.contained),
+    waiting,
+  };
+}
+
+/** What the composite does by itself, which reaches nothing outside the document. */
+const own = new Set(["md", "blocked"]);
+
+/**
+ * Names the steps each one waits for: the last one of its engine, which works on one
+ * thing at a time, and every one with a cell it reads from. Two cells can share something
+ * that no name tells, such as a file, a service, or a document that a link reads, so steps
+ * whose engines reach outside the document keep their order as well.
+ */
+function ordered(
+  steps: ReadonlyArray<Omit<Step, "after">>,
+  parentsOf: (cell: string) => ReadonlyArray<string>,
+  contained: (engine: string) => boolean,
+): ReadonlyArray<Step> {
+  const place = new Map(
+    steps.flatMap(({ cells }, index) => cells.map((cell) => [cell, index] as const)),
+  );
+  const reaches = steps.map(({ engine }) => !own.has(engine) && !contained(engine));
+
+  return steps.map((step, index) => {
+    const after = new Set<number>();
+
+    for (let before = 0; before < index; before++) {
+      if (
+        steps[before]?.engine === step.engine ||
+        (reaches[index] === true && reaches[before] === true)
+      ) {
+        after.add(before);
+      }
+    }
+    for (const parent of step.cells.flatMap(parentsOf)) {
+      const before = place.get(parent);
+
+      if (before !== undefined && before < index) {
+        after.add(before);
+      }
+    }
+
+    return { ...step, after: [...after].sort((a, b) => a - b) };
+  });
 }

@@ -103,7 +103,11 @@ it("feeds a live JavaScript value to a GET, hands its JSON rows to SQL and Lua, 
     await until(() => stream.state.ready);
     await notebook.start();
     await notebook.run("top");
-    await until(() => latest(stream.state, "count").outcome !== undefined);
+    await until(() =>
+      ["count", "by_type"].every(
+        (id) => latest(stream.state, id).outcome !== undefined,
+      ),
+    );
     expect(latest(stream.state, "contributors").outcome).toMatchObject({
       kind: "succeeded",
     });
