@@ -1336,7 +1336,9 @@ export function stage(
   };
   const begin = (next: Gesture) => {
     gesture = next;
-    if (next.kind === "idle" || next.kind === "pressed" || next.kind === "pinch") {
+    // The mark sets the cursor, which every element inherits. Fingers have none, so
+    // their gestures start without styling the whole canvas.
+    if (next.kind === "idle" || next.kind === "pressed" || touches.size > 0) {
       root.removeAttribute("data-gesture");
     } else {
       root.setAttribute("data-gesture", next.kind);
@@ -2040,7 +2042,12 @@ export function stage(
     size: readonly [width: number, height: number] | null,
   ): boolean => {
     const id = isHtml(node) ? node.dataset.node : undefined;
-    if (id === undefined || !isHtml(node) || node.hasAttribute("data-pending")) {
+    if (
+      id === undefined ||
+      !isHtml(node) ||
+      node.hasAttribute("data-pending") ||
+      node.hasAttribute("data-away")
+    ) {
       return false;
     }
     if (loading(node)) {
