@@ -61,6 +61,16 @@ describe("outputs", () => {
     expect(result(state, "html").output?.mimetype).toBe("text/html");
   });
 
+  it("shows bytes that are no UTF-8 as replacement characters", async () => {
+    const state = await ran({
+      text: String.raw`return 'caf\xe9'`,
+      rows: String.raw`return { { s = '\xff\xfe' }, { s = 'ok' } }`,
+    });
+
+    expect(result(state, "text").output?.data).toBe("caf\ufffd");
+    expect(result(state, "rows").output?.data).toContain("\ufffd\ufffd</td>");
+  });
+
   it("binds each defined name with its type and a preview", async () => {
     const state = await ran({
       values:
