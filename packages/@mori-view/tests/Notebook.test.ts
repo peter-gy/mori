@@ -1,6 +1,6 @@
 import type * as Protocol from "@mori/protocol/Schemas";
 import { assert, describe, it, vi } from "@effect/vitest";
-import { Effect, Exit, Fiber, Layer, Redacted, Scope, Stream } from "effect";
+import { Effect, Exit, Fiber, Layer, Redacted, Scheduler, Scope, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { TestQuery } from "effect/ui/testing";
 import * as Gateway from "../src/Gateway.ts";
@@ -268,7 +268,7 @@ const ticking = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
       yield* Effect.promise(
         () =>
           new Promise<void>((resolve) => {
-            setTimeout(resolve, 0);
+            setImmediate(resolve);
           }),
       );
       yield* TestClock.adjust("1 second");
@@ -488,6 +488,12 @@ const drawn = (host: ReturnType<typeof scripted>) =>
     return [...states].map(({ phase, cells }) => [phase, cells.length]);
   }).pipe(Effect.provide(host.layer));
 
+/** Lets what waits on promises and the event loop go on. */
+const turn = () =>
+  new Promise<void>((resolve) => {
+    setImmediate(resolve);
+  });
+
 describe("the first draw of a notebook", () => {
   const growth = cell("growth", "growth = 0.08");
   const order = { ...document("doc-1", "doc-1"), order: ["growth"] };
@@ -506,6 +512,58 @@ describe("the first draw of a notebook", () => {
         ["snapshot", 0],
         ["live", 1],
       ]);
+    }),
+  );
+
+  // A page asks for the notebook before the app has loaded, so the whole snapshot can
+  // arrive at once, while the app is between any two of its own steps.
+  it.live("misses no snapshot that arrives between two of its steps", () =>
+    Effect.promise(async () => {
+      let waiting = false;
+
+      for (let steps = 0; !waiting; steps++) {
+        const tasks: Array<() => void> = [];
+        /** Takes the page's next step, or waits for one. */
+        const step = () => {
+          const task = tasks.shift();
+          task?.();
+          return task === undefined ? turn() : Promise.resolve();
+        };
+        const answer = Promise.withResolvers<void>();
+        const host = scripted([() => answer.promise.then(opened([growth]))]);
+        const seen: Array<unknown> = [];
+        Effect.runFork(
+          drawn(host).pipe(
+            Effect.tap((states) => Effect.sync(() => seen.push(...states))),
+            Effect.provideService(Scheduler.Scheduler, {
+              executionMode: "async",
+              shouldYield: () => true,
+              makeDispatcher: () => ({
+                scheduleTask: (task) => tasks.push(task),
+                flush: () => undefined,
+              }),
+            }),
+          ),
+        );
+        while (host.requests.length === 0) {
+          await step();
+        }
+        for (let taken = 0; taken < steps && !waiting; taken++) {
+          await step();
+          waiting = tasks.length === 0;
+        }
+        answer.resolve();
+        for (let at = 0; at < 20; at++) {
+          await turn();
+        }
+        for (let quiet = 0; quiet < 20 && seen.length === 0;) {
+          quiet = tasks.length === 0 ? quiet + 1 : 0;
+          await step();
+        }
+
+        assert.deepStrictEqual(seen.at(-1), ["live", 1], `after ${steps} steps`);
+      }
+      assert.isTrue(waiting);
     }),
   );
 

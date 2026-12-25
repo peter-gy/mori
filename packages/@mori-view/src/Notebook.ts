@@ -191,8 +191,6 @@ const follow = (open: Effect.Effect<Session.NotebookSession, never, Scope.Scope>
   Stream.callback<Session.NotebookState, Disconnected>(
     Effect.fnUntraced(function* (queue) {
       const session = yield* open;
-
-      Queue.offerUnsafe(queue, session.state);
       let live = false;
       /** Whether the page has shown a whole snapshot. */
       let whole = false;
@@ -221,12 +219,17 @@ const follow = (open: Effect.Effect<Session.NotebookSession, never, Scope.Scope>
           frame = globalThis.requestAnimationFrame(onFrame);
         }
       };
+      const fail = () => {
+        cancel();
+        Queue.failCauseUnsafe(queue, Cause.fail(disconnected(session.error)));
+      };
       yield* Effect.acquireRelease(
-        Effect.sync(() =>
-          session.subscribe((event) => {
+        // The state is taken in the step that subscribes. The page can pause between two
+        // steps, and a whole snapshot that arrives in such a pause would go unheard.
+        Effect.sync(() => {
+          const stop = session.subscribe((event) => {
             if (session.error !== undefined) {
-              cancel();
-              Queue.failCauseUnsafe(queue, Cause.fail(disconnected(session.error)));
+              fail();
             } else if (event?.event === "ready") {
               // A stream that drops right after `ready` leaves the live state for one tick.
               // Consumers that end on a live state, such as ScratchRun, must still see it.
@@ -242,8 +245,14 @@ const follow = (open: Effect.Effect<Session.NotebookSession, never, Scope.Scope>
               // Background tabs pause animation frames. Their subscribers still need the latest state.
               timeout = setTimeout(flush, 40);
             }
-          }),
-        ),
+          });
+          if (session.error === undefined) {
+            flush();
+          } else {
+            fail();
+          }
+          return stop;
+        }),
         (stop) =>
           Effect.sync(() => {
             stop();
