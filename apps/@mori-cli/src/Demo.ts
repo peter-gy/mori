@@ -13,6 +13,7 @@ import { httpSettings } from "./HttpFlags.ts";
 import type { HttpFlagValues } from "./HttpFlags.ts";
 import { phrase, runAsync, untilSignal } from "./Program.ts";
 import { serveHost } from "./Serve.ts";
+import * as Signals from "./Signals.ts";
 import { composeEngines, composePython, lacking } from "./Serving.ts";
 import * as Sources from "./Sources.ts";
 import { paint, terminalText } from "./Terminal.ts";
@@ -26,7 +27,10 @@ import * as WebBuild from "./WebBuild.ts";
  */
 const writeExamples = (dir: Option.Option<string>) =>
   Effect.uninterruptible(
-    runAsync(() => Examples.write(Option.getOrUndefined(dir) ?? "mori-examples")),
+    Signals.naming(
+      "the examples are written",
+      runAsync(() => Examples.write(Option.getOrUndefined(dir) ?? "mori-examples")),
+    ),
   );
 
 /**

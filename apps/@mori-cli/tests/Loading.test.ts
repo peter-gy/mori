@@ -41,3 +41,11 @@ it("loads no host, engine, renderer, or agent tool", () => {
   expect(files.size).toBeLessThan(25);
   expect([...files].filter((file) => /host\.ts$|\/Http\.ts$/.test(file))).toEqual([]);
 });
+
+it("serves one engine without loading another one's program", () => {
+  const serving = NodePath.join(NodePath.dirname(main), "Serving.ts");
+  const { packages } = loads(serving);
+
+  expect(packages).not.toContain("@duckdb/node-api");
+  expect(packages).not.toContain("wasmoon");
+});

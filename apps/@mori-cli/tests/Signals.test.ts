@@ -1,3 +1,4 @@
+import { Effect } from "effect";
 import * as NodeTimers from "node:timers/promises";
 import { describe, expect, it, vi } from "vite-plus/test";
 import * as Signals from "../src/Signals.ts";
@@ -72,6 +73,26 @@ describe("scheduleShutdownFeedback", () => {
     cancel();
     expect(write).toHaveBeenCalledTimes(1);
     expect(String(write.mock.calls[0]?.[0])).toContain("Shutting down...");
+    write.mockRestore();
+  });
+
+  it("names the work a stop waits for, while it is under way", async () => {
+    const write = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const notice = async () => {
+      write.mockClear();
+      const cancel = Signals.scheduleShutdownFeedback(1);
+      await NodeTimers.setTimeout(20);
+      cancel();
+      return String(write.mock.calls[0]?.[0]);
+    };
+
+    const during = await Effect.runPromise(
+      Signals.naming("the examples are written", Effect.promise(notice)),
+    );
+    const after = await notice();
+
+    expect(during).toContain("Shutting down once the examples are written...");
+    expect(after).toContain("Shutting down...");
     write.mockRestore();
   });
 });
