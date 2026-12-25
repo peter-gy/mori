@@ -555,6 +555,29 @@ describe("verify", { timeout: 60_000 }, () => {
     );
   });
 
+  it("judges a variant by its own rule, whatever a check of all rules finds first", async () => {
+    copy(code);
+    copy(lamp);
+    const { messages } = await run({
+      pool: {
+        ...pool,
+        check: async (job) => {
+          const found = await pool.check(job);
+          return found.status === "broke" && job.only === undefined
+            ? {
+                ...found,
+                broke: found.broke.map((rule) =>
+                  rule === "deadlock" ? rule : "another",
+                ),
+              }
+            : found;
+        },
+      },
+    });
+
+    expect(messages).toEqual([]);
+  });
+
   it("fails variants that break nothing or another rule, and stale findings", async () => {
     copy(code);
     copy(
