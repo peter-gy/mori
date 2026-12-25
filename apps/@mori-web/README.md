@@ -84,7 +84,7 @@ The launcher lists connected hosts and their documents. Filter by host, document
 
 ### On a phone or a tablet
 
-A window up to 760 pixels wide, or a phone on its side, shows one view at a time. The bar at the bottom switches views: the ones in the document's `panes` come first, and **More** lists those without a tab. On its side, a phone has the same tabs in a rail. The header keeps the document's name, which opens the list of documents, its state, **Save** while there are unsaved changes, and **Run**. The runtime's actions are in the **Document actions** menu. Header and bar slide away while you scroll down and return when you scroll up.
+A window up to 760 pixels wide, or a phone on its side, shows one view at a time. The bar at the bottom switches views: the ones in the document's `panes` come first, and **More** lists those without a tab. On its side, a phone has the same tabs in a rail. The header keeps the document's name, which opens the list of documents, its state, **Save** while there are unsaved changes, and **Run**. The runtime's actions are in the **Document actions** menu. Header and bar slide away while you scroll down and return when you scroll up or open another view.
 
 **Inputs** opens as a sheet over the current view, so a chart stays in sight while you change its input. Drag the sheet up to fill the window or down to close it. Menus and dialogs are sheets too. A swipe down, **Escape**, or the system's Back gesture closes the one on top, and the next Back returns to the previous view.
 
