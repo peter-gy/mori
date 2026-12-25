@@ -253,6 +253,15 @@ export const readJson = <S extends Schema.Top>(schema: S) =>
     );
   });
 
+/**
+ * Gives up on an answer that takes far longer than the gateway's own work, which reads a
+ * host's catalog for four seconds at most. A request that got lost would never end.
+ */
+const inTime = Effect.timeoutOrElse({
+  duration: "10 seconds",
+  orElse: () => new Unreachable({ message: "The gateway is not answering." }),
+});
+
 const SessionAccess = Schema.Struct({ canRegisterHosts: Schema.Boolean });
 const SessionToken = Schema.Struct({ token: Schema.String });
 
@@ -260,16 +269,27 @@ const SessionToken = Schema.Struct({ token: Schema.String });
  * Starts a session with the gateway, trading `key` for a session token first.
  *
  * Without a key it only checks the session the tab already has. Fails with
- * {@link SessionRequired} when neither works.
+ * {@link SessionRequired} when neither works, and with {@link Unreachable} once the
+ * gateway did not answer three times in a row. A browser drops the connections it is
+ * making when the network changes, so one failure says little.
  */
-export const authenticate = Effect.fnUntraced(function* (key: string | null) {
+export const authenticate = (key: string | null) =>
+  Effect.retry(startSession(key), {
+    schedule: Schedule.spaced("250 millis"),
+    times: 2,
+    while: (error) => error._tag === "@mori/view/Unreachable",
+  });
+
+const startSession = Effect.fnUntraced(function* (key: string | null) {
   const gateway = yield* Service;
 
   if (key !== null) {
-    const exchanged = yield* gateway.request("/api/session", {
-      method: "POST",
-      headers: { authorization: `Bearer ${key}` },
-    });
+    const exchanged = yield* gateway
+      .request("/api/session", {
+        method: "POST",
+        headers: { authorization: `Bearer ${key}` },
+      })
+      .pipe(inTime);
 
     if (!exchanged.ok) {
       const { message } = yield* reasonOf(exchanged, "This launch link is not valid.");
@@ -280,7 +300,7 @@ export const authenticate = Effect.fnUntraced(function* (key: string | null) {
     gateway.authorize(token);
   }
 
-  const checked = yield* gateway.request("/api/session");
+  const checked = yield* inTime(gateway.request("/api/session"));
 
   if (checked.status === 401) {
     const { message } = yield* reasonOf(
@@ -377,11 +397,14 @@ export class ResolveNotebook extends Command.Service<ResolveNotebook>()(
 
       // The gateway answers 503 while the notebook's host cannot list its notebooks, is
       // still indexing them, or keeps saving the notebook's file as the gateway reads
-      // it, which ends soon, so the address is tried a few times.
+      // it, which ends soon, and a proxy in front of a gateway that is down answers 502,
+      // so the address is tried a few times.
       return ({ address }) =>
         Effect.gen(function* () {
           const query = new URLSearchParams(address);
-          const response = yield* gateway.request(`/api/notebook-links?${query}`);
+          const response = yield* inTime(
+            gateway.request(`/api/notebook-links?${query}`),
+          );
 
           if (!response.ok) {
             const { code, message } = yield* reasonOf(
@@ -391,7 +414,7 @@ export class ResolveNotebook extends Command.Service<ResolveNotebook>()(
             if (code === "session-required") {
               return yield* new SessionRequired({ message });
             }
-            return yield* response.status === 503
+            return yield* response.status >= 500
               ? new Unreachable({ message })
               : code === "notebook-link-host-unavailable"
                 ? new HostAway({ message })

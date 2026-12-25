@@ -38,6 +38,8 @@ export const AppMessage = UiSchema.TaggedEnum({
   SucceededAuthenticate: { canRegisterHosts: Schema.Boolean },
   FailedAuthenticate: { reason: Schema.String, session: Schema.Boolean },
   RequestedAuthentication: {},
+  /** Time passed since the gateway did not answer. */
+  Waited: {},
   /** The gateway refused a document's request, as one that started again does. */
   EndedSession: {},
   /** A person gave the launch link in an app that no link opens, such as one on a home screen. */
@@ -162,6 +164,8 @@ const root = <R, Services>(
       /** Whether there has been a session, since when the gate stands over the app. */
       opened: Schema.Boolean,
       reason: Schema.String,
+      /** How many checks in a row the gateway did not answer. */
+      unanswered: Schema.Number,
       /** What was wrong with the link a person pasted last, or an empty string. */
       refused: Schema.String,
       canRegisterHosts: Schema.Boolean,
@@ -176,6 +180,7 @@ const root = <R, Services>(
         session: "checking",
         opened: false,
         reason: "",
+        unanswered: 0,
         refused: "",
         canRegisterHosts: false,
         documents: $.props.hasWork === true || isWorkspace($.props.route),
@@ -188,6 +193,7 @@ const root = <R, Services>(
           session: "ready",
           opened: true,
           reason: "",
+          unanswered: 0,
           refused: "",
           canRegisterHosts,
         }),
@@ -195,12 +201,20 @@ const root = <R, Services>(
         // Documents wait by themselves for a gateway that does not answer.
         $.model.session === "ready" && !session
           ? $.model
-          : $.evolve({ session: session ? "required" : "unreachable", reason }),
+          : $.evolve({
+              session: session ? "required" : "unreachable",
+              reason,
+              unanswered: (count) => (session ? 0 : count + 1),
+            }),
       // The refusal can be for a request from before the present session, so it is checked.
       EndedSession: ($) =>
         $.model.session === "ready" ? $.run(Authenticate.make({ key: null })) : $.model,
       RequestedAuthentication: ($) =>
         $.evolve({ session: "checking" }).run(Authenticate.make({ key: null })),
+      Waited: ($) =>
+        $.model.session === "unreachable"
+          ? $.run(Authenticate.make({ key: null }))
+          : $.model,
       SubmittedLink: ($, { link }) => {
         const key = keyOf(link);
         return key === null
@@ -219,6 +233,11 @@ const root = <R, Services>(
       Router.subscription(AppRoute, model.route, (route) =>
         AppMessage.ChangedRoute({ route }),
       ),
+      // Each check that fails starts the wait for the next one.
+      model.session === "unreachable" &&
+        Subscription.make("look-again", [model.unanswered], () =>
+          Stream.fromEffect(Effect.as(Effect.sleep("2 seconds"), AppMessage.Waited())),
+        ),
     ],
     head: () => [Head.titleTemplate((title) => `${title} · mori`), HtmlHead.lang("en")],
     view: (h, model) => {
