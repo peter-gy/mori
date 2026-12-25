@@ -59,7 +59,8 @@ jobs:
         run: bun run knip
 
   # Model-checks every spec and its mutations with tla-ts, and fails when code a spec
-  # covers changed without the spec. Pushes to main check the full bounds as well.
+  # covers changed without the spec. Pushes to main check the full bounds as well, and a
+  # pull request those of the specs it changes.
   models:
     name: Models (${{ matrix.shard }}/${{ strategy.job-total }})
     runs-on: ubuntu-24.04
@@ -72,6 +73,8 @@ jobs:
         shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 2
       # pixi.toml pins Bun, Node, uv, Hurl, and R, and pixi.lock resolves them. The
       # check environment leaves out R, which these steps never start.
       - uses: prefix-dev/setup-pixi@9936258fee697aff89b3fed6ca1f80a382ef694e # v0.11.3
@@ -107,7 +110,8 @@ jobs:
       - name: Verify the models
         env:
           SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
-          FULL: ${{ github.event_name != 'pull_request' && '--full' || '' }}
+          # The first parent of the commit GitHub merges for a pull request is its base.
+          FULL: ${{ github.event_name == 'pull_request' && '--full-since=HEAD^1' || '--full' }}
         run: node scripts/verify.ts --shard "$SHARD" $FULL
 
   test:

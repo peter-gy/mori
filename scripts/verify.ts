@@ -24,6 +24,8 @@
  * with an action that calls `process.exit()`. Every rule needs a
  * mutation, and every action has to change something at least once. A spec tagged `@tier full`,
  * and the bounds behind `const tier = "quick" as "quick" | "full"`, wait for `--full`.
+ * `--full-since <commit>` runs them for the specs that changed since the commit. Changed
+ * code brings its spec along, since `--sync` records it there.
  *
  * `@covers` names a declaration by its name, or by the names around it where that is not
  * unique, and its fingerprint ignores comments and layout. Without `#`, it covers the
@@ -45,6 +47,7 @@
  * node scripts/verify.ts packages/@mori-core/specs/RunDispatch.tla.ts
  * node scripts/verify.ts --variant dropsFence packages/@mori-core/specs/RunDispatch.tla.ts
  * node scripts/verify.ts --full --jobs 4 --limit 600
+ * node scripts/verify.ts --full-since origin/main
  * node scripts/verify.ts --shard 1/2
  * node scripts/verify.ts --probe --jobs 8 --limit 20
  * node scripts/verify.ts --drift
@@ -189,8 +192,8 @@ export const judgeVariant = (
 export interface Options {
   /** Paths from `base`. */
   readonly files: ReadonlyArray<string>;
-  /** Whether to check `@tier full` specs and full bounds too. */
-  readonly full: boolean;
+  /** Whether to check `@tier full` specs and full bounds too, or the files to do so for. */
+  readonly full: boolean | ReadonlySet<string>;
   /** Checks only this variant of each spec. */
   readonly variant: string | undefined;
   /** Runs the checks. */
@@ -243,6 +246,8 @@ export const verify = (options: Options): Promise<ReadonlyArray<Result>> => {
     const path = NodePath.resolve(base, file);
     const source = NodeFs.readFileSync(path, "utf8");
     const header = Spec.read(source);
+    const full =
+      typeof options.full === "boolean" ? options.full : options.full.has(file);
     const problems: Array<Problem> = [
       ...header.problems.map(failed),
       ...Covers.drift(file, base).map(({ kind, message }) =>
@@ -267,16 +272,14 @@ export const verify = (options: Options): Promise<ReadonlyArray<Result>> => {
       write(`FAIL ${file}`);
       problems.forEach(({ message }) => write(`     ${message}`));
     }
-    if (header.full && !options.full) {
+    if (header.full && !full) {
       write(`skip ${file}  checked with --full`);
       return result(undefined, []);
     }
 
     const asWritten = await pool.check({
       source:
-        options.full && Spec.hasFullBounds(source)
-          ? Spec.swap(source, "tier", "full")
-          : source,
+        full && Spec.hasFullBounds(source) ? Spec.swap(source, "tier", "full") : source,
       path,
       weight: Number.MAX_SAFE_INTEGER - source.length,
     });
@@ -400,6 +403,16 @@ const probe = async (files: ReadonlyArray<string>, pool: Pool.Pool, jobs: number
   return skipped.length > 0 ? 2 : 0;
 };
 
+/** The specs that differ from those of `commit`. */
+const changed = (commit: string): ReadonlySet<string> =>
+  new Set(
+    NodeChildProcess.execFileSync(
+      "git",
+      ["diff", "--name-only", "--no-renames", commit, "--", "*.tla.ts"],
+      { cwd: root, encoding: "utf8" },
+    ).split("\n"),
+  );
+
 const positive = (value: string, flag: string) => {
   const number = Number(value);
   if (!Number.isInteger(number) || number < 1) {
@@ -426,6 +439,7 @@ const main = async (args: Array<string>) => {
       probe: { type: "boolean", default: false },
       sync: { type: "boolean", default: false },
       full: { type: "boolean", default: false },
+      "full-since": { type: "string" },
       variant: { type: "string" },
       shard: { type: "string" },
       jobs: { type: "string" },
@@ -466,7 +480,7 @@ const main = async (args: Array<string>) => {
     return drift(files);
   }
 
-  const { variant } = values;
+  const { variant, "full-since": since } = values;
   const has = (file: string) =>
     Spec.read(NodeFs.readFileSync(NodePath.join(root, file), "utf8")).variants.some(
       ({ name }) => name === variant,
@@ -491,7 +505,7 @@ const main = async (args: Array<string>) => {
   }
   const results = await verify({
     files,
-    full: values.full,
+    full: values.full || since === undefined ? values.full : changed(since),
     variant,
     pool,
     base: root,
