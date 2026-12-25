@@ -333,6 +333,8 @@ export function stage(
   const picture = map.querySelector("canvas");
   const mapView = map.querySelector<HTMLElement>("[data-map-view]");
   const zoomLabel = find("[data-zoom-label]");
+  const guideLines = find("[data-canvas-guides]");
+  const marqueeBox = find<HTMLElement>("[data-canvas-marquee]");
   const reduced = globalThis.matchMedia("(prefers-reduced-motion: reduce)");
   const dark = globalThis.matchMedia("(prefers-color-scheme: dark)");
 
@@ -1180,11 +1182,10 @@ export function stage(
   const guides = (
     lines: ReadonlyArray<{ x1: number; y1: number; x2: number; y2: number }>,
   ) => {
-    const svg = find<SVGSVGElement>("[data-canvas-guides]");
-    if (svg === null || (lines.length === 0 && svg.childElementCount === 0)) {
+    if (lines.length === 0 && guideLines?.childElementCount === 0) {
       return;
     }
-    svg.replaceChildren(
+    guideLines?.replaceChildren(
       ...lines.map((line) => {
         const path = document.createElementNS("http://www.w3.org/2000/svg", "line");
         for (const [name, value] of Object.entries(line)) {
@@ -1290,18 +1291,17 @@ export function stage(
     links(held.links, true);
   };
   const marquee = (held: Extract<Gesture, { kind: "marquee" }>) => {
-    const box = find<HTMLElement>("[data-canvas-marquee]");
     const area = {
       x: Math.min(held.start.x, held.at.x),
       y: Math.min(held.start.y, held.at.y),
       width: Math.abs(held.at.x - held.start.x),
       height: Math.abs(held.at.y - held.start.y),
     };
-    if (box !== null) {
-      box.style.transform = translate(area);
-      box.style.width = `${area.width}px`;
-      box.style.height = `${area.height}px`;
-      box.toggleAttribute("data-active", true);
+    if (marqueeBox !== null) {
+      marqueeBox.style.transform = translate(area);
+      marqueeBox.style.width = `${area.width}px`;
+      marqueeBox.style.height = `${area.height}px`;
+      marqueeBox.toggleAttribute("data-active", true);
     }
     const within = {
       ...Camera.toCanvas(camera, area),
@@ -1707,7 +1707,7 @@ export function stage(
         }
         return;
       case "marquee": {
-        find("[data-canvas-marquee]")?.removeAttribute("data-active");
+        marqueeBox?.removeAttribute("data-active");
         const only = picked.size === 1 ? [...picked][0] : undefined;
         if (only !== undefined && !framed(only)) {
           ask(only);
