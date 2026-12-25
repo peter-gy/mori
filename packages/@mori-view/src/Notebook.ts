@@ -169,7 +169,17 @@ class Sessions extends Context.Service<
 }
 
 /**
+ * How long the first snapshot may take to arrive whole, in milliseconds, before a view
+ * draws the part that came.
+ */
+const firstDraw = 300;
+
+/**
  * Follows a session's states as a stream, newest state first when the consumer lags.
+ *
+ * A host sends a notebook's cells before their results. Drawn as they come, the results
+ * would push the cells under them down the page, so the first states wait for `ready`,
+ * or for {@link firstDraw} from a host that takes longer.
  *
  * The session closes when the stream ends, and the stream fails with {@link Disconnected} when
  * the session stops on its own.
@@ -181,6 +191,8 @@ const follow = (open: Effect.Effect<Session.NotebookSession, never, Scope.Scope>
 
       Queue.offerUnsafe(queue, session.state);
       let live = false;
+      /** Whether the page has shown a whole snapshot. */
+      let whole = false;
       let pending = false;
       let earliest = 0;
       let frame: number | undefined;
@@ -196,6 +208,7 @@ const follow = (open: Effect.Effect<Session.NotebookSession, never, Scope.Scope>
       const flush = () => {
         cancel();
         live = session.state.phase === "live";
+        whole ||= live;
         Queue.offerUnsafe(queue, session.state);
       };
       const onFrame = (now: number) => {
@@ -215,6 +228,9 @@ const follow = (open: Effect.Effect<Session.NotebookSession, never, Scope.Scope>
               // A stream that drops right after `ready` leaves the live state for one tick.
               // Consumers that end on a live state, such as ScratchRun, must still see it.
               flush();
+            } else if (!pending && !whole) {
+              pending = true;
+              timeout = setTimeout(flush, firstDraw);
             } else if (!pending) {
               pending = true;
               // Give a live execution burst time to settle before drawing its latest state.
