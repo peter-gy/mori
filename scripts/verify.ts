@@ -19,7 +19,7 @@
  * ```
  *
  * The run checks the spec as it is, and once more for each `@mutation` and `@finding`
- * with `variant` set to its name, which must break exactly the rule it names. The rule
+ * with `variant` set to its name, which must break the rule it names. The rule
  * `deadlock` is a state that no action changes and that is not an end, which a spec marks
  * with an action that calls `process.exit()`. Every rule needs a
  * mutation, and every action has to change something at least once. A spec tagged `@tier full`,
@@ -298,11 +298,21 @@ export const verify = (options: Options): Promise<ReadonlyArray<Result>> => {
 
     await Promise.all(
       chosen.map(async (variant) => {
-        const run = await pool.check({
+        const job = {
           source: Spec.swap(source, "variant", variant.name),
           path,
           weight: asWritten.milliseconds,
-        });
+        };
+        // A variant may break other rules too, and a check of them all stops at the one
+        // it happens to find first. Only a rule that holds needs to know what broke.
+        const alone =
+          variant.rule === "deadlock"
+            ? undefined
+            : await pool.check({ ...job, only: [variant.rule] });
+        const run =
+          alone === undefined || alone.status === "passed"
+            ? await pool.check(job)
+            : alone;
         const problem = judgeVariant(variant, run);
         if (problem !== undefined) {
           problems.push(problem);
