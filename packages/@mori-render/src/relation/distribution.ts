@@ -9,7 +9,11 @@ import { count, dayOf, labelled, numeric, summaryValue } from "./format.ts";
 
 const columnOf = (cell: Element) => Number(cell.getAttribute("data-profile-column"));
 
-const isProfiled = (node: Node): node is Element => node.nodeType === node.ELEMENT_NODE;
+const isElement = (node: Node): node is Element => node.nodeType === node.ELEMENT_NODE;
+
+/** Whether `node` is a column's header, and not the gap for columns that are not drawn. */
+const isProfiled = (node: Node): node is Element =>
+  isElement(node) && node.hasAttribute("data-profile-column");
 
 /** Reports the columns whose header cells are on screen, so only they load summaries. */
 export const ObserveColumns = Mount.makeStream(
