@@ -16,6 +16,7 @@
     "./Canvas": "./src/config/canvas.ts",
     "./Decimal": "./src/Decimal.ts",
     "./NumberGrid": "./src/NumberGrid.ts",
+    "./Proxy": "./src/Proxy.ts",
     "./Relations": "./src/extensions/relations.ts",
     "./Sql": "./src/extensions/sql.ts",
     "./Syntax": "./src/extensions/syntax.ts",

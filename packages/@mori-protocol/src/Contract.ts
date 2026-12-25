@@ -19,7 +19,7 @@ import { objects } from "@marimo-team/host-protocol/Objects";
 import type { StreamName } from "@marimo-team/host-protocol/Objects";
 import { UnknownProblem as WireUnknownProblem } from "@marimo-team/host-protocol/Problems";
 import { Effect, Schema } from "effect";
-import { HttpApi, OpenApi } from "effect/http-api";
+import { HttpApi } from "effect/http-api";
 import type { HttpApiGroup } from "effect/http-api";
 import { eventNames } from "./Events.ts";
 import bindings from "./extensions/bindings.ts";
@@ -179,77 +179,3 @@ export const ClientApi = HttpApi.make("Host").add(
  * asks for the change anew under a key it kept knows to ask again with a fresh one.
  */
 export const replay = { header: "mori-replay", superseded: "superseded" } as const;
-
-/**
- * Wire headers and response media types derived from {@link ClientApi}.
- *
- * A gateway uses these allowlists so forwarding tracks the protocol contract instead of
- * a hand-maintained list that drifts when marimo or mori adds an endpoint or header.
- */
-export const proxyAllowlist = (() => {
-  const document = OpenApi.fromApi(ClientApi);
-  const requestHeaders = new Set<string>([
-    "accept",
-    "content-type",
-    "marimo-session-id",
-  ]);
-  const responseHeaders = new Set<string>([
-    "content-type",
-    "cache-control",
-    "etag",
-    "location",
-    replay.header,
-  ]);
-  const mediaTypes = new Set<string>([
-    "application/json",
-    "application/problem+json",
-    "text/event-stream",
-  ]);
-
-  const httpMethods = [
-    "get",
-    "put",
-    "post",
-    "delete",
-    "options",
-    "head",
-    "patch",
-    "trace",
-  ] as const;
-
-  for (const pathItem of Object.values(document.paths)) {
-    for (const parameter of pathItem.parameters ?? []) {
-      if (parameter.in === "header") {
-        requestHeaders.add(parameter.name.toLowerCase());
-      }
-    }
-    for (const method of httpMethods) {
-      const operation = pathItem[method];
-      if (operation === undefined) {
-        continue;
-      }
-      for (const parameter of operation.parameters ?? []) {
-        if (parameter.in === "header") {
-          requestHeaders.add(parameter.name.toLowerCase());
-        }
-      }
-      for (const response of Object.values(operation.responses)) {
-        for (const header of Object.keys(response.headers ?? {})) {
-          responseHeaders.add(header.toLowerCase());
-        }
-        for (const type of Object.keys(response.content ?? {})) {
-          const normalized = type.split(";")[0]?.trim().toLowerCase();
-          if (normalized && normalized !== "*/*") {
-            mediaTypes.add(normalized);
-          }
-        }
-      }
-    }
-  }
-
-  return {
-    requestHeaders: [...requestHeaders].toSorted() as ReadonlyArray<string>,
-    responseHeaders: [...responseHeaders].toSorted() as ReadonlyArray<string>,
-    mediaTypes: mediaTypes as ReadonlySet<string>,
-  };
-})();

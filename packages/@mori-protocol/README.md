@@ -57,8 +57,8 @@ A client keeps working with a host newer than itself. Problem types it does not 
 decode into `UnknownProblem` with their `type`, `title`, `status`, `detail`, and other
 members, and `UnknownStreamEvent` keeps an unknown event's name and JSON payload.
 `eventNames` lists the events an object definition declares, and `kindOf` reads the kind
-back from an event name. `proxyAllowlist` derives the headers and media types a gateway
-forwards from `ClientApi`.
+back from an event name. `allowlist` in `@mori/protocol/Proxy` derives the headers and
+media types a gateway forwards from `ClientApi`.
 
 ## The recorded contract
 
