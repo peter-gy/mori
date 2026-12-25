@@ -74,7 +74,7 @@ import {
   shownOf,
   sizeOf,
 } from "./arrange.ts";
-import { storeOf } from "./store.ts";
+import { fileOf, storeOf } from "./store.ts";
 import type { Store } from "./store.ts";
 import type { Arranged } from "./arrange.ts";
 import * as CanvasChanges from "./CanvasChanges.ts";
@@ -296,7 +296,7 @@ const CanvasViewDef = Html.component({
     },
     layout: {
       query: Layout.Live,
-      args: ({ props }) => View.target(props),
+      args: ({ props, queries }) => fileOf(View.target(props), queries.notebook),
       onChange: () => CanvasViewMessage.ChangedLayout(),
     },
   },

@@ -32,7 +32,7 @@
  * @covers apps/@mori-web/src/views/canvas/CanvasChanges.ts#KeepBoards 5e244b6550e56d29
  * @covers apps/@mori-web/src/views/canvas/CanvasChanges.ts#stored 8af58f062dfecb03
  * @covers apps/@mori-web/src/views/canvas/CanvasChanges.ts#unanswered b827cf1b102c0387
- * @covers apps/@mori-web/src/views/canvas/CanvasChanges.ts#CanvasChanges 911b769e8c375712
+ * @covers apps/@mori-web/src/views/canvas/CanvasChanges.ts#CanvasChanges f94e20d293c648f9
  * @bounds one browser with two moves of one node, or one change that changes nothing, a peer with one move of another node and one step back to the start, one lost answer, one reload or one more start of the provider in the page
  * @omits a write the host refuses for good, which drops its patch and says so. A notebook that leaves its host, whose canvas goes with it. The pane, since the app holds the writes: `CanvasChanges.test.ts` covers that.
  * @mutation comparesEtags deadlock the versions in `shows`, so a browser waits forever for a canvas that someone took back

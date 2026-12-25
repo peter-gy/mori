@@ -97,9 +97,7 @@ const start = Effect.fnUntraced(function* (
     },
     /** The streams the app follows show the notebook. */
     show: (snapshot: Snapshot.Snapshot) => {
-      story
-        .loaded("layouts", target, { _tag: "InNotebook" })
-        .loaded("notebooks", target, snapshot);
+      story.loaded("notebooks", target, snapshot);
       return keep();
     },
     shown: () => CanvasChanges.of(story.model.boards, target).writes,

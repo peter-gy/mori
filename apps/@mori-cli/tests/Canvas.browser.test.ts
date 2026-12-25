@@ -129,6 +129,7 @@ async function phone(file: string, view: "canvas" | "graph") {
     });
   return {
     context,
+    trouble,
     page,
     card: (at: number) => page.locator(`[data-node]`).nth(at),
     /** Moves fingers from `from` to `to`, and lifts them unless they stay. */
@@ -199,7 +200,7 @@ const boxOf = async (locator: Playwright.Locator) => {
 };
 
 it("opens a phone on the first card and holds only the outputs near the camera", async () => {
-  const { context, page, card, rested, slide } = await phone("look", "canvas");
+  const { context, page, card, rested, slide, trouble } = await phone("look", "canvas");
   try {
     const { zoom, layer } = await rested();
     // The first card is as wide as the screen, less its margins.
@@ -234,6 +235,9 @@ it("opens a phone on the first card and holds only the outputs near the camera",
       const box = await boxOf(button);
       expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44);
     }
+    // The page asks for nothing a gateway refuses, such as a layout file for a document
+    // that keeps its canvas itself.
+    expect(trouble.filter((line) => / [45]\d\d$/.test(line))).toEqual([]);
   } finally {
     await context.close();
   }
