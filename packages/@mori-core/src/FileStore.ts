@@ -190,7 +190,7 @@ export const question = ({ name, found, at, copies, decision }: Found) => {
       keptCopies(copies),
     overwrite: [
       ...(late
-        ? [{ id: Files.overwritingAny, label: "Save over whatever is there" }]
+        ? [{ id: Files.overwritingAny, label: "Save over whatever is there, unseen" }]
         : []),
       {
         id: Files.overwriting(found),
@@ -357,12 +357,6 @@ export const make = Effect.fnUntraced(function* (options: Options) {
           }
 
           files.set(notebookId, { path, text, file: result.file });
-
-          if (result.copies.length > 0) {
-            yield* Effect.logWarning("mori.store.copies_kept").pipe(
-              Effect.annotateLogs({ notebook_id: notebookId, copies: result.copies }),
-            );
-          }
         }),
       ),
     create: Effect.fnUntraced(function* ({ id, name, path }) {

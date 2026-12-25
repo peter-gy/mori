@@ -24,11 +24,17 @@
  * the exchange, so that file comes back to the private name and stays as a conflict
  * copy. Every other file the other program renamed last stays at the path.
  *
+ * A person may choose to save over whatever is there. `commitAny` then compares nothing:
+ * it exchanges the prepared file with the entry at the path and removes what it took,
+ * unread. An empty path takes an exclusive rename, and the exchange again when an entry
+ * appeared meanwhile.
+ *
  * One limit of the protocol is stated by the rules rather than excluded. A program that
  * opened a file before the save let go of it, and writes into it once the save is done with
  * it, writes into a file that no longer has a name.
  *
  * @covers packages/@mori-core/src/Files.ts#commitOver a448f1d959d01620
+ * @covers packages/@mori-core/src/Files.ts#commitAny dcf8c0278c35b88c
  * @covers packages/@mori-core/src/Files.ts#yieldPath bba9bb80b91c5553
  * @covers packages/@mori-core/src/Files.ts#writeReplacement dc49dad17997bdaf
  * @covers packages/@mori-core/src/internal/names.ts#exchange 898885be69f6f1ed
@@ -38,8 +44,10 @@
  * @covers packages/@mori-core/src/Files.ts#keepCopy 114ff5864c4291ee
  * @covers packages/@mori-core/src/Files.ts#lateText 32843acf62af2b39
  * @bounds one save, one program that opens the path twice, writes twice, and renames over or removes the path twice
+ * @omits an entry that is no regular file, which no save takes and tests/FileSave.test.ts covers
  * @omits the steps that put a late write into its new file, which are the commit's own over again, and creating a file without a base, one exclusive rename that tests/FileSave.test.ts covers
  * @mutation renamesAside pathAlwaysNamesAFile the save exchanges its file with the old one in one step
+ * @mutation comparesAnyway anyChoiceEndsWithTheSave the choice of whatever is there compares nothing with what the save read
  * @mutation skipsInspection noLostWrites the save looks at what it took before it removes it
  * @mutation neverLooksBack noLostWrites the save reads a file once more after it removed it
  * @mutation keepsItsVersion conflictLeavesTheirVersion a save that answers conflict gives the path back
@@ -54,6 +62,7 @@
 const variant = "none" as
   | "none"
   | "renamesAside"
+  | "comparesAnyway"
   | "skipsInspection"
   | "neverLooksBack"
   | "keepsItsVersion"
@@ -69,6 +78,9 @@ type Name = "path" | "private";
 type Text = "base" | "host" | "peer" | "editor";
 type Phase =
   | "idle"
+  | "taking"
+  | "creating"
+  | "took"
   | "checked"
   | "exchanged"
   | "dropping"
@@ -107,6 +119,11 @@ const names = new Map<Name, File | "none">([
 // Conflict copies the save kept beside the notebook, each under a name of its own.
 const copies = new Set<File>();
 let phase: Phase = "idle";
+// Whether the person chose to save over whatever is there, the files that choice took, and
+// whether the save's file ever stood at the path.
+let any = false;
+const chosen = new Set<File>();
+let placed = false;
 // `held`, the descriptor the commit opened for its check.
 let held: File | "none" = "none";
 // What the save answers once it removed its own file or kept a copy.
@@ -149,6 +166,7 @@ const exchangeNames = () => {
   const atPath = names.get("path") ?? "none";
   names.set("path", names.get("private") ?? "none");
   names.set("private", atPath);
+  placed = placed || names.get("path") === "prepared";
 };
 
 // keepCopy(): renames the entry at the private name to a conflict copy.
@@ -159,6 +177,55 @@ const keepCopy = () => {
     copies.add(kept);
   }
   names.set("private", "none");
+};
+
+// The person chooses to save over whatever is there.
+export const chooseAny = () => {
+  if (phase !== "idle" || any) {
+    return;
+  }
+  any = true;
+  phase = variant === "comparesAnyway" ? "idle" : "taking";
+};
+
+// commitAny(): exchange the prepared file with whatever the path holds.
+export const take = () => {
+  if (phase !== "taking") {
+    return;
+  }
+  if (names.get("path") === "none") {
+    phase = "creating";
+    return;
+  }
+  exchangeNames();
+  phase = "took";
+};
+
+// commitAny(): rename the prepared file to a path that holds nothing.
+export const create = () => {
+  if (phase !== "creating") {
+    return;
+  }
+  if (names.get("path") !== "none") {
+    phase = "taking";
+    return;
+  }
+  names.set("path", "prepared");
+  names.set("private", "none");
+  placed = true;
+  phase = "saved";
+};
+
+// commitAny(): unlink what the exchange took.
+export const dropTaken = () => {
+  const taken = names.get("private") ?? "none";
+
+  if (phase !== "took" || taken === "none") {
+    return;
+  }
+  chosen.add(taken);
+  names.set("private", "none");
+  phase = "saved";
 };
 
 // commitOver(): open the file at the path and check its identity and text.
@@ -415,7 +482,7 @@ export const pathAlwaysNamesAFile = () => names.get("path") !== "none" || remove
 /**
  * Every file the other program wrote keeps a name, or its text gets a file of its own,
  * unless it wrote a file without a name that the save was done with, or replaced or
- * removed the file itself.
+ * removed the file itself, or the person chose to save over whatever is there.
  */
 export const noLostWrites = () =>
   files.every(
@@ -424,7 +491,8 @@ export const noLostWrites = () =>
       named(file) ||
       (!settled() && watched.has(file)) ||
       orphaned.has(file) ||
-      discarded.has(file),
+      discarded.has(file) ||
+      chosen.has(file),
   );
 
 /** A save that answers conflict leaves their version at the path, never its own. */
@@ -451,9 +519,10 @@ export const inPlaceWriteKeepsIdentity = () =>
   theirs.has("restored") ||
   names.get("path") === "original";
 
-/** A save that answers saved removed only the base. */
+/** A save that answers saved removed only the base, unless the person chose anything. */
 export const savedRemovedOnlyTheBase = () =>
   phase !== "saved" ||
+  any ||
   !theirs.has("original") ||
   named("original") ||
   orphaned.has("original");
@@ -467,10 +536,22 @@ export const goneOnlyWhenRemoved = () => phase !== "gone" || removed;
 
 /**
  * A settled save leaves the file the other program last renamed over the path at the
- * path, unless that rename landed where the exchange back could not see it.
+ * path, unless that rename landed where the exchange back could not see it, or the person
+ * chose to save over whatever is there.
  */
 export const theirNewestFileStaysAtPath = () =>
-  !settled() || newest === "none" || unseen || names.get("path") === newest;
+  !settled() ||
+  newest === "none" ||
+  unseen ||
+  chosen.has(newest) ||
+  names.get("path") === newest;
+
+/**
+ * The choice of whatever is there ends with the person's text in the file's place, however
+ * the other program goes on writing.
+ */
+export const anyChoiceEndsWithTheSave = () =>
+  !any || !settled() || (phase === "saved" && placed);
 
 export const stops = () => {
   if (settled()) {

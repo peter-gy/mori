@@ -14,13 +14,13 @@
  * The store changes one file at a time, and `FileSave.tla.ts` and `FileMove.tla.ts`
  * describe the steps of each change.
  *
- * @covers packages/@mori-core/src/FileStore.ts#make 8e73f08bbeab067f
+ * @covers packages/@mori-core/src/FileStore.ts#make 6bf5913dffb8bb96
  * @covers packages/@mori-core/src/FileStore.ts#changed 60c4b4efa963c233
- * @covers packages/@mori-core/src/FileStore.ts#question 63e9a787b46f1d22
- * @covers packages/@mori-core/src/Files.ts#saveOnce 2227e301db45caae
+ * @covers packages/@mori-core/src/FileStore.ts#question 2206764b00ab8a92
+ * @covers packages/@mori-core/src/Files.ts#commitAny dcf8c0278c35b88c
  * @covers packages/@mori-core/src/Files.ts#meets 67bb3b0ce59ec4aa
  * @covers packages/@mori-core/src/Files.ts#overwriting 46be774a22971d1b
- * @covers packages/@mori-core/src/Files.ts#save 6c086dd68b873247
+ * @covers packages/@mori-core/src/Files.ts#save 584bd8e431ca4787
  * @covers packages/@mori-core/src/Files.ts#remove 67d291bec2af46b7
  * @covers packages/@mori-core/src/Files.ts#move 9e402cc19b45598c
  * @bounds one document, two texts of another program, which changes the file three times, and a second document that names the path or not
@@ -29,6 +29,7 @@
  * @mutation asksAgain asksOnlyAboutADifference a decision covers the text it names in whichever file that stands
  * @mutation overwritesAnything takesOnlyWhatSomeoneSaw a decision covers only the text it names
  * @mutation asksForEver aLateAnswerHasAWayOut someone whose decision came too late may save over whatever is there
+ * @mutation comparesAnyway anyChoiceSaves the choice of whatever is there covers a version nobody was asked about
  * @mutation savesUnread takesOnlyWhatSomeoneSaw a save without a decision compares the file with the text the document knows
  * @mutation deletesUnread takesOnlyWhatSomeoneSaw a deletion compares the file with the text the document knows
  * @module
@@ -39,6 +40,7 @@ const variant = "none" as
   | "asksAgain"
   | "overwritesAnything"
   | "asksForEver"
+  | "comparesAnyway"
   | "savesUnread"
   | "deletesUnread";
 
@@ -68,6 +70,8 @@ let stuck = false;
 // was refused over a text that the document knew or the person had decided about.
 let tookUnseen = false;
 let askedForNothing = false;
+// Whether a save over whatever is there did not end with the person's text in the file.
+let anyRefused = false;
 
 // Files' `meets`: whether the path holds what the document knows.
 const knows = () =>
@@ -99,11 +103,13 @@ export const save = (decision: "none" | Version | "any") => {
   const decided =
     variant === "overwritesAnything"
       ? decision !== "none"
-      : decision === "any" || (decision === there && (same || variant !== "asksAgain"));
+      : (decision === "any" && (variant !== "comparesAnyway" || asked.has(there))) ||
+        (decision === there && (same || variant !== "asksAgain"));
 
   if (!knows() && !decided && variant !== "savesUnread") {
     refuse(decision);
     asked.add(there);
+    anyRefused = anyRefused || decision === "any";
 
     if (decision !== "none") {
       offeredAny = variant !== "asksForEver";
@@ -214,6 +220,9 @@ export const takesOnlyWhatSomeoneSaw = () => !tookUnseen;
 
 /** Someone who answered too late can save whatever another program goes on writing. */
 export const aLateAnswerHasAWayOut = () => !stuck;
+
+/** Saving over whatever is there ends with the person's text in the file's place. */
+export const anyChoiceSaves = () => !anyRefused;
 
 /**
  * Nobody is asked about a text the document knows, nor again about one they decided to

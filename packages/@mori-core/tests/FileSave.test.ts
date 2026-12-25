@@ -445,6 +445,64 @@ describe("a save while another editor renames its file over the path", () => {
   });
 });
 
+/** Saves over whatever is at the path. */
+const saveAny = async () =>
+  Files.save(root, "a.py", "host", await readBase(), Files.overwritingAny);
+
+describe("a save over whatever is there", () => {
+  it("needs one try however often another program writes", async () => {
+    for (const each of [temporaryOpened, beforeExchange]) {
+      when(each, editorRenames(`theirs ${barrier.steps.length}`));
+    }
+
+    expect(await saveAny()).toMatchObject({ kind: "saved" });
+    expect(barrier.exchanges).toBe(1);
+    expect(await versions()).toEqual(["host"]);
+  });
+
+  it("follows a file that goes and comes back", async () => {
+    when(beforeExchange, () => NodeFs.rm(at("a.py")));
+    when(
+      (call) => call.operation === "rename" && !call.done,
+      () => NodeFs.writeFile(at("a.py"), "theirs"),
+    );
+
+    expect(await saveAny()).toMatchObject({ kind: "saved" });
+    expect(await versions()).toEqual(["host"]);
+  });
+
+  it("writes a file that is gone", async () => {
+    when(beforeExchange, () => NodeFs.rm(at("a.py")));
+
+    expect(await saveAny()).toMatchObject({ kind: "saved" });
+    expect(await versions()).toEqual(["host"]);
+  });
+
+  it.each([
+    ["was there before", temporaryOpened],
+    ["came just before the exchange", beforeExchange],
+  ])("takes no directory that %s", async (_, moment) => {
+    when(moment, async () => {
+      await NodeFs.rm(at("a.py"));
+      await NodeFs.mkdir(at("a.py"));
+    });
+
+    await expect(saveAny()).rejects.toThrow("a.py is not a regular file");
+    expect(await NodeFs.readdir(root)).toEqual(["a.py"]);
+    expect((await NodeFs.lstat(at("a.py"))).isDirectory()).toBe(true);
+  });
+
+  it("replaces the file at an absolute path the same way", async () => {
+    await readBase();
+    when(beforeExchange, editorRenames("theirs"));
+
+    expect(await Files.overwriteAt(at("a.py"), "host")).toMatchObject({
+      kind: "replaced",
+    });
+    expect(await versions()).toEqual(["host"]);
+  });
+});
+
 describe("a save of a file that is gone", () => {
   it("creates the file again when the user chose to overwrite", async () => {
     const base = await readBase();

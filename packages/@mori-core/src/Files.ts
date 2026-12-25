@@ -226,12 +226,21 @@ export async function replaceAt(
   text: string,
   base: string | null,
 ): Promise<{ readonly kind: "replaced"; readonly file: Identity } | Conflict> {
+  return replacing(full, text, (prepared) =>
+    commitOver(full, prepared, base === null ? null : { text: base }),
+  );
+}
+
+/** Installs `text` at `full` with `commit`, which holds the lock of its directory. */
+async function replacing(
+  full: string,
+  text: string,
+  commit: (prepared: Prepared) => Promise<Identity | null | void>,
+): Promise<{ readonly kind: "replaced"; readonly file: Identity } | Conflict> {
   try {
-    const file = await writeReplacement(full, text, (prepared) =>
-      Names.locked([NodePath.dirname(full)], () =>
-        commitOver(full, prepared, base === null ? null : { text: base }),
-      ),
-    );
+    const file = await writeReplacement(full, text, async (prepared) => {
+      await Names.locked([NodePath.dirname(full)], () => commit(prepared));
+    });
     return { kind: "replaced", file };
   } catch (error) {
     if (isFileChanged(error)) {
@@ -583,6 +592,61 @@ async function commitOver(
   }
 }
 
+/** How often {@link commitAny} follows a file that comes and goes at the path. */
+const followTries = 20;
+
+/**
+ * Installs `prepared` at `full` whatever file is there, and answers the identity of the one
+ * it took, or null when there was none.
+ *
+ * One exchange puts the prepared file at the path, so no program is fast enough to keep it
+ * from there, and the file it took goes unread. A path without a file takes a rename that
+ * replaces nothing, and when a file appeared meanwhile, the exchange has its turn again.
+ *
+ * Only a regular file is taken. Anything else, such as a directory, stays, or goes back
+ * when it came just before the exchange, and the commit fails.
+ */
+async function commitAny(full: string, prepared: Prepared): Promise<Identity | null> {
+  const refused = () => new Error(NodePath.basename(full) + " is not a regular file");
+
+  for (let tries = 1; tries <= followTries; tries++) {
+    const there = await NodeFs.lstat(full, { bigint: true }).catch(absent);
+
+    if (there !== null && !there.isFile()) {
+      throw refused();
+    }
+    if (there !== null) {
+      await prepared.permit(Number(there.mode & 0o777n));
+    }
+
+    if (await swap(prepared.name, full)) {
+      const taken = await NodeFs.lstat(prepared.name, { bigint: true });
+
+      if (taken.isFile()) {
+        await NodeFs.unlink(prepared.name);
+        return taken;
+      }
+      const yielded = await yieldPath(full, prepared);
+      throw yielded.copies.length > 0 ? yielded : refused();
+    }
+
+    const created = await Names.renameExclusive(prepared.name, full).then(
+      () => true,
+      (error: unknown) => {
+        if (errorCode(error) !== "EEXIST") {
+          throw error;
+        }
+        return false;
+      },
+    );
+
+    if (created) {
+      return null;
+    }
+  }
+  throw new FileChanged(false);
+}
+
 /**
  * Writes `text`, which another program wrote into a file as it was removed, to a new file
  * at `full`, and answers the conflict. The new file takes the place of `installed` when
@@ -683,9 +747,6 @@ export const overwriting = (found: string | null): string =>
  */
 export const overwritingAny = "overwrite-any";
 
-/** How often {@link overwritingAny} tries to get in between two writes of a busy program. */
-const overwriteTries = 20;
-
 /** When the file at the absolute path `full` last changed, or null when it is gone. */
 export const changedAt = (full: string): Promise<Date | null> =>
   NodeFs.stat(full).then(
@@ -695,28 +756,13 @@ export const changedAt = (full: string): Promise<Date | null> =>
 
 /**
  * Replaces whatever file is at the absolute path `full` with `text`, or creates one, as
- * {@link overwritingAny} asks. It tries again when another program writes meanwhile, and
- * the outcome names every conflict copy it kept.
+ * {@link overwritingAny} asks. See {@link commitAny}.
  */
-export async function overwriteAt(full: string, text: string) {
-  const copies: Array<string> = [];
-
-  for (let tries = 1; ; tries++) {
-    const outcome = await replaceAt(
-      full,
-      text,
-      await NodeFs.readFile(full, "utf8").catch(absent),
-    );
-
-    if (outcome.kind === "replaced") {
-      return { ...outcome, copies };
-    }
-    copies.push(...outcome.copies);
-
-    if (tries === overwriteTries) {
-      return { ...outcome, copies };
-    }
-  }
+export async function overwriteAt(
+  full: string,
+  text: string,
+): Promise<{ readonly kind: "replaced"; readonly file: Identity } | Conflict> {
+  return replacing(full, text, (prepared) => commitAny(full, prepared));
 }
 
 /**
@@ -731,29 +777,9 @@ export async function overwriteAt(full: string, text: string) {
  *
  * A conflict also answers with `found`, the text at the path or null for no file. The
  * `decision` to replace that version is {@link overwriting} of it, {@link overwritingAny}
- * replaces whatever is there, and `reload` takes the file as it is. The outcome's copies
- * are those of every try.
+ * replaces whatever is there, and `reload` takes the file as it is.
  */
-export async function save(...args: Parameters<typeof saveOnce>) {
-  const [, , , , decision] = args;
-  const copies: Array<string> = [];
-
-  for (let tries = 1; ; tries++) {
-    const outcome = await saveOnce(...args);
-
-    if (outcome.kind !== "conflict") {
-      return { ...outcome, copies };
-    }
-    copies.push(...outcome.copies);
-
-    if (decision !== overwritingAny || tries === overwriteTries) {
-      return { ...outcome, copies };
-    }
-  }
-}
-
-/** One try of {@link save}. */
-async function saveOnce(
+export async function save(
   root: string,
   path: string,
   text: string,
@@ -761,12 +787,19 @@ async function saveOnce(
   decision: string | undefined,
   bookmarkState?: string,
 ) {
-  const onDisk = await read(root, path);
+  const any = decision === overwritingAny;
+  // The choice of whatever is there needs no text, and a busy program could keep the host
+  // from reading a whole one.
+  const onDisk = any ? null : await read(root, path);
   const found = onDisk?.text ?? null;
+  const there = any
+    ? await NodeFs.lstat(await target(root, path), { bigint: true }).catch(absent)
+    : (onDisk?.file ?? null);
   const continues =
-    onDisk !== null && expected !== undefined && same(onDisk.file, expected.file);
+    there !== null && expected !== undefined && same(there, expected.file);
 
   if (
+    !any &&
     expected !== undefined &&
     (onDisk === null || !meets(expected, onDisk.file, onDisk.text))
   ) {
@@ -774,7 +807,7 @@ async function saveOnce(
       return { kind: "reloaded", ...onDisk } as const;
     }
 
-    if (decision !== overwriting(found) && decision !== overwritingAny) {
+    if (decision !== overwriting(found)) {
       return { kind: "conflict", gone: onDisk === null, copies: [], found } as const;
     }
   }
@@ -786,8 +819,13 @@ async function saveOnce(
       : undefined;
   const location =
     project === undefined ? undefined : SaveReceipts.hash([project, path]);
-  const before = continues ? SaveReceipts.fileKey(onDisk.file) : undefined;
+  const before = continues ? SaveReceipts.fileKey(there) : undefined;
   let after: string | undefined;
+  const dropReceipt = async (file: string) => {
+    if (bookmarkState !== undefined && location !== undefined) {
+      await SaveReceipts.forget(bookmarkState, location, file);
+    }
+  };
 
   try {
     const file = await writeReplacement(full, text, async (prepared) => {
@@ -801,7 +839,18 @@ async function saveOnce(
         if ((await target(root, path)) !== full) {
           throw new FileChanged(false);
         }
-        await commitOver(full, prepared, onDisk);
+        if (!any) {
+          return commitOver(full, prepared, onDisk);
+        }
+        const taken = await commitAny(full, prepared);
+
+        // The receipt was for the file at the path before, which another one replaced.
+        if (
+          after !== undefined &&
+          (taken === null || there === null || !same(taken, there))
+        ) {
+          await dropReceipt(after);
+        }
       });
     });
     if (bookmarkState !== undefined && location !== undefined && before && after) {
@@ -809,8 +858,8 @@ async function saveOnce(
     }
     return { kind: "saved", file, text } as const;
   } catch (error) {
-    if (bookmarkState !== undefined && location !== undefined && after) {
-      await SaveReceipts.forget(bookmarkState, location, after);
+    if (after !== undefined) {
+      await dropReceipt(after);
     }
     if (isFileChanged(error)) {
       return {

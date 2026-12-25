@@ -208,7 +208,9 @@ it("saves over a file that a program writes faster than a person answers", async
       .getByText(/changed again at \d\d:\d\d:\d\d, after you were asked/)
       .waitFor();
     await page.waitForTimeout(1000);
-    await dialog.getByRole("button", { name: "Save over whatever is there" }).click();
+    await dialog
+      .getByRole("button", { name: "Save over whatever is there, unseen" })
+      .click();
     await dialog.waitFor({ state: "hidden" });
     await page.getByText("Saved", { exact: true }).waitFor();
   } finally {

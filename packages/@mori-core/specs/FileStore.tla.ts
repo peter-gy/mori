@@ -20,10 +20,10 @@
  * `FileVersions.tla.ts` describes one document whose file goes on changing: which text
  * counts as known, and what a decision to overwrite covers.
  *
- * @covers packages/@mori-core/src/FileStore.ts#make 8e73f08bbeab067f
+ * @covers packages/@mori-core/src/FileStore.ts#make 6bf5913dffb8bb96
  * @covers packages/@mori-core/src/Files.ts#remove 67d291bec2af46b7
  * @covers packages/@mori-core/src/Files.ts#meets 67bb3b0ce59ec4aa
- * @covers packages/@mori-core/src/Files.ts#save 6c086dd68b873247
+ * @covers packages/@mori-core/src/Files.ts#save 584bd8e431ca4787
  * @covers packages/@mori-core/src/Host.ts#make.discard b886d661b9210fc8
  * @covers packages/@mori-core/src/Host.ts#make.removeEntry 2c1d01a09fea5cd0
  * @covers packages/@mori-core/src/Host.ts#make.retryDeletion 6f2d2d015ce29918

@@ -154,11 +154,20 @@ group("a file a program writes faster than a person answers", () => {
       const { create, text, write } = yield* serve(root);
       const { id } = yield* create("a.calc");
       let written = 0;
-      const writes = Effect.promise(async () => {
-        written += 1;
-        await NodeFs.writeFile(NodePath.join(root, "next"), textOf(`later ${written}`));
-        await NodeFs.rename(NodePath.join(root, "next"), NodePath.join(root, "a.calc"));
-      });
+      // Interrupting the program waits for a write under way, which would land later.
+      const writes = Effect.uninterruptible(
+        Effect.promise(async () => {
+          written += 1;
+          await NodeFs.writeFile(
+            NodePath.join(root, "next"),
+            textOf(`later ${written}`),
+          );
+          await NodeFs.rename(
+            NodePath.join(root, "next"),
+            NodePath.join(root, "a.calc"),
+          );
+        }),
+      );
       yield* writes;
       const program = yield* Effect.andThen(Effect.sleep(5), writes).pipe(
         Effect.forever,
@@ -166,7 +175,7 @@ group("a file a program writes faster than a person answers", () => {
       );
       const answer = (decision?: { readonly file: string }) =>
         Effect.andThen(Effect.sleep(40), Effect.flip(write(id, "mine", decision)));
-      const any = { id: "overwrite-any", label: "Save over whatever is there" };
+      const any = { id: "overwrite-any", label: "Save over whatever is there, unseen" };
 
       const first = yield* answer();
       expect(first).toMatchObject({

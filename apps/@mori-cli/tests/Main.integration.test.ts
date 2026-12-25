@@ -1223,7 +1223,7 @@ describe("mori agent", () => {
     );
     expect(late.problem.detail).toMatch(/changed again at \d\d:\d\d:\d\d/);
     const way = late.current[0]?.options.find(
-      ({ label }) => label === "Save over whatever is there",
+      ({ label }) => label === "Save over whatever is there, unseen",
     );
 
     await writes(4);
