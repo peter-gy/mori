@@ -1,3 +1,4 @@
+import { Component } from "effect/ui";
 import { Select, SelectEvents } from "effect/ui/kit";
 import { Html } from "effect/ui/html";
 import { HtmlLocator, HtmlScene } from "effect/ui/html/testing";
@@ -7,6 +8,7 @@ import * as View from "@mori/view/View";
 import { describe, it } from "@effect/vitest";
 import { Effect, Schema } from "effect";
 import * as Pane from "../src/components/Pane.ts";
+import { KeepPlace } from "../src/components/Place.ts";
 
 const stub = (name: string) =>
   Html.component({
@@ -52,12 +54,17 @@ const props = {
   canClose: false,
 };
 
+const openPane = (given: Parameters<typeof HtmlScene.make<typeof PaneOf>>[1]) =>
+  Effect.map(HtmlScene.make(PaneOf, given), (scene) =>
+    scene.mounted(KeepPlace, Component.noop),
+  );
+
 describe("Pane", () => {
   it.effect(
     "names its view in the picker and asks the workspace for the view picked",
     () =>
       Effect.gen(function* () {
-        const s = yield* HtmlScene.make(PaneOf, props);
+        const s = yield* openPane(props);
 
         s.expect(HtmlLocator.role("region", { name: "Table view" }))
           .toExist()
@@ -71,7 +78,7 @@ describe("Pane", () => {
 
   it.effect("passes a selection made in its view on to the workspace", () =>
     Effect.gen(function* () {
-      const s = yield* HtmlScene.make(PaneOf, props);
+      const s = yield* openPane(props);
 
       s.childEmit(Table, "table", View.Events.Selected({ cell: "forecast" })).emitted(
         Pane.PaneEvents.Selected({ cell: "forecast" }),
@@ -83,7 +90,7 @@ describe("Pane", () => {
     "offers to split while there is room and to close only when another pane remains",
     () =>
       Effect.gen(function* () {
-        const s = yield* HtmlScene.make(PaneOf, props);
+        const s = yield* openPane(props);
 
         s.expect(HtmlLocator.role("button", { name: "Close this pane" }))
           .toBeAbsent()
@@ -94,7 +101,7 @@ describe("Pane", () => {
 
   it.effect("tells a view id nobody registered apart from a view", () =>
     Effect.gen(function* () {
-      const s = yield* HtmlScene.make(PaneOf, { ...props, view: "timeline" });
+      const s = yield* openPane({ ...props, view: "timeline" });
 
       s.expect(Locator.text('No view is registered as "timeline".')).toExist();
     }),
