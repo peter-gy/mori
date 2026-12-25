@@ -25,13 +25,18 @@
  * A selected cell's output takes the pointer, so its table scrolls and sorts. Enter
  * opens the selected cell in the Notebook view.
  *
+ * An output that costs much, such as a table, is drawn once the stage reports that the
+ * camera came near its card, and `near.ts` decides which those are. Until then the card
+ * takes the height the output is expected to have, so the arrangement holds.
+ *
  * @module
  */
-import { Command, Component, Mount, UiSchema } from "effect/ui";
+import { Command, Mount, UiSchema } from "effect/ui";
+import { ContextMenu, Menu } from "effect/ui/kit";
+import type { ContextMenuParts } from "effect/ui/kit";
 import { Html } from "effect/ui/html";
 import { Dot, Icon, Logo } from "@mori/design";
 import { cellEngineLabel, cellLogo } from "../../engines.ts";
-import type { IconName } from "@mori/design";
 import * as Composite from "@mori/view/Composite";
 import { kitStyles } from "@mori/design/Kit";
 import { sx } from "@mori/design/sx";
@@ -40,7 +45,7 @@ import * as Notebook from "@mori/view/Notebook";
 import * as Snapshot from "@mori/view/Snapshot";
 import * as Table from "@mori/view/Table";
 import * as View from "@mori/view/View";
-import { Effect, Option, Queue, Schema, Stream } from "effect";
+import { Effect, Queue, Schema, Stream } from "effect";
 import { AsyncResult } from "effect/reactivity";
 import * as Bridge from "../../agent/Bridge.ts";
 import { offerNow } from "../../components/offerNow.ts";
@@ -55,29 +60,31 @@ import {
   resultsOf,
   touch,
 } from "../../components/Afterglow.ts";
-import type * as Cards from "@mori/render/Cards";
-import { FrameView, OutputView, kindOf, metaOf, widths } from "@mori/render/Cards";
+import { FrameView, OutputView, metaOf } from "@mori/render/Cards";
 import { statusText } from "@mori/render/Result";
 import { labelText } from "../graph/layout.ts";
-import { Arrangement, Position, arrange, engines } from "./arrange.ts";
+import * as Actions from "./Actions.ts";
+import {
+  Arrangement,
+  Position,
+  arrange,
+  engines,
+  frameSize,
+  shownOf,
+} from "./arrange.ts";
 import { storeOf } from "./store.ts";
 import type { Store } from "./store.ts";
 import type { Arranged } from "./arrange.ts";
 import * as CanvasChanges from "./CanvasChanges.ts";
 import * as Spec from "./spec.ts";
+import * as Near from "./near.ts";
+import * as CanvasPlace from "./place.ts";
 import { stage } from "./stage.ts";
 import * as Canvas from "@mori/protocol/Canvas";
 import * as CanvasWrites from "@mori/view/CanvasWrites";
 import * as Layout from "@mori/view/Layout";
-import type { Report } from "./stage.ts";
+import type { Place, Report } from "./stage.ts";
 import "./canvas.css";
-
-const Camera = Schema.Struct({
-  x: Schema.Finite,
-  y: Schema.Finite,
-  zoom: Schema.Finite,
-});
-const CameraJson = Schema.fromJsonString(Camera);
 
 const Measured = Schema.Struct({
   id: Schema.String,
@@ -90,11 +97,12 @@ const CanvasViewMessage = UiSchema.TaggedEnum({
     results: AfterglowFields.glowing,
     /** The notebook's file, or null while the snapshot hasn't named it. */
     path: Schema.NullOr(Schema.String),
+    /** Whether the snapshot is the notebook's, so its file is known. */
     named: Schema.Boolean,
   },
   /** The notebook's layout file changed, for a notebook that keeps its canvas there. */
   ChangedLayout: {},
-  LoadedCamera: { key: Schema.String, camera: Schema.NullOr(Camera) },
+
   PickedArrangement: { arrangement: Arrangement },
   MeasuredNodes: { sizes: Schema.Array(Measured) },
   MovedNodes: {
@@ -103,7 +111,15 @@ const CanvasViewMessage = UiSchema.TaggedEnum({
   PickedNodes: { ids: Schema.Array(Schema.String) },
   SelectedNode: { cell: Schema.NullOr(Schema.String) },
   OpenedNode: { cell: Schema.String },
-  SettledCamera: { camera: Camera },
+  /** The camera came near these cards, which hold their output from now on. */
+  NearedNodes: { ids: Schema.Array(Schema.String) },
+  /** The node the next menu is about, or null for the canvas. */
+  AimedMenu: { node: Schema.NullOr(Schema.String) },
+
+  RequestedMenu: { at: Schema.Literals(["pointer", "controls"]) },
+  ClosedMenu: {},
+  /** Picked `action` in a menu of `node`, or of the canvas. */
+  PickedAction: { node: Schema.NullOr(Schema.String), action: Schema.String },
   ClickedFrameSelection: {},
   ClickedRemoveFrame: { id: Schema.String },
   ClickedSpec: {},
@@ -115,72 +131,12 @@ const CanvasViewMessage = UiSchema.TaggedEnum({
 });
 type CanvasViewMessage = typeof CanvasViewMessage.Type;
 
-const storage = () => {
-  try {
-    return globalThis.localStorage;
-  } catch {
-    return undefined;
-  }
-};
-const cameraKey = (key: string) => `mori.camera:${key}`;
-
-/** Reads where this browser last looked at a notebook's canvas. */
-export class ReadCamera extends Command.Service<ReadCamera>()("web/canvas/ReadCamera", {
-  args: { key: Schema.String },
-  success: CanvasViewMessage,
-}) {
-  static readonly layer = this.toLayer(
-    Effect.succeed(({ key }: { readonly key: string }) =>
-      Effect.sync(() => {
-        const text = (() => {
-          try {
-            return storage()?.getItem(cameraKey(key)) ?? null;
-          } catch {
-            return null;
-          }
-        })();
-        const camera =
-          text === null ? Option.none() : Schema.decodeUnknownOption(CameraJson)(text);
-        return CanvasViewMessage.LoadedCamera({
-          key,
-          camera: Option.getOrNull(camera),
-        });
-      }),
-    ),
-  );
-}
-
-/** Keeps where this browser looks at a notebook's canvas. The canvas itself is shared. */
-class WriteCamera extends Command.Service<WriteCamera>()("web/canvas/WriteCamera", {
-  args: { key: Schema.String, camera: Camera },
-  success: Schema.Void,
-  mode: "switch",
-}) {
-  static readonly layer = this.toLayer(
-    Effect.succeed(
-      ({
-        key,
-        camera,
-      }: {
-        readonly key: string;
-        readonly camera: typeof Camera.Type;
-      }) =>
-        Effect.sync(() => {
-          try {
-            storage()?.setItem(cameraKey(key), Schema.encodeSync(CameraJson)(camera));
-          } catch {
-            // A browser that refuses storage keeps the camera for this visit.
-          }
-        }),
-    ),
-  );
-}
-
 const Point = Schema.Struct({ x: Schema.Number, y: Schema.Number });
 
-/** Cells an agent asked the camera to frame, by the request that asked. */
-const Framed = Schema.Struct({
+/** What the stage was last asked for, by an agent or from a menu, with its cells as named. */
+const Requested = Schema.Struct({
   key: Schema.String,
+  act: Schema.Literals(["frame", "read", "fit", "actual", "pick", "unpick"]),
   cells: Schema.Array(Schema.String),
 });
 
@@ -213,17 +169,25 @@ export const Stage = Mount.makeStream(
       arrangement: Schema.String,
       selected: Schema.NullOr(Schema.String),
       ready: Schema.Boolean,
-      camera: Schema.NullOr(Camera),
-      framed: Schema.NullOr(Framed),
+      /** What this browser keeps the camera's place under. */
+      key: Schema.String,
+      request: Schema.NullOr(Requested),
     },
   },
   (node: HTMLElement, args, changes) =>
     Stream.callback<Report>(
       Effect.fnUntraced(function* (queue) {
         const offer = yield* offerNow(queue);
+        const whole = yield* Near.Whole;
+        // The notebook's file, which names the key, may come after the canvas mounts.
+        let { key } = args;
         const running = yield* Effect.acquireRelease(
           Effect.sync(() => {
-            const started = stage(node, (report) => {
+            const places = {
+              recall: () => CanvasPlace.recall(key),
+              keep: (place: CanvasPlace.Place) => CanvasPlace.keep(key, place),
+            };
+            const started = stage(node, whole, places, (report) => {
               // Where someone dropped a node is kept before the page can go.
               if (report._tag === "Moved") {
                 offer(report);
@@ -237,7 +201,10 @@ export const Stage = Mount.makeStream(
           (started) => Effect.sync(() => started.dispose()),
         );
         yield* Stream.runForEach(changes, (next) =>
-          Effect.sync(() => running.update(next)),
+          Effect.sync(() => {
+            key = next.key;
+            running.update(next);
+          }),
         ).pipe(Effect.forkScoped);
       }),
     ),
@@ -255,67 +222,41 @@ const toMessage = (report: Report): CanvasViewMessage => {
       return CanvasViewMessage.SelectedNode({ cell: report.cell });
     case "Opened":
       return CanvasViewMessage.OpenedNode({ cell: report.cell });
-    case "Settled":
-      return CanvasViewMessage.SettledCamera({ camera: report.camera });
+    case "Neared":
+      return CanvasViewMessage.NearedNodes({ ids: report.ids });
+    case "Aimed":
+      return CanvasViewMessage.AimedMenu({ node: report.node });
+
     case "Framed":
       return CanvasViewMessage.StageFramed({ key: report.key });
   }
 };
 
-const arrangements: ReadonlyArray<{
-  readonly id: Arrangement;
-  readonly label: string;
-  readonly hint: string;
-  readonly icon: IconName;
-}> = [
-  {
-    id: "down",
-    label: "Down",
-    hint: "Dependency layers from top to bottom",
-    icon: "layers-down",
-  },
-  {
-    id: "across",
-    label: "Across",
-    hint: "Dependency layers from left to right",
-    icon: "layers-across",
-  },
-  {
-    id: "engines",
-    label: "Engines",
-    hint: "A lane for each engine, layers aligned",
-    icon: "lanes",
-  },
-  { id: "document", label: "Document", hint: "Cells in reading order", icon: "grid" },
-  {
-    id: "free",
-    label: "Free",
-    hint: "Drag nodes anywhere. Shift-drag to select several",
-    icon: "move",
-  },
-];
-
 const Model = Schema.Struct({
   ...AfterglowFields,
-  /** Where this browser keeps its camera, once the snapshot names the notebook's file. */
+  /** What this browser keeps the camera under, once the snapshot names the notebook's file. */
   key: Schema.NullOr(Schema.String),
-  /** Whether the kept camera was read, so the canvas starts where it was left. */
-  restored: Schema.Boolean,
-  camera: Schema.NullOr(Camera),
   sizes: Schema.ReadonlyMap(
     Schema.String,
     Schema.Struct({ width: Schema.Finite, height: Schema.Finite }),
   ),
-  /** The cells picked with Shift or a marquee, which Frame composes. */
+  /** The nodes that hold their live output, or are about to. */
+  near: Schema.Array(Schema.String),
+  /** Which menu is open, and the node a menu at the pointer is about. */
+  menu: Schema.NullOr(Schema.Literals(["pointer", "controls"])),
+  aimed: Schema.NullOr(Schema.String),
+  /** The cells picked with Shift, a marquee or a menu, which Frame composes. */
   picked: Schema.Array(Schema.String),
   /** The spec editor's text while it is open. */
   draft: Schema.NullOr(Schema.String),
   /**
-   * The cells an agent last asked the camera to frame, as it named them. A pane that
-   * opens with the request reads it before its notebook, so the names resolve as it
+   * What the stage was last asked for. An agent names cells as it knows them, and a pane
+   * that opens with its request reads it before its notebook, so the names resolve as it
    * draws.
    */
-  framed: Schema.NullOr(Framed),
+  request: Schema.NullOr(Requested),
+  /** How many requests the menus made, which names the next one. */
+  requests: Schema.Number,
   /** Why the spec editor's text can't apply. */
   problem: Schema.NullOr(Schema.String),
 });
@@ -336,8 +277,8 @@ const CanvasViewDef = Html.component({
   message: CanvasViewMessage,
   events: View.Events,
   reads: { changes: CanvasChanges.CanvasChanges },
-  // The agent's request to frame cells ended with the visit it was made in.
-  restore: (model) => ({ ...model, framed: null }),
+  // Requests and menus ended with the visit they were made in.
+  restore: (model) => ({ ...model, request: null, menu: null, near: [] }),
   queries: {
     notebook: {
       query: Notebook.Live,
@@ -413,8 +354,8 @@ const pointsOf = (
   });
 
 /**
- * The latest arrangements by their inputs, so a render that only moves the camera or
- * changes a result, and a switch back to a recent arrangement, reuse one.
+ * The latest arrangements by their inputs, so a render that only changes a result, and
+ * a switch back to a recent arrangement, reuse one.
  */
 const kept = new Map<string, Arranged>();
 const arrangedFor = (
@@ -425,15 +366,14 @@ const arrangedFor = (
   const free = freeOf(snapshot, canvas);
   const key = JSON.stringify([
     canvas.arrangement,
-    snapshot.cells.map((cell) => [
-      cell.id,
-      cell.engine,
-      kindOf(cell, snapshot.operations),
-    ]),
+    snapshot.cells.map((cell) => {
+      const { width, height } =
+        model.sizes.get(cell.id) ?? shownOf(cell, snapshot.operations).size;
+      return [cell.id, cell.name, cell.engine, width, height];
+    }),
     snapshot.edges.map((edge) => [edge.from, edge.to, edge.names]),
-    [...model.sizes],
     canvas.arrangement === "free" ? [...free] : [],
-    canvas.frames,
+    canvas.frames.map((frame) => [frame.id, model.sizes.get(Spec.nodeOf(frame.id))]),
     canvas.arrangement === "free" ? canvas.positions : relativeOf(canvas),
   ]);
   const found = kept.get(key);
@@ -457,6 +397,69 @@ const arrangedFor = (
   return arranged;
 };
 
+/** An edge on the canvas. */
+interface Link {
+  readonly key: string;
+  readonly from: string;
+  readonly to: string;
+  readonly names: ReadonlyArray<string>;
+  readonly d: string;
+  readonly tip: string;
+  readonly label: { readonly x: number; readonly y: number } | null;
+}
+
+/** What an edge's name is drawn from, on the first edge that carries it. */
+interface Label {
+  readonly link: Link;
+}
+
+/** An arrangement as the stage and the edges take it, made once for each arrangement. */
+const drawings = new WeakMap<
+  Arranged,
+  {
+    readonly places: ReadonlyArray<Place>;
+    readonly links: ReadonlyArray<Link>;
+    readonly labels: ReadonlyArray<Label>;
+  }
+>();
+const drawingOf = (arranged: Arranged, ids: ReadonlyArray<string>) => {
+  const found = drawings.get(arranged);
+  if (found !== undefined) {
+    return found;
+  }
+  const links = arranged.routes.map(({ from, to, names, d, tip, label }) => ({
+    key: JSON.stringify([from, to]),
+    from,
+    to,
+    names,
+    d,
+    tip,
+    label,
+  }));
+  // A value read by several cells is named once, on its first edge.
+  const named = new Set<string>();
+  const labels = links.flatMap((link) => {
+    const value = JSON.stringify([link.from, link.names]);
+    if (link.names.length === 0 || named.has(value)) {
+      return [];
+    }
+    named.add(value);
+    return [{ link }];
+  });
+  const places = ids.flatMap((id) => {
+    const box = arranged.places.get(id);
+    return box === undefined
+      ? []
+      : [{ id, x: box.x, y: box.y, width: box.width, height: box.height }];
+  });
+  const drawing = { places, links, labels };
+  drawings.set(arranged, drawing);
+  return drawing;
+};
+
+const clip = (text: string, length: number) =>
+  text.length > length ? `${text.slice(0, length - 1)}…` : text;
+
 const summaryOf = (cell: Snapshot.Cell, operations: ReadonlyArray<string>) => {
   if (cell.error !== null) {
     return cell.error.name ?? "Error";
@@ -467,7 +470,7 @@ const summaryOf = (cell: Snapshot.Cell, operations: ReadonlyArray<string>) => {
       table.rows === null ? "" : `${table.rows.toLocaleString("en")} rows · `;
     return `${rows}${table.columns.length} columns`;
   }
-  switch (kindOf(cell, operations)) {
+  switch (shownOf(cell, operations).kind) {
     case "frame":
     case "prose":
       return "Text";
@@ -482,34 +485,32 @@ const summaryOf = (cell: Snapshot.Cell, operations: ReadonlyArray<string>) => {
   }
 };
 
-const clip = (text: string, length: number) =>
-  text.length > length ? `${text.slice(0, length - 1)}…` : text;
+/** How a node or an edge relates to the selected cell. */
+type Relation = "selected" | "upstream" | "downstream" | "dim" | undefined;
 
-/** What the cards on this canvas draw with. */
-const cardsOf = (
-  h: { readonly props: View.Props },
-  snapshot: Snapshot.Snapshot,
-): Cards.Context => ({
-  target: View.target(h.props),
-  operations: snapshot.operations,
-  selected: h.props.selected,
-  form: "live",
-});
-
+/** What changes how a card is drawn, compared one by one, so only changed cards draw. */
 const Node = CanvasViewDef.fragment(
   (
     h,
-    snapshot: Snapshot.Snapshot,
     cell: Snapshot.Cell,
-    relation: string | undefined,
-    glowing: ReadonlyMap<string, string>,
+    host: string,
+    notebook: string,
+    operations: ReadonlyArray<string>,
+    relation: Relation,
+    glow: string | undefined,
     readsFrom: string,
+    /** The height the card holds while its output waits, or null once it shows. */
+    waiting: number | null,
   ) => {
-    const selected = h.props.selected === cell.id;
-    const kind = kindOf(cell, snapshot.operations);
+    const selected = relation === "selected";
+    const { kind, size, heavy, clipped } = shownOf(cell, operations);
     const logo = cell.engine === null ? undefined : cellLogo(cell.engine);
     const engine = cell.engine === null ? null : cellEngineLabel(cell.engine);
     const status = cell.status === "outdated" ? "outdated" : statusText(cell);
+    const summary = summaryOf(cell, operations);
+    // A name is cut to the letters that fit rather than by a clip, which the browser
+    // would layer again for every card whenever a frame moves on the screen.
+    const name = clip(cell.label, Math.floor((size.width - 150) / 7.3));
 
     return h.article
       .key(cell.id)
@@ -518,6 +519,10 @@ const Node = CanvasViewDef.fragment(
         "data-node": cell.id,
         "data-status": cell.status,
         "data-kind": kind,
+        "data-heavy": heavy ? "" : undefined,
+        "data-clipped": clipped ? "" : undefined,
+        "data-pending": waiting === null ? undefined : "",
+        "data-low": size.height <= 120 ? "" : undefined,
         "data-relation": relation,
         "data-live": selected ? "" : undefined,
         "aria-current": selected ? "true" : undefined,
@@ -526,13 +531,19 @@ const Node = CanvasViewDef.fragment(
         tabindex: selected ? "0" : "-1",
       })
       .style({
-        width: `${widths[kind]}px`,
+        width: `${size.width}px`,
+        height: waiting === null ? undefined : `${waiting}px`,
+        "--node-width": `${size.width}px`,
+        "--node-height": `${size.height}px`,
         "--label-length": String(cell.label.length),
       })
       .children(
         h.header.class("canvas-node-head").children(
           h.span.class("canvas-node-mark").attr("aria-hidden", "true"),
-          h.span.class("canvas-node-label").children(cell.label),
+          h.span
+            .class("canvas-node-label")
+            .attr("title", name === cell.label ? undefined : cell.label)
+            .children(name),
           logo !== undefined &&
             h.span
               .class("canvas-node-logo")
@@ -549,26 +560,104 @@ const Node = CanvasViewDef.fragment(
         cell.status === "outdated" &&
           cell.detail !== null &&
           h.p.class("canvas-node-reason").children(clip(cell.detail, 120)),
-        h.div
-          .class("canvas-node-body")
-          .children(OutputView(h, cardsOf(h, snapshot), cell)),
+        waiting === null
+          ? // A live output keeps the browser's own menu, to copy from it.
+            (selected
+              ? h.div.class("canvas-node-body").on("contextmenu", () => undefined)
+              : h.div.class("canvas-node-body")
+            ).children(
+              OutputView(
+                h,
+                {
+                  target: { host, notebook },
+                  operations,
+                  selected: null,
+                  form: "live",
+                },
+                cell,
+              ),
+            )
+          : h.div.class("canvas-node-waiting").children(summary),
         h.div
           .class("canvas-node-summary")
           .attr("aria-hidden", "true")
           .children(
             h.span.class("canvas-node-summary-label").children(cell.label),
-            h.span
-              .class("canvas-node-summary-text")
-              .children(summaryOf(cell, snapshot.operations)),
+            h.span.class("canvas-node-summary-text").children(summary),
           ),
-        glowOf(glowing, cell) !== undefined &&
+        glow !== undefined &&
           h.span
-            .key(`glow-${glowOf(glowing, cell)}`)
+            .key(`glow-${glow}`)
             .class("canvas-node-glow")
             .attr("aria-hidden", "true")
             .style({ animationDelay: delayOf(cell.layer) }),
       );
   },
+);
+
+/** A frame whose tiles wait until the camera comes near, at the size it takes. */
+const WaitingFrame = CanvasViewDef.fragment(
+  (h, frame: Canvas.Frame, size: { readonly width: number; readonly height: number }) =>
+    h.section
+      .key(Spec.nodeOf(frame.id))
+      .class("canvas-frame")
+      .attrs({
+        "data-node": Spec.nodeOf(frame.id),
+        "data-heavy": "",
+        "data-pending": "",
+        "aria-label": `Frame: ${frame.title}`,
+        tabindex: "-1",
+      })
+      .style({ width: `${size.width}px`, height: `${size.height}px` })
+      .children(
+        h.header
+          .class("canvas-frame-head")
+          .children(h.span.class("canvas-frame-title").children(frame.title)),
+      ),
+);
+
+const LinkView = CanvasViewDef.fragment(
+  (
+    h,
+    link: Link,
+    crosses: boolean,
+    relation: Relation,
+    state: "flowing" | "outdated" | undefined,
+  ) =>
+    h.g
+      .key(link.key)
+      .class("canvas-edge")
+      .attrs({
+        "data-edge": link.key,
+        "data-crosses": crosses ? "" : undefined,
+        "data-relation": relation,
+        "data-state": state,
+      })
+      .children(
+        h.path.class("canvas-edge-line").attrs({ "data-line": "", d: link.d }),
+        h.path.class("canvas-edge-tip").attrs({ "data-tip": "", d: link.tip }),
+      ),
+);
+
+const LabelView = CanvasViewDef.fragment((h, { link }: Label, relation: Relation) =>
+  h.g
+    .key(`label-${link.key}`)
+    .class("canvas-edge-label")
+    .attrs({
+      "data-edge-label": link.key,
+      "data-relation": relation,
+      "data-hidden": link.label === null ? "" : undefined,
+    })
+    .children(
+      h.svgText
+        .attrs({
+          x: String(link.label?.x ?? 0),
+          y: String(link.label?.y ?? 0),
+          "text-anchor": "middle",
+          dy: "0.35em",
+        })
+        .children(labelText(link.names)),
+    ),
 );
 
 /** What the toolbar says about a canvas whose changes go nowhere, or are not taken. */
@@ -585,75 +674,197 @@ const noteOf = (store: Store): string | null => {
   }
 };
 
-const Toolbar = CanvasViewDef.fragment(
+/** The picked cells, without picked frames. */
+const pickedCells = (model: Model) =>
+  model.picked.filter((id) => !id.startsWith("frame:"));
+
+/** What the menus over the canvas offer now. */
+const factsOf = (store: Store, canvas: Canvas.Canvas, model: Model): Actions.Facts => ({
+  arrangement: canvas.arrangement,
+  composite: store.snapshot.composite && engines(store.snapshot.cells).length > 1,
+  held: store._tag === "Held",
+  picked: pickedCells(model),
+});
+
+const Toolbar = CanvasViewDef.fragment((h, model: Model, facts: Actions.Facts) =>
+  h.div
+    .class("canvas-toolbar")
+    .attr("data-canvas-chrome", "")
+    .children(
+      h.div
+        .class("canvas-arrangements")
+        .attrs({ role: "radiogroup", "aria-label": "Arrangement" })
+        .children(
+          Actions.arrangements.map((option) =>
+            h.button
+              .key(option.id)
+              .class("canvas-arrangement")
+              .attrs({
+                type: "button",
+                role: "radio",
+                "aria-label": option.label,
+                "aria-checked": facts.arrangement === option.id ? "true" : "false",
+                title: option.hint,
+              })
+              .disabled(facts.held || (option.id === "engines" && !facts.composite))
+              .on(
+                "click",
+                CanvasViewMessage.PickedArrangement({ arrangement: option.id }),
+              )
+              .children(Icon(h, option.icon, 15), h.span.children(option.label)),
+          ),
+        ),
+      h.span.class("canvas-toolbar-sep").attr("aria-hidden", "true"),
+      h.button
+        .class("canvas-arrangement")
+        .attrs({
+          type: "button",
+          "aria-label":
+            facts.picked.length === 0
+              ? "Frame"
+              : `Frame ${facts.picked.length} selected cells`,
+          title:
+            facts.picked.length === 0
+              ? "Shift-click or Shift-drag cells, then frame them as a view of their own"
+              : "Frame the selected cells as a view of their own",
+        })
+        .disabled(facts.held || facts.picked.length === 0)
+        .on("click", CanvasViewMessage.ClickedFrameSelection())
+        .children(
+          Icon(h, "frame", 15),
+          h.span.children(
+            facts.picked.length === 0 ? "Frame" : `Frame ${facts.picked.length}`,
+          ),
+        ),
+      h.button
+        .class("canvas-arrangement")
+        .attrs({
+          type: "button",
+          "aria-label": "Spec",
+          "aria-pressed": model.draft === null ? "false" : "true",
+          title: "Write the canvas's frames as JSON",
+        })
+        .on("click", CanvasViewMessage.ClickedSpec())
+        .children(Icon(h, "code", 15), h.span.children("Spec")),
+    ),
+);
+
+/** A menu's items in their groups, a separator between each group. */
+const Entries = CanvasViewDef.fragment(
   (
     h,
-    model: Model,
-    problem: string | null,
-    arrangement: Canvas.Arrangement,
-    composite: boolean,
-    store: Store,
-  ) => {
-    const held = store._tag === "Held";
-    const note = problem ?? noteOf(store);
-    const picked = model.picked.filter((id) => !id.startsWith("frame:"));
+    parts: Pick<ContextMenuParts, "item" | "separator">,
+    groups: ReadonlyArray<Actions.Group>,
+  ) =>
+    groups.flatMap((group, index) => [
+      index > 0 &&
+        parts.separator(h.div.class("md-separator").key(`separator-${group.name}`)),
+      ...group.actions.map((action) =>
+        parts
+          .item({
+            element: h.div.class("md-option").attrs({
+              "data-tone": action.danger === true ? "danger" : undefined,
+              "aria-current": action.checked === true ? "true" : undefined,
+            }),
+            value: action.value,
+          })
+          .children(
+            Icon(h, action.icon, 15),
+            h.span.class("md-option-text").children(action.label),
+            action.checked === true &&
+              h.span.class("md-option-check").children(Icon(h, "check", 14)),
+          ),
+      ),
+    ]),
+);
+
+const itemsOf = (groups: ReadonlyArray<Actions.Group>) =>
+  groups.flatMap((group) =>
+    group.actions.map(({ value, label, disabled }) => ({
+      value,
+      label,
+      disabled: disabled === true,
+    })),
+  );
+
+/** The canvas's one control in a narrow pane: the overview, the cards in turn, and a menu. */
+const Pill = CanvasViewDef.fragment(
+  (h, store: Store, model: Model, groups: ReadonlyArray<Actions.Group>) => {
+    const cells = store.snapshot.cells;
+    const at = cells.findIndex((cell) => cell.id === h.props.selected);
+    const count = `${cells.length} ${cells.length === 1 ? "cell" : "cells"}`;
+    const step = (camera: "previous" | "next", label: string) =>
+      h.button
+        .class("canvas-pill-button")
+        .attrs({ type: "button", "data-camera": camera, "aria-label": label })
+        .children(Icon(h, "chevron-down", 18));
     return h.div
-      .class("canvas-toolbar")
-      .attr("data-canvas-chrome", "")
+      .class("canvas-pill")
+      .attrs({ "data-canvas-chrome": "", role: "toolbar", "aria-label": "Canvas" })
       .children(
-        h.div
-          .class("canvas-arrangements")
-          .attrs({ role: "radiogroup", "aria-label": "Arrangement" })
-          .children(
-            arrangements.map((option) =>
-              h.button
-                .key(option.id)
-                .class("canvas-arrangement")
-                .attrs({
-                  type: "button",
-                  role: "radio",
-                  "aria-label": option.label,
-                  "aria-checked": arrangement === option.id ? "true" : "false",
-                  title: option.hint,
-                })
-                .disabled(held || (option.id === "engines" && !composite))
-                .on(
-                  "click",
-                  CanvasViewMessage.PickedArrangement({ arrangement: option.id }),
-                )
-                .children(Icon(h, option.icon, 15), h.span.children(option.label)),
-            ),
-          ),
-        h.span.class("canvas-toolbar-sep").attr("aria-hidden", "true"),
         h.button
-          .class("canvas-arrangement")
+          .class("canvas-pill-button")
           .attrs({
             type: "button",
+            "data-camera": "overview",
+            "aria-label": "Show every card, or go back",
+          })
+          .children(Icon(h, "fit", 18)),
+        step("previous", "Previous card"),
+        h.button
+          .class("canvas-pill-card")
+          .attrs({
+            type: "button",
+            "data-camera": "selection",
             "aria-label":
-              picked.length === 0 ? "Frame" : `Frame ${picked.length} selected cells`,
-            title:
-              picked.length === 0
-                ? "Shift-click or Shift-drag cells, then frame them as a view of their own"
-                : "Frame the selected cells as a view of their own",
+              at === -1
+                ? count
+                : `Show ${cells[at]?.label}, card ${at + 1} of ${cells.length}`,
           })
-          .disabled(held || picked.length === 0)
-          .on("click", CanvasViewMessage.ClickedFrameSelection())
           .children(
-            Icon(h, "frame", 15),
-            h.span.children(picked.length === 0 ? "Frame" : `Frame ${picked.length}`),
+            h.span.class("canvas-pill-label").children(cells[at]?.label ?? count),
+            at !== -1 &&
+              h.span
+                .class("canvas-pill-count")
+                .children(`${at + 1} of ${cells.length}`),
           ),
-        h.button
-          .class("canvas-arrangement")
-          .attrs({
-            type: "button",
-            "aria-label": "Spec",
-            "aria-pressed": model.draft === null ? "false" : "true",
-            title: "Write the canvas's frames as JSON",
-          })
-          .on("click", CanvasViewMessage.ClickedSpec())
-          .children(Icon(h, "code", 15), h.span.children("Spec")),
-        note !== null &&
-          h.span.class("canvas-toolbar-note").attr("role", "status").children(note),
+        step("next", "Next card"),
+        Menu(h, {
+          key: "canvas-menu",
+          props: {
+            open: model.menu === "controls",
+            items: itemsOf(groups),
+            side: "top",
+            align: "end",
+            sideOffset: 8,
+          },
+          onEmit: {
+            RequestedOpen: () => CanvasViewMessage.RequestedMenu({ at: "controls" }),
+            RequestedClose: () => CanvasViewMessage.ClosedMenu(),
+            Picked: ({ value }) =>
+              CanvasViewMessage.PickedAction({ node: null, action: value }),
+            Highlighted: () => undefined,
+            RequestedQuery: () => undefined,
+            Settled: () => undefined,
+          },
+          view: (menu) =>
+            h.div.children(
+              menu
+                .trigger({
+                  element: h.button
+                    .class("canvas-pill-button")
+                    .attrs({ "aria-label": "Canvas options" }),
+                })
+                .children(Icon(h, "more", 18)),
+              menu
+                .positioner(h.div.class("md-positioner"))
+                .children(
+                  menu
+                    .popup(h.div.class("md-popup canvas-menu"))
+                    .children(model.menu === "controls" && Entries(h, menu, groups)),
+                ),
+            ),
+        }),
       );
   },
 );
@@ -755,38 +966,61 @@ const Zoom = CanvasViewDef.fragment((h) =>
     ),
 );
 
-const Board = CanvasViewDef.fragment((h, store: Store, model: Model) => {
-  const { snapshot } = store;
-  const canvas = canvasOf(snapshot, h);
-  const arranged = arrangedFor(snapshot, canvas, model);
-  const selected = h.props.selected;
-  const byId = new Map(snapshot.cells.map((cell) => [cell.id, cell]));
+/** A cell's upstream and downstream, computed once for each selection of a snapshot. */
+const around = (snapshot: Snapshot.Snapshot, selected: string | null) => {
   const up =
     selected === null ? new Set<string>() : Snapshot.upstream(snapshot, selected);
   const down =
     selected === null ? new Set<string>() : Snapshot.downstream(snapshot, selected);
-  const relationOf = (id: string) =>
-    selected === null
-      ? undefined
-      : id === selected
-        ? "selected"
-        : up.has(id)
+  return {
+    node: (id: string): Relation =>
+      selected === null
+        ? undefined
+        : id === selected
+          ? "selected"
+          : up.has(id)
+            ? "upstream"
+            : down.has(id)
+              ? "downstream"
+              : "dim",
+    link: ({ from, to }: Link): Relation =>
+      selected === null
+        ? undefined
+        : (to === selected || up.has(to)) && up.has(from)
           ? "upstream"
-          : down.has(id)
+          : (from === selected || down.has(from)) && down.has(to)
             ? "downstream"
-            : "dim";
-  const linkRelation = (from: string, to: string) => {
-    if (selected === null) {
-      return undefined;
-    }
-    if ((to === selected || up.has(to)) && up.has(from)) {
-      return "upstream";
-    }
-    if ((from === selected || down.has(from)) && down.has(to)) {
-      return "downstream";
-    }
-    return "dim";
+            : "dim",
   };
+};
+
+/** What each cell reads from which others, in words for a screen reader. */
+const readings = (
+  links: ReadonlyArray<Link>,
+  cells: ReadonlyMap<string, Snapshot.Cell>,
+) => {
+  const reads = new Map<string, Array<string>>();
+  for (const { from, to, names } of links) {
+    const list = reads.get(to) ?? [];
+    list.push(`reads ${names.join(", ")} from ${cells.get(from)?.label ?? from}`);
+    reads.set(to, list);
+  }
+  return reads;
+};
+
+const Board = CanvasViewDef.fragment((h, store: Store, model: Model) => {
+  const { snapshot } = store;
+  const { host, notebook, selected } = h.props;
+  const { operations } = snapshot;
+  const canvas = canvasOf(snapshot, h);
+  const arranged = arrangedFor(snapshot, canvas, model);
+  const frames = canvas.frames.map((frame) => ({ frame, id: Spec.nodeOf(frame.id) }));
+  const ids = [...snapshot.cells.map((cell) => cell.id), ...frames.map(({ id }) => id)];
+  const { places, links, labels } = drawingOf(arranged, ids);
+  const byId = new Map(snapshot.cells.map((cell) => [cell.id, cell]));
+  const relation = around(snapshot, selected);
+  const reads = readings(links, byId);
+  const near = new Set(model.near);
   const linkState = (to: string) => {
     const status = byId.get(to)?.status;
     return status === "running" || status === "queued"
@@ -795,200 +1029,205 @@ const Board = CanvasViewDef.fragment((h, store: Store, model: Model) => {
         ? "outdated"
         : undefined;
   };
-  const reads = (cell: Snapshot.Cell) =>
-    arranged.routes
-      .filter((route) => route.to === cell.id)
-      .map(
-        (route) =>
-          `reads ${route.names.join(", ")} from ${byId.get(route.from)?.label ?? route.from}`,
-      )
-      .join("; ");
-  const ids = [
-    ...snapshot.cells.map((cell) => cell.id),
-    ...canvas.frames.map((frame) => Spec.nodeOf(frame.id)),
-  ];
-  const ready = ids.every((id) => model.sizes.has(id));
-  const labelled = new Set<string>();
-  const links = arranged.routes.map((route) => ({
-    key: JSON.stringify([route.from, route.to]),
-    from: route.from,
-    to: route.to,
-    d: route.d,
-    tip: route.tip,
-    label: route.label,
-  }));
+  // Cards that cost little are drawn at once and measured before the canvas shows.
+  const ready = snapshot.cells.every(
+    (cell) => model.sizes.has(cell.id) || shownOf(cell, operations).heavy,
+  );
+  const facts = factsOf(store, canvas, model);
+  const own = Actions.canvasActions(facts);
+  const aimedNode =
+    model.aimed !== null && ids.includes(model.aimed) ? model.aimed : null;
+  const aimed = aimedNode === null ? own : Actions.nodeActions(aimedNode, facts);
+  const note =
+    CanvasChanges.of(h.reads.changes, View.target(h.props)).problem ?? noteOf(store);
 
   return h.div
     .class("canvas")
     .attrs({ "data-arrangement": canvas.arrangement })
     .onMount(
       Stage({
-        places: ids.flatMap((id) => {
-          const box = arranged.places.get(id);
-          return box === undefined
-            ? []
-            : [{ id, x: box.x, y: box.y, width: box.width, height: box.height }];
-        }),
+        places,
         links,
         free: canvas.arrangement === "free",
         movable: store._tag !== "Held",
         arrangement: canvas.arrangement,
         selected,
-        ready: ready && model.restored,
-        camera: model.camera,
-        framed:
-          model.framed === null
+        ready: ready && model.key !== null,
+        key: model.key ?? "",
+        request:
+          model.request === null
             ? null
             : {
-                key: model.framed.key,
-                cells: model.framed.cells.flatMap((reference) =>
-                  Option.toArray(
-                    Option.fromNullishOr(Bridge.cellOf(snapshot, reference)?.id),
-                  ),
+                ...model.request,
+                cells: model.request.cells.map(
+                  (reference) => Bridge.cellOf(snapshot, reference)?.id ?? reference,
                 ),
               },
       }).pipe(Mount.map(toMessage)),
     )
     .children(
+      ContextMenu(h, {
+        key: "canvas-context",
+        props: { open: model.menu === "pointer", items: itemsOf(aimed) },
+        onEmit: {
+          RequestedOpen: () => CanvasViewMessage.RequestedMenu({ at: "pointer" }),
+          RequestedClose: () => CanvasViewMessage.ClosedMenu(),
+          Picked: ({ value }) =>
+            CanvasViewMessage.PickedAction({ node: aimedNode, action: value }),
+          Highlighted: () => undefined,
+          Settled: () => undefined,
+        },
+        view: (menu) =>
+          h.div.class("canvas-area").children(
+            menu
+              .trigger(
+                h.div.class("canvas-viewport").attrs({
+                  "data-canvas-viewport": "",
+                  tabindex: "0",
+                  role: "region",
+                  "aria-label": "Results canvas",
+                  "aria-describedby": "canvas-keys",
+                }),
+              )
+              .children(
+                h.div
+                  .class("canvas-ground")
+                  .attrs({ "data-canvas-ground": "", "aria-hidden": "true" }),
+                h.div
+                  .class("canvas-layer")
+                  .attr("data-canvas-layer", "")
+                  .children(
+                    h.div
+                      .class("canvas-sheet")
+                      .attr("data-canvas-sheet", "")
+                      .children(
+                        arranged.lanes.map((lane) => {
+                          const logo = cellLogo(lane.engine);
+                          return h.div
+                            .key(`lane-${lane.engine}`)
+                            .class("canvas-lane")
+                            .attr("aria-hidden", "true")
+                            .style({
+                              transform: `translate(${lane.x}px, ${lane.y}px)`,
+                              width: `${lane.width}px`,
+                              height: `${lane.height}px`,
+                            })
+                            .children(
+                              h.span
+                                .class("canvas-lane-title")
+                                .children(
+                                  logo !== undefined && Logo(h, logo, 14),
+                                  lane.title,
+                                ),
+                            );
+                        }),
+                        h.svg
+                          .class("canvas-edges")
+                          .attrs({ "aria-hidden": "true", width: "1", height: "1" })
+                          .children(
+                            links.map((link) =>
+                              h.lazy(
+                                LinkView,
+                                link,
+                                Composite.crosses(
+                                  byId.get(link.from)?.engine ?? null,
+                                  byId.get(link.to)?.engine ?? null,
+                                ),
+                                relation.link(link),
+                                linkState(link.to),
+                              ),
+                            ),
+                            labels.map((label) =>
+                              h.lazy(LabelView, label, relation.link(label.link)),
+                            ),
+                          ),
+                        snapshot.cells.map((cell) => {
+                          const { heavy, size } = shownOf(cell, operations);
+                          return h.lazy(
+                            Node,
+                            cell,
+                            host,
+                            notebook,
+                            operations,
+                            relation.node(cell.id),
+                            glowOf(model.glowing, cell),
+                            reads.get(cell.id)?.join("; ") ?? "",
+                            heavy && !near.has(cell.id)
+                              ? (model.sizes.get(cell.id)?.height ?? size.height)
+                              : null,
+                          );
+                        }),
+                        frames.map(({ frame, id }) =>
+                          near.has(id)
+                            ? FrameView(
+                                h,
+                                {
+                                  target: { host, notebook },
+                                  operations,
+                                  selected,
+                                  form: "live",
+                                },
+                                snapshot.cells,
+                                frame,
+                                CanvasViewMessage.ClickedRemoveFrame({ id: frame.id }),
+                              ).attr("data-heavy", "")
+                            : WaitingFrame(h, frame, model.sizes.get(id) ?? frameSize),
+                        ),
+                        h.svg.class("canvas-guides").attrs({
+                          "data-canvas-guides": "",
+                          "aria-hidden": "true",
+                          width: "1",
+                          height: "1",
+                        }),
+                      ),
+                  ),
+                h.div
+                  .class("canvas-marquee")
+                  .attrs({ "data-canvas-marquee": "", "aria-hidden": "true" }),
+              ),
+            menu
+              .positioner(h.div.class("md-positioner"))
+              .children(
+                menu
+                  .popup(h.div.class("md-popup canvas-menu"))
+                  .children(
+                    model.menu === "pointer" &&
+                      h.div
+                        .class("md-sheet-title")
+                        .children(
+                          byId.get(aimedNode ?? "")?.label ??
+                            frames.find(({ id }) => id === aimedNode)?.frame.title ??
+                            "Canvas",
+                        ),
+                    model.menu === "pointer" && Entries(h, menu, aimed),
+                  ),
+              ),
+          ),
+      }),
+      Toolbar(h, model, facts),
+      Zoom(h),
+      Pill(h, store, model, own),
+      note !== null &&
+        h.p
+          .class("canvas-note")
+          .attrs({ role: "status", "data-canvas-chrome": "" })
+          .children(note),
       h.div
-        .class("canvas-viewport")
+        .class("canvas-minimap")
         .attrs({
-          "data-canvas-viewport": "",
-          tabindex: "0",
-          role: "region",
-          "aria-label": "Results canvas",
-          "aria-describedby": "canvas-keys",
+          "data-canvas-minimap": "",
+          "data-canvas-chrome": "",
+          "aria-hidden": "true",
         })
         .children(
-          h.div
-            .class("canvas-layer")
-            .attr("data-canvas-layer", "")
-            .children(
-              arranged.lanes.map((lane) => {
-                const logo = cellLogo(lane.engine);
-                return h.div
-                  .key(`lane-${lane.engine}`)
-                  .class("canvas-lane")
-                  .attr("aria-hidden", "true")
-                  .style({
-                    transform: `translate(${lane.x}px, ${lane.y}px)`,
-                    width: `${lane.width}px`,
-                    height: `${lane.height}px`,
-                  })
-                  .children(
-                    h.span
-                      .class("canvas-lane-title")
-                      .children(logo !== undefined && Logo(h, logo, 14), lane.title),
-                  );
-              }),
-              h.svg
-                .class("canvas-edges")
-                .attrs({ "aria-hidden": "true", width: "1", height: "1" })
-                .children(
-                  links.map((link) => {
-                    const from = byId.get(link.from);
-                    const to = byId.get(link.to);
-                    const crosses = Composite.crosses(
-                      from?.engine ?? null,
-                      to?.engine ?? null,
-                    );
-                    return h.g
-                      .key(link.key)
-                      .class("canvas-edge")
-                      .attrs({
-                        "data-edge": link.key,
-                        "data-crosses": crosses ? "" : undefined,
-                        "data-relation": linkRelation(link.from, link.to),
-                        "data-state": linkState(link.to),
-                      })
-                      .children(
-                        h.path
-                          .class("canvas-edge-line")
-                          .attrs({ "data-line": "", d: link.d }),
-                        h.path
-                          .class("canvas-edge-tip")
-                          .attrs({ "data-tip": "", d: link.tip }),
-                      );
-                  }),
-                  arranged.routes.map((route, at) => {
-                    const link = links[at];
-                    // A value read by several cells is named once, on its first edge.
-                    const named = JSON.stringify([route.from, route.names]);
-                    if (
-                      link === undefined ||
-                      route.names.length === 0 ||
-                      labelled.has(named)
-                    ) {
-                      return null;
-                    }
-                    labelled.add(named);
-                    return h.g
-                      .key(`label-${link.key}`)
-                      .class("canvas-edge-label")
-                      .attrs({
-                        "data-edge-label": link.key,
-                        "data-relation": linkRelation(route.from, route.to),
-                        transform:
-                          route.label === null
-                            ? ""
-                            : `translate(${route.label.x} ${route.label.y})`,
-                      })
-                      .children(
-                        h.svgText
-                          .attrs({ "text-anchor": "middle", dy: "0.35em" })
-                          .children(labelText(route.names)),
-                      );
-                  }),
-                ),
-              snapshot.cells.map((cell) =>
-                Node(
-                  h,
-                  snapshot,
-                  cell,
-                  relationOf(cell.id),
-                  model.glowing,
-                  reads(cell),
-                ),
-              ),
-              canvas.frames.map((frame) =>
-                FrameView(
-                  h,
-                  cardsOf(h, snapshot),
-                  snapshot.cells,
-                  frame,
-                  CanvasViewMessage.ClickedRemoveFrame({ id: frame.id }),
-                ),
-              ),
-              h.svg.class("canvas-guides").attrs({
-                "data-canvas-guides": "",
-                "aria-hidden": "true",
-                width: "1",
-                height: "1",
-              }),
-            ),
-          h.div
-            .class("canvas-marquee")
-            .attrs({ "data-canvas-marquee": "", "aria-hidden": "true" }),
+          h.canvas,
+          h.div.class("canvas-minimap-view").attr("data-map-view", ""),
         ),
-      Toolbar(
-        h,
-        model,
-        CanvasChanges.of(h.reads.changes, View.target(h.props)).problem,
-        canvas.arrangement,
-        snapshot.composite && engines(snapshot.cells).length > 1,
-        store,
-      ),
-      Zoom(h),
-      h.canvas.class("canvas-minimap").attrs({
-        "data-canvas-minimap": "",
-        "data-canvas-chrome": "",
-        "aria-hidden": "true",
-      }),
       model.draft !== null && Editor(h, model.draft, model.problem),
       sx(h.p, stylex.attrs(kitStyles.srOnly))
         .attr("id", "canvas-keys")
         .children(
-          "Arrow keys move between cells along the graph. Enter opens the cell in the Notebook view. Escape clears the selection. Plus and minus zoom, Shift 1 fits every cell.",
+          "Arrow keys move between cells along the graph. Enter opens the cell in the Notebook view. Escape clears the selection. Plus and minus zoom, Shift 1 fits every cell. The Menu key opens a cell's actions.",
         ),
     );
 });
@@ -1016,37 +1255,112 @@ const changed = (props: View.Props, store: Store, patch: Canvas.Patch) =>
     shared: store._tag === "Shared",
   });
 
-const CanvasViewNoDeps = CanvasViewDef.make({
-  init: () => ({
-    ...initial,
-    key: null,
-    restored: false,
-    camera: null,
-    sizes: new Map(),
-    picked: [],
-    draft: null,
-    problem: null,
-    framed: null,
-  }),
-  update: {
-    TouchedCells: ($, { cells, key }) => {
+const CanvasViewUpdate = CanvasViewDef.update(($, message) => {
+  const arrangeAs = (arrangement: Arrangement) => {
+    const store = changeable($.queries);
+    if (store === undefined) {
+      return $.model;
+    }
+    const { snapshot } = store;
+    const canvas = canvasOf(snapshot, $);
+    if (arrangement === canvas.arrangement) {
+      return $.model;
+    }
+    // The first switch to Free keeps the places the user is looking at.
+    const positions =
+      arrangement === "free" && Object.keys(canvas.positions).length === 0
+        ? Object.fromEntries(
+            pointsOf(snapshot, canvas, arrangedFor(snapshot, canvas, $.model).places),
+          )
+        : {};
+    return $.send(
+      CanvasChanges.CanvasChanges,
+      changed($.props, store, { arrangement, positions }),
+    );
+  };
+  const framePicked = () => {
+    const store = changeable($.queries);
+    if (store === undefined) {
+      return $.model;
+    }
+    const { snapshot } = store;
+    // A frame names its cells by name, which every format keeps, or by id for a
+    // cell without a name.
+    const names = $.model.picked.flatMap((id) => {
+      const cell = Snapshot.cell(snapshot, id);
+      return cell === undefined ? [] : [cell.name === "_" ? cell.id : cell.name];
+    });
+    if (names.length === 0) {
+      return $.model;
+    }
+    const frames = canvasOf(snapshot, $).frames;
+    const title = `Frame ${frames.length + 1}`;
+    const frame = Spec.frameOf(
+      Spec.idFor(title, new Set(frames.map((entry) => entry.id))),
+      title,
+      names,
+    );
+    return $.evolve({
+      picked: [],
+      draft: $.model.draft === null ? null : Spec.print([...frames, frame]),
+    }).send(CanvasChanges.CanvasChanges, changed($.props, store, { frames: [frame] }));
+  };
+  const removeFrame = (id: string) => {
+    const store = changeable($.queries);
+    if (store === undefined) {
+      return $.model;
+    }
+    const { frames } = canvasOf(store.snapshot, $);
+    return $.evolve({
+      draft:
+        $.model.draft === null
+          ? null
+          : Spec.print(frames.filter((frame) => frame.id !== id)),
+    }).send(
+      CanvasChanges.CanvasChanges,
+      changed($.props, store, { remove_frames: [id] }),
+    );
+  };
+  const toggleSpec = () => {
+    const store = stored($.queries);
+    return $.evolve({
+      draft:
+        $.model.draft === null
+          ? Spec.print(store === undefined ? [] : canvasOf(store.snapshot, $).frames)
+          : null,
+      problem: null,
+    });
+  };
+  /** Asks the stage for what a menu offers on `node`. */
+  const request = (act: (typeof Requested.Type)["act"], node: string | null) =>
+    $.evolve({
+      requests: $.model.requests + 1,
+      request: {
+        key: `menu-${$.model.requests}`,
+        act,
+        cells: node === null ? [] : [node],
+      },
+    });
+
+  return CanvasViewMessage.match(message, {
+    TouchedCells: ({ cells, key }) => {
       const snapshot = Notebook.ready($.queries.notebook);
       return snapshot === undefined
         ? $.model
         : $.evolve(touch($.model, snapshot, cells, key));
     },
-    AgentFramed: ($, { key, cells }) =>
-      $.model.framed?.key === key ? $.model : $.evolve({ framed: { key, cells } }),
-    StageFramed: ($, { key }) =>
+    AgentFramed: ({ key, cells }) =>
+      $.model.request?.key === key
+        ? $.model
+        : $.evolve({ request: { key, act: "frame", cells } }),
+    StageFramed: ({ key }) =>
       $.run(Bridge.FramedCanvas.make({ key }).pipe(Command.asNoop)),
-    ChangedNotebook: ($, { results, path, named }) => {
+    ChangedNotebook: ({ results, path, named }) => {
       const key = named ? keyOf($.props, path) : null;
       const next = $.evolve(observe($.model, results));
-      return key !== null && key !== $.model.key
-        ? next.evolve({ key, restored: false }).run(ReadCamera.make({ key }))
-        : next;
+      return key === null ? next : next.evolve({ key });
     },
-    ChangedLayout: ($) => {
+    ChangedLayout: () => {
       const target = View.target($.props);
       // Changes that had nowhere to go are kept once the document gets a layout file.
       return stored($.queries)?._tag === "Shared" &&
@@ -1057,35 +1371,12 @@ const CanvasViewNoDeps = CanvasViewDef.make({
           )
         : $.model;
     },
-    LoadedCamera: ($, { key, camera }) =>
-      key === $.model.key ? $.evolve({ restored: true, camera }) : $.model,
-    PickedArrangement: ($, { arrangement }) => {
-      const store = changeable($.queries);
-      if (store === undefined) {
-        return $.model;
-      }
-      const { snapshot } = store;
-      const canvas = canvasOf(snapshot, $);
-      if (arrangement === canvas.arrangement) {
-        return $.model;
-      }
-      // The first switch to Free keeps the places the user is looking at.
-      const positions =
-        arrangement === "free" && Object.keys(canvas.positions).length === 0
-          ? Object.fromEntries(
-              pointsOf(snapshot, canvas, arrangedFor(snapshot, canvas, $.model).places),
-            )
-          : {};
-      return $.send(
-        CanvasChanges.CanvasChanges,
-        changed($.props, store, { arrangement, positions }),
-      );
-    },
-    MeasuredNodes: ($, { sizes }) =>
+
+    MeasuredNodes: ({ sizes }) =>
       $.evolve({
         sizes: new Map(sizes.map(({ id, width, height }) => [id, { width, height }])),
       }),
-    MovedNodes: ($, { positions }) => {
+    MovedNodes: ({ positions }) => {
       const store = changeable($.queries);
       if (store === undefined) {
         return $.model;
@@ -1110,73 +1401,16 @@ const CanvasViewNoDeps = CanvasViewDef.make({
         }),
       );
     },
-    PickedNodes: ($, { ids }) => $.evolve({ picked: ids }),
-    SelectedNode: ($, { cell }) => $.emit(View.Events.Selected({ cell })),
-    OpenedNode: ($, { cell }) => $.emit(View.Events.Opened({ cell, view: "notebook" })),
-    SettledCamera: ($, { camera }) =>
-      $.model.key === null || !$.model.restored
-        ? $.evolve({ camera })
-        : $.evolve({ camera }).run(
-            WriteCamera.make({ key: $.model.key, camera }).pipe(Command.asNoop),
-          ),
-    ClickedFrameSelection: ($) => {
-      const store = changeable($.queries);
-      if (store === undefined) {
-        return $.model;
-      }
-      const { snapshot } = store;
-      // A frame names its cells by name, which every format keeps, or by id for a
-      // cell without a name.
-      const names = $.model.picked.flatMap((id) => {
-        const cell = Snapshot.cell(snapshot, id);
-        return cell === undefined ? [] : [cell.name === "_" ? cell.id : cell.name];
-      });
-      if (names.length === 0) {
-        return $.model;
-      }
-      const frames = canvasOf(snapshot, $).frames;
-      const title = `Frame ${frames.length + 1}`;
-      const frame = Spec.frameOf(
-        Spec.idFor(title, new Set(frames.map((entry) => entry.id))),
-        title,
-        names,
-      );
-      return $.evolve({
-        picked: [],
-        draft: $.model.draft === null ? null : Spec.print([...frames, frame]),
-      }).send(
-        CanvasChanges.CanvasChanges,
-        changed($.props, store, { frames: [frame] }),
-      );
-    },
-    ClickedRemoveFrame: ($, { id }) => {
-      const store = changeable($.queries);
-      if (store === undefined) {
-        return $.model;
-      }
-      const { frames } = canvasOf(store.snapshot, $);
-      return $.evolve({
-        draft:
-          $.model.draft === null
-            ? null
-            : Spec.print(frames.filter((frame) => frame.id !== id)),
-      }).send(
-        CanvasChanges.CanvasChanges,
-        changed($.props, store, { remove_frames: [id] }),
-      );
-    },
-    ClickedSpec: ($) => {
-      const store = stored($.queries);
-      return $.evolve({
-        draft:
-          $.model.draft === null
-            ? Spec.print(store === undefined ? [] : canvasOf(store.snapshot, $).frames)
-            : null,
-        problem: null,
-      });
-    },
-    ChangedSpecDraft: ($, { text }) => $.evolve({ draft: text }),
-    SubmittedSpec: ($) => {
+    PickedNodes: ({ ids }) => $.evolve({ picked: ids }),
+    SelectedNode: ({ cell }) => $.emit(View.Events.Selected({ cell })),
+    OpenedNode: ({ cell }) => $.emit(View.Events.Opened({ cell, view: "notebook" })),
+    NearedNodes: ({ ids }) => $.evolve({ near: ids }),
+    AimedMenu: ({ node }) =>
+      $.model.aimed === node ? $.model : $.evolve({ aimed: node }),
+    RequestedMenu: ({ at }) => $.evolve({ menu: at }),
+    ClosedMenu: () => $.evolve({ menu: null }),
+    ChangedSpecDraft: ({ text }) => $.evolve({ draft: text }),
+    SubmittedSpec: () => {
       const parsed = Spec.parse($.model.draft ?? "");
       if ("problem" in parsed) {
         return $.evolve({ problem: parsed.problem });
@@ -1194,7 +1428,56 @@ const CanvasViewNoDeps = CanvasViewDef.make({
         changed($.props, store, { frames: parsed.frames, remove_frames: removed }),
       );
     },
-  },
+    PickedArrangement: ({ arrangement }) => arrangeAs(arrangement),
+    ClickedFrameSelection: framePicked,
+    ClickedRemoveFrame: ({ id }) => removeFrame(id),
+    ClickedSpec: toggleSpec,
+    // A menu asks to close as it reports the pick, so the pick only acts.
+    PickedAction: ({ node, action }) => {
+      const arrangement = Actions.arrangementOf(action);
+      if (arrangement !== undefined) {
+        return arrangeAs(arrangement);
+      }
+      switch (action) {
+        case "fit":
+        case "actual":
+        case "pick":
+        case "unpick":
+          return request(action, node);
+        case "show":
+          return request(node?.startsWith("frame:") ? "frame" : "read", node);
+        case "open":
+          return node === null
+            ? $.model
+            : $.emit(View.Events.Opened({ cell: node, view: "notebook" }));
+        case "remove":
+          return node === null ? $.model : removeFrame(node.slice("frame:".length));
+        case "frame":
+          return framePicked();
+        case "spec":
+          return toggleSpec();
+        default:
+          return $.model;
+      }
+    },
+  });
+});
+
+export const CanvasView = CanvasViewDef.make({
+  init: () => ({
+    ...initial,
+    key: null,
+    sizes: new Map(),
+    near: [],
+    menu: null,
+    aimed: null,
+    picked: [],
+    draft: null,
+    problem: null,
+    request: null,
+    requests: 0,
+  }),
+  update: CanvasViewUpdate,
   subscriptions: ({ props }) => [
     agentCalls(props, (touched) => CanvasViewMessage.TouchedCells(touched)),
     Bridge.framing((framing) => CanvasViewMessage.AgentFramed(framing)),
@@ -1216,8 +1499,3 @@ const CanvasViewNoDeps = CanvasViewDef.make({
           : Board(h, storeOf(snapshot, h.queries.layout), model),
     }),
 });
-
-/** The Canvas view, with the commands that keep this browser's camera. */
-export const CanvasView = CanvasViewNoDeps.pipe(
-  Component.provide([ReadCamera.layer, WriteCamera.layer]),
-);

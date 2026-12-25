@@ -318,20 +318,17 @@ const fitCanvas = (tab: Playwright.Page) =>
       });
     }
     document.querySelector<HTMLElement>('[data-camera="fit"]')?.click();
-    // The camera flies to its fit, so read it once it holds still for a few frames.
-    const layer = document.querySelector<HTMLElement>("[data-canvas-layer]");
-    const transform = () => (layer === null ? "" : getComputedStyle(layer).transform);
-    let last = transform();
-    let still = 0;
-    for (let waited = 0; waited < 10_000 && still < 4; waited += 100) {
+    // The camera flies to its fit, and the stage names the zoom it rests at.
+    const canvas = document.querySelector<HTMLElement>(".canvas");
+    for (let waited = 0; waited < 10_000; waited += 50) {
       await new Promise((resolve) => {
-        setTimeout(resolve, 100);
+        setTimeout(resolve, 50);
       });
-      const now = transform();
-      still = now === last ? still + 1 : 0;
-      last = now;
+      if (canvas?.dataset.moving === undefined) {
+        break;
+      }
     }
-    const zoom = layer === null ? 1 : new DOMMatrixReadOnly(last).a;
+    const zoom = Number(canvas?.dataset.scale ?? "1");
     const boxes = [...document.querySelectorAll("[data-canvas-layer] [data-node]")].map(
       (node) => node.getBoundingClientRect(),
     );

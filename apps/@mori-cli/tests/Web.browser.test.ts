@@ -1900,6 +1900,7 @@ it("offers every view but Database without a catalog, names an unregistered pane
     expect(await graph.getByRole("region", { name: "Selected cell" }).count()).toBe(0);
     await page.setViewportSize({ width: 390, height: 844 });
     await expect.poll(async () => (await graph.boundingBox())?.width).toBe(390);
+    await graph.getByRole("button", { name: "Legend" }).click();
     const legend = await graph.getByRole("list", { name: "Legend" }).boundingBox();
     const drawing = await graph.locator(".graph-scroll").boundingBox();
     if (legend === null || drawing === null) {

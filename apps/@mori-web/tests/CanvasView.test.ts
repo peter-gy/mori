@@ -1,12 +1,18 @@
-/** What the Canvas view does with a drag, by what it knows of the canvas's layout file. */
+/**
+ * What the Canvas view does with a drag, by what it knows of the canvas's layout file, and
+ * which cards draw their outputs.
+ */
 import { HtmlLocator, HtmlScene } from "effect/ui/html/testing";
+import { Menu, MenuEvents } from "effect/ui/kit";
 import { Locator } from "effect/ui/testing";
 import * as Canvas from "@mori/protocol/Canvas";
 import * as CanvasWrites from "@mori/view/CanvasWrites";
 import type * as Layout from "@mori/view/Layout";
+import { RenderFrame } from "@mori/render/Frame";
 import { assert, describe, it } from "@effect/vitest";
 import * as CanvasChanges from "../src/views/canvas/CanvasChanges.ts";
 import { CanvasView, Stage } from "../src/views/canvas/CanvasView.ts";
+import * as View from "@mori/view/View";
 import { forecast } from "./notebooks.ts";
 
 const props = { host: "python", notebook: "n1", selected: null };
@@ -119,5 +125,61 @@ describe("CanvasView on a notebook with a layout file", () => {
         CanvasChanges.CanvasChanges,
         CanvasChanges.CanvasChangesMessage.SharedCanvas({ target }),
       );
+  });
+});
+
+/** The notebook with an HTML output in each of its cells. */
+const pages = {
+  ...notebook,
+  cells: notebook.cells.map((cell) => ({
+    ...cell,
+    output: { mimetype: "text/html", data: `<p>${cell.id}</p>` },
+  })),
+};
+const outputs = Locator.attr("class", "media media-frame");
+const waiting = Locator.attr("data-pending", "");
+const drawn = RenderFrame({ html: "<p>forecast</p>" });
+const card = (name: string) =>
+  HtmlLocator.role("article", { name: new RegExp(`^${name},`) });
+
+describe("CanvasView's cards", () => {
+  it("draws an output that costs much only once the camera comes near", () => {
+    open()
+      .loaded("notebook", pages)
+      .loaded("layout", file("e1"))
+      .expect(outputs)
+      .toBeAbsent()
+      .expect(waiting)
+      .toHaveCount(3)
+      .mounted(Stage, { _tag: "Neared", ids: ["forecast"] })
+      .expectMount(drawn)
+      .expect(outputs)
+      .toHaveCount(1)
+      .expect(waiting)
+      .toHaveCount(2);
+  });
+
+  it("keeps the height an output had once the camera left it", () => {
+    open()
+      .loaded("notebook", pages)
+      .loaded("layout", file("e1"))
+      .mounted(Stage, { _tag: "Neared", ids: ["forecast"] })
+      .expectMount(drawn)
+      .mounted(Stage, {
+        _tag: "Measured",
+        sizes: [{ id: "forecast", width: 520, height: 417 }],
+      })
+      .mounted(Stage, { _tag: "Neared", ids: [] })
+      .expect(card("forecast"))
+      .toHaveStyle({ height: "417px" });
+  });
+
+  it("opens the cell whose card a menu was opened over", () => {
+    open()
+      .loaded("notebook", pages)
+      .loaded("layout", file("e1"))
+      .mounted(Stage, { _tag: "Aimed", node: "forecast" })
+      .childEmit(Menu, "canvas-context", MenuEvents.Picked({ value: "open" }))
+      .emitted(View.Events.Opened({ cell: "forecast", view: "notebook" }));
   });
 });
