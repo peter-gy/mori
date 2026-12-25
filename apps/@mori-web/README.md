@@ -143,7 +143,7 @@ The Canvas view places every cell on an infinite canvas with the output the Note
 
 On a touch screen, one finger pans from anywhere and two pinch around the point between them. A tap selects a card, and in an overview too small to read it also goes there. A double tap goes to a card and back, and a long press opens its menu. A card moves under a finger only while it is selected.
 
-A canvas too large to read at once opens on the selected card, or else the first. In a narrow pane one control at the bottom shows every card, steps through the cards in document order, and opens a menu with the arrangements and frames.
+A canvas too large to read at once opens on the selected card, or else the first that has something to show. In a narrow pane one control at the bottom shows every card, steps through the cards in document order, and opens a menu with the arrangements and frames.
 
 Tables, charts, and HTML outputs load as the camera comes near them. Until then a card says what it holds, such as `2,000 rows · 7 columns`. When more than 24 of them are on screen, or below 12% zoom, every card shows its name and that summary.
 

@@ -129,6 +129,10 @@ export function sizeOf(
   return known?.width === size.width ? known : size;
 }
 
+/** Whether `cell`'s card has nothing to show, as before its first run. */
+export const isEmpty = (cell: Snapshot.Cell, operations: ReadonlyArray<string>) =>
+  shownOf(cell, operations).kind === "empty";
+
 /** The size of a frame that was never drawn. */
 export const frameSize: Size = { width: 720, height: 420 };
 

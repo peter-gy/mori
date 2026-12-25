@@ -38,6 +38,24 @@ describe("the camera", () => {
     expect(card.width).toBeCloseTo(phone.room.width);
   });
 
+  it("starts on the first card with something to show, and stays there", () => {
+    const cards = [
+      { id: "intro", empty: true },
+      { id: "menu", empty: false },
+      { id: "sales", empty: false },
+    ];
+    const ran = cards.map((card) => ({ ...card, empty: false }));
+    const none = cards.map((card) => ({ ...card, empty: true }));
+
+    expect(Camera.openingOn(cards, null, null)?.id).toBe("menu");
+    expect(Camera.openingOn(cards, "intro", null)?.id).toBe("intro");
+    expect(Camera.openingOn(none, null, null)?.id).toBe("intro");
+    // An earlier cell that runs later leaves the reader where the canvas opened.
+    expect(Camera.openingOn(ran, null, "menu")?.id).toBe("menu");
+    // A canvas that opened on nothing goes to the first output.
+    expect(Camera.openingOn(cards, null, "intro")?.id).toBe("menu");
+  });
+
   it("opens on every card when their text can be read", () => {
     expect(Camera.opening(everything, table, desktop)).toEqual(
       Camera.fitting(everything, desktop),

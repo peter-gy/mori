@@ -70,6 +70,7 @@ import {
   arrange,
   engines,
   frameSize,
+  isEmpty,
   shownOf,
   sizeOf,
 } from "./arrange.ts";
@@ -153,6 +154,7 @@ export const Stage = Mount.makeStream(
           y: Schema.Number,
           width: Schema.Number,
           height: Schema.Number,
+          empty: Schema.Boolean,
         }),
       ),
       links: Schema.Array(
@@ -422,7 +424,12 @@ const drawings = new WeakMap<
     readonly labels: ReadonlyArray<Label>;
   }
 >();
-const drawingOf = (arranged: Arranged, ids: ReadonlyArray<string>) => {
+const drawingOf = (
+  arranged: Arranged,
+  ids: ReadonlyArray<string>,
+  // An empty card has a width of its own, so another arrangement comes with the output.
+  empty: ReadonlySet<string>,
+) => {
   const found = drawings.get(arranged);
   if (found !== undefined) {
     return found;
@@ -450,7 +457,16 @@ const drawingOf = (arranged: Arranged, ids: ReadonlyArray<string>) => {
     const box = arranged.places.get(id);
     return box === undefined
       ? []
-      : [{ id, x: box.x, y: box.y, width: box.width, height: box.height }];
+      : [
+          {
+            id,
+            x: box.x,
+            y: box.y,
+            width: box.width,
+            height: box.height,
+            empty: empty.has(id),
+          },
+        ];
   });
   const drawing = { places, links, labels };
   drawings.set(arranged, drawing);
@@ -1019,7 +1035,13 @@ const Board = CanvasViewDef.fragment((h, store: Store, model: Model) => {
   const arranged = arrangedFor(snapshot, canvas, model);
   const frames = canvas.frames.map((frame) => ({ frame, id: Spec.nodeOf(frame.id) }));
   const ids = [...snapshot.cells.map((cell) => cell.id), ...frames.map(({ id }) => id)];
-  const { places, links, labels } = drawingOf(arranged, ids);
+  const { places, links, labels } = drawingOf(
+    arranged,
+    ids,
+    new Set(
+      snapshot.cells.flatMap((cell) => (isEmpty(cell, operations) ? [cell.id] : [])),
+    ),
+  );
   const byId = new Map(snapshot.cells.map((cell) => [cell.id, cell]));
   const relation = around(snapshot, selected);
   const reads = readings(links, byId);
