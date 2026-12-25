@@ -3,7 +3,7 @@
  * light and dark.
  *
  * A chart writes each color as its light value in an SVG presentation attribute, such
- * as `fill="#111a4a"`, and carries {@link style}, one `<style>` element whose rules
+ * as `fill="#0f2a23"`, and carries {@link style}, one `<style>` element whose rules
  * match those values by attribute and give them their dark values under
  * `@media (prefers-color-scheme: dark)`. The same SVG then follows the reader's theme
  * wherever it shows: as an `<img>`, inline in a sandboxed output frame, or as a file
@@ -70,9 +70,9 @@ export const light: Tokens = {
   ink: lightPalette.ink,
   text: lightPalette.inkBody,
   muted: lightPalette.inkMuted,
-  axis: "#b9bdc7",
+  axis: "#b4beb7",
   grid: lightPalette.hairline,
-  wash: "#f4f5f8",
+  wash: "#f2f6f0",
   paper: lightPalette.surface,
   // Seafoam, indigo, orange, violet, amber, ocean, magenta, and olive.
   series: [
@@ -92,9 +92,9 @@ export const dark: Tokens = {
   ink: darkPalette.ink,
   text: darkPalette.inkBody,
   muted: darkPalette.inkMuted,
-  axis: "#4a5060",
+  axis: "#43574d",
   grid: darkPalette.hairline,
-  wash: "#1d2129",
+  wash: "#182a23",
   paper: darkPalette.surface,
   series: [
     "#2eb090",
@@ -122,7 +122,7 @@ const pairs = (): ReadonlyArray<readonly [string, string]> => {
 /**
  * The rules that turn the light values into the dark ones when the reader's theme is
  * dark, matching `fill` and `stroke` attributes by value. Values are lowercase
- * `#rrggbb`, and an attribute written another way, such as `#111A4A`, keeps its color.
+ * `#rrggbb`, and an attribute written another way, such as `#0F2A23`, keeps its color.
  */
 export const stylesheet = `@media (prefers-color-scheme: dark){${pairs()
   .map(([from, to]) => `[fill="${from}"]{fill:${to}}[stroke="${from}"]{stroke:${to}}`)

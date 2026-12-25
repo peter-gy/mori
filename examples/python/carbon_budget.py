@@ -145,25 +145,25 @@ def _(mo):
             for name, values in series.items()
         )
         guides = "".join(
-            f'<line x1="{pad}" x2="{width - pad}" y1="{sy(value):.1f}" y2="{sy(value):.1f}" stroke="#b9bdc7" stroke-dasharray="4 4"/>'
-            f'<text x="{width - pad}" y="{sy(value) - 5:.1f}" font-size="11" text-anchor="end" fill="#6f737d">{label}</text>'
+            f'<line x1="{pad}" x2="{width - pad}" y1="{sy(value):.1f}" y2="{sy(value):.1f}" stroke="#b4beb7" stroke-dasharray="4 4"/>'
+            f'<text x="{width - pad}" y="{sy(value) - 5:.1f}" font-size="11" text-anchor="end" fill="#68736d">{label}</text>'
             for label, value in rules
         )
         ticks = "".join(
-            f'<text x="{sx(year):.1f}" y="{height - 18}" font-size="11" text-anchor="middle" fill="#6f737d">{year}</text>'
+            f'<text x="{sx(year):.1f}" y="{height - 18}" font-size="11" text-anchor="middle" fill="#68736d">{year}</text>'
             for year in range(years[0] - years[0] % 10 + 10, years[-1] + 1, 10)
         )
         legend = "".join(
             f'<rect x="{pad + i * 150}" y="8" width="10" height="10" fill="{colors[name]}"/>'
-            f'<text x="{pad + i * 150 + 14}" y="17" font-size="11" fill="#6f737d">{name}</text>'
+            f'<text x="{pad + i * 150 + 14}" y="17" font-size="11" fill="#68736d">{name}</text>'
             for i, name in enumerate(series)
         )
         return mo.Html(
             f'<svg viewBox="0 0 {width} {height}" width="100%" role="img" aria-label="{unit}" '
             f'font-family="system-ui, sans-serif">{legend}'
-            f'<line x1="{pad}" x2="{width - pad}" y1="{height - pad}" y2="{height - pad}" stroke="#b9bdc7"/>'
+            f'<line x1="{pad}" x2="{width - pad}" y1="{height - pad}" y2="{height - pad}" stroke="#b4beb7"/>'
             f'{guides}{lines}{ticks}'
-            f'<text x="{pad}" y="{pad - 8}" font-size="11" fill="#6f737d">{unit}</text></svg>'
+            f'<text x="{pad}" y="{pad - 8}" font-size="11" fill="#68736d">{unit}</text></svg>'
         )
 
     return (line_chart,)

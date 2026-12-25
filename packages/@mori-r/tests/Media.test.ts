@@ -15,8 +15,8 @@ describe("R media", () => {
       "  }",
       "]]></style></defs>",
       "<g class='svglite'>",
-      "<polyline points='10,20 100,20' style='stroke-width: 0.5; stroke: #E9EAEE;' />",
-      "<text x='10' y='15' style='font-size: 12px; fill: #111A4A; font-family: \"Arial\";'>Title</text>",
+      "<polyline points='10,20 100,20' style='stroke-width: 0.5; stroke: #E6EBE6;' />",
+      "<text x='10' y='15' style='font-size: 12px; fill: #0F2A23; font-family: \"Arial\";'>Title</text>",
       "<circle cx='50' cy='50' r='3' style='fill: #009172; stroke: #009172;' />",
       "</g></svg>",
     ].join("\n");
@@ -28,11 +28,11 @@ describe("R media", () => {
     expect(themed).toContain('height="288"');
     expect(themed).toContain("<title>Scatter plot of speed vs distance</title>");
     expect(themed).toContain(Chart.stylesheet);
-    expect(themed).toContain('stroke="#e9eaee"');
-    expect(themed).toContain('fill="#111a4a"');
+    expect(themed).toContain('stroke="#e6ebe6"');
+    expect(themed).toContain('fill="#0f2a23"');
     expect(themed).toContain('fill="#009172"');
-    expect(themed).not.toContain("stroke: #E9EAEE");
-    expect(themed).not.toContain("fill: #111A4A");
+    expect(themed).not.toContain("stroke: #E6EBE6");
+    expect(themed).not.toContain("fill: #0F2A23");
   });
 
   it("renders relation snapshots and HTML fallback tables", () => {

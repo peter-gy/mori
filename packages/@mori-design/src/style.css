@@ -1,104 +1,88 @@
 /*
- * mori design tokens and primitives: a deep navy ledger on white paper.
+ * mori design tokens and primitives: pine ink on white paper by day, and moonlight on
+ * a forest floor by night.
  *
  * Documents sit on white with hairlines and whitespace between their parts, and chrome
- * stays quiet until a pointer or focus reaches it. Indigo Navy carries structure and
- * primary actions, seafoam marks data, code and running work, and Signal Orange is
- * kept for the few states that need attention, such as an outdated result. The view
- * functions in index.ts and the code surface in Code.ts emit these classes.
+ * stays quiet until a pointer or focus reaches it. Night Pine, the color of the logo,
+ * carries structure and primary actions, seafoam marks data and running work, and
+ * Signal Orange is kept for the few states that need attention, such as an outdated
+ * result. The view functions in index.ts and the code surface in Code.ts emit these
+ * classes.
  */
 @import "@fontsource-variable/inter/index.css";
 @import "@fontsource-variable/jetbrains-mono/index.css";
 
 :root {
   color-scheme: light dark;
+  /* The fill of the browser's own checkboxes, radios and sliders. */
+  accent-color: var(--action);
 
-  /* Palette */
-  --color-indigo-navy: #111a4a;
-  --color-midnight-ink: #011821;
-  --color-slate-ink: #3b3e47;
-  --color-steel: #7c7f88;
-  --color-fog: #a9acb6;
-  --color-mist: #cbcccf;
-  --color-silver-lining: #e3e4e8;
-  --color-cloud-canvas: #f6f6f8;
   --color-pure-white: #ffffff;
-  --color-charcoal: #232730;
-  --color-obsidian: #12161e;
-  --color-signal-orange: #ec652b;
-  --color-peach-glow: #f2936b;
-  --color-seafoam-600: #44b48b;
-  --color-seafoam-700: #167e6c;
-  --color-seafoam-400: #94efb7;
-  --color-deep-sea: #023247;
-  --color-sky-cyan: #88deeb;
-  --color-cobalt-edge: #1e4199;
-  --color-ocean-depth: #0c6997;
 
   /* Roles: light-dark() follows both system appearance and explicit color-scheme overrides. */
-  --canvas: light-dark(#ffffff, #0f1218);
-  --surface: light-dark(#ffffff, #161a22);
-  --surface-sunken: light-dark(#f7f8fa, #11141b);
-  --surface-elevated: light-dark(#12161e, #252b38);
-  --on-elevated: light-dark(#ffffff, #eef0f6);
-  --ink: light-dark(#111a4a, #e4e7f3);
-  --ink-body: light-dark(#3b3e47, #c2c6d2);
-  /* Steel deepened to 4.7:1 on white, so muted text stays readable at 12px. */
-  --ink-muted: light-dark(#6f737d, #8f95a5);
+  --canvas: light-dark(#ffffff, #0b1613);
+  --surface: light-dark(#ffffff, #11201b);
+  --surface-sunken: light-dark(#f6f8f4, #0d1a16);
+  --surface-elevated: light-dark(#10201b, #213630);
+  --on-elevated: light-dark(#ffffff, #eef3ea);
+  --ink: light-dark(#0f2a23, #e3e9db);
+  --ink-body: light-dark(#38433e, #c0cbc2);
+  /* At least 4.6:1 on every light surface, so muted text stays readable at 12px. */
+  --ink-muted: light-dark(#68736d, #8d9b93);
   /* For marks that decorate, never for text that must be read. */
-  --ink-faint: light-dark(#a9acb6, #5d6373);
-  --hairline: light-dark(#e9eaee, #272c37);
-  --hairline-strong: light-dark(#d8dae0, #353b48);
-  --hairline-faint: light-dark(#f1f2f4, #1e222b);
+  --ink-faint: light-dark(#a4aea8, #586a61);
+  --hairline: light-dark(#e6ebe6, #20332c);
+  --hairline-strong: light-dark(#d4dbd5, #2d443b);
+  --hairline-faint: light-dark(#eff3ee, #182923);
   --data: light-dark(#167e6c, #62d2a8);
   --data-bright: light-dark(#44b48b, #4fc597);
-  --code-ink: light-dark(#023247, #9fd6e8);
+  --code-ink: light-dark(#14503f, #a8dcc0);
   --signal: light-dark(#ec652b, #f0763c);
   --signal-hover: light-dark(#dd5a22, #f58852);
   --signal-ink: light-dark(#b8461a, #f29b70);
-  --focus-ring: light-dark(rgba(17, 26, 74, 0.34), rgba(170, 182, 245, 0.45));
-  --hover-wash: light-dark(rgba(17, 26, 74, 0.045), rgba(228, 231, 243, 0.06));
-  --press-wash: light-dark(rgba(17, 26, 74, 0.08), rgba(228, 231, 243, 0.1));
-  --selected-wash: light-dark(rgba(17, 26, 74, 0.055), rgba(228, 231, 243, 0.08));
+  --focus-ring: light-dark(rgba(15, 42, 35, 0.34), rgba(184, 214, 178, 0.45));
+  --hover-wash: light-dark(rgba(15, 42, 35, 0.045), rgba(227, 233, 219, 0.06));
+  --press-wash: light-dark(rgba(15, 42, 35, 0.08), rgba(227, 233, 219, 0.1));
+  --selected-wash: light-dark(rgba(15, 42, 35, 0.055), rgba(227, 233, 219, 0.08));
   --selection-wash: light-dark(rgba(148, 239, 183, 0.55), rgba(79, 197, 151, 0.3));
-  --backdrop-wash: light-dark(rgba(1, 24, 33, 0.24), rgba(0, 0, 0, 0.56));
+  --backdrop-wash: light-dark(rgba(11, 31, 26, 0.24), rgba(0, 0, 0, 0.56));
   /* The fill of the one primary action on a surface, and its text. */
-  --action: light-dark(#111a4a, #c9d0f2);
-  --action-hover: light-dark(#1b2560, #dde2f8);
-  --on-action: light-dark(#ffffff, #0f1430);
+  --action: light-dark(#0f2a23, #d3e0c9);
+  --action-hover: light-dark(#1d4437, #e6eedf);
+  --on-action: light-dark(#ffffff, #0f2a23);
 
   /* Result states, shared by every view: dots, tags, the notebook's gutter, graph
      marks. Running is seafoam deepened to 3:1 on white, so a mark alone reads. */
-  --tone-current: light-dark(#111a4a, #c9d0f2);
-  --tone-current-quiet: light-dark(rgba(17, 26, 74, 0.13), rgba(228, 231, 243, 0.16));
-  --tone-current-wash: light-dark(#f1f2f6, #1c2130);
+  --tone-current: light-dark(#0f2a23, #d3e0c9);
+  --tone-current-quiet: light-dark(rgba(15, 42, 35, 0.13), rgba(227, 233, 219, 0.16));
+  --tone-current-wash: light-dark(#eef4ed, #1a2f27);
   --tone-running: light-dark(#36a37c, #4fc597);
-  --tone-running-wash: light-dark(#ecf7f2, #13261f);
-  --tone-queued-wash: light-dark(#f3faf6, #121f1a);
+  --tone-running-wash: light-dark(#ecf7f2, #143527);
+  --tone-queued-wash: light-dark(#f3faf6, #112b20);
   --tone-outdated: light-dark(#ec652b, #f0763c);
-  --tone-outdated-wash: light-dark(#fdf3ee, #2a1a12);
+  --tone-outdated-wash: light-dark(#fdf3ee, #2d2015);
   --tone-failed: light-dark(#c2391f, #e8664b);
-  --tone-failed-wash: light-dark(#fcefec, #2b1612);
-  --tone-unexecuted: light-dark(#9ea2ad, #6c7281);
-  --tone-unexecuted-wash: light-dark(#f5f6f8, #1a1d24);
+  --tone-failed-wash: light-dark(#fcefec, #2f1c17);
+  --tone-unexecuted: light-dark(#99a49e, #677a70);
+  --tone-unexecuted-wash: light-dark(#f3f6f1, #172620);
 
   /* Engines */
   --engine-sql: light-dark(#167e6c, #62d2a8);
 
   /* Code, as Shiki's mori theme colors it */
-  --code-surface: light-dark(#f7f8fa, #11141b);
-  --code-surface-focus: light-dark(#f2f4f9, #151a24);
+  --code-surface: light-dark(#f6f8f4, #0d1a16);
+  --code-surface-focus: light-dark(#f0f5ed, #12231d);
   --code-surface-draft: light-dark(#fdf9f4, #1d1a15);
-  --code-plain: light-dark(#353a46, #c9ced9);
-  --code-keyword: light-dark(#111a4a, #aab5f6);
-  --code-function: light-dark(#26306a, #c4caf7);
+  --code-plain: light-dark(#333e39, #c8d2ca);
+  --code-keyword: light-dark(#0b5f46, #8fd3ac);
+  --code-function: light-dark(#0f2a23, #e3e9db);
   --code-type: light-dark(#0f4c63, #8cc8dc);
-  --code-string: light-dark(#167e6c, #62d2a8);
-  --code-number: light-dark(#0d6e5d, #6fd4bf);
-  --code-comment: light-dark(#6b7080, #7c8292);
-  --code-punctuation: light-dark(#5d6270, #9ba1ae);
+  --code-string: light-dark(#7a5a12, #dcc48c);
+  --code-number: light-dark(#94501c, #e0a878);
+  --code-comment: light-dark(#66736c, #7c8d84);
+  --code-punctuation: light-dark(#58655e, #98a79e);
   --code-marker: light-dark(#167e6c, #62d2a8);
-  --code-heading: light-dark(#111a4a, #e4e7f3);
+  --code-heading: light-dark(#0f2a23, #e3e9db);
   --code-selection: light-dark(rgba(68, 180, 139, 0.24), rgba(79, 197, 151, 0.28));
 
   /* Type */
@@ -143,17 +127,17 @@
   --radius-full: 9999px;
 
   /* Elevation, kept for what floats: popups, toasts, dialogs */
-  --shadow-card: 0 0 0 1px rgba(17, 26, 74, 0.07), 0 1px 2px rgba(17, 26, 74, 0.04);
+  --shadow-card: 0 0 0 1px rgba(15, 42, 35, 0.07), 0 1px 2px rgba(15, 42, 35, 0.04);
   --shadow-button:
-    rgba(17, 26, 74, 0.12) 0px 1px 2px 0px,
+    rgba(15, 42, 35, 0.12) 0px 1px 2px 0px,
     rgba(255, 255, 255, 0.14) 0px 1px 0px 0px inset;
   --shadow-control: inset 0 0 0 1px var(--hairline-strong);
   --shadow-raised:
-    0 0 0 1px rgba(17, 26, 74, 0.06), 0 6px 16px -4px rgba(17, 26, 74, 0.1),
-    0 2px 4px rgba(17, 26, 74, 0.04);
+    0 0 0 1px rgba(15, 42, 35, 0.06), 0 6px 16px -4px rgba(15, 42, 35, 0.1),
+    0 2px 4px rgba(15, 42, 35, 0.04);
   --shadow-popup:
-    0 0 0 1px rgba(17, 26, 74, 0.08), 0 12px 32px -8px rgba(17, 26, 74, 0.18),
-    0 2px 6px rgba(17, 26, 74, 0.06);
+    0 0 0 1px rgba(15, 42, 35, 0.08), 0 12px 32px -8px rgba(15, 42, 35, 0.18),
+    0 2px 6px rgba(15, 42, 35, 0.06);
 
   /* Motion */
   --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
@@ -366,7 +350,7 @@ samp {
   padding: 0.1em 0.3em;
   border-radius: var(--radius-xs);
   background: var(--code-surface);
-  color: var(--code-string);
+  color: var(--data);
   font-size: 0.86em;
 }
 

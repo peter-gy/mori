@@ -60,7 +60,7 @@ function attachmentIcon(kind: string): IconName {
 
 /**
  * One avatar per attached client: its kind's icon, named in its title and for
- * assistive technology, this page ringed in navy.
+ * assistive technology, this page ringed in ink.
  *
  * Streams that share an identity belong to one client, such as a page that reloaded
  * while its previous stream was closing, so they show as one avatar.

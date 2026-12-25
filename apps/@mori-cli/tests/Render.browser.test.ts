@@ -314,7 +314,7 @@ describe("the render endpoint", () => {
       show: { kind: "cell", cell: "intro" },
       theme: "dark",
     });
-    expect([...dark.image.data.subarray(0, 3)]).toEqual([0x16, 0x1a, 0x22]);
+    expect([...dark.image.data.subarray(0, 3)]).toEqual([0x11, 0x20, 0x1b]);
     expect(inked(dark.image)).toBeGreaterThan(0.02);
   });
 
@@ -339,7 +339,7 @@ describe("the render endpoint", () => {
     expect(scene.alt).toContain("Bouncing balls");
     expect(scene.notes.join(" ")).toContain("resvg panicked");
     // The box's pale floor, the chart theme's wash, and the balls on it.
-    expect(share(scene.image, "#f4f5f8", 12)).toBeGreaterThan(0.2);
+    expect(share(scene.image, "#f2f6f0", 12)).toBeGreaterThan(0.2);
     expect(inked(scene.image)).toBeGreaterThan(0.02);
   });
 
@@ -361,12 +361,10 @@ describe("the render endpoint", () => {
       theme: "dark",
     });
     expect(chart.renderer).toBe("resvg");
-    expect([...chart.image.data.subarray(0, 3)]).toEqual([0x16, 0x1a, 0x22]);
-    // The title in the dark ink and the first series in the dark seafoam, and none
-    // of the light ink, which would vanish on the dark surface.
-    expect(share(chart.image, "#e4e7f3", 30)).toBeGreaterThan(0.001);
+    expect([...chart.image.data.subarray(0, 3)]).toEqual([0x11, 0x20, 0x1b]);
+    // The title in the dark ink and the first series in the dark seafoam.
+    expect(share(chart.image, "#e3e9db", 30)).toBeGreaterThan(0.001);
     expect(share(chart.image, "#2eb090", 30)).toBeGreaterThan(0.001);
-    expect(share(chart.image, "#111a4a", 20)).toBe(0);
   });
 
   it("draws a Malloy query's rows in Chromium", async () => {

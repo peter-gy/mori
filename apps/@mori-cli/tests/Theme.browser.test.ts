@@ -133,7 +133,7 @@ const paint = (
                     (rect) => rect.getAttribute("fill") === "#009172",
                   ),
                   grid: [...(root?.querySelectorAll("polyline") ?? [])].find(
-                    (line) => line.getAttribute("stroke") === "#e9eaee",
+                    (line) => line.getAttribute("stroke") === "#e6ebe6",
                   ),
                 }
               : {

@@ -33,7 +33,7 @@ export type Lines = ReadonlyArray<ReadonlyArray<Token>>;
 const kind = (name: string) => `var(--code-${name})`;
 
 /**
- * mori's light theme. Keywords are navy, strings and numbers seafoam, and comments
+ * mori's light theme. Keywords are pine, strings and numbers bark, and comments
  * muted, starting from the scopes GitHub's light theme colors.
  */
 const theme: ThemeRegistration = {

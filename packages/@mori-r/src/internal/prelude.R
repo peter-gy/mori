@@ -189,12 +189,12 @@ Sys.unsetenv("MORI_R_MARK")
     }
   }
   list(
-    ink = "#111a4a",
-    text = "#3b3e47",
-    muted = "#6f737d",
-    axis = "#b9bdc7",
-    grid = "#e9eaee",
-    wash = "#f4f5f8",
+    ink = "#0f2a23",
+    text = "#38433e",
+    muted = "#68736d",
+    axis = "#b4beb7",
+    grid = "#e6ebe6",
+    wash = "#f2f6f0",
     paper = "#ffffff",
     series = c(
       "#009172",

@@ -111,14 +111,14 @@ def _(math, mo):
         top = max(value for _, value in rows) or 1
         height = row * len(rows) + 30
         marks = "".join(
-            f'<text x="{pad - 8}" y="{24 + i * row + 12}" font-size="11" text-anchor="end" fill="#111a4a">{name}</text>'
+            f'<text x="{pad - 8}" y="{24 + i * row + 12}" font-size="11" text-anchor="end" fill="#0f2a23">{name}</text>'
             f'<rect x="{pad}" y="{24 + i * row + 2}" width="{(width - pad - 50) * value / top:.1f}" height="{row - 5}" rx="2" fill="#009172"/>'
-            f'<text x="{pad + (width - pad - 50) * value / top + 6:.1f}" y="{24 + i * row + 12}" font-size="11" fill="#6f737d">{value:,}</text>'
+            f'<text x="{pad + (width - pad - 50) * value / top + 6:.1f}" y="{24 + i * row + 12}" font-size="11" fill="#68736d">{value:,}</text>'
             for i, (name, value) in enumerate(rows)
         )
         return mo.Html(
             f'<svg viewBox="0 0 {width} {height}" width="100%" role="img" aria-label="{label}" '
-            f'font-family="system-ui, sans-serif"><text x="{pad}" y="14" font-size="12" fill="#6f737d">{label}</text>{marks}</svg>'
+            f'font-family="system-ui, sans-serif"><text x="{pad}" y="14" font-size="12" fill="#68736d">{label}</text>{marks}</svg>'
         )
 
     def loglog(points, fit, label, xlabel, width=680, height=280, pad=48):
@@ -128,20 +128,20 @@ def _(math, mo):
         sx = lambda v: pad + (v - min(lx)) / (max(lx) - min(lx) or 1) * (width - 2 * pad)
         sy = lambda v: height - pad - (v - min(ly)) / (max(ly) - min(ly) or 1) * (height - 2 * pad)
         dots = "".join(
-            f'<circle cx="{sx(a):.1f}" cy="{sy(b):.1f}" r="2.2" fill="#111a4a" fill-opacity="0.5"/>'
+            f'<circle cx="{sx(a):.1f}" cy="{sy(b):.1f}" r="2.2" fill="#0f2a23" fill-opacity="0.5"/>'
             for a, b in zip(lx, ly)
         )
         (x0, y0), (x1, y1) = fit
         line = f'<line x1="{sx(x0):.1f}" y1="{sy(y0):.1f}" x2="{sx(x1):.1f}" y2="{sy(y1):.1f}" stroke="#d16022" stroke-width="2"/>'
         ticks = "".join(
-            f'<text x="{sx(p):.1f}" y="{height - 20}" font-size="11" text-anchor="middle" fill="#6f737d">{10 ** p:,.0f}</text>'
+            f'<text x="{sx(p):.1f}" y="{height - 20}" font-size="11" text-anchor="middle" fill="#68736d">{10 ** p:,.0f}</text>'
             for p in range(int(min(lx)), int(max(lx)) + 1)
         )
         return mo.Html(
             f'<svg viewBox="0 0 {width} {height}" width="100%" role="img" aria-label="{label}" '
-            f'font-family="system-ui, sans-serif"><text x="{pad}" y="16" font-size="12" fill="#6f737d">{label}</text>'
-            f'<line x1="{pad}" x2="{width - pad}" y1="{height - pad}" y2="{height - pad}" stroke="#b9bdc7"/>'
-            f'{dots}{line}{ticks}<text x="{width - pad}" y="{height - 6}" font-size="11" text-anchor="end" fill="#6f737d">{xlabel}</text></svg>'
+            f'font-family="system-ui, sans-serif"><text x="{pad}" y="16" font-size="12" fill="#68736d">{label}</text>'
+            f'<line x1="{pad}" x2="{width - pad}" y1="{height - pad}" y2="{height - pad}" stroke="#b4beb7"/>'
+            f'{dots}{line}{ticks}<text x="{width - pad}" y="{height - 6}" font-size="11" text-anchor="end" fill="#68736d">{xlabel}</text></svg>'
         )
 
     return bars, loglog

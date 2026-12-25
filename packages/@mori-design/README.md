@@ -1,6 +1,6 @@
 # @mori/design
 
-Tokens, type, and styled [`effect/ui`](https://github.com/Effect-TS/effect/tree/main/ai-docs/src/90_ui) primitives for mori's clients, which read as documents on white paper: Indigo Navy for structure and primary actions, seafoam for data, code, and running work, and Signal Orange for the few states that need attention, such as an outdated result.
+Tokens, type, and styled [`effect/ui`](https://github.com/Effect-TS/effect/tree/main/ai-docs/src/90_ui) primitives for mori's clients, which read as documents on white paper: Night Pine, the color of the logo, for structure and primary actions, seafoam for data and running work, and Signal Orange for the few states that need attention, such as an outdated result.
 
 ```ts
 import "@mori/design/style.css";
@@ -53,12 +53,12 @@ Every view colors a cell's state with the same `Tone`, and `--tone-<state>` and 
 
 | Tone         | Color                   | Meaning                                                |
 | ------------ | ----------------------- | ------------------------------------------------------ |
-| `current`    | Indigo Navy `#111a4a`   | The result describes the notebook as it is.            |
+| `current`    | Night Pine `#0f2a23`    | The result describes the notebook as it is.            |
 | `outdated`   | Signal Orange `#ec652b` | Code or a value upstream changed since the result ran. |
 | `queued`     | Seafoam outline         | A run will execute the cell.                           |
 | `running`    | Seafoam `#36a37c`       | The cell is executing.                                 |
 | `failed`     | Brick `#c2391f`         | The latest execution raised an error.                  |
-| `unexecuted` | Steel outline `#9ea2ad` | No execution produced a result.                        |
+| `unexecuted` | Steel outline `#99a49e` | No execution produced a result.                        |
 
 Running seafoam is deepened from `#44b48b` to reach 3:1 against white, so a mark reads on its own.
 
@@ -77,13 +77,13 @@ A chart writes each color as its light value in a `fill` or `stroke` attribute a
 
 | Token    | Role                                                          | Light                                                                           | Dark                                                                            |
 | -------- | ------------------------------------------------------------- | ------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
-| `ink`    | Titles, strong labels, a drawing's default mark               | `#111a4a`                                                                       | `#e4e7f3`                                                                       |
-| `text`   | Labels and notes                                              | `#3b3e47`                                                                       | `#c2c6d2`                                                                       |
-| `muted`  | Tick labels, legends, captions                                | `#6f737d`                                                                       | `#8f95a5`                                                                       |
-| `axis`   | Baselines, a zero line, tick marks                            | `#b9bdc7`                                                                       | `#4a5060`                                                                       |
-| `grid`   | Gridlines                                                     | `#e9eaee`                                                                       | `#272c37`                                                                       |
-| `wash`   | A quiet panel or band behind marks                            | `#f4f5f8`                                                                       | `#1d2129`                                                                       |
-| `paper`  | The surface: halos, text on an `ink` fill                     | `#ffffff`                                                                       | `#161a22`                                                                       |
+| `ink`    | Titles, strong labels, a drawing's default mark               | `#0f2a23`                                                                       | `#e3e9db`                                                                       |
+| `text`   | Labels and notes                                              | `#38433e`                                                                       | `#c0cbc2`                                                                       |
+| `muted`  | Tick labels, legends, captions                                | `#68736d`                                                                       | `#8d9b93`                                                                       |
+| `axis`   | Baselines, a zero line, tick marks                            | `#b4beb7`                                                                       | `#43574d`                                                                       |
+| `grid`   | Gridlines                                                     | `#e6ebe6`                                                                       | `#20332c`                                                                       |
+| `wash`   | A quiet panel or band behind marks                            | `#f2f6f0`                                                                       | `#182a23`                                                                       |
+| `paper`  | The surface: halos, text on an `ink` fill                     | `#ffffff`                                                                       | `#11201b`                                                                       |
 | `series` | Seafoam, indigo, orange, violet, amber, ocean, magenta, olive | `#009172` `#5366ce` `#d16022` `#8c54b2` `#b7810f` `#0e84b7` `#bf4a7f` `#60892c` | `#2eb090` `#7d92e8` `#e27641` `#b180d4` `#ca932e` `#4aa3d2` `#da709d` `#7da84c` |
 
 Text tokens reach 4.5:1 on their theme's paper, series reach 3:1, and gridlines sit below the axis, which sits below the data. Assign series colors in order and fold a ninth series into "other". Adjacent series stay apart for readers with color-vision deficiencies, and the first three stay apart from each other in any pairing, which suits scatter plots and maps. The light series also reach 3:1 on the dark paper, so a raster drawn in them, such as a Lua `pixels` grid, reads in both themes.
@@ -112,11 +112,11 @@ h.div.class("md-code").children(
 
 `md-code-tokens` and `md-code-input` share every metric, so the textarea's caret and selection land on the glyphs the tokens draw. Keep both layers on those classes. `editorSize` sizes the textarea to its code where `field-sizing` isn't supported, and the `md-code` surface scrolls both layers together.
 
-`languageOf` maps the [LSP language identifier](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#textDocumentItem) a host declares for a cell, such as `sql` or `lua`, to the language mori colors, and any other identifier to plain text. Python colors the SQL in marimo's `mo.sql(f"""...""")` and the Markdown in `mo.md(r"""...""")` as SQL and Markdown. Malloy uses the TextMate grammar the Malloy project publishes in [`@malloydata/syntax-highlight`](https://www.npmjs.com/package/@malloydata/syntax-highlight) and colors the SQL in `duckdb.sql("""...""")` sources as SQL. The theme names each token's kind, and the `--code-*` custom properties in `style.css` color them: navy keywords, seafoam strings and numbers, and muted comments.
+`languageOf` maps the [LSP language identifier](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#textDocumentItem) a host declares for a cell, such as `sql` or `lua`, to the language mori colors, and any other identifier to plain text. Python colors the SQL in marimo's `mo.sql(f"""...""")` and the Markdown in `mo.md(r"""...""")` as SQL and Markdown. Malloy uses the TextMate grammar the Malloy project publishes in [`@malloydata/syntax-highlight`](https://www.npmjs.com/package/@malloydata/syntax-highlight) and colors the SQL in `duckdb.sql("""...""")` sources as SQL. The theme names each token's kind, and the `--code-*` custom properties in `style.css` color them: pine keywords, bark strings and numbers, and muted comments.
 
 ## Prose
 
-`md-prose` sets rendered Markdown at a reading measure of 640 pixels, with navy headings, quiet links, and code in seafoam.
+`md-prose` sets rendered Markdown at a reading measure of 640 pixels, with pine headings, quiet links, and code in seafoam.
 
 ## StyleX and kit primitives
 

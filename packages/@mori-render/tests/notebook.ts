@@ -66,4 +66,4 @@ export const notebook = (cells: ReadonlyArray<Shows>): Snapshot.Snapshot => ({
 
 /** An SVG scene with a title and description, as Lua's `draw.canvas` writes one. */
 export const scene =
-  '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180" viewBox="0 0 320 180" role="img" font-family="Inter,system-ui,sans-serif"><title>Fireflies at dusk</title><desc>Twelve lights over a field</desc><rect width="320" height="180" fill="#111a4a"/><circle cx="60" cy="60" r="12" fill="#f5c542"/><text x="20" y="160" font-size="16" fill="#ffffff">dusk</text></svg>';
+  '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180" viewBox="0 0 320 180" role="img" font-family="Inter,system-ui,sans-serif"><title>Fireflies at dusk</title><desc>Twelve lights over a field</desc><rect width="320" height="180" fill="#0f2a23"/><circle cx="60" cy="60" r="12" fill="#f5c542"/><text x="20" y="160" font-size="16" fill="#ffffff">dusk</text></svg>';

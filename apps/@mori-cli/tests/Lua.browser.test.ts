@@ -217,12 +217,12 @@ it("renders each drawn text at the size, weight, and color its style sets", asyn
     expect(styles.region).toEqual({
       size: "14px",
       weight: "600",
-      fill: "rgb(59, 62, 71)",
+      fill: "rgb(56, 67, 62)",
     });
     expect(styles.units).toEqual({
       size: "12px",
       weight: "400",
-      fill: "rgb(111, 115, 125)",
+      fill: "rgb(104, 115, 109)",
     });
   } finally {
     await page.close();
