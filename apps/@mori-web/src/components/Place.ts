@@ -8,6 +8,7 @@
  */
 import { Effect, Schema } from "effect";
 import { Component, Mount } from "effect/ui";
+import { keepField } from "./KeepField.ts";
 
 /** The latest places by view, the oldest first. */
 const places = new Map<string, number>();
@@ -16,12 +17,16 @@ const most = 40;
 /** How long a view may take to grow to the place a person left. */
 const patience = 4000;
 
-/** Returns a scroller to the place it was left at, and keeps the place when it goes. */
+/**
+ * Returns a scroller to the place it was left at, and keeps the place when it goes. While
+ * it is there, it also keeps the field someone types in above the keyboard.
+ */
 export const KeepPlace = Mount.make(
   "KeepPlace",
   { args: { of: Schema.String } },
   (node: HTMLElement, { of }) =>
     Effect.gen(function* () {
+      yield* keepField(node);
       const waiting = new AbortController();
       const { signal } = waiting;
       const place = places.get(of) ?? 0;
