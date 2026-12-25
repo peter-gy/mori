@@ -127,7 +127,9 @@ export const KeepPlace = Mount.make(
             pane !== null &&
             !(first && left?.selected === selected)
           ) {
-            const node = root.querySelector(`[data-cell="${CSS.escape(selected)}"]`);
+            const node = root.querySelector(
+              `[data-graph-cell="${CSS.escape(selected)}"]`,
+            );
             if (node !== null) {
               show(node, pane);
             }
@@ -254,7 +256,7 @@ const Node = GraphViewDef.fragment(
       .key(cell.id)
       .class("graph-node")
       .attrs({
-        "data-cell": cell.id,
+        "data-graph-cell": cell.id,
         "data-status": cell.status,
         "data-relation": relation,
         role: "button",
