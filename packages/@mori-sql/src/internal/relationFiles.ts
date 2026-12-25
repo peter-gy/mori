@@ -32,6 +32,8 @@ export const open = Effect.fnUntraced(function* () {
     Fs.rm(directory(revision), { recursive: true, force: true });
 
   return {
+    /** The directory that goes with the session, for files no one revision owns. */
+    root,
     /** Where the session keeps a database of its own, which goes with the results. */
     scratch: Path.join(root, "scratch.db"),
     path,

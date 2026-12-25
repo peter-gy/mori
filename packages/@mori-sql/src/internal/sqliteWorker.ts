@@ -6,7 +6,7 @@ import * as Snapshots from "./sqliteRelations.ts";
 import type { Answer, Calls, Message, Op, Session } from "./sqliteProtocol.ts";
 import { attach, authorize, inspect, objects, writtenBy } from "./sqliteCatalog.ts";
 import { decodeAttachment } from "./attachment.ts";
-import { quote } from "@mori/sql-language/Lexer";
+import { fold, quote } from "@mori/sql-language/Lexer";
 import { queryCatalog } from "./relationQuery.ts";
 
 let db: DatabaseSync;
@@ -245,14 +245,19 @@ const handlers: Handlers = {
   },
   "data-version": dataVersion,
   "temporary-catalog": () => inspect(db, "temp"),
-  "selection-sources": () =>
-    schemas.flatMap((schema) =>
-      objects(db, schema).map((object) => ({
-        reference: [schema, String(object.name)],
-        kind: object.type === "view" ? "view" : "table",
-        sql: String(object.sql),
-      })),
-    ),
+  "selection-sources": ({ names }) => {
+    const wanted = new Set(names);
+
+    return schemas.flatMap((schema) =>
+      objects(db, schema)
+        .filter((object) => wanted.has(fold(String(object.name))))
+        .map((object) => ({
+          reference: [schema, String(object.name)],
+          kind: object.type === "view" ? "view" : "table",
+          sql: String(object.sql),
+        })),
+    );
+  },
   "stable-functions"({ names }) {
     // SQLite flags deterministic scalar functions. It never flags an aggregate or
     // window function, whose result depends on the rows alone.

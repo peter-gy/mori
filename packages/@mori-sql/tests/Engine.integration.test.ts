@@ -243,7 +243,7 @@ it("closes a runtime whose driver never settles the interrupted query", async ()
     catalog: { engine: "duckdb", version: "test", path: ":memory:", relations: [] },
     inspect: Effect.succeed({ relations: [], schemas: [] }),
     inspectTemporary: Effect.succeed([]),
-    selectionSources: Effect.succeed([]),
+    selectionSources: () => Effect.succeed([]),
     stableFunctions: () => Effect.succeed([]),
     readTable: () => unused,
     execute: () =>

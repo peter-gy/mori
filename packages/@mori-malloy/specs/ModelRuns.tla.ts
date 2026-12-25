@@ -14,7 +14,7 @@
  * @covers packages/@mori-malloy/src/internal/runtime.ts#make.evaluate 3f755373a54a9922
  * @covers packages/@mori-malloy/src/internal/runtime.ts#make.halt 36d6fbae4ebd56b3
  * @covers packages/@mori-malloy/src/internal/runtime.ts#stream 9ae5bc85880c40c5
- * @covers packages/@mori-sql/src/DuckDbResults.ts#open 952f80a63a830503
+ * @covers packages/@mori-sql/src/DuckDbResults.ts#open 4bdeda7bba57b899
  * @bounds one cell that imports two files, two versions of its code, one cancellation
  * @omits the order of cells, which `@mori/core/Graph` plans, and the text of the files,
  *   which a model keeps with its documents and so changes as the code does

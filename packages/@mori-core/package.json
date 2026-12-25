@@ -23,6 +23,7 @@
     "./Ids": "./src/Ids.ts",
     "./LayoutFile": "./src/LayoutFile.ts",
     "./LocalHosts": "./src/LocalHosts.ts",
+    "./Memo": "./src/Memo.ts",
     "./Notebook": "./src/Notebook.ts",
     "./Protocol": "./src/Protocol.ts",
     "./Records": "./src/Records.ts",

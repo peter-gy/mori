@@ -1,9 +1,12 @@
 /** Encodes retained native values using DuckDB's Parquet writer. @module */
 import * as DuckDB from "@duckdb/node-api";
 import type * as Relations from "@mori/protocol/Relations";
+import * as NodeCrypto from "node:crypto";
+import * as Fs from "node:fs/promises";
 import * as Path from "node:path";
 import { quote } from "@mori/sql-language/Lexer";
-import { interruptible } from "./duckdbRelations.ts";
+import { interruptible, within } from "./duckdbRelations.ts";
+import type { Store } from "./duckdbRelations.ts";
 import { field, selectRows } from "./relationQuery.ts";
 import type { Parameter } from "./relationQuery.ts";
 
@@ -12,12 +15,10 @@ const string = (value: string) => "'" + value.replaceAll("'", "''") + "'";
 export async function withWriter<A>(
   path: string,
   destination: string,
-  readOnly: boolean,
   write: (db: DuckDB.DuckDBConnection) => Promise<A>,
 ): Promise<A> {
   const directory = Path.dirname(destination);
   const instance = await DuckDB.DuckDBInstance.create(path, {
-    access_mode: readOnly ? "READ_ONLY" : "READ_WRITE",
     autoload_known_extensions: "false",
     autoinstall_known_extensions: "false",
     memory_limit: "128MB",
@@ -83,39 +84,49 @@ function textEncoding(type: DuckDB.DuckDBType): boolean {
   }
 }
 
+/**
+ * Writes the selected rows of a stored result as a Parquet file at `destination`. The
+ * store writes the file in its own directory, so its database never reaches another.
+ */
 export async function exportDuckDb(
-  path: string,
+  store: Store,
   relation: Relations.Descriptor,
   selection: Relations.ExportSelection,
   destination: string,
   signal: AbortSignal,
 ) {
   signal.throwIfAborted();
-  await withWriter(path, destination, true, (db) =>
-    interruptible(db, signal, async () => {
-      const { columns, order, values, where } = selectRows(
-        "duckdb",
-        relation,
-        selection,
-      );
-      const schema = await db.run("SELECT * FROM data LIMIT 0");
-      signal.throwIfAborted();
-      const types = schema.columnTypes();
-      const projection = columns
-        .map((i) => {
-          const name = field(i);
-          const value = textEncoding(types[i]) ? `CAST(${name} AS VARCHAR)` : name;
-          return alias(value, relation.columns[i], i);
-        })
-        .join(", ");
-      await copy(
-        db,
-        `SELECT ${projection} FROM data${where} ORDER BY ${order}`,
-        values,
-        destination,
-        signal,
-      );
-      signal.throwIfAborted();
-    }),
-  );
+  const written = Path.join(store.exports, NodeCrypto.randomUUID() + ".parquet");
+  try {
+    await within(store, relation.revision, (db) =>
+      interruptible(db, signal, async () => {
+        const { columns, order, values, where } = selectRows(
+          "duckdb",
+          relation,
+          selection,
+        );
+        const schema = await db.run("SELECT * FROM data LIMIT 0");
+        signal.throwIfAborted();
+        const types = schema.columnTypes();
+        const projection = columns
+          .map((i) => {
+            const name = field(i);
+            const value = textEncoding(types[i]) ? `CAST(${name} AS VARCHAR)` : name;
+            return alias(value, relation.columns[i], i);
+          })
+          .join(", ");
+        await copy(
+          db,
+          `SELECT ${projection} FROM data${where} ORDER BY ${order}`,
+          values,
+          written,
+          signal,
+        );
+      }),
+    );
+    signal.throwIfAborted();
+    await Fs.copyFile(written, destination, Fs.constants.COPYFILE_FICLONE);
+  } finally {
+    await Fs.rm(written, { force: true });
+  }
 }

@@ -91,6 +91,11 @@ function table(headers: Array<string>, rows: Array<Array<string>>) {
   );
 }
 
+const numbers = new Intl.NumberFormat("en-US");
+
+/** A count with its thousands apart, such as `1,000`. */
+export const grouped = (count: number) => numbers.format(count);
+
 /** Renders a result table and optional catalog constraints as escaped HTML. */
 export function resultTable(
   result: Result,
@@ -122,7 +127,7 @@ export function resultTable(
     );
   }
 
-  const n = result.count.toLocaleString("en-US");
+  const n = grouped(result.count);
   parts.push(
     "<p>" +
       (result.relation?.truncated

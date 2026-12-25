@@ -197,9 +197,20 @@ export const make = (database?: string) => {
     views: () => views,
     /** The revision a reader of `name` depends on now, or null while it is unbound. */
     revision,
-    /** The names `cell` bound. */
-    namesOf: (cell: Protocol.CellId) =>
-      [...names].flatMap(([name, held]) => (held.cell === cell ? [name] : [])),
+    /** Those of `written` that are bound, by the cell that bound them. */
+    holding: (written: ReadonlyArray<string>) => {
+      const cells = new Map<Protocol.CellId, Set<string>>();
+
+      for (const name of written) {
+        const cell = names.get(name)?.cell;
+
+        if (cell !== undefined) {
+          cells.set(cell, (cells.get(cell) ?? new Set()).add(name));
+        }
+      }
+
+      return cells;
+    },
     /** Whether `execution` bound `name`. */
     boundBy: (name: string, execution: Protocol.ExecutionId) =>
       names.get(name)?.revision.execution_id === execution,

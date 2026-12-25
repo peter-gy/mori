@@ -3,6 +3,7 @@
  * @module
  */
 import type * as Document from "@mori/core/Document";
+import * as Memo from "@mori/core/Memo";
 import type * as Protocol from "@mori/core/Protocol";
 import { fingerprint, parseSqlCell } from "./SqlCell.ts";
 import {
@@ -32,14 +33,28 @@ export type Diagnostic = Protocol.CellAnalysis["diagnostics"][number];
 
 /** SQL source span, measured in UTF-16 code units. */
 export interface Statement {
-  sql: string;
-  start: number;
-  end: number;
-  tokens: Array<Token>;
+  readonly sql: string;
+  readonly start: number;
+  readonly end: number;
+  readonly tokens: ReadonlyArray<Token>;
+}
+
+/** `read` with what it reads from recent texts remembered for each dialect. */
+function remembered<A>(read: (text: string, dialect: Dialect | undefined) => A) {
+  const plain = Memo.byText((text) => read(text, undefined));
+  const readers = {
+    duckdb: Memo.byText((text) => read(text, "duckdb")),
+    sqlite: Memo.byText((text) => read(text, "sqlite")),
+  };
+
+  return (text: string, dialect?: Dialect) =>
+    (dialect === undefined ? plain : readers[dialect])(text);
 }
 
 /** Splits statements at unquoted semicolons. */
-export function splitStatements(sql: string, dialect?: Dialect): Array<Statement> {
+export const splitStatements = remembered(split);
+
+function split(sql: string, dialect?: Dialect): ReadonlyArray<Statement> {
   const { tokens } = tokenize(sql, dialect);
   const statements: Array<Statement> = [];
   let current: Array<Token> = [];
@@ -216,7 +231,7 @@ const symbol = (t: Token | undefined, s: string) =>
   t?.kind === "symbol" && t.value === s;
 
 function inspect(
-  tokens: Array<Token>,
+  tokens: ReadonlyArray<Token>,
   dialect: Dialect | undefined,
   problem: (message: string, t: Token) => void,
 ) {
@@ -616,7 +631,9 @@ export function bindingName(
 }
 
 /** Extracts direct SQL reads and writes before resolving notebook names. */
-export function analyzeCell(code: string, dialect?: Dialect) {
+export const analyzeCell = remembered(read);
+
+function read(code: string, dialect?: Dialect) {
   const parsed = parseSqlCell(code);
   const diagnostics: Array<Diagnostic> = [];
   const defs = new Set<string>();
@@ -811,7 +828,7 @@ export function analyzeDocument(
 
   const source = new Map<
     string,
-    { cell: Document.Cell; info: ReturnType<typeof analyzeCell> }
+    { cell: Document.Cell; info: ReturnType<typeof read> }
   >();
   const bindings = new Map<string, string>();
   const parameters = new Set<string>();
@@ -825,7 +842,14 @@ export function analyzeDocument(
   const originalDefs = new Set<string>();
 
   for (const cell of document.cells.values()) {
-    const info = analyzeCell(cell.code, dialect);
+    const found = analyzeCell(cell.code, dialect);
+    // Resolving the names of this document changes these, which other documents share.
+    const info = {
+      ...found,
+      defs: [...found.defs],
+      refs: [...found.refs],
+      diagnostics: [...found.diagnostics],
+    };
     source.set(cell.id, { cell, info });
 
     for (const name of info.defs) {

@@ -1,6 +1,7 @@
 /** Resolves the live source of a retained SQL result before generating a selection. @module */
 import * as Analysis from "../SqlAnalysis.ts";
 import {
+  fold,
   identifier,
   keyword,
   quote,
@@ -108,8 +109,6 @@ const clockArgument = /^(?:now|localtime|utc)$/i;
 
 const symbol = (token: Token | undefined, value: string) =>
   token?.kind === "symbol" && token.value === value;
-const fold = (name: string) =>
-  name.replaceAll(/[A-Z]/g, (letter) => letter.toLowerCase());
 
 function groups(tokens: ReadonlyArray<Token>) {
   const stack: Array<number> = [];
@@ -268,6 +267,56 @@ function resolve(definitions: ReadonlyArray<Definition>, name: ReadonlyArray<str
   return undefined;
 }
 
+/** The last part of each name `sql` reads, by which the catalog finds its relations. */
+const reads = (sql: string, dialect: Dialect) =>
+  Analysis.analyzeCell(sql, dialect).refs.flatMap(
+    (ref) => readName(tokenize(ref, dialect).tokens, 0)?.parts.at(-1) ?? [],
+  );
+
+/** The query of a view, from the statement that defines it. */
+function viewQuery(sql: string, dialect: Dialect) {
+  const as = tokenize(sql, dialect).tokens.find((token) => keyword(token) === "AS");
+
+  return as === undefined ? undefined : sql.slice(as.end);
+}
+
+/**
+ * Reads the definitions `source` can reach: those its names can mean, then those the
+ * views among them read. The rest of a catalog never matters to a result.
+ */
+const reachable = Effect.fnUntraced(function* (
+  dialect: Dialect,
+  source: Source,
+  catalog: Pick<Driver, "selectionSources">,
+) {
+  const found = new Map<string, Definition>();
+  const asked = new Set<string>();
+  let wanted =
+    source.kind === "catalog"
+      ? source.reference.slice(-1)
+      : [
+          ...reads(source.sql, dialect),
+          ...(source.binding === undefined ? [] : [source.binding]),
+        ];
+
+  for (;;) {
+    const names = [...new Set(wanted.map(fold))].filter((name) => !asked.has(name));
+
+    if (names.length === 0) {
+      return [...found.values()];
+    }
+    names.forEach((name) => asked.add(name));
+    const definitions = yield* catalog.selectionSources(names);
+
+    for (const definition of definitions) {
+      found.set(JSON.stringify(definition.reference), definition);
+    }
+    wanted = definitions.flatMap(({ kind, sql }) =>
+      kind === "view" ? reads(viewQuery(sql, dialect) ?? "", dialect) : [],
+    );
+  }
+});
+
 /**
  * Resolves `source` against the current catalog, or answers undefined when Mori cannot
  * verify that replaying it reads the same relation.
@@ -277,7 +326,7 @@ export const liveSource = Effect.fnUntraced(function* (
   source: Source,
   catalog: Pick<Driver, "selectionSources" | "stableFunctions">,
 ) {
-  const definitions = yield* catalog.selectionSources;
+  const definitions = yield* reachable(dialect, source, catalog);
   const names = new Set(
     [
       source.kind === "select" ? source.sql : "",
@@ -303,13 +352,13 @@ export const liveSource = Effect.fnUntraced(function* (
               keyword(token) === "GENERATED" ||
               (keyword(token) === "AS" && symbol(tokens[index + 1], "(")),
           )
-        : viewIsStable(definition.sql, tokens);
+        : viewIsStable(definition.sql);
     checked.set(definition, stable);
     return stable;
   };
-  const viewIsStable = (sql: string, tokens: ReadonlyArray<Token>) => {
-    const afterAs = tokens.find((token) => keyword(token) === "AS")?.end;
-    return afterAs !== undefined && query(sql.slice(afterAs)) !== undefined;
+  const viewIsStable = (sql: string) => {
+    const select = viewQuery(sql, dialect);
+    return select !== undefined && query(select) !== undefined;
   };
   const query = (sql: string) => {
     const select = readOnlySelect(sql, dialect, stable);

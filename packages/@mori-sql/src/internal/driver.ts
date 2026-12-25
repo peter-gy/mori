@@ -88,8 +88,10 @@ export interface Driver {
   }>;
   /** Reads the session's temporary relations. */
   readonly inspectTemporary: Reply<ReadonlyArray<Render.CatalogRelation>>;
-  /** Reads the definitions a session query can resolve its names to. */
-  readonly selectionSources: Reply<ReadonlyArray<Definition>>;
+  /** Reads the definitions of the relations with one of `names`, in any schema. */
+  readonly selectionSources: (
+    names: ReadonlyArray<string>,
+  ) => Reply<ReadonlyArray<Definition>>;
   /**
    * Answers which of the named functions the engine guarantees return the same
    * result for the same arguments. Lowercase names in, lowercase names out.
