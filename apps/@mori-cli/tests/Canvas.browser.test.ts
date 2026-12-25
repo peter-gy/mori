@@ -392,11 +392,22 @@ it("brings the canvas and the graph back to where the reader left them", async (
   );
   try {
     await rested();
-    const show = (view: string) =>
-      page
+    const pane = page.locator(".ws-panes > .pane .pane-body");
+    /** Scrolls up a little, as a person does to bring the bars back. */
+    const showBars = async () => {
+      await page.waitForTimeout(400);
+      await pane.evaluate((node) => {
+        node.scrollTop -= 80;
+      });
+      await page.waitForTimeout(400);
+    };
+    const show = async (view: string) => {
+      await showBars();
+      await page
         .getByRole("navigation", { name: "Views" })
         .getByRole("button", { name: view })
         .tap();
+    };
     await page.getByRole("button", { name: "Next card" }).click();
     await expect.poll(selected).toEqual(["c1"]);
     await rested();
@@ -408,12 +419,14 @@ it("brings the canvas and the graph back to where the reader left them", async (
     await show("Graph");
     const last = page.locator(".graph-node").nth(count - 1);
     await last.waitFor();
-    await last.evaluate((node) => {
-      node.scrollIntoView({ block: "center" });
+    // The graph shows the selected cell with its first frames, before anyone can scroll.
+    await page.waitForTimeout(300);
+    await pane.evaluate((node) => {
+      node.scrollTop = node.scrollHeight;
     });
-    const scrolled = await boxOf(last);
-    // The browser reports the scroll with its next frame.
-    await page.waitForTimeout(100);
+    // The next tab press scrolls up by this much first.
+    const scrolled = (await boxOf(last)).y + 80;
+    expect(scrolled).toBeLessThan(800);
 
     await show("Canvas");
     await rested();
@@ -426,8 +439,22 @@ it("brings the canvas and the graph back to where the reader left them", async (
 
     await show("Graph");
     await expect
-      .poll(async () => Math.abs((await boxOf(last)).y - scrolled.y))
+      .poll(async () => Math.abs((await boxOf(last)).y - scrolled))
       .toBeLessThan(4);
+
+    // A cell selected meanwhile comes into view instead.
+    await show("Canvas");
+    await rested();
+    await page.getByRole("button", { name: "Next card" }).click();
+    await expect.poll(selected).toEqual(["c2"]);
+    await show("Graph");
+    const chosen = page.locator('.graph-node[aria-pressed="true"]');
+    await expect
+      .poll(async () => {
+        const { y, height } = await boxOf(chosen);
+        return y > 40 && y + height < 800;
+      })
+      .toBe(true);
   } finally {
     await context.close();
   }
