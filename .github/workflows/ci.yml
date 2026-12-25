@@ -155,10 +155,11 @@ jobs:
         if: matrix.suite != 'pure'
         run: uv sync --locked --no-dev --extra sql --python 3.13 --project "$MARIMO_CHECKOUT"
 
-      - name: Install Chromium
+      # Every browser on an iPhone runs on WebKit.
+      - name: Install Chromium and WebKit
         if: matrix.suite == 'browser'
         working-directory: apps/@mori-cli
-        run: bunx playwright install --with-deps chromium
+        run: bunx playwright install --with-deps chromium webkit
 
       # The renderer installs Playwright's headless shell into mori's cache on first
       # use. CI installs it there ahead of the tests, from a cache when it can.
