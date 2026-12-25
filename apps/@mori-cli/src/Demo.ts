@@ -119,17 +119,22 @@ export const demo = (
         >();
 
         // The Hurl examples call the other hosts, so Hurl starts once they serve.
-        for (const { engine, implementation, directory } of available) {
-          if (engine.kind !== "hurl") {
-            served.set(
-              engine.kind,
-              yield* serveHost({
+        const started = yield* Effect.forEach(
+          available.filter(({ engine }) => engine.kind !== "hurl"),
+          ({ engine, implementation, directory }) =>
+            Effect.map(
+              serveHost({
                 host: implementation.host({ root: directory }),
                 port: 0,
                 name: `mori-${engine.kind}`,
               }),
-            );
-          }
+              (host) => [engine.kind, host] as const,
+            ),
+          { concurrency: "unbounded" },
+        );
+
+        for (const [kind, host] of started) {
+          served.set(kind, host);
         }
         const marimo = python === undefined ? undefined : yield* Fiber.join(python);
         const http = demoHttp(
@@ -260,9 +265,6 @@ export const demo = (
               ],
             }),
           );
-        const failed = yield* Effect.forEach(sources, seed, {
-          concurrency: "unbounded",
-        });
         const compose = yield* serveHost({
           host: ComposeHost.layer({
             root: layout.compose,
@@ -273,14 +275,6 @@ export const demo = (
           port: 0,
           name: "mori-compose",
         });
-        failed.push(
-          yield* seed({
-            grant: { url: compose.api, token: compose.token },
-            file: "coffee.mori",
-            cells: ["hourly"],
-            neededBy: "marimo.mori",
-          }),
-        );
         const composed = Engines.engines.filter((engine) =>
           engine.kind === "python"
             ? checkout !== undefined
@@ -338,7 +332,6 @@ export const demo = (
             `${paint("bold", "mori")} demo`,
             "",
             ...missing,
-            ...failed.flat(),
             ...hosts.map(
               (host) => `  ${(host.engine ?? host.name).padEnd(8)}${host.url}`,
             ),
@@ -378,6 +371,25 @@ export const demo = (
             paint("dim", "Ctrl-C to stop"),
             "",
           ].join("\n"),
+        );
+
+        // A document that links one of these sources waits for it and follows what it
+        // binds, so people can open anything meanwhile.
+        const ran = yield* Effect.forEach(
+          [
+            ...sources,
+            {
+              grant: { url: compose.api, token: compose.token },
+              file: "coffee.mori",
+              cells: ["hourly"],
+              neededBy: "marimo.mori",
+            },
+          ],
+          seed,
+          { concurrency: "unbounded" },
+        );
+        process.stdout.write(
+          [...ran.flat(), paint("dim", "The linked documents ran."), ""].join("\n"),
         );
 
         return yield* Effect.never;

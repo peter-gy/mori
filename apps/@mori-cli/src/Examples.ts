@@ -36,31 +36,39 @@ export interface Layout {
   readonly compose: string;
 }
 
-/** Writes the examples under `root` and answers where each engine's files are. */
+/**
+ * Writes the examples under `root` and answers where each engine's files are. The
+ * directories are written side by side, so the largest one decides how long it takes.
+ */
 export async function write(root: string): Promise<Layout> {
   await NodeFs.mkdir(root, { recursive: true });
   const real = await NodeFs.realpath(root);
-  const engines: Array<Served> = [];
+  const engine = async (
+    declared: Engine.Engine,
+    load: NonNullable<Engine.Engine["load"]>,
+  ): Promise<Served> => {
+    const implementation = await load();
 
-  for (const engine of Compose.Engines.engines) {
-    if (engine.load === undefined) {
-      continue;
-    }
-
-    const implementation = await engine.load();
-    const directory = await FileHost.examples(
-      NodePath.join(real, engine.kind),
-      implementation.examples,
-    );
-
-    engines.push({ engine, implementation, directory });
-  }
-
-  return {
-    engines,
-    python: await FileHost.examples(NodePath.join(real, "python"), (directory) =>
+    return {
+      engine: declared,
+      implementation,
+      directory: await FileHost.examples(
+        NodePath.join(real, declared.kind),
+        implementation.examples,
+      ),
+    };
+  };
+  const [engines, python, compose] = await Promise.all([
+    Promise.all(
+      Compose.Engines.engines.flatMap((declared) =>
+        declared.load === undefined ? [] : [engine(declared, declared.load)],
+      ),
+    ),
+    FileHost.examples(NodePath.join(real, "python"), (directory) =>
       NodeFs.cp(pythonExamples, directory, { recursive: true }),
     ),
-    compose: await FileHost.examples(NodePath.join(real, "compose"), Compose.examples),
-  };
+    FileHost.examples(NodePath.join(real, "compose"), Compose.examples),
+  ]);
+
+  return { engines, python, compose };
 }
