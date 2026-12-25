@@ -10,9 +10,9 @@
  */
 import * as LocalHosts from "@mori/core/LocalHosts";
 import { Schema } from "effect";
-import { CliError } from "effect/cli";
 import { EventUnreadable, StreamRefused } from "@mori/clients/Client";
 import * as Session from "@mori/clients/Session";
+import { UsageError } from "./Usage.ts";
 
 /** A host to connect to. */
 export interface Target {
@@ -31,15 +31,6 @@ export interface Target {
 export interface Flags {
   readonly url?: string | undefined;
   readonly token?: string | undefined;
-}
-
-/** A command failed in a way the person can fix, so it prints without a stack. */
-export class UsageError extends Error {
-  override readonly name = "UsageError";
-
-  override get [CliError.userMessage]() {
-    return this.message;
-  }
 }
 
 const apiPath = "/api/marimo/v1";

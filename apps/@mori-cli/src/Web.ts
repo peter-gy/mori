@@ -3,18 +3,17 @@
  *
  * @module
  */
-import * as NodeFs from "node:fs";
-import * as NodePath from "node:path";
 import * as Gateway from "@mori/gateway/Gateway";
 import * as Endpoint from "@mori/render/Endpoint";
 import * as Cache from "@mori/render/Cache";
 import * as Chromium from "@mori/render/Chromium";
 import * as Render from "@mori/render/Render";
-import { Effect, Layer } from "effect";
+import { Effect, Layer, Option } from "effect";
 import type { Duration } from "effect";
-
-/** Where `@mori/web` builds to, next to this app in the workspace. */
-const webDist = NodePath.resolve(import.meta.dirname, "../../@mori-web/dist");
+import * as Credentials from "./Credentials.ts";
+import { runAsync, untilSignal } from "./Program.ts";
+import { paint } from "./Terminal.ts";
+import * as WebBuild from "./WebBuild.ts";
 
 /** How to run the web app. */
 export interface Options {
@@ -24,18 +23,11 @@ export interface Options {
   readonly hosts?: ReadonlyArray<Gateway.ManagedHost> | undefined;
   readonly discover?: boolean | undefined;
   readonly stateDir?: string | undefined;
-  /** The built web app to serve. Defaults to {@link webDist}. */
+  /** The built web app to serve. Defaults to {@link WebBuild.webDist}. */
   readonly web?: string | undefined;
   /** How long the renderer's browser stays open after its last render. Defaults to a minute. */
   readonly idle?: Duration.Input | undefined;
 }
-
-/**
- * The built web app at `web`, defaulting to {@link webDist}, or undefined when it has
- * not been built.
- */
-export const built = (web: string = webDist) =>
-  NodeFs.existsSync(NodePath.join(web, "index.html")) ? web : undefined;
 
 /** Serves the web app, and renders for it, until the scope closes. */
 export const serve = (options: Options) =>
@@ -45,14 +37,14 @@ export const serve = (options: Options) =>
     const renderer = yield* Layer.build(
       Render.layer.pipe(
         Layer.provide([
-          Chromium.layer({ web: options.web ?? webDist, idle: options.idle }),
+          Chromium.layer({ web: options.web ?? WebBuild.webDist, idle: options.idle }),
           Cache.layerMemory,
         ]),
       ),
     );
     const render = yield* Endpoint.make.pipe(Effect.provide(renderer));
     return yield* Gateway.serve({
-      web: options.web ?? webDist,
+      web: options.web ?? WebBuild.webDist,
       port: options.port,
       launchKey: options.launchKey,
       publicOrigins: options.publicOrigins,
@@ -78,3 +70,50 @@ export const describe = (served: Gateway.Served, printLaunchLink: boolean) => {
       : ["  Pass --print-launch-link to print the browser launch link."]),
   ].join("\n");
 };
+
+/** What the flags of a command that serves the web app say. */
+export interface Flags {
+  readonly port: number;
+  readonly keyFile: Option.Option<string>;
+  readonly printLaunchLink: boolean;
+  readonly publicOrigins: ReadonlyArray<string>;
+  readonly noDiscovery: boolean;
+  readonly web: Option.Option<string>;
+}
+
+/** `mori web`, until a signal stops it. */
+export const command = (config: Flags) =>
+  Effect.gen(function* () {
+    const web = yield* runAsync(() =>
+      Promise.resolve(WebBuild.required(Option.getOrUndefined(config.web))),
+    );
+    const launchKey = yield* runAsync(() =>
+      Credentials.read(Option.getOrUndefined(config.keyFile), "key-file"),
+    );
+    yield* untilSignal(
+      "web",
+      Effect.gen(function* () {
+        const served = yield* serve({
+          port: config.port,
+          web,
+          launchKey,
+          publicOrigins:
+            config.publicOrigins.length > 0 ? config.publicOrigins : undefined,
+          discover: !config.noDiscovery,
+        });
+
+        process.stdout.write(
+          [
+            `${paint("bold", "mori")} web`,
+            "",
+            describe(served, config.printLaunchLink),
+            "",
+            paint("dim", "Ctrl-C to stop"),
+            "",
+          ].join("\n"),
+        );
+
+        return yield* Effect.never;
+      }),
+    );
+  });

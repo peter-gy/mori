@@ -18,6 +18,7 @@ import { Effect, Result } from "effect";
 import * as AuditorAgent from "./AuditorAgent.ts";
 import * as Connect from "./Connect.ts";
 import * as Signals from "./Signals.ts";
+import { UsageError } from "./Usage.ts";
 import { clip, color, media, paint, table, terminalLabel } from "./Terminal.ts";
 
 const print = (text = "") => process.stdout.write(`${text}\n`);
@@ -54,7 +55,7 @@ export async function hosts(flags: Connect.Flags): Promise<void> {
       const failed = Connect.failure(target, error);
 
       if (flags.url !== undefined) {
-        throw new Connect.UsageError(failed.message);
+        throw new UsageError(failed.message);
       }
 
       return failed;
@@ -301,7 +302,7 @@ export async function watch(flags: Connect.Flags, workspace?: string): Promise<v
     const found = await Connect.discovered();
 
     if (found.length === 0) {
-      throw new Connect.UsageError("No running hosts found.");
+      throw new UsageError("No running hosts found.");
     }
   }
 
@@ -370,7 +371,7 @@ export async function watch(flags: Connect.Flags, workspace?: string): Promise<v
       );
     }
   } catch (error) {
-    throw new Connect.UsageError(
+    throw new UsageError(
       `The stream stopped: ${error instanceof Error ? error.message : String(error)}`,
     );
   } finally {
@@ -404,13 +405,13 @@ function refuseStart(state: Session.NotebookState, flags: QueryFlags) {
   }
 
   if (!(flags.start ?? true)) {
-    throw new Connect.UsageError(
+    throw new UsageError(
       "The document has no running runtime. Start one, or run the query without --no-start.",
     );
   }
 
   if (!Session.permits(state, "runtime.start")) {
-    throw new Connect.UsageError(
+    throw new UsageError(
       "The document has no running runtime, and its host does not let clients start one.",
     );
   }
@@ -453,7 +454,7 @@ async function retain(
       : { kind: "create_cell", cell: { id: cellId, code } },
   ]);
   if (Result.isFailure(planned)) {
-    throw new Connect.UsageError(planned.failure.message);
+    throw new UsageError(planned.failure.message);
   }
   const edited = await session.client.edit(planned.success.changes);
 
@@ -461,7 +462,7 @@ async function retain(
     const { problem } = edited;
     if (problem._tag === "PreconditionFailedProblem") {
       const current = problem.cell;
-      throw new Connect.UsageError(
+      throw new UsageError(
         current === null
           ? `${cellId} changed while mori wrote it, and the document is now at v${problem.document.version}. Run the query again to write it there.`
           : [
@@ -471,14 +472,14 @@ async function retain(
             ].join("\n"),
       );
     }
-    throw new Connect.UsageError(`The host refused the edit: ${problem.title}`);
+    throw new UsageError(`The host refused the edit: ${problem.title}`);
   }
   // The host may normalize or withhold the code it stores, so the cell version the
   // edit returned says when the stream has caught up.
   const written = edited.data.cells[cellId];
 
   if (!written) {
-    throw new Connect.UsageError(`The host did not report ${cellId} after the edit`);
+    throw new UsageError(`The host did not report ${cellId} after the edit`);
   }
   await session.waitFor(
     (current) => (current.cells.get(cellId)?.version ?? 0) >= written.version,
@@ -520,11 +521,11 @@ export async function query(
     );
 
     if (readiness._tag === "Failure") {
-      throw new Connect.UsageError(readiness.failure.message);
+      throw new UsageError(readiness.failure.message);
     }
 
     if (readiness.success === null) {
-      throw new Connect.UsageError("The document has no running runtime.");
+      throw new UsageError("The document has no running runtime.");
     }
 
     const run =
@@ -533,7 +534,7 @@ export async function query(
         : await session.client.run({ cells: [{ id: cellId, etag: written.etag }] });
 
     if (!run.ok) {
-      throw new Connect.UsageError(`The host refused the run: ${run.problem.title}`);
+      throw new UsageError(`The host refused the run: ${run.problem.title}`);
     }
     const runId = run.data.id;
     const seen = new Map<string, string>();
@@ -578,7 +579,7 @@ export async function query(
     print();
 
     if (execution === undefined) {
-      throw new Connect.UsageError(
+      throw new UsageError(
         `The run ${settled.state.status} without running ${cellId ?? "the query"}.`,
       );
     }
@@ -610,7 +611,7 @@ export async function query(
         session.client.readOutput(preview.id, preview.revision).pipe(Effect.result),
       );
       if (text._tag === "Failure") {
-        throw new Connect.UsageError(
+        throw new UsageError(
           "Could not read the full query output. Run the query again.",
         );
       }
@@ -651,7 +652,7 @@ export async function query(
     }
 
     if (failed) {
-      throw new Connect.UsageError(
+      throw new UsageError(
         cellId === null
           ? "The scratch query did not succeed."
           : `The query cell ${cellId} did not succeed.`,

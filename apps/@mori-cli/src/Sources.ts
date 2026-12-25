@@ -5,7 +5,7 @@ import * as Path from "node:path";
 import * as Session from "@mori/clients/Session";
 import type { ComposeHost } from "@mori/compose";
 import * as LocalHosts from "@mori/core/LocalHosts";
-import { UsageError } from "./Connect.ts";
+import { UsageError } from "./Usage.ts";
 
 /** Grants reads of individual catalog paths served by named local hosts. */
 export async function granted(

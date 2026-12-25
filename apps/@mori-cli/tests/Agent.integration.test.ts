@@ -12,7 +12,7 @@ import { Marimo } from "@mori/compose";
 import * as GitHub from "@mori/hurl/testing/GitHub";
 import { Effect, Exit, Schema, Scope } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
-import * as Web from "../src/Web.ts";
+import * as WebBuild from "../src/WebBuild.ts";
 
 const main = NodeUrl.fileURLToPath(new URL("../src/main.ts", import.meta.url));
 const checkout = process.env.MARIMO_CHECKOUT;
@@ -2266,7 +2266,7 @@ describe("notebook_render", () => {
       });
       const text = scene.content[0]?.text ?? "";
       // Chromium draws the scene in resvg's place when `mori mcp` finds the web build.
-      if (Web.built() === undefined) {
+      if (WebBuild.built() === undefined) {
         expect(scene.isError).toBe(true);
         const failed = Schema.decodeUnknownSync(Schema.fromJsonString(Failed))(text);
         expect(failed.problem.title).toBe("The SVG did not render");

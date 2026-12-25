@@ -28,12 +28,7 @@ import * as NodePath from "node:path";
 import * as Session from "@mori/clients/Session";
 import * as LayoutFile from "@mori/core/LayoutFile";
 import * as LocalHosts from "@mori/core/LocalHosts";
-import * as Cache from "@mori/render/Cache";
-import * as Chromium from "@mori/render/Chromium";
-import * as Endpoint from "@mori/render/Endpoint";
-import * as Raster from "@mori/render/Raster";
-import * as Render from "@mori/render/Render";
-import { Context, Effect, Layer, Predicate, Result, Schema } from "effect";
+import { Context, Effect, Layer, Predicate, Result, Schema, Scope } from "effect";
 import * as Failure from "./Failure.ts";
 import * as Files from "./Files.ts";
 import * as Hosts from "./Hosts.ts";
@@ -286,55 +281,29 @@ const drawn = (host: Hosts.Watched["host"], notebook: string) => {
 };
 
 /**
- * Draws through the render endpoint, in this process, on the hosts the agent works with.
- * The renderer and its browser live here too, so `mori mcp` keeps them warm between calls.
+ * Renders on this machine, given the {@link Web} build. The renderer, with its fonts and
+ * rasterizer, loads with the first render, since most calls draw nothing.
  */
-const makeRenders = Effect.map(Endpoint.make, (handler) =>
-  Renders.Service.of({
-    render: (host, request, attachment) =>
-      Effect.gen(function* () {
-        const answer = yield* Effect.tryPromise({
-          try: (signal) =>
-            handler(
-              {
-                id: host.id,
-                url: host.url,
-                fetch: host.fetch,
-                layout: (notebook, stopped) =>
-                  Effect.runPromise(drawn(host, notebook), { signal: stopped }),
-              },
-              JSON.stringify(request),
-              { kind: "agent", ...attachment },
-              signal,
-            ),
-          catch: Failure.unreachable,
-        });
-        const outcome = Renders.answered(answer.status, answer.body);
-        return "reply" in outcome ? outcome.reply : yield* Effect.fail(outcome.failure);
-      }),
-  }),
-);
-
-/** Renders with resvg and, given the {@link Web} build, a headless Chromium. */
-export const renders: Layer.Layer<Renders.Service> = Layer.unwrap(
-  Effect.map(Web, (web) =>
-    Layer.effect(Renders.Service, makeRenders).pipe(
-      Layer.provide(Render.layer),
-      // Every `mori agent` call shares the pictures earlier calls kept on disk.
-      Layer.provide(Cache.layerDisk),
-      Layer.provide(
-        web === undefined
-          ? Raster.layerSvg
-          : Chromium.layer({
-              web,
-              onInstall: (directory) =>
-                process.stderr.write(
-                  `mori: installing Chromium's headless shell into ${directory} to render this output. This happens once.\n`,
-                ),
-            }),
+export const renders: Layer.Layer<Renders.Service> = Layer.effect(
+  Renders.Service,
+  Effect.gen(function* () {
+    const web = yield* Web;
+    const scope = yield* Scope.Scope;
+    const renderer = yield* Effect.cached(
+      Effect.promise(() => import("./internal/renderer.ts")).pipe(
+        Effect.flatMap(({ make }) => make(web, drawn)),
+        Scope.provide(scope),
+        Effect.uninterruptible,
       ),
-    ),
-  ),
+    );
+
+    return Renders.Service.of({
+      render: (host, request, attachment) =>
+        Effect.flatMap(renderer, (service) =>
+          service.render(host, request, attachment),
+        ),
+    });
+  }),
 );
 
 /** What one revision of the reads file holds, with the changes that led to it. */
