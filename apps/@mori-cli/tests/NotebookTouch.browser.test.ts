@@ -59,6 +59,19 @@ const pictures = Array.from(
   (_, index) =>
     `// @cell picture${index}\nhtml\`<svg width="300" height="200"><rect width="${100 + index}" height="200"/></svg>\`;\n`,
 ).join("\n");
+/** Cells with empty lines between their statements, more than a phone shows at once. */
+const spaced = Array.from({ length: 16 }, (_, index) =>
+  [
+    `// @cell s${index}`,
+    `const a${index} = "text ${index}";`,
+    "",
+    `const b${index} = a${index}.length * ${index};`,
+    "",
+    "",
+    `const c${index} = b${index} + 1;`,
+    "",
+  ].join("\n"),
+).join("\n");
 /** A table with far more columns than a phone shows, whose first row counts them. */
 const wide = [
   "// @cell wide",
@@ -89,6 +102,7 @@ beforeAll(async () => {
       live,
       pictures,
       wide,
+      spaced,
     }).map(([name, source]) =>
       NodeFs.writeFile(NodePath.join(notebooks, `${name}.js`), source),
     ),
@@ -366,6 +380,45 @@ it.each(["chromium", "webkit"] as const)(
             .toBe("0 – 199K");
           for (const [index, part] of [0, 0.3, 0.5, 0.8].entries()) {
             expect(Math.abs((last[index] ?? 0) - (3 + part * 96))).toBeLessThan(3);
+          }
+        },
+        engine,
+      );
+    } finally {
+      if (engine !== browser) {
+        await engine.close();
+      }
+    }
+  },
+);
+
+/** The lines drawn under a cell's text field, and those in the field. */
+const lines = (cell: Playwright.Locator) =>
+  cell.locator(".md-code-stack").evaluate((stack) => ({
+    drawn: [...stack.querySelectorAll(".md-code-line")].map((line) =>
+      (line.textContent ?? "").replace(/\n$/, ""),
+    ),
+    typed: stack.querySelector("textarea")?.value.split("\n"),
+  }));
+
+it.each(["chromium", "webkit"] as const)(
+  "draws the lines a cell has once they are in color, in %s",
+  async (name) => {
+    const engine = name === "webkit" ? await Playwright.webkit.launch() : browser;
+    try {
+      await onPhone(
+        "spaced",
+        async (page) => {
+          const cells = Array.from({ length: 16 }, (_, index) =>
+            page.locator(`[data-cell="s${index}"]`),
+          );
+          for (const cell of cells) {
+            await cell.scrollIntoViewIfNeeded();
+            await cell.locator(".md-tok-keyword").first().waitFor();
+          }
+          for (const cell of cells) {
+            const { drawn, typed } = await lines(cell);
+            expect(drawn).toEqual(typed);
           }
         },
         engine,
