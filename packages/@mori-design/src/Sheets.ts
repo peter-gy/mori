@@ -62,6 +62,10 @@ const flick = 0.5;
 
 /** Lets a finger pull sheets down until `signal` aborts. */
 const followFingers = (signal: AbortSignal) => {
+  // WebKit forgets a signal made of two others, and its listeners stay for good, so a
+  // pull has a signal of its own.
+  let pull: AbortController | undefined;
+  signal.addEventListener("abort", () => pull?.abort());
   // A sheet that left where a finger dropped it opens at its place the next time.
   document.addEventListener(
     "toggle",
@@ -101,7 +105,8 @@ const followFingers = (signal: AbortSignal) => {
         return;
       }
       const gesture = new AbortController();
-      const during = AbortSignal.any([signal, gesture.signal]);
+      pull?.abort();
+      pull = gesture;
       let pulling = false;
       let last = { y: finger.clientY, at: start.timeStamp, speed: 0 };
       const settle = () => {
@@ -133,7 +138,7 @@ const followFingers = (signal: AbortSignal) => {
           };
           sheet.style.setProperty("--sheet-drag", `${Math.max(0, y)}px`);
         },
-        { passive: false, signal: during },
+        { passive: false, signal: gesture.signal },
       );
       const release = (end: TouchEvent) => {
         settle();
@@ -156,8 +161,8 @@ const followFingers = (signal: AbortSignal) => {
           }
         });
       };
-      sheet.addEventListener("touchend", release, { signal: during });
-      sheet.addEventListener("touchcancel", release, { signal: during });
+      sheet.addEventListener("touchend", release, { signal: gesture.signal });
+      sheet.addEventListener("touchcancel", release, { signal: gesture.signal });
     },
     { capture: true, passive: true, signal },
   );
