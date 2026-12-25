@@ -336,7 +336,11 @@ it("returns to the place in a view that a person left", async () => {
   await on(phone, async (page) => {
     await open(page);
     const body = page.locator(".pane-body");
-    await page.getByRole("article").last().scrollIntoViewIfNeeded();
+    await page.getByRole("article").nth(8).waitFor({ state: "attached" });
+    // At the end of a view its bars are in place.
+    await body.evaluate((pane) => {
+      pane.scrollTop = pane.scrollHeight;
+    });
     await expect
       .poll(() => body.evaluate((pane) => pane.scrollTop))
       .toBeGreaterThan(500);
