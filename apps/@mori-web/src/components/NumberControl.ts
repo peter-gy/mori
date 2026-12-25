@@ -58,7 +58,15 @@ const styles = stylex.create({
   },
   // The group's border is a line inside its box, so the field stops short of it.
   nudge: {
-    height: "26px",
+    height: {
+      default: "26px",
+      "@media (pointer: coarse)": "44px",
+    },
+    minWidth: {
+      default: "5ch",
+      "@media (pointer: coarse)": "52px",
+    },
+    backgroundColor: "transparent",
     paddingBlock: 0,
     borderColor: "transparent",
   },
@@ -71,7 +79,12 @@ const styles = stylex.create({
       default: null,
       "@media (pointer: coarse)": "44px",
     },
-    justifySelf: "start",
+    fontSize: {
+      default: "inherit",
+      "@media (pointer: coarse)": "17px",
+    },
+    fontWeight: 500,
+    justifySelf: "end",
   },
 });
 
@@ -382,7 +395,9 @@ export const NumberControl = Html.component({
         role: "spinbutton",
         "aria-description":
           "Drag horizontally or use the arrow keys to adjust. Type a value, then press Enter to apply or Escape to cancel.",
-        inputmode: "decimal",
+        // A phone's keypad of digits has no minus sign.
+        inputmode: (h.props.min ?? h.props.value) < 0 ? "text" : "decimal",
+        enterkeyhint: "done",
         autocomplete: "off",
         spellcheck: "false",
         "aria-label": h.props.label,

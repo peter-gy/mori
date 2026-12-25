@@ -1,61 +1,174 @@
 .binding-list {
-  container-type: inline-size;
-  padding: 0 18px;
+  padding: 0 18px 24px;
 }
+
+.input-group {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  padding-block: 14px 6px;
+}
+
+.input-group h2 {
+  margin: 0 0 4px;
+  color: var(--ink-muted);
+  font-size: var(--text-caption);
+  font-weight: 600;
+}
+
+/* Live values: the name with its value, and a control under them where one needs room. */
+
 .binding-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: 0.5rem 1rem;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px 12px;
   align-items: center;
-  padding-block: 14px;
-  border-bottom: 1px solid var(--hairline);
+  max-width: 560px;
+  padding-block: 10px;
 }
-.binding-label {
-  display: grid;
-  gap: 4px;
+
+.binding-row + .binding-row {
+  border-top: 1px solid var(--hairline-faint);
 }
+
+.binding-name {
+  overflow-wrap: anywhere;
+  color: var(--ink);
+  font-size: inherit;
+  font-weight: 500;
+}
+
+.binding-slide {
+  display: flex;
+  grid-column: 1 / -1;
+  align-items: center;
+  gap: 8px;
+  margin-inline: -6px;
+}
+
+/* The bounds stand under the ends of the track. */
 .binding-range {
+  display: flex;
+  grid-column: 1 / -1;
+  justify-content: space-between;
+  gap: 12px;
+  margin: -4px 30px 0;
   color: var(--ink-muted);
   font-size: var(--text-caption);
   font-variant-numeric: tabular-nums;
 }
-.binding-name {
-  overflow-wrap: anywhere;
-  color: var(--ink-body);
+
+.binding-row[data-kind="text"],
+.binding-row[data-kind="json"] {
+  grid-template-columns: minmax(0, 1fr);
 }
-.binding-row input[type="checkbox"] {
-  justify-self: start;
-}
-.binding-entry {
-  display: flex;
-  align-items: flex-start;
-  gap: 0.5rem;
-}
-/* A text value wraps within the field, which grows to show all of it up to a
-   dozen lines, and then scrolls. */
-.binding-entry :is(input, textarea) {
-  flex: 1;
-  min-width: 0;
-  width: 100%;
-  max-height: 12lh;
-  field-sizing: content;
-  color: var(--ink);
-  background: var(--surface);
-  border: 1px solid var(--hairline);
-  border-radius: var(--radius-xs);
-  padding: 0.3rem;
-  font: inherit;
-}
+
 .binding-error {
   grid-column: 1 / -1;
   margin: 0;
   color: var(--tone-failed);
+  overflow-wrap: anywhere;
 }
-@container (max-width: 240px) {
-  .binding-row {
-    grid-template-columns: minmax(0, 1fr);
-  }
+
+.binding-entry {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  min-width: 0;
 }
+
+/* The field lies over a copy of its text, which gives both their height. */
+.grow {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+}
+
+.grow::after {
+  overflow: hidden;
+  visibility: hidden;
+  content: attr(data-text) " ";
+}
+
+.grow > textarea,
+.grow::after {
+  box-sizing: border-box;
+  grid-area: 1 / 1;
+  min-width: 0;
+  width: 100%;
+  max-height: 14lh;
+  margin: 0;
+  padding: 6px 9px;
+  border: 0;
+  font: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.grow > textarea {
+  resize: none;
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--hairline-strong);
+  color: var(--ink);
+}
+
+.grow > textarea:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 0;
+}
+
+/* JSON keeps its columns, and a narrow pane gives it the whole width. */
+.binding-row[data-kind="json"] :is(textarea, .grow) {
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+/* A switch: the browser's checkbox with another look. */
+.input-switch {
+  appearance: none;
+  position: relative;
+  flex: none;
+  width: 36px;
+  height: 22px;
+  margin: 0;
+  border-radius: var(--radius-full);
+  background: var(--tone-unexecuted);
+  cursor: pointer;
+  transition: background-color var(--duration-fast) var(--ease);
+}
+
+.input-switch::before {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 18px;
+  height: 18px;
+  border-radius: var(--radius-full);
+  background: var(--surface);
+  content: "";
+  transition: translate var(--duration-fast) var(--ease);
+}
+
+.input-switch:checked {
+  background: var(--data);
+}
+
+.input-switch:checked::before {
+  translate: 14px 0;
+}
+
+.input-switch:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+.input-switch:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+/* Values in the source, also inside a notebook's cell */
 
 .nb-param {
   display: flex;
@@ -69,7 +182,6 @@
    name leaves too little. */
 .nb-param .binding-entry {
   flex: 1 1 18ch;
-  min-width: 0;
 }
 
 .nb-param-name {
@@ -81,10 +193,68 @@
   white-space: nowrap;
 }
 
+.nudge-group {
+  max-width: 100%;
+}
+
+.nudge {
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+}
+
+.input-source,
+.input-request {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  max-width: 560px;
+}
+
+.input-source > .nb-param {
+  flex-wrap: nowrap;
+  justify-content: space-between;
+  min-height: 48px;
+  padding-block: 6px;
+}
+
+.input-source + .input-source,
+.input-source > .nb-param + .nb-param,
+.input-request + .input-request {
+  border-top: 1px solid var(--hairline-faint);
+}
+
+.input-source > .nb-param[data-kind="text"] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  padding-block: 10px;
+}
+
+.input-source .nb-param-name {
+  color: var(--ink);
+  font-size: inherit;
+  font-weight: 500;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.input-request {
+  gap: 6px;
+  padding-block: 10px;
+}
+
+.input-request-cell {
+  color: var(--ink-muted);
+  font-size: var(--text-caption);
+}
+
+/* Questions a running cell asks */
+
 .nb-input {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
+  align-items: flex-end;
   gap: 8px;
   margin: 2px 0;
 }
@@ -93,12 +263,13 @@
   color: var(--ink-body);
   font-size: 12px;
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .nb-input-field {
   flex: 1 1 160px;
   min-width: 0;
-  height: 28px;
+  height: 32px;
   padding: 0 8px;
   border: 0;
   border-radius: var(--radius-sm);
@@ -112,34 +283,14 @@
   outline: 2px solid var(--focus-ring);
   outline-offset: 1px;
 }
+
 .nb-input-label {
   display: flex;
   flex: 1 1 190px;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-}
-
-.input-group {
-  display: grid;
-  gap: 8px;
   min-width: 0;
-  padding-block: 12px;
-}
-
-.input-group h2 {
-  margin: 0;
-  color: var(--ink-muted);
-  font-size: var(--text-caption);
-  font-weight: 600;
-}
-
-.input-source,
-.input-request {
-  display: grid;
-  gap: 8px;
-  padding-block: 8px;
-  border-bottom: 1px solid var(--hairline);
 }
 
 .nb-param .binding-error,
@@ -147,6 +298,86 @@
   flex-basis: 100%;
 }
 
-.binding-entry textarea {
-  resize: vertical;
+@container pane (max-width: 560px) {
+  .binding-row[data-kind="json"] .binding-entry {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .binding-list {
+    padding-inline: 16px;
+  }
+
+  .binding-row,
+  .input-source,
+  .input-request {
+    max-width: none;
+  }
+}
+
+@media (pointer: coarse) {
+  .binding-row[data-kind="boolean"] {
+    min-height: 52px;
+    padding-block: 4px;
+  }
+
+  .binding-slide {
+    gap: 4px;
+    margin-inline: -12px;
+  }
+
+  .binding-range {
+    margin: -6px 50px 0;
+  }
+
+  .nudge-group,
+  .nb-input-field,
+  .binding-entry .md-button,
+  .nb-input .md-button {
+    height: 44px;
+  }
+
+  .nudge {
+    width: 44px;
+    height: 44px;
+    font-size: 20px;
+  }
+
+  .grow > textarea,
+  .grow::after,
+  .binding-row[data-kind="json"] :is(textarea, .grow) {
+    font-size: 16px;
+  }
+
+  .grow > textarea,
+  .grow::after {
+    padding: 10px 12px;
+  }
+
+  .input-switch {
+    width: 52px;
+    height: 32px;
+  }
+
+  .input-switch::before {
+    top: 3px;
+    left: 3px;
+    width: 26px;
+    height: 26px;
+  }
+
+  .input-switch:checked::before {
+    translate: 20px 0;
+  }
+
+  /* Inside a cell the switch stands alone in its row, so it catches a finger itself. */
+  .input-switch::after {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 100%;
+    height: 44px;
+    content: "";
+    transform: translate(-50%, -50%);
+  }
 }

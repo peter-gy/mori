@@ -3,6 +3,9 @@
  * accepts when the cell runs on an edit, as `Snapshot.runsOnEdit` says. A manual cell,
  * such as an HTTP POST, keeps its edit and waits for someone to run it.
  *
+ * A step button held down only previews. The value goes out once it is let go, since each
+ * change is an edit of the document.
+ *
  * The app holds the person's changes in `Sent.ts`, so the last value stays on screen and
  * goes out also when this control or the page goes.
  *
@@ -14,10 +17,12 @@ import { Button } from "@mori/design";
 import * as Notebook from "@mori/view/Notebook";
 import * as Snapshot from "@mori/view/Snapshot";
 import { Schema } from "effect";
+import { Nudge } from "../../components/Nudge.ts";
 import { NumberControl } from "../../components/NumberControl.ts";
 import * as Sent from "../notebook/Sent.ts";
 import * as ValueWrites from "./ValueWrites.ts";
 import { Revision } from "./Writes.ts";
+import { Grow, literalText } from "./Grow.ts";
 import "./inputs.css";
 
 const Scalar = Schema.Union([Schema.Finite, Schema.Boolean, Schema.String]);
@@ -36,6 +41,9 @@ const Message = UiSchema.TaggedEnum({
   EditedText: { text: Schema.String },
   SubmittedText: {},
   DiscardedText: {},
+  /** A step button is held down, and then let go. */
+  Stepped: { direction: Schema.Literals([1, -1]) },
+  Released: {},
 });
 
 const revisionOf = (cell: Snapshot.Cell): ValueWrites.Revision => ({
@@ -110,6 +118,8 @@ export const SourceParameter = Html.component({
     save: Schema.Boolean,
   }),
   model: Schema.Struct({
+    /** The number a held button has reached, and the cell's revision as it began. */
+    held: Schema.NullOr(Schema.Struct({ value: Schema.Finite, seen: Revision })),
     draft: Schema.NullOr(Draft),
     error: Schema.NullOr(Schema.String),
   }),
@@ -117,21 +127,21 @@ export const SourceParameter = Html.component({
   restore: false,
   reads: { sent: Sent.Sent },
 }).make({
-  init: () => ({ draft: null, error: null }),
+  init: () => ({ held: null, draft: null, error: null }),
   update: ($, message) => {
     const { target, cell, parameter, run, save } = $.props;
-    const { draft } = $.model;
+    const { draft, held } = $.model;
     const place = placeOf(cell, parameter);
     const { value, refused, ready } = stateOf($.reads.sent, $.props);
 
     const commit = (next: typeof Scalar.Type, seen: ValueWrites.Revision) => {
       if (!$.props.writable || !ready || cell.code === null) {
-        return $.model;
+        return $.evolve({ held: null });
       }
       const code = Snapshot.withParameter(cell.code, parameter, next);
       return code === undefined
-        ? $.evolve({ error: "This value does not fit the literal." })
-        : $.set({ draft: null, error: null }).send(
+        ? $.evolve({ held: null, error: "This value does not fit the literal." })
+        : $.set({ held: null, draft: null, error: null }).send(
             Sent.Sent,
             Sent.SentMessage.ChangedValue({
               target,
@@ -170,10 +180,23 @@ export const SourceParameter = Html.component({
         return commit(text, seen);
       },
       DiscardedText: () =>
-        $.set({ draft: null, error: null }).send(
+        $.evolve({ draft: null, error: null }).send(
           Sent.Sent,
           Sent.SentMessage.LetGo({ target, place }),
         ),
+      Stepped: ({ direction }) => {
+        const { literal } = parameter;
+        const from = held?.value ?? value;
+        return literal.kind !== "number" || typeof from !== "number"
+          ? $.model
+          : $.evolve({
+              held: {
+                value: Snapshot.step({ ...literal, value: from }, direction),
+                seen: held?.seen ?? revisionOf(cell),
+              },
+            });
+      },
+      Released: () => (held === null ? $.model : commit(held.value, held.seen)),
     });
   },
   view: (h, model) => {
@@ -190,17 +213,18 @@ export const SourceParameter = Html.component({
           .children(String(value));
       }
       if (literal.kind === "number" && typeof value === "number") {
+        const now = model.held?.value ?? value;
         const nudge = (direction: 1 | -1) => {
-          const stepped = Snapshot.step({ ...literal, value }, direction);
-          return h.button
-            .class("nudge")
-            .attrs({
-              type: "button",
-              "aria-label": (direction === 1 ? "Increase " : "Decrease ") + name,
-            })
-            .disabled(!ready || stepped === value)
-            .on("click", Message.Committed({ seen, value: stepped }))
-            .children(direction === 1 ? "+" : "−");
+          const stepped = Snapshot.step({ ...literal, value: now }, direction);
+          return Nudge(h, {
+            key: direction === 1 ? "up" : "down",
+            props: { label: name, direction, disabled: !ready || stepped === now },
+            onEmit: {
+              Pressed: () => Message.Committed({ seen, value: stepped }),
+              Held: () => Message.Stepped({ direction }),
+              Released: () => Message.Released(),
+            },
+          });
         };
         return h.span.class("nudge-group").children(
           nudge(-1),
@@ -208,13 +232,13 @@ export const SourceParameter = Html.component({
             NumberControl(h, {
               props: {
                 label: name,
-                value,
+                value: now,
                 seen,
                 disabled: !writable,
                 pending: !ready,
                 step: literal.integer
                   ? 1
-                  : Number((Math.abs(value) * 0.01 || 0.01).toPrecision(2)),
+                  : Number((Math.abs(now) * 0.01 || 0.01).toPrecision(2)),
                 variant: "nudge",
               },
               onEmit: { Committed: Message.Committed },
@@ -225,29 +249,35 @@ export const SourceParameter = Html.component({
       }
       if (literal.kind === "boolean") {
         return h.input
-          .attrs({ type: "checkbox", "aria-label": name })
+          .class("input-switch")
+          .attrs({ type: "checkbox", role: "switch", "aria-label": name })
           .checked(value === true)
           .disabled(!ready)
           .on("change", ({ checked }) => Message.Committed({ value: checked, seen }));
       }
+      const text = textOf(model.draft, refused, value);
       return h.form
         .class("binding-entry")
         .on("submit", Message.SubmittedText())
         .children(
-          h.textarea
-            .attrs({ rows: "1", "aria-label": name })
-            .value(textOf(model.draft, refused, value))
-            .on("input", ({ value: text }) => Message.EditedText({ text }))
-            .on(
-              "keydown",
-              ({ key, ctrl, meta }) =>
-                key === "Enter" && (ctrl || meta)
-                  ? Message.SubmittedText()
-                  : key === "Escape" && edited
-                    ? Message.DiscardedText()
-                    : undefined,
-              { preventDefault: true },
-            ),
+          Grow(
+            h,
+            text,
+            h.textarea
+              .attrs({ rows: "1", "aria-label": name, ...literalText })
+              .value(text)
+              .on("input", ({ value: typed }) => Message.EditedText({ text: typed }))
+              .on(
+                "keydown",
+                ({ key, ctrl, meta }) =>
+                  key === "Enter" && (ctrl || meta)
+                    ? Message.SubmittedText()
+                    : key === "Escape" && edited
+                      ? Message.DiscardedText()
+                      : undefined,
+                { preventDefault: true },
+              ),
+          ),
           Button(h, { variant: "secondary", size: "sm" })
             .attr("type", "submit")
             .disabled(!ready || !edited)
@@ -263,8 +293,9 @@ export const SourceParameter = Html.component({
           : typeof refused.value === "string"
             ? "Someone else changed this cell. Apply again to replace their value, or press Escape to see it."
             : "This cell changed. Try again using its latest value.");
-    return h.div
+    return (literal.kind === "boolean" ? h.label : h.div)
       .class("nb-param")
+      .attr("data-kind", literal.kind)
       .attr(
         "title",
         waits ? "Waits until the page shows your last change of this cell" : undefined,

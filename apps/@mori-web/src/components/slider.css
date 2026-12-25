@@ -1,0 +1,80 @@
+/* `--at` runs from 0 to 1 along the track. The slider's component and its mount both
+   write it, and nothing else about a drag changes. */
+.slider {
+  --thumb: 16px;
+
+  position: relative;
+  contain: layout;
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  border-radius: var(--radius-full);
+  cursor: pointer;
+  /* A finger that goes up or down still scrolls the page. */
+  touch-action: pan-y;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.slider-track {
+  position: absolute;
+  inset: calc(50% - 2px) 0 auto;
+  height: 4px;
+  overflow: hidden;
+  border-radius: var(--radius-full);
+  background: var(--hairline-strong);
+}
+
+.slider-fill {
+  position: absolute;
+  inset: 0;
+  background: var(--data);
+  transform: scaleX(var(--at));
+  transform-origin: left;
+}
+
+.slider-thumb {
+  position: absolute;
+  top: calc(50% - var(--thumb) / 2);
+  left: calc(var(--at) * (100% - var(--thumb)));
+  box-sizing: border-box;
+  width: var(--thumb);
+  height: var(--thumb);
+  border: 1.5px solid var(--data);
+  border-radius: var(--radius-full);
+  background: var(--surface);
+  pointer-events: none;
+  transition: scale var(--duration-fast) var(--ease);
+}
+
+.slider[data-dragging] .slider-thumb {
+  scale: 1.15;
+  background: var(--data);
+}
+
+.slider:focus-visible {
+  outline: none;
+}
+
+.slider:focus-visible .slider-thumb {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.slider[aria-disabled="true"] {
+  cursor: default;
+  opacity: 0.5;
+}
+
+@media (pointer: coarse) {
+  .slider {
+    --thumb: 28px;
+
+    height: 44px;
+  }
+
+  .slider-track {
+    top: calc(50% - 3px);
+    height: 6px;
+  }
+}

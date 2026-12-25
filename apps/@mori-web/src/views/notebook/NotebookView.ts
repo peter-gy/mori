@@ -1278,7 +1278,13 @@ export const NotebookView = NotebookViewDef.make({
                 snapshot.bindings.map((binding) =>
                   BindingEditor(h, {
                     key: JSON.stringify([binding.runtime_id, binding.id]),
-                    props: { target, binding, writable: canCommit, ready: connected },
+                    props: {
+                      target,
+                      binding,
+                      writable: canCommit,
+                      ready: connected,
+                      busy: Snapshot.active(snapshot),
+                    },
                   }),
                 ),
               ),

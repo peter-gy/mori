@@ -1,6 +1,11 @@
 /**
  * Edits an input declared by the current runtime.
  *
+ * A number is a slider with its value, its bounds and a button for a step at either end.
+ * While a hand moves it, the value goes to the runtime as fast as the document follows:
+ * one change and the run it starts at a time, always with the latest value. Letting go
+ * sends the last value at once.
+ *
  * The app holds the person's changes in `Sent.ts`, so the last value stays on screen and
  * goes out also when this control or the page goes. Text the host refused stays in its
  * field.
@@ -9,14 +14,18 @@
  */
 import { UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
+import * as NumberGrid from "@mori/protocol/NumberGrid";
 import { Button } from "@mori/design";
 import * as Notebook from "@mori/view/Notebook";
 import * as Snapshot from "@mori/view/Snapshot";
 import { Option, Schema } from "effect";
+import { Nudge } from "../../components/Nudge.ts";
 import { NumberControl } from "../../components/NumberControl.ts";
+import { Slider } from "../../components/Slider.ts";
 import * as Sent from "../notebook/Sent.ts";
 import * as ValueWrites from "./ValueWrites.ts";
 import { Revision } from "./Writes.ts";
+import { Grow, literalText } from "./Grow.ts";
 import "./inputs.css";
 
 /** Typed text and the revision it was typed over. */
@@ -30,6 +39,12 @@ const Message = UiSchema.TaggedEnum({
   Submitted: {},
   Discarded: {},
   Committed: { seen: Revision, value: Schema.Json },
+  /** A hand moves the number and has not let go. */
+  Moved: { seen: Revision, value: Schema.Finite },
+  Stepped: { direction: Schema.Literals([1, -1]) },
+  Released: {},
+  /** The notebook or the last change moved on, so the next value may go. */
+  Followed: {},
 });
 
 const Editor = Html.component({
@@ -43,14 +58,18 @@ const Editor = Html.component({
      * keeps what was typed and sends nothing.
      */
     ready: Schema.Boolean,
+    /** Whether a run is queued or active, which a value on the way waits for. */
+    busy: Schema.Boolean,
   }),
   model: Schema.Struct({
+    /** Where a hand has moved the number, and the revision it began at. */
+    held: Schema.NullOr(Schema.Struct({ value: Schema.Finite, seen: Revision })),
     draft: Schema.NullOr(Draft),
     error: Schema.NullOr(Schema.String),
   }),
   message: Message,
   restore: false,
-  reads: { sent: Sent.Sent },
+  reads: { sent: { provider: Sent.Sent, onChange: () => Message.Followed() } },
 });
 
 const parseJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Json));
@@ -87,6 +106,11 @@ const stateOf = (work: Sent.Work, target: Notebook.Target, shown: Snapshot.Bindi
     }).value,
     refused: entry?.refused ?? null,
     retired: entry?.retired === true,
+    /** Whether the page shows what became of the last change. */
+    settled:
+      entry === undefined ||
+      (entry.writes.sending === null &&
+        (entry.writes.taken?.revision.version ?? 0) <= shown.revision),
   };
 };
 
@@ -102,32 +126,52 @@ const refusedText = (
       : JSON.stringify(refused.value, null, 2);
 
 export const BindingEditor = Editor.make({
-  init: () => ({ draft: null, error: null }),
+  init: () => ({ held: null, draft: null, error: null }),
+  onPropsChange: () => Message.Followed(),
   update: ($, message) => {
     const { target } = $.props;
-    const { draft } = $.model;
-    const { binding, refused, retired } = stateOf(
+    const { draft, held } = $.model;
+    const { binding, value, refused, retired, settled } = stateOf(
       $.reads.sent,
       target,
       $.props.binding,
     );
     const place = placeOf($.props.binding);
-    const commit = (value: Schema.Json, seen: ValueWrites.Revision) =>
+    const commit = (
+      next: Schema.Json,
+      seen: ValueWrites.Revision,
+      still: typeof held = null,
+    ) =>
       $.props.writable && $.props.ready && !retired
-        ? $.set({ draft: null, error: null }).send(
+        ? $.set({ held: still, draft: null, error: null }).send(
             Sent.Sent,
             Sent.SentMessage.ChangedValue({
               target,
               place,
               label: binding.id,
-              value,
+              value: next,
               whole: null,
               seen,
               run: false,
               save: false,
             }),
           )
-        : $.model;
+        : $.evolve({ held: null });
+    /**
+     * Sends where the hand is once the notebook followed the value before. After a
+     * refusal the rest of the gesture waits for its end, and a new one starts over.
+     */
+    const follow = (now: NonNullable<typeof held>) =>
+      settled &&
+      (refused === null || held === null) &&
+      !$.props.busy &&
+      $.props.ready &&
+      now.value !== value
+        ? commit(now.value, now.seen, now)
+        : $.evolve({ held: now });
+    /** Ends the gesture at `next`, which the runtime may hold already. */
+    const release = (next: Schema.Json, seen: ValueWrites.Revision) =>
+      held !== null && next === value ? $.evolve({ held: null }) : commit(next, seen);
 
     return Message.match(message, {
       Edited: ({ text }) =>
@@ -140,24 +184,43 @@ export const BindingEditor = Editor.make({
         if (text === undefined) {
           return $.model;
         }
-        const value =
+        const parsed =
           binding.control.kind === "json" ? parseJson(text) : Option.some(text);
-        return Option.isNone(value)
+        return Option.isNone(parsed)
           ? $.evolve({ error: "Enter a valid JSON value." })
           : // Text that was refused for someone's change replaces that one on purpose.
             commit(
-              value.value,
+              parsed.value,
               draft === null || refused?.stale === true
                 ? revisionOf(binding)
                 : draft.seen,
             );
       },
       Discarded: () =>
-        $.set({ draft: null, error: null }).send(
+        $.evolve({ draft: null, error: null }).send(
           Sent.Sent,
           Sent.SentMessage.LetGo({ target, place }),
         ),
-      Committed: ({ seen, value }) => commit(value, seen),
+      Committed: ({ seen, value: next }) => release(next, seen),
+      Moved: ({ seen, value: next }) => follow({ value: next, seen }),
+      Stepped: ({ direction }) => {
+        const { control } = binding;
+        const from = held?.value ?? value;
+        return control.kind !== "number" || typeof from !== "number"
+          ? $.model
+          : follow({
+              value: NumberGrid.advance(
+                from,
+                control.step,
+                direction,
+                control.min,
+                control.max,
+              ),
+              seen: held?.seen ?? revisionOf(binding),
+            });
+      },
+      Released: () => (held === null ? $.model : release(held.value, held.seen)),
+      Followed: () => (held === null ? $.model : follow(held)),
     });
   },
   view: (h, model) => {
@@ -181,34 +244,10 @@ export const BindingEditor = Editor.make({
             : "Someone else changed this input. Apply again to replace their value, or press Escape to see it.");
     const field = () => {
       switch (control.kind) {
-        case "number":
-          if (!h.props.writable) {
-            return h.output.attr("aria-label", id).children(String(value));
-          }
-          return (
-            typeof value === "number" &&
-            NumberControl(h, {
-              key: id,
-              props: {
-                label: id,
-                value,
-                min: control.min,
-                max: control.max,
-                step: control.step,
-                seen,
-                disabled: retired,
-                pending: !h.props.ready,
-                variant: "binding",
-              },
-              onEmit: {
-                Committed: ({ seen: began, value: next }) =>
-                  Message.Committed({ seen: began, value: next }),
-              },
-            })
-          );
         case "boolean":
           return h.input
-            .attrs({ type: "checkbox", "aria-label": id })
+            .class("input-switch")
+            .attrs({ type: "checkbox", role: "switch", "aria-label": id })
             .checked(value === true)
             .disabled(disabled || !h.props.ready)
             .on("change", ({ checked }) => Message.Committed({ seen, value: checked }));
@@ -221,7 +260,11 @@ export const BindingEditor = Editor.make({
           const edited = ({ value: input }: Html.ValuePayload) =>
             Message.Edited({ text: input });
           const entry = h.textarea
-            .attrs({ rows: control.kind === "text" ? "1" : "3", "aria-label": id })
+            .attrs({
+              rows: control.kind === "text" ? "1" : "3",
+              "aria-label": id,
+              ...literalText,
+            })
             .value(text)
             .disabled(disabled)
             .on("input", edited)
@@ -239,7 +282,7 @@ export const BindingEditor = Editor.make({
             .class("binding-entry")
             .on("submit", Message.Submitted())
             .children(
-              entry,
+              Grow(h, text, entry),
               Button(h, { variant: "secondary", size: "sm" })
                 .attr("type", "submit")
                 .disabled(disabled || !h.props.ready || typed === undefined)
@@ -248,21 +291,73 @@ export const BindingEditor = Editor.make({
         }
       }
     };
-    return h.div
+    const problem =
+      error !== null &&
+      h.p.class("binding-error").attr("role", "alert").children(error);
+    const name = h.span.class("binding-name md-mono").children(id);
+
+    if (control.kind === "number" && typeof value === "number") {
+      const { min, max, step } = control;
+      const now = model.held?.value ?? value;
+      const blocked = retired || !h.props.ready;
+      const nudge = (direction: 1 | -1) => {
+        const next = NumberGrid.advance(now, step, direction, min, max);
+        return Nudge(h, {
+          key: direction === 1 ? "up" : "down",
+          props: { label: id, direction, disabled: blocked || next === now },
+          onEmit: {
+            Pressed: () => Message.Committed({ seen, value: next }),
+            Held: () => Message.Stepped({ direction }),
+            Released: () => Message.Released(),
+          },
+        });
+      };
+      return h.div
+        .class("binding-row")
+        .attr("data-kind", "number")
+        .children(
+          name,
+          h.props.writable
+            ? [
+                NumberControl(h, {
+                  key: "value",
+                  props: {
+                    label: id,
+                    value: now,
+                    min,
+                    max,
+                    step,
+                    seen,
+                    disabled: retired,
+                    pending: !h.props.ready,
+                    variant: "binding",
+                  },
+                  onEmit: { Committed: Message.Committed },
+                }),
+                h.div.class("binding-slide").children(
+                  nudge(-1),
+                  Slider(h, {
+                    props: { label: id, value: now, min, max, step, seen, blocked },
+                    onEmit: { Moved: Message.Moved, Committed: Message.Committed },
+                  }),
+                  nudge(1),
+                ),
+              ]
+            : h.output.attr("aria-label", id).children(String(value)),
+          h.div
+            .class("binding-range")
+            .children(
+              h.span.children(String(min)),
+              h.span.children(`step ${step}`),
+              h.span.children(String(max)),
+            ),
+          problem,
+        );
+    }
+    // A press anywhere on the row turns a switch.
+    return (control.kind === "boolean" ? h.label : h.div)
       .class("binding-row")
-      .children(
-        h.div
-          .class("binding-label")
-          .children(
-            h.span.class("binding-name md-mono").children(id),
-            control.kind === "number" &&
-              h.span
-                .class("binding-range")
-                .children(`${control.min} to ${control.max} · step ${control.step}`),
-          ),
-        field(),
-        error !== null &&
-          h.p.class("binding-error").attr("role", "alert").children(error),
-      );
+      .attr("data-kind", control.kind)
+      .children(name, field(), problem);
   },
 });
