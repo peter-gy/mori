@@ -82,6 +82,15 @@ const wide = [
   ");",
   "",
 ].join("\n");
+/** Cells with names longer than a phone is wide: one fails, one gets skipped. */
+const named = [
+  "// @cell a_cell_that_fails_with_a_name_longer_than_a_phone_is_wide",
+  "const a_cell_that_fails_with_a_name_longer_than_a_phone_is_wide = missing.value;",
+  "",
+  "// @cell a_cell_that_reads_it_with_a_name_longer_than_a_phone_is_wide",
+  "a_cell_that_fails_with_a_name_longer_than_a_phone_is_wide + 1;",
+  "",
+].join("\n");
 let browser: Playwright.Browser;
 let directory: string;
 let launch: string;
@@ -101,6 +110,7 @@ beforeAll(async () => {
       caret: tall,
       live,
       pictures,
+      named,
       wide,
       spaced,
     }).map(([name, source]) =>
@@ -169,6 +179,35 @@ const onPhone = async (
     await context.close();
   }
 };
+
+it(
+  "shortens a long name before the word for a cell's state",
+  () =>
+    onPhone("named", async (page) => {
+      const states = page.locator(".nb-caption .nb-status");
+      const whole = () =>
+        states.evaluateAll((nodes) =>
+          nodes.map((node) => {
+            const { left, right } = node.getBoundingClientRect();
+            const cut = node.scrollWidth > node.clientWidth + 1;
+            return [node.textContent, !cut && left >= 0 && right <= innerWidth];
+          }),
+        );
+      await expect.poll(whole).toEqual([
+        ["not run", true],
+        ["not run", true],
+      ]);
+      await page
+        .getByRole("button", { name: /^Run(?!s|time)/ })
+        .first()
+        .tap();
+      await expect.poll(whole, { timeout: 30_000 }).toEqual([
+        ["failed", true],
+        ["skipped", true],
+      ]);
+    }),
+  60_000,
+);
 
 it("mounts the editors a reader reaches, and keeps the rest as text", () =>
   onPhone("long", async (page) => {
