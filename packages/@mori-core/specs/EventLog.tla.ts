@@ -5,21 +5,25 @@
  * `Records` applies each write in one step: it stamps the event, hands it to the readers
  * and keeps it, a record in place of the object's last one and a removal or custom event
  * in a history with a bound. Opening a stream is one step too, which reads what the
- * reader missed and joins it to the live events. The reader applies one event at a time
+ * reader missed and joins it to the live events. A reader that holds a full backlog is
+ * handed nothing more, and once it took what it holds it reads what it missed the same
+ * way, on the connection it has. The reader applies one event at a time
  * and holds the cursor of the last one that had a cursor, as a snapshot's events have
  * none. `SessionStream.tla.ts` in @mori/clients checks the shipped reader.
  *
- * @covers packages/@mori-core/src/Records.ts#make.write 8c7604b561953d77
+ * @covers packages/@mori-core/src/Records.ts#make.write bcca0d6e1bb5ee31
  * @covers packages/@mori-core/src/Records.ts#make.keep 1292ffad364fee33
  * @covers packages/@mori-core/src/Records.ts#make.since 0a4cc3728522c3cd
  * @covers packages/@mori-core/src/Records.ts#make.snapshot 88c513338d8590f6
- * @covers packages/@mori-core/src/Records.ts#make.records.open 900a100830e3d63f
+ * @covers packages/@mori-core/src/Records.ts#make.opening 0aa93b9374d8c4e7
+ * @covers packages/@mori-core/src/Records.ts#make.records.open 758d5f4b68d05ba4
  * @bounds one object, three writes, a history of one event, a backlog of two, one lost connection, one restart
  * @omits filters, owners and more than one notebook, which tests/Resume.test.ts plays at random
  * @mutation joinsLate readyMeansCurrent reading the snapshot and joining the live events are one step
  * @mutation resumesTooOld customsArriveOrReset a reader older than the history is sent a reset
  * @mutation ignoresEpoch readyMeansCurrent a cursor of an earlier host is sent a reset
- * @mutation dropsWhenBehind readyMeansCurrent a slow reader is cut off, so it resumes and misses nothing
+ * @mutation dropsWhenBehind readyMeansCurrent a slow reader catches up, so it misses nothing
+ * @mutation catchesUpEarly readyMeansCurrent a slow reader takes the events it holds before it catches up
  * @mutation skipsCustom customsArriveOrReset a resume replays the custom events since the cursor
  * @module
  */
@@ -29,6 +33,7 @@ const variant = "none" as
   | "resumesTooOld"
   | "ignoresEpoch"
   | "dropsWhenBehind"
+  | "catchesUpEarly"
   | "skipsCustom";
 
 type Value = "absent" | "v1" | "v2";
@@ -60,9 +65,11 @@ let floor = 0;
 let writes = 0;
 
 // The reader: its connection, the events on their way, its cursor and what it knows.
-let connection: "closed" | "open" | "ending" = "closed";
+let connection: "closed" | "open" = "closed";
 let coming: ReadonlyArray<Event> = [];
 let unjoined = false;
+// The last event a reader that fell behind was handed, from which it catches up.
+let behind: number | "none" = "none";
 let cursor: Cursor | "none" = "none";
 let view: Value = "absent";
 let losses = 0;
@@ -72,18 +79,18 @@ let heard = 0;
 
 const positionOf = (event: Event) => ("at" in event ? event.at : 0);
 
-// Records.write(): a reader that holds a full backlog is cut off after what it holds.
+// Records.write(): a reader that holds a full backlog is handed nothing more.
 const write = (event: Event) => {
   last += 1;
   writes += 1;
 
-  if (connection !== "open" || unjoined) {
+  if (connection !== "open" || unjoined || behind !== "none") {
     return;
   }
   if (coming.length < backlog) {
     coming = [...coming, event];
   } else if (variant !== "dropsWhenBehind") {
-    connection = "ending";
+    behind = last - 1;
   }
 };
 
@@ -127,49 +134,61 @@ export const emit = () => {
   keep(event);
 };
 
-// Records.open(): since() or snapshot(), `ready`, and joining the readers, in one step.
-export const open = () => {
-  if (connection !== "closed") {
-    return;
-  }
+// Records.opening(): since() or snapshot(), then `ready`.
+const opening = (from: Cursor | "none"): ReadonlyArray<Event> => {
   const ready: Event = { kind: "ready", at: last, customs: sent };
   const snapshot: ReadonlyArray<Event> =
     held.value === "absent" ? [] : [{ kind: "snapshot", value: held.value }];
 
-  if (cursor === "none") {
-    coming = [...snapshot, ready];
-  } else if (
-    (cursor.epoch !== epoch && variant !== "ignoresEpoch") ||
-    cursor.at > last ||
-    (cursor.at < floor && variant !== "resumesTooOld")
-  ) {
-    coming = [{ kind: "reset" }, ...snapshot, ready];
-  } else {
-    const from = cursor.at;
-    const missed: ReadonlyArray<Event> = [
-      ...passed.filter(
-        (event) =>
-          positionOf(event) > from &&
-          !(variant === "skipsCustom" && event.kind === "custom"),
-      ),
-      ...(held.value !== "absent" && held.at > from
-        ? [{ kind: "put" as const, at: held.at, value: held.value }]
-        : []),
-    ];
-    coming = [...missed.toSorted((a, b) => positionOf(a) - positionOf(b)), ready];
+  if (from === "none") {
+    return [...snapshot, ready];
   }
+  if (
+    (from.epoch !== epoch && variant !== "ignoresEpoch") ||
+    from.at > last ||
+    (from.at < floor && variant !== "resumesTooOld")
+  ) {
+    return [{ kind: "reset" }, ...snapshot, ready];
+  }
+  const missed: ReadonlyArray<Event> = [
+    ...passed.filter(
+      (event) =>
+        positionOf(event) > from.at &&
+        !(variant === "skipsCustom" && event.kind === "custom"),
+    ),
+    ...(held.value !== "absent" && held.at > from.at
+      ? [{ kind: "put" as const, at: held.at, value: held.value }]
+      : []),
+  ];
+
+  return [...missed.toSorted((a, b) => positionOf(a) - positionOf(b)), ready];
+};
+
+// Records.open(): reading the opening events and joining the readers is one step.
+export const open = () => {
+  if (connection !== "closed") {
+    return;
+  }
+  coming = opening(cursor);
   connection = "open";
   unjoined = variant === "joinsLate";
 };
 
-// The reader applies the next event, and connects again once an ended stream is through.
+// Records.open(): a reader that fell behind and took what it held reads what it missed,
+// and is handed live events again, in one step.
+export const catchUp = () => {
+  if (behind === "none" || (coming.length > 0 && variant !== "catchesUpEarly")) {
+    return;
+  }
+  coming = opening({ epoch, at: behind });
+  behind = "none";
+};
+
+// The reader applies the next event.
 export const read = () => {
   const [event, ...rest] = coming;
 
   if (event === undefined) {
-    if (connection === "ending") {
-      connection = "closed";
-    }
     return;
   }
   coming = rest;
@@ -207,6 +226,7 @@ const disconnect = () => {
   connection = "closed";
   coming = [];
   unjoined = false;
+  behind = "none";
 
   if (cursor === "none") {
     view = "absent";
@@ -238,7 +258,10 @@ export const restart = () => {
 };
 
 const caughtUp = () =>
-  connection === "open" && coming.length === 0 && cursor !== "none";
+  connection === "open" &&
+  coming.length === 0 &&
+  behind === "none" &&
+  cursor !== "none";
 
 // Rules
 
