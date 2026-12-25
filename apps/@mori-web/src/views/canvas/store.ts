@@ -10,6 +10,7 @@
  */
 import type * as CanvasWrites from "@mori/view/CanvasWrites";
 import type * as Layout from "@mori/view/Layout";
+import type * as Notebook from "@mori/view/Notebook";
 import type * as Snapshot from "@mori/view/Snapshot";
 import { AsyncResult } from "effect/reactivity";
 
@@ -36,6 +37,28 @@ export type Store =
       readonly reason: string | null;
     };
 
+/** Whether the notebook keeps its canvas in its app config. */
+const keepsCanvas = ({ operations }: Snapshot.Snapshot) =>
+  operations.includes("mori.notebook.configure");
+
+/**
+ * The notebook whose layout file to read, or undefined while there is none to ask for.
+ *
+ * A notebook that keeps its canvas itself has no such file. Which one it is shows once its
+ * first snapshot is whole. From then on the answer holds while its stream reconnects.
+ */
+export function fileOf(
+  target: Notebook.Target,
+  notebook: AsyncResult.AsyncResult<Snapshot.Snapshot, unknown>,
+): Notebook.Target | undefined {
+  return AsyncResult.isSuccess(notebook) &&
+    !notebook.waiting &&
+    notebook.value.phase !== "snapshot" &&
+    !keepsCanvas(notebook.value)
+    ? target
+    : undefined;
+}
+
 /** The snapshot with a layout file's canvas. */
 const withLayout = (snapshot: Snapshot.Snapshot, layout: Layout.Layout) => ({
   ...snapshot,
@@ -47,7 +70,7 @@ export function storeOf(
   snapshot: Snapshot.Snapshot,
   layout: AsyncResult.AsyncResult<Layout.State, unknown>,
 ): Store {
-  if (snapshot.operations.includes("mori.notebook.configure")) {
+  if (keepsCanvas(snapshot)) {
     const { appConfigEtag: etag, document } = snapshot;
     return {
       _tag: "Shared",

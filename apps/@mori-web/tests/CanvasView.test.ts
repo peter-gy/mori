@@ -15,6 +15,8 @@ import { CanvasView, Stage } from "../src/views/canvas/CanvasView.ts";
 import type * as Snapshot from "@mori/view/Snapshot";
 import * as View from "@mori/view/View";
 import { sizeOf } from "../src/views/canvas/arrange.ts";
+import { fileOf } from "../src/views/canvas/store.ts";
+import { AsyncResult } from "effect/reactivity";
 import { forecast } from "./notebooks.ts";
 
 const props = { host: "python", notebook: "n1", selected: null };
@@ -52,6 +54,23 @@ const open = (boards: Parameters<typeof CanvasChanges.of>[0] = new Map()) =>
   HtmlScene.start(CanvasView, props).shared(CanvasChanges.CanvasChanges, boards);
 
 describe("CanvasView on a notebook with a layout file", () => {
+  it("reads a file only for a notebook that keeps no canvas itself", () => {
+    const asked = (snapshot: Partial<Snapshot.Snapshot>, waiting = false) =>
+      fileOf(target, AsyncResult.success({ ...notebook, ...snapshot }, { waiting }));
+    assert.isUndefined(fileOf(target, AsyncResult.initial()));
+    assert.isUndefined(asked({ operations: ["mori.notebook.configure"] }));
+    // The first snapshot is on its way, and may not name the operations yet.
+    assert.isUndefined(asked({ phase: "snapshot", operations: [] }));
+    // The page still shows the notebook it was on before.
+    assert.isUndefined(asked({}, true));
+    assert.deepStrictEqual(asked({}), target);
+    // A stream that catches up keeps the layout on screen.
+    assert.deepStrictEqual(
+      asked({ phase: "replay", connection: "connecting" }),
+      target,
+    );
+  });
+
   it("asks the app to store a drag", () => {
     open()
       .loaded("notebook", notebook)

@@ -27,7 +27,7 @@ import { Clock, Effect, Option, Schema } from "effect";
 import { AsyncResult } from "effect/reactivity";
 import { askBeforeUnload } from "../../components/BeforeUnload.ts";
 import { keys } from "../../components/KeptWork.ts";
-import { storeOf } from "./store.ts";
+import { fileOf, storeOf } from "./store.ts";
 
 /** One notebook's canvas changes. */
 const Board = Schema.Struct({
@@ -194,7 +194,17 @@ export const CanvasChanges = Component.define({
     },
     layouts: {
       queryMany: Layout.Live,
-      args: ({ model }) => unsettled(model.boards),
+      args: ({ model, queries }) =>
+        unsettled(model.boards).flatMap(
+          (target) =>
+            fileOf(
+              target,
+              Option.match(queries.notebooks.get(target), {
+                onNone: () => AsyncResult.initial(),
+                onSome: ({ result }) => result,
+              }),
+            ) ?? [],
+        ),
       restore: false,
       onChange: () => CanvasChangesMessage.ChangedStream(),
     },
