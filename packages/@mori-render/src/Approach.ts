@@ -20,8 +20,11 @@ const margin = `${ahead}px 0px`;
 
 /**
  * The nearest ancestor of `node` whose content scrolls vertically, or null for the
- * viewport. An element that only scrolls sideways computes `overflow-y: auto` too, so
- * the ancestor must also hold more than it shows.
+ * viewport.
+ *
+ * It goes by the styles alone, since measuring whether something overflows can lay out
+ * the page. An element that only sets `overflow-x: auto` computes `overflow-y: auto` too,
+ * so one that scrolls sideways around an output has to say `overflow: auto hidden`.
  */
 export function scroller(node: Element): Element | null {
   for (
@@ -31,10 +34,7 @@ export function scroller(node: Element): Element | null {
   ) {
     const { overflowY } = getComputedStyle(parent);
 
-    if (
-      (overflowY === "auto" || overflowY === "scroll") &&
-      parent.scrollHeight > parent.clientHeight
-    ) {
+    if (overflowY === "auto" || overflowY === "scroll") {
       return parent;
     }
   }
@@ -42,20 +42,34 @@ export function scroller(node: Element): Element | null {
   return null;
 }
 
-/** Waits until `node` comes near the visible part of its scroll container. */
+/**
+ * Waits until `node` comes near the visible part of its scroll container.
+ *
+ * It looks for the container once the browser reports the element's place, which it does
+ * after a layout. Looking as the element mounts would lay out the page once for that.
+ */
 export const near = (node: Element): Effect.Effect<void> =>
   Effect.callback<void>((resume) => {
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) {
-          observer.disconnect();
-          resume(Effect.void);
-        }
-      },
-      { root: scroller(node), rootMargin: margin },
-    );
+    let observer: IntersectionObserver;
+    const watch = (root: Element | null, elsewhere: () => void) => {
+      observer = new IntersectionObserver(
+        (entries) => {
+          if (entries.some((entry) => entry.isIntersecting)) {
+            observer.disconnect();
+            resume(Effect.void);
+          } else {
+            elsewhere();
+          }
+        },
+        { root, rootMargin: margin },
+      );
+      observer.observe(node);
+    };
 
-    observer.observe(node);
+    watch(null, () => {
+      observer.disconnect();
+      watch(scroller(node), () => {});
+    });
 
     return Effect.sync(() => observer.disconnect());
   });
@@ -80,7 +94,8 @@ export interface Stretch {
 
 /**
  * Which of `count` elements, one below the other, reach into `visible`: from `from` up to
- * and without `to`. It asks `at` for a few of them, however many there are.
+ * and without `to`. It asks `at` for a few of them, however many there are, so it can miss
+ * one that stands out of order, such as a cell someone drags.
  */
 export function reaching(
   count: number,
@@ -120,10 +135,10 @@ const holdsMarked = (node: Node) =>
  * Reports the `data-near` value of each element under the node that comes near,
  * including elements added later, in batches.
  *
- * The elements stand one below the other, as the cells of a notebook do. After a scroll
- * or a change of size it looks up the few that are near, where an observer would check
- * each of a thousand waiting cells in every frame. While a scroll goes on it reports a few
- * times a second, since drawing what came near takes longer than a frame has.
+ * An observer would check each of a thousand waiting cells in every frame of a scroll.
+ * While a scroll goes on this looks a few times a second, since drawing what came near
+ * takes longer than a frame has, and finds the cells by {@link reaching}. Once the page
+ * rests, or its size or elements change, it looks at each one, wherever it stands.
  */
 export const TrackNear = Mount.makeStream("TrackNear", {}, (node: HTMLElement) =>
   Stream.callback<ReadonlyArray<string>>(
@@ -134,7 +149,8 @@ export const TrackNear = Mount.makeStream("TrackNear", {}, (node: HTMLElement) =
           let frame = 0;
           let looked = Number.NEGATIVE_INFINITY;
           let resting: ReturnType<typeof setTimeout> | undefined;
-          const look = () => {
+          const look = (scrolling: boolean) => {
+            cancelAnimationFrame(frame);
             frame = 0;
             looked = performance.now();
             waiting ??= [...node.querySelectorAll(marked)];
@@ -146,28 +162,39 @@ export const TrackNear = Mount.makeStream("TrackNear", {}, (node: HTMLElement) =
               top: 0,
               bottom: globalThis.innerHeight,
             };
-            const { from, to } = reaching(
-              elements.length,
-              (index) => elements[index].getBoundingClientRect(),
-              { top: area.top - ahead, bottom: area.bottom + ahead },
+            const top = area.top - ahead;
+            const bottom = area.bottom + ahead;
+            let near: ReadonlyArray<Element>;
+            if (scrolling) {
+              const { from, to } = reaching(
+                elements.length,
+                (index) => elements[index].getBoundingClientRect(),
+                { top, bottom },
+              );
+              near = elements.splice(from, to - from);
+            } else {
+              near = elements.filter((element) => {
+                const place = element.getBoundingClientRect();
+                return place.bottom > top && place.top < bottom;
+              });
+              waiting = elements.filter((element) => !near.includes(element));
+            }
+            const found = near.flatMap(
+              (element) => element.getAttribute("data-near") ?? [],
             );
-            const found = elements
-              .splice(from, to - from)
-              .flatMap((element) => element.getAttribute("data-near") ?? []);
             if (found.length > 0) {
               Queue.offerUnsafe(queue, found);
             }
           };
           const request = () => {
-            if (frame === 0) {
-              frame = requestAnimationFrame(look);
-            }
+            cancelAnimationFrame(frame);
+            frame = requestAnimationFrame(() => look(false));
           };
           const scrolled = () => {
             clearTimeout(resting);
             resting = setTimeout(request, rest);
-            if (performance.now() - looked >= pace) {
-              request();
+            if (frame === 0 && performance.now() - looked >= pace) {
+              frame = requestAnimationFrame(() => look(true));
             }
           };
           const mutations = new MutationObserver((records) => {
@@ -183,7 +210,9 @@ export const TrackNear = Mount.makeStream("TrackNear", {}, (node: HTMLElement) =
               request();
             }
           });
-          const resized = new ResizeObserver(request);
+          // It reports the first size once the page is laid out, so mounting measures
+          // nothing.
+          const resized = new ResizeObserver(() => look(false));
           const controller = new AbortController();
           const { signal } = controller;
 
@@ -195,7 +224,6 @@ export const TrackNear = Mount.makeStream("TrackNear", {}, (node: HTMLElement) =
             passive: true,
           });
           globalThis.addEventListener("resize", request, { signal });
-          request();
 
           return () => {
             controller.abort();

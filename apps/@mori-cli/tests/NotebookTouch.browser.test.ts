@@ -53,6 +53,12 @@ const tall = [
   "const after = 2;",
   "",
 ].join("\n");
+/** HTML outputs, which wait in frames until someone is near them. */
+const pictures = Array.from(
+  { length: 12 },
+  (_, index) =>
+    `// @cell picture${index}\nhtml\`<svg width="300" height="200"><rect width="${100 + index}" height="200"/></svg>\`;\n`,
+).join("\n");
 let browser: Playwright.Browser;
 let directory: string;
 let launch: string;
@@ -65,9 +71,15 @@ beforeAll(async () => {
   await Promise.all([NodeFs.mkdir(notebooks), NodeFs.mkdir(databases)]);
   await FileHost.examples(databases, Sql.examples);
   await Promise.all(
-    Object.entries({ long, dock: short, targets: short, caret: tall, live }).map(
-      ([name, source]) =>
-        NodeFs.writeFile(NodePath.join(notebooks, `${name}.js`), source),
+    Object.entries({
+      long,
+      dock: short,
+      targets: short,
+      caret: tall,
+      live,
+      pictures,
+    }).map(([name, source]) =>
+      NodeFs.writeFile(NodePath.join(notebooks, `${name}.js`), source),
     ),
   );
   const served = await Effect.runPromise(
@@ -241,6 +253,54 @@ it("keeps a table's place until it is near, then gives a finger rows to hit", ()
     await expect
       .poll(async () => Math.abs(((await label.boundingBox())?.x ?? -999) - left))
       .toBeLessThanOrEqual(1);
+  }));
+
+it("draws a cell near the reader that stands out of order", () =>
+  onPhone("long", async (page) => {
+    const moved = page.locator('[data-cell="c100"]');
+    const editor = moved.locator("textarea");
+    expect(await editor.count()).toBe(0);
+    // A cell under a finger that drags it stands away from its neighbours.
+    await moved.evaluate((node) => {
+      const top = 300 - node.getBoundingClientRect().top;
+      node.style.transform = `translateY(${top}px)`;
+    });
+    await page.locator(".pane-body").evaluate((pane) => {
+      pane.scrollTop = 40;
+    });
+    await editor.waitFor();
+    expect(await page.locator('[data-cell="c99"] textarea').count()).toBe(0);
+  }));
+
+it("opens a notebook without asking for a layout before the browser makes one", () =>
+  onPhone("pictures", async (page) => {
+    const shown = page.locator('[data-cell="picture0"] iframe');
+    await page.locator(".run-stale").tap();
+    await shown.waitFor({ timeout: 30_000 });
+    await page.addInitScript(() => {
+      let changed = false;
+      const changes = new MutationObserver(() => {
+        changed = true;
+        requestAnimationFrame(() => {
+          changed = false;
+        });
+      });
+      changes.observe(document, { childList: true, subtree: true });
+      const height = Object.getOwnPropertyDescriptor(Element.prototype, "scrollHeight");
+      Object.defineProperty(Element.prototype, "scrollHeight", {
+        configurable: true,
+        get(this: Element) {
+          if (changed || changes.takeRecords().length > 0) {
+            document.documentElement.dataset.forced = new Error("read").stack;
+          }
+          const read: unknown = height?.get?.call(this);
+          return Number(read);
+        },
+      });
+    });
+    await page.reload();
+    await shown.waitFor({ timeout: 30_000 });
+    expect(await page.locator("html").getAttribute("data-forced")).toBeNull();
   }));
 
 /** Where the caret's line is, and what is free between the header and the dock. */
