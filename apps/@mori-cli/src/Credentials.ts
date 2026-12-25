@@ -13,7 +13,7 @@ import * as NodeFs from "node:fs/promises";
 import * as NodePath from "node:path";
 import { stateDir } from "@mori/core/Discovery";
 import { Predicate } from "effect";
-import { UsageError } from "./Connect.ts";
+import { UsageError } from "./Usage.ts";
 
 type Flag = "token-file" | "key-file" | "mcp-token-file";
 

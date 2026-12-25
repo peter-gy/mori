@@ -780,11 +780,8 @@ const readVariable = (
         try: () => response.arrayBuffer(),
         catch: Failure.unreachable,
       });
-      const { rows, columns, count } = Digest.arrow(
-        new Uint8Array(bytes),
-        offset,
-        limit,
-      );
+      const Arrow = yield* Effect.promise(() => import("./internal/arrow.ts"));
+      const { rows, columns, count } = Arrow.page(new Uint8Array(bytes), offset, limit);
       return { name, value: rows, table: { columns, rows: count, offset } };
     }
     const value: unknown = yield* Effect.tryPromise({

@@ -6,17 +6,7 @@
  *
  * @module
  */
-import {
-  Config,
-  ConfigProvider,
-  Effect,
-  Layer,
-  Logger,
-  References,
-  String,
-} from "effect";
-import { FetchHttpClient } from "effect/http";
-import { Otlp, OtlpSerialization } from "effect/observability";
+import { Config, Effect, Layer, Logger, References, String } from "effect";
 import { terminalLabel } from "./Terminal.ts";
 
 /**
@@ -38,20 +28,16 @@ const lines = Logger.layer([
  * nothing otherwise. The other `OTEL_*` variables keep their standard meaning.
  */
 const collector = (version: string) =>
-  Otlp.layerFromConfig({
-    resource: { serviceName: "mori", serviceVersion: version },
-  }).pipe(
-    Layer.provide([
-      FetchHttpClient.layer,
-      OtlpSerialization.layerJson,
-      // Effect exports only the signals named here, so naming a collector is enough.
-      ConfigProvider.layerAdd(
-        ConfigProvider.fromEnvRecord({
-          OTEL_TRACES_EXPORTER: "otlp",
-          OTEL_LOGS_EXPORTER: "otlp",
-        }),
-      ),
-    ]),
+  Layer.unwrap(
+    Effect.gen(function* () {
+      // The exporter takes a third of a small command's time to load.
+      if (!Object.keys(process.env).some((name) => name.startsWith("OTEL_EXPORTER_"))) {
+        return Layer.empty;
+      }
+      const { layer: exporter } = yield* Effect.promise(() => import("./Collector.ts"));
+
+      return exporter(version);
+    }),
   );
 
 /** The loggers, log level, and tracer of a command of this `version`. */

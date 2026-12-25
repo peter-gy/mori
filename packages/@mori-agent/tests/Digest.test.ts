@@ -3,6 +3,7 @@ import * as Table from "@mori/core/Table";
 import { expect, it } from "@effect/vitest";
 import * as Relations from "@mori/protocol/Relations";
 import * as Digest from "../src/Digest.ts";
+import * as Arrows from "../src/internal/arrow.ts";
 
 /** A decimal's unscaled value as Arrow holds it. */
 const words = (value: bigint) =>
@@ -28,7 +29,7 @@ it("reads each value of a table as the notebook shows it", () => {
     0.5,
   ]);
   builder.append([words(-5n), null, null, 2n, null, null, null]);
-  const read = Digest.arrow(Buffer.concat(builder.finish().chunks), 0, 10);
+  const read = Arrows.page(Buffer.concat(builder.finish().chunks), 0, 10);
 
   expect(read.count).toBe(2);
   expect(read.rows).toEqual([
@@ -61,9 +62,9 @@ it("reads lists and structs as JSON, a page at a time", () => {
   ]);
   const bytes = Buffer.concat(chunks);
 
-  expect(Digest.arrow(bytes, 1, 1).rows).toEqual([{ tags: [], at: { x: 2 } }]);
-  expect(Digest.arrow(bytes, 2, 5).rows).toEqual([{ tags: [3], at: null }]);
-  expect(Digest.arrow(bytes, 9, 5).rows).toEqual([]);
+  expect(Arrows.page(bytes, 1, 1).rows).toEqual([{ tags: [], at: { x: 2 } }]);
+  expect(Arrows.page(bytes, 2, 5).rows).toEqual([{ tags: [3], at: null }]);
+  expect(Arrows.page(bytes, 9, 5).rows).toEqual([]);
 });
 
 it("cuts text between characters and reads the entities of HTML", () => {
