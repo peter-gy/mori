@@ -2,7 +2,7 @@ import * as NodeFs from "node:fs/promises";
 import * as NodeHttp from "node:http";
 import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
-import { describe, expect, it } from "@effect/vitest";
+import { describe, expect, it, vi } from "@effect/vitest";
 import { Redacted } from "effect";
 import * as Hurl from "../src/Hurl.ts";
 import { cellFile, data, result, until } from "@mori/core/testing/Served";
@@ -106,18 +106,17 @@ describe("a hurl that misbehaves", () => {
       { binaries: directory },
     );
     const temporary = await NodeFs.mkdtemp(NodePath.join(NodeOs.tmpdir(), "mori-tmp-"));
-    const before = process.env.TMPDIR;
 
     try {
       await NodeFs.rm(NodePath.join(directory, "hurl"));
-      process.env.TMPDIR = temporary;
+      vi.stubEnv("TMPDIR", temporary);
       const notebook = await s.notebook("gone.hurl");
 
       await notebook.start();
       expect((await notebook.runtime())?.state.status).toBe("ended");
       expect(await NodeFs.readdir(temporary)).toEqual([]);
     } finally {
-      process.env.TMPDIR = before;
+      vi.unstubAllEnvs();
       await s.close();
       await NodeFs.rm(directory, { recursive: true, force: true });
       await NodeFs.rm(temporary, { recursive: true, force: true });
