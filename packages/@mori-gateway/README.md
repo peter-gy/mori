@@ -52,6 +52,10 @@ The gateway sends a `local` host its token only while the host's record and its 
 
 When the gateway fails on its own, it answers `500` and logs the error with the request's `method` and `path`.
 
+## Compression
+
+The gateway sends Brotli or gzip, whichever the request accepts. A web build carries compressed copies of its files, `app.js.br` and `app.js.gz` beside `app.js`, and the gateway sends the copy as it is. Files under `assets/` have their content's hash in their names, so browsers keep them for a year, and every other file has an entity tag that answers `304` until the next build. JSON answers of 1 kB and more are compressed as they are sent. An event stream is compressed too, with a flush after each piece the host sends, so an event reaches the browser at once.
+
 ## Canvas files
 
 A host such as `marimo edit` keeps no `mori.canvas` in its documents, so the gateway keeps it in `layouts/<notebook stem>.canvas.json` beside the notebook. `GET` answers `{ canvas, etag, readOnly }`, where a missing file reads as an empty canvas with the etag `none`, and `readOnly` says why the canvas may not change or is null. `PUT` sends `{ base, canvas }` and answers the new revision. Of two writes that name the same `base`, one lands, whether they come from two browsers or from `mori agent` in another process, which uses the same [`LayoutFile`](../@mori-core/src/LayoutFile.ts).
