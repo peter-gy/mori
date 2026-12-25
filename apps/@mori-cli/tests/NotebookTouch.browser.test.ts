@@ -198,9 +198,12 @@ it("runs the cell someone types in without closing the keyboard", () =>
     expect(await editor.evaluate((field) => field === document.activeElement)).toBe(
       true,
     );
-    expect(
-      await NodeFs.readFile(NodePath.join(directory, "notebooks", "dock.js"), "utf8"),
-    ).toContain("const second = 5;");
+    // The page saves once the host took the run.
+    await expect
+      .poll(() =>
+        NodeFs.readFile(NodePath.join(directory, "notebooks", "dock.js"), "utf8"),
+      )
+      .toContain("const second = 5;");
   }));
 
 it("keeps a table's place until it is near, then gives a finger rows to hit", () =>
