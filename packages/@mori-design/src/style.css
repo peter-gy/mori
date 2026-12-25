@@ -315,6 +315,24 @@ samp {
   margin-bottom: 0;
 }
 
+/* A long word, such as an address, wraps. A wide table or block of code scrolls. */
+.md-prose {
+  overflow-wrap: break-word;
+}
+
+.md-prose table {
+  display: block;
+  max-width: 100%;
+  overflow: auto hidden;
+  border-collapse: collapse;
+}
+
+/* The room also holds the focus ring of a link at the edge of the table. */
+.md-prose :is(th, td) {
+  padding: 4px 12px 4px 4px;
+  text-align: start;
+}
+
 .md-prose :is(h1, h2, h3, h4) {
   margin: 1.4em 0 0.4em;
   color: var(--ink);

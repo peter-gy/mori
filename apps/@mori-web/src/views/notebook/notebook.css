@@ -582,14 +582,13 @@
 
 /* Output, read first */
 
+/* Whatever is wide in here scrolls in a box of its own, as `media.css` has it. This box
+   holds tables that reach past it to both edges of a phone, so it cuts nothing off. */
 .nb-output {
   display: grid;
-  /* A wide console line scrolls in its own box rather than widening a table beside it. */
   grid-template-columns: minmax(0, 1fr);
   gap: 10px;
   min-width: 0;
-  /* It scrolls sideways only, so an output waits for the pane to bring it near. */
-  overflow: auto hidden;
   transition: opacity var(--duration) var(--ease);
 }
 
@@ -612,6 +611,8 @@
 }
 
 .nb-error {
+  overflow: auto hidden;
+  overscroll-behavior-x: contain;
   padding: 10px 12px;
   border-radius: var(--radius-sm);
   background: var(--tone-failed-wash);
@@ -677,6 +678,14 @@
 
 .nb-withheld {
   margin: 0;
+}
+
+/* These name other cells, whose names can be longer than the page is wide. */
+.nb-reason,
+.nb-diagnostics,
+.nb-transfer,
+.nb-notice-text {
+  overflow-wrap: anywhere;
 }
 
 .nb-reason {
@@ -991,10 +1000,6 @@
 
 .nb[data-compact] .nb-code {
   border-radius: 0;
-}
-
-.nb[data-compact] .nb-output {
-  overflow: visible;
 }
 
 .nb[data-compact] .nb-cell:is([data-lifted], [data-settling])::before {

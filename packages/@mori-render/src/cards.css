@@ -22,11 +22,19 @@
   font-size: 12px;
   line-height: 1.55;
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .canvas-node-console {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 2px;
+}
+
+/* A finger that moves sideways on a card moves the canvas, so its lines wrap. */
+.canvas-node-console .console-line {
+  overflow: visible;
+  overflow-wrap: anywhere;
 }
 
 .canvas-node-empty {
