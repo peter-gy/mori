@@ -100,6 +100,9 @@ const restAfter = 120;
 
 const glide = 380;
 
+/** How far cards that are framed on purpose zoom in. */
+const closest = 1.25;
+
 /** The most nodes that glide to a new place. More of them move at once. */
 const gliders = 48;
 const reach = 4;
@@ -354,8 +357,13 @@ export function stage(
   let room: Box = { x: 0, y: 0, width, height };
   let lowest = Camera.least(null, { width, height, room });
   let revealed = false;
-  /** Whether nobody moved the camera since the canvas opened, so it still opens. */
-  let fresh = false;
+  /**
+   * What the camera keeps showing while cards change their places and sizes, until
+   * someone moves it: the view the canvas opened with, every card, or a new frame.
+   */
+  let holds: "opening" | "all" | { readonly frame: string } | null = null;
+  /** The visit to a new frame, which waits for the frame to be placed. */
+  let visiting: ReturnType<typeof setTimeout> | undefined;
   let gesture: Gesture = { kind: "idle" };
   let space = false;
   let frame = 0;
@@ -369,6 +377,8 @@ export function stage(
   let approaching = 0;
   /** Moves the camera on its own and says whether it goes on. */
   let motion: ((now: number) => boolean) | null = null;
+  /** Where the camera flies to, while it does. */
+  let goal: Camera.Camera | null = null;
   /** The selection this stage last asked for, so its own choice doesn't move the camera. */
   let asked: string | null | undefined;
   /** The request the camera last followed, and the one to report once it rests. */
@@ -496,9 +506,13 @@ export function stage(
             easing: "ease-out",
           });
         }
-        // A new frame is brought into view once its tiles have their size.
+        // A new frame is brought into view, unless someone moves the camera first.
         if (revealed && framed(id)) {
-          setTimeout(() => focus([id]), 260);
+          clearTimeout(visiting);
+          visiting = setTimeout(() => {
+            focus([id]);
+            holds = { frame: id };
+          }, 260);
         }
       }
       position(id);
@@ -639,20 +653,30 @@ export function stage(
     node?.removeAttribute("data-away");
     node?.focus({ preventScroll: true });
   };
-  /** Draws the sheet at the camera's zoom, so its text is sharp, and at its level. */
+  /** Draws the sheet at the camera's zoom, so its text is sharp. */
   const bake = () => {
     if (baked !== camera.zoom) {
       baked = camera.zoom;
       sheet.style.transform = `scale(${baked})`;
-      root.style.setProperty("--canvas-zoom", String(baked));
+    }
+    cull();
+  };
+  /**
+   * Sizes names for the camera's zoom, and shows outputs or summaries. Both style every
+   * card, so they wait until the camera rests.
+   */
+  const level = () => {
+    const zoom = String(camera.zoom);
+    if (root.dataset.scale !== zoom) {
+      root.dataset.scale = zoom;
+      root.style.setProperty("--canvas-zoom", zoom);
     }
     const crowded =
       !whole && Near.onScreen({ places: heavy(), view: visible() }) > Near.most;
-    const level = camera.zoom < farZoom || crowded ? "far" : "near";
-    if (root.dataset.zoom !== level) {
-      root.dataset.zoom = level;
+    const shown = camera.zoom < farZoom || crowded ? "far" : "near";
+    if (root.dataset.zoom !== shown) {
+      root.dataset.zoom = shown;
     }
-    cull();
   };
   const paint = () => {
     const ratio = camera.zoom / baked;
@@ -685,6 +709,7 @@ export function stage(
     frame = 0;
     if (motion !== null && !motion(now)) {
       motion = null;
+      goal = null;
       arrived();
     }
     if (gesture.kind === "drag") {
@@ -721,9 +746,9 @@ export function stage(
       y: Math.round(camera.y * ratio) / ratio,
     };
     bake();
+    level();
     paint();
     root.removeAttribute("data-moving");
-    root.dataset.scale = String(camera.zoom);
     remember();
     approach();
   };
@@ -741,7 +766,13 @@ export function stage(
     const center = Camera.toCanvas(camera, middle());
     const card = looked();
     const at = card === undefined ? undefined : drawn.get(card);
-    if (revealed && !fresh && !whole && card !== undefined && at !== undefined) {
+    if (
+      revealed &&
+      holds !== "opening" &&
+      !whole &&
+      card !== undefined &&
+      at !== undefined
+    ) {
       places.keep({
         card,
         x: Math.round(center.x - at.x),
@@ -819,14 +850,18 @@ export function stage(
     }
   };
   const stop = () => {
-    fresh = false;
+    clearTimeout(visiting);
+    holds = null;
     motion = null;
+    goal = null;
     arrived();
   };
   /** Moves the camera to `next`, through the zoom levels between at an even pace. */
   const fly = (next: Camera.Camera, duration = 420) => {
-    fresh = false;
+    clearTimeout(visiting);
+    holds = null;
     motion = null;
+    goal = null;
     if (reduced.matches || width === 0) {
       look(next);
       arrived();
@@ -838,6 +873,7 @@ export function stage(
     const b = Camera.toCanvas(next, center);
     const start = performance.now();
     const began = drift;
+    goal = next;
     motion = (now) => {
       const passed = Camera.clamp((now - start) / duration, 0, 1);
       const t = easeInOut(passed);
@@ -859,6 +895,7 @@ export function stage(
     const all = Camera.bounds(targets.values());
     if (all !== null && width > 0) {
       fly(Camera.fitting(all, screen()));
+      holds = "all";
     }
   };
   /** Flies to the drawn nodes of `ids`, if any is drawn. */
@@ -870,7 +907,7 @@ export function stage(
       }),
     );
     if (box !== null) {
-      fly(Camera.fitting(box, screen(), 1.25, 16));
+      fly(Camera.fitting(box, screen(), closest, 16));
     }
   };
   /** Flies to one card, at the size it reads at. */
@@ -884,12 +921,10 @@ export function stage(
     const center = middle();
     fly(Camera.holding(Camera.toCanvas(camera, center), center, zoomed(zoom)), 220);
   };
+  /** Whether the camera shows every card, or is on its way there. */
   const isFitted = () => {
     const all = Camera.bounds(targets.values());
-    return (
-      all !== null &&
-      Math.abs(Camera.fitting(all, screen()).zoom / camera.zoom - 1) < 0.02
-    );
+    return all !== null && Camera.isNear(goal ?? camera, Camera.fitting(all, screen()));
   };
   const nearestToCenter = () => {
     const center = Camera.toCanvas(camera, middle());
@@ -1715,6 +1750,7 @@ export function stage(
   let gestureZoom = 1;
   const onGestureStart = (event: Event) => {
     event.preventDefault();
+    stop();
     locate();
     gestureZoom = camera.zoom;
   };
@@ -1774,6 +1810,7 @@ export function stage(
     if (!scene.movable || !ids.some((id) => drawn.has(id))) {
       return;
     }
+    holds = null;
     for (const id of ids) {
       const at = drawn.get(id);
       if (at !== undefined) {
@@ -1943,7 +1980,7 @@ export function stage(
    * bar or a sheet covers another part of it.
    */
   const refit = () => {
-    const was = { width, height, middle: middle(), fitted: revealed && isFitted() };
+    const was = { width, height, middle: middle() };
     measureRoom();
     if (!revealed || was.width === 0) {
       open();
@@ -1955,14 +1992,15 @@ export function stage(
       x: camera.x + x - was.middle.x,
       y: camera.y + y - was.middle.y,
     };
-    if (fresh) {
+    if (holds === "opening") {
       look(afresh());
+      drawMap();
+    } else if (holds === "all") {
+      fit();
       drawMap();
     } else if (was.width !== width || was.height !== height) {
       look(next);
       drawMap();
-    } else if (was.fitted) {
-      fit();
     } else if (x !== was.middle.x || y !== was.middle.y) {
       fly(next, 220);
     }
@@ -2058,7 +2096,7 @@ export function stage(
     place(false);
     const left = whole ? null : places.recall();
     const card = left === null ? undefined : targets.get(left.card);
-    fresh = left === null || card === undefined;
+    holds = left === null || card === undefined ? "opening" : null;
     camera =
       left === null || card === undefined
         ? afresh()
@@ -2068,11 +2106,15 @@ export function stage(
             zoomed(left.zoom),
           );
     bake();
+    level();
     paint();
-    root.dataset.scale = String(camera.zoom);
     root.setAttribute("data-ready", "");
     // A cell selected since the last visit comes into view, and any other stays put.
-    if (!fresh && scene.selected !== null && scene.selected !== left?.selected) {
+    if (
+      holds === null &&
+      scene.selected !== null &&
+      scene.selected !== left?.selected
+    ) {
       reveal(scene.selected);
     }
     follow();
@@ -2132,8 +2174,11 @@ export function stage(
         return;
       }
       const arranged = previous.arrangement !== next.arrangement;
-      fresh &&= !arranged;
-      if (!arranged && !fresh && gesture.kind !== "drag") {
+      if (arranged) {
+        clearTimeout(visiting);
+        holds = null;
+      }
+      if (!arranged && holds === null && gesture.kind !== "drag") {
         anchor();
       }
       // A new arrangement that moves no node, as Free seeded from the current places,
@@ -2144,15 +2189,24 @@ export function stage(
           const at = drawn.get(id);
           return at !== undefined && Math.hypot(at.x - target.x, at.y - target.y) > 1;
         });
-      place(!fresh);
-      if (fresh) {
-        // Outputs that arrive change the cards the canvas opened on.
+      place(holds !== "opening");
+      if (holds === "opening") {
         const next = afresh();
         if (!Camera.isNear(camera, next)) {
           look(next);
         }
-      } else if (rearranged) {
+      } else if (rearranged || (holds === "all" && !isFitted())) {
         fit();
+      } else if (holds !== null && holds !== "all") {
+        const { frame } = holds;
+        const box = drawn.get(frame);
+        if (
+          box !== undefined &&
+          !Camera.isNear(goal ?? camera, Camera.fitting(box, screen(), closest, 16))
+        ) {
+          focus([frame]);
+          holds = { frame };
+        }
       }
       if (next.selected !== previous.selected) {
         if (next.selected !== null && next.selected !== asked) {
@@ -2168,7 +2222,7 @@ export function stage(
       cancelAnimationFrame(approaching);
       stop();
       remember();
-      for (const timer of [resting, measuring, settling, aiming, gliding]) {
+      for (const timer of [resting, measuring, settling, aiming, gliding, visiting]) {
         clearTimeout(timer);
       }
       for (const carry of [...Object.values(carried), ...carries.values()]) {
