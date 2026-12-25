@@ -356,6 +356,14 @@ it.each(["chromium", "webkit"] as const)(
             last.push(Number((await view()).at(-1)));
           }
           expect(last.at(-1)).toBe(99);
+          // The first column stays in view all the while, and keeps its summary.
+          await expect
+            .poll(() =>
+              grid
+                .getByRole("columnheader", { name: /^col_0,/ })
+                .getAttribute("aria-description"),
+            )
+            .toBe("0 – 199K");
           for (const [index, part] of [0, 0.3, 0.5, 0.8].entries()) {
             expect(Math.abs((last[index] ?? 0) - (3 + part * 96))).toBeLessThan(3);
           }
