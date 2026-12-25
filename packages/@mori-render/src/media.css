@@ -56,8 +56,23 @@
   color: var(--data);
 }
 
+/* Text wraps at its spaces, and a word wider than the page scrolls in a box of its own.
+   A box around all of a cell's output would also cut off the focus rings and the menus
+   of a table beside the text. */
+.media-text,
+.media-json,
+.console-line {
+  overflow: auto hidden;
+  overscroll-behavior-x: contain;
+}
+
+.media-other {
+  overflow-wrap: anywhere;
+}
+
 .console {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 2px;
 }
 
@@ -76,6 +91,7 @@
 /* The request and response behind an HTTP cell's output, on one line above it. */
 .media-exchange {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 6px;
 }
 
@@ -106,6 +122,11 @@
 .media-http-status {
   color: var(--data);
   font-weight: 600;
+}
+
+.media-http-etag {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .media-http:is([data-status="4xx"], [data-status="5xx"]) .media-http-status {

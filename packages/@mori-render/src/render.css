@@ -18,7 +18,14 @@
 
 .render-console {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 2px;
+}
+
+/* Nobody can scroll a picture, so a long word wraps in it. */
+.render-root :is(.media-text, .media-json, .console-line, .render-error) {
+  overflow: visible;
+  overflow-wrap: anywhere;
 }
 
 .render-empty {
