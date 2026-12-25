@@ -10,8 +10,23 @@ import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
 import { discoverHosts } from "@marimo-team/client/node";
 import { Predicate } from "effect";
-import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import type * as Processes from "../src/internal/processes.ts";
 import * as LocalHosts from "../src/LocalHosts.ts";
+
+/** What happens while `ps` answers, which a test sets to let time pass meanwhile. */
+const answering = vi.hoisted(() => ({ meanwhile: () => {} }));
+vi.mock("../src/internal/processes.ts", async (load) => {
+  const processes = await load<typeof Processes>();
+  return {
+    ...processes,
+    starts: async (pids: ReadonlyArray<number>) => {
+      const found = await processes.starts(pids);
+      answering.meanwhile();
+      return found;
+    },
+  };
+});
 
 let stateDir: string;
 let cleanup: Array<() => Promise<void>>;
@@ -198,6 +213,33 @@ describe("the records of other hosts", () => {
       theirs.map(({ url }) => url).toSorted(),
     );
   });
+});
+
+it("lists a host whose check runs out while another host is checked", async () => {
+  const [first, second] = [await listen(), await listen()];
+  const [one, two] = [await spawn(), await spawn()];
+  await publish(first.url, "first", one.pid);
+  await publish(second.url, "second", two.pid);
+  const hosts = LocalHosts.make({ stateDir });
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    const both = await hosts.list();
+    expect(both).toHaveLength(2);
+    // A request checks the first host alone, so the two checks differ in age.
+    vi.setSystemTime(Date.now() + 1500);
+    const asked = both.find(({ url }) => url === first.url);
+    expect((await asked?.fetch(`${first.url}/events`))?.status).toBe(200);
+    vi.setSystemTime(Date.now() + 990);
+    answering.meanwhile = () => vi.setSystemTime(Date.now() + 20);
+    expect(await hosts.list()).toHaveLength(2);
+
+    // A process that ended is left out, however fresh its check was.
+    await one.end();
+    expect((await hosts.list()).map(({ url }) => url)).toEqual([second.url]);
+  } finally {
+    answering.meanwhile = () => {};
+    vi.useRealTimers();
+  }
 });
 
 describe("a local host's fetch", () => {
