@@ -96,7 +96,10 @@ export const open = Effect.fnUntraced(function* (
 
   yield* Effect.addFinalizer(() =>
     Effect.promise(async () => {
-      const store = await opened?.catch(() => undefined);
+      const closing = opened;
+      // The results go with the files, so a release that comes later has nothing to do.
+      opened = undefined;
+      const store = await closing?.catch(() => undefined);
       store?.close();
     }),
   );
