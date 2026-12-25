@@ -185,10 +185,13 @@ const outage = new Set([502, 503, 504]);
 
 /**
  * Whether the host is out of reach, however long that takes. A gateway answers 404 with
- * `host-unavailable` once a host's process has stopped.
+ * `host-unavailable` once a host's process has stopped, and 401 with `session-required`
+ * once it started again itself, until the `fetch` of this client sends a new session.
  */
 const unreached = ({ status, reason }: StreamRefused) =>
-  outage.has(status) || (status === 404 && reason === "host-unavailable");
+  outage.has(status) ||
+  (status === 404 && reason === "host-unavailable") ||
+  (status === 401 && reason === "session-required");
 
 /** Statuses of a host that answers, but fails or is overloaded. */
 const failing = new Set([408, 429, 500]);
