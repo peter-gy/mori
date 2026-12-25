@@ -131,7 +131,7 @@ const advertised = (
   ].sort();
 };
 
-/** Logos a stack draws at rest before it counts the rest. */
+/** Logos a stack draws at rest before it counts the rest, one less in a compact window. */
 const stackLimit = 3;
 
 interface Mark {
@@ -150,7 +150,8 @@ interface Mark {
  * screen reader reads the engines after the notebook.
  */
 const LogoStack = LauncherPageDef.fragment((h, marks: ReadonlyArray<Mark>) => {
-  const shown = marks.length > stackLimit ? stackLimit - 1 : marks.length;
+  const limit = h.reads.frame.compact ? stackLimit - 1 : stackLimit;
+  const shown = marks.length > limit ? limit - 1 : marks.length;
   const rest = marks.length - shown;
 
   return h.span

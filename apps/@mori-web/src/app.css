@@ -1839,6 +1839,10 @@
    opened last, then a list per host that folds. */
 
 @media (max-width: 760px), (max-height: 500px) and (max-width: 1000px) {
+  .launcher {
+    background: var(--surface);
+  }
+
   .app-bar {
     height: calc(52px + var(--safe-top));
     padding: var(--safe-top) calc(8px + var(--safe-right)) 0
@@ -1850,7 +1854,7 @@
     min-height: 44px;
   }
 
-  .add-host {
+  .app-bar .add-host.md-button {
     width: 44px;
     padding: 0;
     background: none;
@@ -1876,7 +1880,7 @@
     z-index: 3;
     margin: 0;
     padding: max(4px, var(--safe-top)) 16px 10px;
-    background: var(--canvas);
+    background: var(--surface);
   }
 
   /* The field says what the list holds. The heading stays for screen readers. */
@@ -1939,8 +1943,23 @@
 
   .notebook-row {
     min-height: 56px;
-    padding: 8px 8px 8px 11px;
-    gap: 21px;
+    grid-template-columns: 40px minmax(0, 1fr) auto;
+    padding: 8px 8px 8px 4px;
+    gap: 10px;
+  }
+
+  /* The logos stand under their host's, and stay: a row has no room to spread them. */
+  .logo-stack > .logo-tile:only-child {
+    left: 7px;
+  }
+
+  .notebook-choice .logo-stack > .logo-tile {
+    transform: translateX(calc(min(var(--i, 0), var(--shown, 0)) * var(--coin-step)));
+  }
+
+  .notebook-choice .logo-stack > .logo-tile-more {
+    opacity: 1;
+    visibility: visible;
   }
 
   .notebook-row-name {

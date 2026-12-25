@@ -22,14 +22,20 @@
  *   in the history. A press of Back and a navigation while the browser moves, or in the
  *   two frames before the page looks again, which no person is quick enough for
  * @mutation noStep backClosesTheSheet an open sheet gets a step of its own
- * @mutation forgetsStep oneBackPerPage the page keeps in mind which entries lie under a
+ * @mutation forgetsStep restsOnAPage the page keeps in mind which entries lie under a
  *   step that a navigation left behind
+ * @mutation leavesTwice oneBackPerPage a step is left once
  * @mutation staysOnStep restsOnAPage the page leaves a step whose sheet is gone
  * @module
  */
 import * as BackStep from "../src/BackStep.ts";
 
-const variant = "none" as "none" | "noStep" | "forgetsStep" | "staysOnStep";
+const variant = "none" as
+  | "none"
+  | "noStep"
+  | "forgetsStep"
+  | "leavesTwice"
+  | "staysOnStep";
 
 const pageLimit = 3;
 const sheetLimit = 4;
@@ -62,6 +68,9 @@ const remember = (next: BackStep.State) => {
   step = next.step;
   leaving = next.leaving;
   behind = variant === "forgetsStep" ? [] : next.behind;
+  if (variant === "leavesTwice" && next.leaving) {
+    behind = [...next.behind, index];
+  }
 };
 
 // reconcile(): runs after a sheet opened or closed, and after the router settled.
