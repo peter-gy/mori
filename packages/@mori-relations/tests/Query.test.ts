@@ -6,8 +6,8 @@ import * as Rows from "../src/Rows.ts";
 
 const numbers = [
   3,
-  -0,
   0,
+  -0,
   2.5,
   1e21,
   0.1 + 0.2,
@@ -54,11 +54,12 @@ it("filters, searches, sorts and profiles numbers as it does their text", () => 
       ...page,
       filters: [{ column: 0, op }],
     })),
-    ...[...literals, "NaN", "Infinity", "-Infinity", "none", "1e21"].flatMap((value) =>
-      (["eq", "ne", "lt", "lte", "gt", "gte", "contains"] as const).map((op) => ({
-        ...page,
-        filters: [{ column: 0, op, value }],
-      })),
+    ...[...literals, "NaN", "Infinity", "-Infinity", "none", "1e21", ""].flatMap(
+      (value) =>
+        (["eq", "ne", "lt", "lte", "gt", "gte", "contains"] as const).map((op) => ({
+          ...page,
+          filters: [{ column: 0, op, value }],
+        })),
     ),
   ];
 
@@ -67,6 +68,16 @@ it("filters, searches, sorts and profiles numbers as it does their text", () => 
       Query.query(spelled, query),
     );
   }
+});
+
+it("names a zero of either sign 0 in a profile", () => {
+  const zeros = Rows.fromColumns([{ name: "n", values: [0, -0, 0] }], 3);
+
+  expect(Query.query(zeros, { kind: "profile", column: 0 })).toMatchObject({
+    min: "0",
+    max: "0",
+    top: [{ value: "0", count: 3 }],
+  });
 });
 
 it("spells a column whose numbers a double cannot hold", () => {
