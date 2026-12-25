@@ -1634,48 +1634,41 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
                         WorkspacePageMessage.SnappedSheet({ snapPoint }),
                     },
                     view: (drawer) =>
-                      h.div
-                        .class("view-sheet-anchor")
-                        .children(
-                          drawer
-                            .portal(h.div)
-                            ?.children(
-                              drawer
-                                .viewport(h.div.class("view-sheet-viewport"))
+                      h.div.class("view-sheet-anchor").children(
+                        drawer.portal(h.div)?.children(
+                          drawer.viewport(h.div.class("view-sheet-viewport")).children(
+                            drawer.popup(h.div.class("view-sheet")).children(
+                              h.div
+                                .class("view-sheet-head")
                                 .children(
+                                  !landscape &&
+                                    drawer
+                                      .snapTrigger(h.button.class("view-sheet-grip"))
+                                      .attr(
+                                        "aria-label",
+                                        model.sheetHeight === 1
+                                          ? "Show half of the sheet"
+                                          : "Show the whole sheet",
+                                      ),
                                   drawer
-                                    .popup(h.div.class("view-sheet"))
-                                    .children(
-                                      h.div
-                                        .class("view-sheet-head")
-                                        .children(
-                                          !landscape &&
-                                            drawer
-                                              .snapTrigger(
-                                                h.button.class("view-sheet-grip"),
-                                              )
-                                              .attr(
-                                                "aria-label",
-                                                model.sheetHeight === 1
-                                                  ? "Show half of the sheet"
-                                                  : "Show the whole sheet",
-                                              ),
-                                          drawer
-                                            .title(h.h2.class("view-sheet-title"))
-                                            .children(over?.title ?? ""),
-                                          drawer
-                                            .close(
-                                              h.button
-                                                .class("md-icon-button")
-                                                .attr("aria-label", "Close"),
-                                            )
-                                            .children(Icon(h, "close", 18)),
-                                        ),
-                                      over !== undefined && pane(over.id, 0, true),
-                                    ),
+                                    .title(h.h2.class("view-sheet-title"))
+                                    .children(over?.title ?? ""),
+                                  drawer
+                                    .close(
+                                      h.button
+                                        .class("md-icon-button")
+                                        .attr("aria-label", "Close"),
+                                    )
+                                    .children(Icon(h, "close", 18)),
                                 ),
+                              // A mouse selects and drags in the view.
+                              drawer
+                                .content(h.div.class("view-sheet-content"))
+                                .children(over !== undefined && pane(over.id, 0, true)),
                             ),
+                          ),
                         ),
+                      ),
                   }),
                 ),
             endedNotice === null &&

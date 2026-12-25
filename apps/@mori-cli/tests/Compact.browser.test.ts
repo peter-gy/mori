@@ -27,6 +27,9 @@ const framed = [
   'html`<div style="height: 1600px; background: #36a37c">tall</div>`',
   "",
 ].join("\n");
+/** A value with a slider. */
+const live =
+  "// @cell level\nconst level = mori.live(3, { min: 0, max: 10, step: 1 });\n";
 let browser: Playwright.Browser;
 let directory: string;
 let launch: string;
@@ -45,6 +48,7 @@ beforeAll(async () => {
     ),
   );
   await NodeFs.writeFile(NodePath.join(notebooks, "framed.js"), framed);
+  await NodeFs.writeFile(NodePath.join(notebooks, "live.js"), live);
   const served = await Effect.runPromise(
     Effect.gen(function* () {
       const js = yield* serveHost({
@@ -734,6 +738,46 @@ it("lets go of the line between panes where the pointer left it, in WebKit", asy
     expect(await widths()).toEqual([410, 410]);
   } finally {
     await webkit.close();
+  }
+});
+
+it("leaves a mouse the slider and the text in the Inputs sheet of a narrow window", async () => {
+  const page = await browser.newPage({ viewport: { width: 700, height: 800 } });
+  try {
+    await page.goto(launch);
+    await page.getByRole("link", { name: /^live\.js/ }).click();
+    await page.getByRole("button", { name: /^Run document/ }).click();
+    await tab(page, "Inputs").click();
+    const sheet = page.locator(".view-sheet");
+    const slider = sheet.getByRole("slider", { name: "level" });
+    await slider.waitFor();
+    await page.waitForTimeout(400);
+    const drag = async (target: Playwright.Locator, from: number, to: number) => {
+      const box = await target.boundingBox();
+      if (box === null) {
+        throw new Error("Expected something to drag");
+      }
+      const y = box.y + box.height / 2;
+      await page.mouse.move(box.x + box.width * from, y);
+      await page.mouse.down();
+      await page.mouse.move(box.x + box.width * to, y, { steps: 8 });
+      await page.mouse.up();
+    };
+    await drag(slider, 0.1, 0.9);
+    await expect.poll(() => slider.getAttribute("aria-valuenow")).toBe("9");
+
+    await drag(sheet.getByText("level", { exact: true }).first(), 0, 1);
+    expect(await page.evaluate(() => getSelection()?.toString())).toContain("leve");
+
+    // The head of the sheet still takes the mouse, beside the button in its middle.
+    const { x, y } = await middle(page.locator(".view-sheet-head"));
+    await page.mouse.move(x - 120, y);
+    await page.mouse.down();
+    await page.mouse.move(x - 120, y + 340, { steps: 8 });
+    await page.mouse.up();
+    await sheet.waitFor({ state: "detached" });
+  } finally {
+    await page.close();
   }
 });
 
