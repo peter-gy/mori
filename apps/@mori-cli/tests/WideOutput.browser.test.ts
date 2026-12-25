@@ -99,14 +99,23 @@ const past = (page: Playwright.Page) =>
 
 const still = { sideways: 0, cells: [] };
 
-/** Scrolls past every cell, so that each output is drawn. */
+/** What the outputs that wait until they are near the screen draw then. */
+const drawn = new Map([
+  ["chart", "img"],
+  ["html", "iframe"],
+  ["rows", '[role="gridcell"]'],
+]);
+
+/** Scrolls to every cell, and stays until its output is drawn. */
 const readAll = async (page: Playwright.Page) => {
   for (const name of Object.keys(kinds)) {
-    await page.locator(`[data-cell="${name}"]`).first().scrollIntoViewIfNeeded();
+    const cell = page.locator(`[data-cell="${name}"]`).first();
+    await cell.scrollIntoViewIfNeeded();
+    const output = drawn.get(name);
+    if (output !== undefined) {
+      await cell.locator(output).first().waitFor({ state: "attached" });
+    }
   }
-  await page.locator('[data-cell="chart"] img').waitFor({ state: "attached" });
-  await page.locator('[data-cell="html"] iframe').waitFor({ state: "attached" });
-  await page.locator('[data-cell="rows"] [role="gridcell"]').first().waitFor();
 };
 
 it.each(["chromium", "webkit"] as const)(
