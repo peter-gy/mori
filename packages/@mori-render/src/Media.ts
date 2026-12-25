@@ -29,7 +29,9 @@ import { Markdown, MarkdownParser } from "effect/ui/html";
 import type { Accepted, Target } from "@mori/view/Notebook";
 import type * as Snapshot from "@mori/view/Snapshot";
 import * as Table from "@mori/view/Table";
+import * as Approach from "./Approach.ts";
 import { RenderFrame, staticDocument } from "./Frame.ts";
+import { RelationOutline } from "./relation/outline.ts";
 import { RelationTable } from "./relation/RelationTable.ts";
 import * as Svg from "./Svg.ts";
 import * as Vega from "./Vega.ts";
@@ -202,15 +204,18 @@ export function pick(media: Snapshot.Media): Snapshot.Media {
 }
 
 /**
- * Draws a Vega or Vega-Lite spec as an SVG image once Vega loads, and marks the node
+ * Draws a Vega or Vega-Lite spec as an SVG image once it comes near the visible part of
+ * the pane, as {@link Approach.Near} decides, and Vega has loaded. Marks the node
  * `data-settled` when it shows the chart or why it can't.
  */
 export const RenderVega = Mount.make(
   "RenderVega",
   { args: { mimetype: Schema.String, data: Schema.String } },
   (node: HTMLElement, _args, changes) =>
-    Effect.as(
-      Stream.runForEach(changes, (spec) =>
+    Effect.gen(function* () {
+      const near = yield* Approach.Near;
+      yield* near(node);
+      yield* Stream.runForEach(changes, (spec) =>
         Effect.promise(() =>
           Vega.svg(spec).then(
             (drawn) => {
@@ -230,9 +235,9 @@ export const RenderVega = Mount.make(
         ).pipe(
           Effect.andThen(Effect.sync(() => node.setAttribute("data-settled", ""))),
         ),
-      ),
-      Component.noop,
-    ),
+      );
+      return Component.noop;
+    }),
 );
 
 /** Whether media is HTML: `text/html`, or marimo's `mo.md`, which it sends rendered. */
@@ -465,6 +470,19 @@ const OutputBody = <M>(
         : props,
     onEmit: { AddedQueryCell: (event) => addQuery?.(event) },
   });
+};
+
+/**
+ * The table a cell shows, drawn as an outline at its size while nobody is near it, or
+ * null for a cell that shows no table.
+ */
+export const TableOutlineView = <M>(
+  h: Html.H<M>,
+  cell: Pick<Snapshot.Cell, "output" | "label">,
+  operations: ReadonlyArray<string>,
+) => {
+  const data = Table.source(cell.output, operations);
+  return data === null ? null : RelationOutline(h, { data, label: cell.label });
 };
 
 /** Finds the tables on a page that show no rows yet or could not read them. */

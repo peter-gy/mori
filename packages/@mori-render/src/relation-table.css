@@ -1,5 +1,9 @@
 .relation-table {
   --relation-head: 35px;
+  /* A row's height, borders included, by which viewport.ts places the rows. */
+  --relation-row: 28px;
+  /* How many rows a grid shows before it scrolls. */
+  --relation-rows: 11;
   container: relation / inline-size;
   min-width: 0;
   max-width: 100%;
@@ -270,8 +274,11 @@
 
 .relation-scroll {
   max-width: 100%;
-  /* Whole rows: the header, then eleven rows of 28px. */
-  max-height: var(--relation-grid-height, calc(var(--relation-head) + 11 * 28px));
+  /* Whole rows below the header. */
+  max-height: var(
+    --relation-grid-height,
+    calc(var(--relation-head) + var(--relation-rows) * var(--relation-row))
+  );
   overflow: auto;
   overflow-anchor: none;
   overscroll-behavior-x: contain;
@@ -488,6 +495,12 @@ th[data-open] .relation-head-menu {
   height: 20px;
 }
 
+/* The room a distribution takes, in a table nobody has scrolled to yet. */
+.relation-outline-bars {
+  height: 37px;
+  margin-top: 4px;
+}
+
 .relation-bars-pending .relation-bars-plot {
   border-bottom: 1px solid var(--hairline-faint);
 }
@@ -584,10 +597,9 @@ th[data-numeric] .relation-bars-tip {
 
 /* Rows */
 
-/* Rows keep the 28px height viewport.ts places them by, borders included. */
 .relation-scroll tbody :is(td, th) {
   box-sizing: border-box;
-  height: 28px;
+  height: var(--relation-row);
   padding: 0 8px;
   border-bottom: 1px solid var(--hairline-faint);
   overflow: hidden;
@@ -912,11 +924,6 @@ th[data-numeric] .relation-bars-tip {
   font-size: 11px;
 }
 
-.relation-panel-close {
-  display: none;
-  margin-inline-start: auto;
-}
-
 .relation-segments {
   display: flex;
   gap: 4px;
@@ -1067,48 +1074,7 @@ th[data-numeric] .relation-bars-tip {
   border-top: 1px solid var(--hairline);
 }
 
-/* A phone holds the panel as a sheet along the bottom edge. */
-@media (max-width: 520px) {
-  .relation-panel-positioner {
-    position: fixed !important;
-    inset: auto 0 0 !important;
-    padding: 0 !important;
-  }
-
-  .relation-panel {
-    width: 100%;
-    max-height: 72vh;
-    padding-bottom: max(10px, env(safe-area-inset-bottom));
-    border-radius: var(--radius) var(--radius) 0 0;
-    /* A scrim dims the page above the sheet. */
-    box-shadow:
-      var(--shadow-popup),
-      0 0 0 100vmax color-mix(in srgb, var(--ink) 18%, transparent);
-  }
-
-  .relation-panel-body > header {
-    align-items: center;
-  }
-
-  .relation-panel-close {
-    display: inline-grid;
-  }
-}
-
 @container relation (max-width: 520px) {
-  .relation-bars-plot {
-    height: 16px;
-  }
-
-  /* Shorter sparklines take 4px off the header, so the grid still ends on a whole row. */
-  .relation-scroll {
-    --relation-head: 71px;
-  }
-
-  .relation-table:not([data-distributions]) .relation-scroll {
-    --relation-head: 35px;
-  }
-
   .relation-inspector dl > div {
     grid-template-columns: 1fr;
   }
@@ -1126,5 +1092,117 @@ th[data-numeric] .relation-bars-tip {
   .relation-panel[data-starting-style],
   .relation-panel[data-ending-style] {
     transform: none;
+  }
+}
+
+/* A finger gets rows, headers and controls it can hit. A tap on a header opens the
+   column's panel, which offers what the small parts of a header do for a pointer. */
+@media (pointer: coarse) {
+  .relation-table {
+    --relation-row: 44px;
+    --relation-rows: 7;
+    --relation-head: 52px;
+  }
+
+  .relation-table[data-distributions] {
+    --relation-head: 78px;
+  }
+
+  /* As high as its buttons make it, so an outline, which has none, is no lower. */
+  .relation-table .relation-bar {
+    min-height: 51px;
+  }
+
+  .relation-table :is(input, select),
+  .relation-panel :is(input, select) {
+    height: 44px;
+  }
+
+  .relation-scroll thead th {
+    height: var(--relation-head);
+    box-sizing: border-box;
+    padding-block: 6px;
+    vertical-align: middle;
+  }
+
+  .relation-scroll thead th .relation-name::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+  }
+
+  .relation-scroll thead th :is(.relation-head-menu, .relation-bars) {
+    pointer-events: none;
+  }
+
+  th[data-numeric] .relation-head-menu {
+    order: 0;
+  }
+
+  .relation-index-col {
+    width: max(44px, calc(var(--row-digits, 1) * 1ch + 18px));
+  }
+
+  .relation-scroll thead .relation-row-index {
+    padding-inline: 0;
+  }
+
+  .relation-select-all {
+    width: 100%;
+    height: 44px;
+    text-align: center;
+  }
+
+  .relation-range,
+  .relation-clear,
+  .relation-chip {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .relation-inspector-name,
+  .relation-values button,
+  .relation-segment {
+    min-height: 44px;
+  }
+
+  .relation-values {
+    max-height: none;
+  }
+}
+
+/* A narrow table scrolls its row numbers away and keeps its first column instead, which
+   names what the other columns say. */
+@container relation (max-width: 520px) {
+  .relation-scroll .relation-row-index {
+    position: relative;
+    inset-inline-start: auto;
+    box-shadow: inset -1px 0 0 var(--hairline-faint);
+  }
+
+  .relation-scroll :is(thead th, .relation-data-row > td):nth-child(2) {
+    position: sticky;
+    inset-inline-start: 0;
+    z-index: 1;
+    max-width: 45cqi;
+    background: var(--surface);
+  }
+
+  .relation-scroll thead th:nth-child(2) {
+    z-index: 3;
+  }
+
+  /* The wash of a selected row is translucent, and columns pass under this one. */
+  .relation-scroll
+    .relation-data-row:is([aria-selected="true"], [data-inspected])
+    > td:nth-child(2) {
+    background: linear-gradient(var(--selected-wash) 0 0), var(--surface);
+  }
+
+  .relation-scroll[data-scrolled]
+    :is(thead th, .relation-data-row > td):nth-child(2):not([data-active]) {
+    box-shadow:
+      inset -1px 0 0 var(--hairline),
+      4px 0 6px -4px color-mix(in srgb, var(--ink) 22%, transparent);
   }
 }
