@@ -197,6 +197,11 @@
   max-width: 100%;
 }
 
+/* The group draws the border of the field inside it, also around refused text. */
+.nudge-group:has([aria-invalid="true"]) {
+  box-shadow: inset 0 0 0 1px var(--tone-failed);
+}
+
 .nudge {
   touch-action: manipulation;
   user-select: none;
@@ -211,9 +216,11 @@
   max-width: 560px;
 }
 
+/* The name and its control share a row, and what is wrong stands under both. */
 .input-source > .nb-param {
-  flex-wrap: nowrap;
-  justify-content: space-between;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px 10px;
   min-height: 48px;
   padding-block: 6px;
 }
@@ -225,7 +232,6 @@
 }
 
 .input-source > .nb-param[data-kind="text"] {
-  display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 6px;
   padding-block: 10px;

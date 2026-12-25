@@ -1,7 +1,12 @@
 import { HtmlLocator, HtmlScene } from "effect/ui/html/testing";
 import { assert, describe, it } from "@effect/vitest";
 import { Effect } from "effect";
-import { NumberControl, NumberField, parse } from "../src/components/NumberControl.ts";
+import {
+  NumberControl,
+  NumberControlEvents,
+  NumberField,
+  parse,
+} from "../src/components/NumberControl.ts";
 
 const props = {
   label: "growth",
@@ -53,6 +58,28 @@ describe("NumberControl", () => {
     }),
   );
 
+  it.effect("says why the typed text is no value until it is gone", () =>
+    Effect.gen(function* () {
+      const reason = "Enter a number from 0 to 0.12.";
+      const scene = yield* HtmlScene.make(NumberControl, props);
+      const field = HtmlLocator.role("spinbutton", { name: "growth" });
+      scene
+        .expect(field)
+        .toHaveAttributes({ "aria-invalid": false })
+        .mounted(NumberField, NumberControlEvents.Refused({ reason }))
+        .emitted(NumberControlEvents.Refused({ reason }))
+        .expect(field)
+        .toHaveAttributes({
+          "aria-invalid": "true",
+          "aria-description": `${reason} Press Escape to return to 0.06.`,
+        })
+        .mounted(NumberField, NumberControlEvents.Refused({ reason: null }))
+        .emitted(NumberControlEvents.Refused({ reason: null }))
+        .expect(field)
+        .toHaveAttributes({ "aria-invalid": false });
+    }),
+  );
+
   it("reads typed decimals exactly and rejects values off the grid", () => {
     const grid = { step: 0.0025, min: 0, max: 0.12 };
     assert.strictEqual(parse("0.0625", grid), 0.0625);
@@ -62,10 +89,11 @@ describe("NumberControl", () => {
       parse("0.061", grid),
       "Enter a value in steps of 0.0025 from 0.",
     );
-    assert.strictEqual(parse("0.13", grid), "Enter 0.12 or less.");
-    assert.strictEqual(parse("-0.01", grid), "Enter 0 or more.");
-    assert.strictEqual(parse("Infinity", grid), "Enter a number.");
-    assert.strictEqual(parse("0x10", grid), "Enter a number.");
-    assert.strictEqual(parse("", grid), "Enter a number.");
+    for (const text of ["0.13", "-0.01", "5", "Infinity", "0x10", ""]) {
+      assert.strictEqual(parse(text, grid), "Enter a number from 0 to 0.12.");
+    }
+    assert.strictEqual(parse("abc", { step: 1 }), "Enter a number.");
+    assert.strictEqual(parse("-3", { step: 1, min: 0 }), "Enter 0 or more.");
+    assert.strictEqual(parse("3.125", { step: 1 }), 3.125);
   });
 });

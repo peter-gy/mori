@@ -2,7 +2,7 @@
 import { Mount, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { sx } from "@mori/design/sx";
-import { colors, fonts, radii } from "@mori/design/tokens.stylex";
+import { colors, fonts, radii, tones } from "@mori/design/tokens.stylex";
 import * as Decimal from "@mori/protocol/Decimal";
 import * as NumberGrid from "@mori/protocol/NumberGrid";
 import * as stylex from "@stylexjs/stylex";
@@ -56,6 +56,15 @@ const styles = stylex.create({
       ":focus-visible": "-1px",
     },
   },
+  // Text that is no value of the control. The outline is as red as the border it covers.
+  refused: {
+    borderColor: tones.failed,
+    color: tones.failed,
+    outline: {
+      default: null,
+      ":focus-visible": `2px solid ${tones.failed}`,
+    },
+  },
   // The group's border is a line inside its box, so the field stops short of it.
   nudge: {
     height: {
@@ -98,6 +107,11 @@ const Options = Schema.Struct({
   seen: Revision,
   disabled: Schema.Boolean,
   pending: Schema.Boolean,
+  /**
+   * Counts the values the controls beside the field set. Each takes the place of text the
+   * field refused.
+   */
+  turn: Schema.optional(Schema.Number),
   variant: Schema.optional(Schema.Literals(["default", "nudge", "binding"])),
 });
 type Options = typeof Options.Type;
@@ -105,6 +119,11 @@ type Options = typeof Options.Type;
 /** What the control asks of its owner once a gesture settles on a value. */
 export const NumberControlEvents = UiSchema.TaggedEnum({
   Committed: { value: Schema.Finite, seen: Revision },
+  /**
+   * The typed text is no value of the control, and why. The field keeps the text until it
+   * is corrected or dropped, which null reports.
+   */
+  Refused: { reason: Schema.NullOr(Schema.String) },
 });
 
 type Edit =
@@ -144,14 +163,7 @@ function announce(input: HTMLInputElement, text: string) {
 
 function show(input: HTMLInputElement, value: number) {
   input.value = String(value);
-  input.setCustomValidity("");
   announce(input, input.value);
-}
-
-function typed(input: HTMLInputElement, base: Options) {
-  const value = parse(input.value, base);
-  input.setCustomValidity(typeof value === "number" ? "" : value);
-  return value;
 }
 
 /**
@@ -164,14 +176,20 @@ export function parse(
   { min, max, step }: Pick<Options, "min" | "max" | "step">,
 ): number | string {
   const value = decimal(text);
-  if (value === undefined) {
-    return "Enter a number.";
-  }
-  if (min !== undefined && value < min) {
-    return `Enter ${min} or more.`;
-  }
-  if (max !== undefined && value > max) {
-    return `Enter ${max} or less.`;
+  const range =
+    min !== undefined && max !== undefined
+      ? `Enter a number from ${min} to ${max}.`
+      : min !== undefined
+        ? `Enter ${min} or more.`
+        : max !== undefined
+          ? `Enter ${max} or less.`
+          : "Enter a number.";
+  if (
+    value === undefined ||
+    (min !== undefined && value < min) ||
+    (max !== undefined && value > max)
+  ) {
+    return range;
   }
   if (min !== undefined && !NumberGrid.contains(value, min, step)) {
     return `Enter a value in steps of ${step} from ${min}.`;
@@ -185,7 +203,8 @@ const scale = (event: PointerEvent, base: Options) =>
 /**
  * Previews drags and typing on the field and emits completed gestures. A commit
  * targets the revision observed at gesture start even if a peer's update arrived
- * during the gesture. The latest accepted value wins on cancellation.
+ * during the gesture. The latest accepted value wins on cancellation. Text that is no
+ * value of the control commits nothing and stays, also once the field loses the focus.
  */
 export const NumberField = Mount.makeStream(
   "NumberField",
@@ -205,11 +224,26 @@ export const NumberField = Mount.makeStream(
         ) => input.addEventListener(type, listener, listeners);
         let current = initial;
         let edit: Edit | undefined;
+        let refused: string | null = null;
+        const refuse = (reason: string | null) => {
+          if (reason !== refused) {
+            refused = reason;
+            offer(NumberControlEvents.Refused({ reason }));
+          }
+        };
+        /** Reads the field for `base`, and says at once why its text is no value. */
+        const typed = (base: Options) => {
+          const value = parse(input.value, base);
+          refuse(typeof value === "number" ? null : value);
+          return value;
+        };
 
         const sync = (next: Options) => {
+          const replaced = refused !== null && next.turn !== current.turn;
           current = next;
-          if (next.disabled) {
+          if (next.disabled || replaced) {
             edit = undefined;
+            refuse(null);
           }
           input.disabled = next.disabled;
           input.readOnly = next.pending;
@@ -222,6 +256,7 @@ export const NumberField = Mount.makeStream(
         };
         const cancel = () => {
           edit = undefined;
+          refuse(null);
           show(input, current.value);
         };
         const commit = (value: number, base: Options) => {
@@ -307,19 +342,24 @@ export const NumberField = Mount.makeStream(
         );
         on("input", () => {
           edit ??= { kind: "typing", base: current };
-          input.setCustomValidity("");
           announce(input, input.value);
+          // A reason goes once the text is a value, and none comes before it is entered.
+          if (refused !== null) {
+            typed(edit.base);
+          }
         });
         on("blur", () => {
           // Text typed before the control had to wait stays until it can be committed.
           if (current.pending && edit?.kind === "typing") {
             return;
           }
-          const value = edit?.kind === "typing" ? typed(input, edit.base) : undefined;
-          if (edit && typeof value === "number") {
-            commit(value, edit.base);
-          } else {
+          if (edit?.kind !== "typing") {
             cancel();
+            return;
+          }
+          const value = typed(edit.base);
+          if (typeof value === "number") {
+            commit(value, edit.base);
           }
         });
         on("keydown", (event) => {
@@ -343,8 +383,8 @@ export const NumberField = Mount.makeStream(
               enterText(current);
               return;
             }
-            const value = typed(input, edit.base);
-            if (input.reportValidity() && typeof value === "number") {
+            const value = typed(edit.base);
+            if (typeof value === "number") {
               commit(value, edit.base);
             }
             return;
@@ -352,8 +392,8 @@ export const NumberField = Mount.makeStream(
           if (event.key === "ArrowUp" || event.key === "ArrowDown") {
             event.preventDefault();
             const base = edit?.base ?? current;
-            const value = typed(input, base);
-            if (!input.reportValidity() || typeof value !== "number") {
+            const value = typed(base);
+            if (typeof value !== "number") {
               return;
             }
             const count = event.key === "ArrowUp" ? 1 : -1;
@@ -373,19 +413,26 @@ export const NumberField = Mount.makeStream(
 export const NumberControl = Html.component({
   name: "NotebookNumberControl",
   props: Options,
-  model: Schema.Struct({}),
+  model: Schema.Struct({
+    /** Why the field's text is no value, or null. */
+    refused: Schema.NullOr(Schema.String),
+  }),
   message: NumberControlEvents,
   events: NumberControlEvents,
+  restore: false,
 }).make({
-  init: () => ({}),
+  init: () => ({ refused: null }),
   update: {
     Committed: ($, value) => $.emit(NumberControlEvents.Committed(value)),
+    Refused: ($, { reason }) =>
+      $.evolve({ refused: reason }).emit(NumberControlEvents.Refused({ reason })),
   },
-  view: (h) =>
+  view: (h, { refused }) =>
     sx(
       h.input.style({ fieldSizing: "content" }),
       stylex.attrs(
         styles.input,
+        refused !== null && styles.refused,
         h.props.variant === "nudge" && styles.nudge,
         h.props.variant === "binding" && styles.binding,
       ),
@@ -393,8 +440,11 @@ export const NumberControl = Html.component({
       .attrs({
         type: "text",
         role: "spinbutton",
+        "aria-invalid": refused === null ? undefined : "true",
         "aria-description":
-          "Drag horizontally or use the arrow keys to adjust. Type a value, then press Enter to apply or Escape to cancel.",
+          refused === null
+            ? "Drag horizontally or use the arrow keys to adjust. Type a value, then press Enter to apply or Escape to cancel."
+            : `${refused} Press Escape to return to ${h.props.value}.`,
         // A phone's keypad of digits has no minus sign.
         inputmode: (h.props.min ?? h.props.value) < 0 ? "text" : "decimal",
         enterkeyhint: "done",

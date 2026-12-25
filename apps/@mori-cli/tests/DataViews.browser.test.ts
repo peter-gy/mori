@@ -44,7 +44,17 @@ beforeAll(async () => {
   directory = await NodeFs.mkdtemp(NodePath.join(NodeOs.tmpdir(), "mori-data-views-"));
   const web = inject("web");
   // Each test has a document of its own, which no other test ran.
-  for (const name of ["slide", "scroll", "hold", "type-view", "type-sheet"]) {
+  for (const name of [
+    "slide",
+    "scroll",
+    "hold",
+    "type-view",
+    "type-sheet",
+    "range",
+    "red-notebook",
+    "red-inputs",
+    "red-sheet",
+  ]) {
     await NodeFs.writeFile(NodePath.join(directory, `${name}.js`), inputs);
   }
   await NodeFs.writeFile(NodePath.join(directory, "many.js"), many);
@@ -295,6 +305,126 @@ it.each(["view", "sheet"])(
       expect(await field.evaluate((node) => node === document.activeElement)).toBe(
         true,
       );
+    } finally {
+      await page.close();
+    }
+  },
+  60_000,
+);
+
+it("keeps a number out of range at its field and says the range", async () => {
+  const { page, pane } = await open("range", "inputs");
+  try {
+    const field = pane.getByRole("spinbutton", { name: "speed" });
+    const alert = pane.getByRole("alert");
+    await field.waitFor({ timeout: 30_000 });
+    await expect.poll(() => field.getAttribute("aria-busy")).toBeNull();
+    const refused = async () => {
+      expect(await field.inputValue()).toBe("99");
+      expect(await field.getAttribute("aria-invalid")).toBe("true");
+      expect(await field.getAttribute("aria-description")).toContain(
+        "Enter a number from 0 to 20.",
+      );
+      expect(await alert.textContent()).toBe("Enter a number from 0 to 20.");
+    };
+    await field.tap();
+    await field.fill("99");
+    await field.press("Enter");
+    await alert.waitFor();
+    await refused();
+    // It stays once the person looks elsewhere.
+    await field.blur();
+    await page.waitForTimeout(300);
+    await refused();
+    // Escape drops it, and so does another value.
+    await field.focus();
+    await field.press("Escape");
+    await expect.poll(() => field.inputValue()).toBe("3");
+    expect(await alert.count()).toBe(0);
+    expect(await field.getAttribute("aria-invalid")).toBeNull();
+    await field.tap();
+    await field.fill("99");
+    await field.blur();
+    await alert.waitFor();
+    await pane.getByRole("button", { name: "Increase speed" }).tap();
+    await expect.poll(() => field.inputValue()).toBe("4");
+    await expect.poll(() => alert.count()).toBe(0);
+    // A correction commits without another word.
+    await field.tap();
+    await field.fill("99");
+    await field.press("Enter");
+    await alert.waitFor();
+    await field.fill("7");
+    await expect.poll(() => alert.count()).toBe(0);
+    await field.press("Enter");
+    await expect
+      .poll(() =>
+        pane.getByRole("slider", { name: "speed" }).getAttribute("aria-valuenow"),
+      )
+      .toBe("7");
+  } finally {
+    await page.close();
+  }
+}, 60_000);
+
+it.each(["notebook", "inputs", "sheet"])(
+  "draws a refused number and its border in red in the %s",
+  async (place) => {
+    const { page } = await open(
+      `red-${place}`,
+      place === "notebook" ? "notebook" : "inputs",
+    );
+    try {
+      if (place === "sheet") {
+        const url = new URL(page.url());
+        url.searchParams.set("panes", "graph");
+        url.searchParams.set("sheet", "inputs");
+        await page.goto(url.href);
+      }
+      const view =
+        place === "notebook"
+          ? page.locator(".pane-body")
+          : page.getByRole("region", { name: "Inputs view" });
+      const red = "rgb(194, 57, 31)";
+      // A live value draws its own border. A parameter's stands around its buttons too.
+      for (const [name, text] of [
+        ["speed", "99"],
+        ["rate", "abc"],
+      ] as const) {
+        const field = view.getByRole("spinbutton", { name });
+        await field.waitFor({ timeout: 30_000 });
+        await expect.poll(() => field.getAttribute("aria-busy")).toBeNull();
+        const drawn = () =>
+          field.evaluate((node) => {
+            const style = getComputedStyle(node);
+            const group = node.closest(".nudge-group");
+            return {
+              text: style.color,
+              border:
+                group === null
+                  ? style.borderTopColor
+                  : getComputedStyle(group).boxShadow.replace(/\) .*/, ")"),
+              focus: style.outlineStyle === "none" ? null : style.outlineColor,
+            };
+          });
+        const before = await drawn();
+        expect(before.text).not.toBe(red);
+        expect(before.border).not.toBe(red);
+        await field.tap();
+        await field.fill(text);
+        await field.press("Enter");
+        await expect.poll(drawn).toEqual({ text: red, border: red, focus: red });
+        await field.blur();
+        await expect.poll(drawn).toEqual({ text: red, border: red, focus: null });
+        // The reason stands under the control, so it takes no room from the name.
+        const reason = await boxOf(view.getByRole("alert"));
+        const box = await boxOf(field);
+        expect(reason.y).toBeGreaterThanOrEqual(box.y + box.height);
+        await field.focus();
+        await field.press("Escape");
+        await field.blur();
+        await expect.poll(drawn).toEqual(before);
+      }
     } finally {
       await page.close();
     }
