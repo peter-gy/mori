@@ -386,6 +386,36 @@ describe("the launcher's buttons", () => {
   );
 });
 
+it("leaves every line of code in its place when the colors arrive", async () => {
+  const { page, pages, close } = await tab({ viewport: { width: 390, height: 844 } });
+  const colors = Promise.withResolvers<void>();
+  const lines = () =>
+    page.locator(".md-code-line").evaluateAll((all) =>
+      all.map((line) => {
+        const { top, height } = line.getBoundingClientRect();
+        return [top, height];
+      }),
+    );
+  try {
+    await page.route(/highlighter\.worker/, async (route) => {
+      await colors.promise;
+      await route.continue();
+    });
+    await page.goto(pages.document);
+    await page.locator(".md-code-line", { hasText: "const cups" }).waitFor();
+    await page.evaluate(() => document.fonts.ready);
+    const before = await lines();
+    expect(await page.locator("[class^='md-tok-']").count()).toBe(0);
+
+    colors.resolve();
+    await page.locator(".md-tok-keyword", { hasText: "const" }).first().waitFor();
+    expect(await lines()).toEqual(before);
+  } finally {
+    colors.resolve();
+    await close();
+  }
+});
+
 it("colors code beside the page, and keeps the colors around what someone types", async () => {
   const { page, pages, close } = await tab({ viewport: { width: 1280, height: 800 } });
   const scripts: Array<string> = [];
