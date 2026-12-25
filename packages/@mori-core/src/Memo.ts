@@ -20,7 +20,12 @@
 export interface Limits {
   /** Defaults to 8,192 texts, more than the cells of the documents people edit. */
   readonly texts?: number | undefined;
-  /** The characters of all texts it keeps. Defaults to 16 Mi. */
+  /**
+   * The characters of all texts it keeps, apart from the newest text, which always stays.
+   *
+   * Defaults to 512 Ki. A syntax tree takes up to about 100 bytes for each character it
+   * was read from, so this stands for some 50 MB of readings.
+   */
   readonly characters?: number | undefined;
 }
 
@@ -35,7 +40,7 @@ export function byText<A>(
   limits: Limits = {},
 ): (text: string) => A {
   const texts = limits.texts ?? 8192;
-  const characters = limits.characters ?? 16 * 1024 * 1024;
+  const characters = limits.characters ?? 512 * 1024;
   /** The readings by text, the one asked for longest ago first. */
   const known = new Map<string, { readonly value: A }>();
   let held = 0;
@@ -55,7 +60,7 @@ export function byText<A>(
     held += text.length;
 
     for (const oldest of known.keys()) {
-      if (known.size <= texts && held <= characters) {
+      if (known.size === 1 || (known.size <= texts && held <= characters)) {
         break;
       }
       known.delete(oldest);
