@@ -1752,7 +1752,14 @@
   pointer-events: none;
 }
 
-.view-sheet > .pane {
+.view-sheet-content {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.view-sheet-content > .pane {
   --pane-top: 0px;
   --pane-bottom: 0px;
 
