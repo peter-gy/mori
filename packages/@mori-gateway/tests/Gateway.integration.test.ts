@@ -1,8 +1,10 @@
 import * as NodeChildProcess from "node:child_process";
+import * as NodeCrypto from "node:crypto";
 import * as NodeFs from "node:fs/promises";
 import * as NodeHttp from "node:http";
 import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
+import * as NodeZlib from "node:zlib";
 import * as SaveReceipts from "@mori/core/SaveReceipts";
 import * as Observed from "@mori/core/testing/Observed";
 import * as Canvas from "@mori/protocol/Canvas";
@@ -1550,36 +1552,245 @@ describe("Gateway.serve", () => {
   });
 });
 
-it("negotiates gzip for static JavaScript and keeps the original available", async () => {
-  const web = await NodeFs.mkdtemp(NodePath.join(NodeOs.tmpdir(), "mori-static-"));
+/** Sends a request and answers its headers and the bytes on the wire, still encoded. */
+const wire = (url: string, headers: NodeHttp.OutgoingHttpHeaders, method = "GET") =>
+  new Promise<{ status: number; headers: NodeHttp.IncomingHttpHeaders; body: Buffer }>(
+    (resolve, reject) => {
+      NodeHttp.request(url, { headers, method }, (response) => {
+        const chunks: Array<Buffer> = [];
+        response.on("data", (chunk: Buffer) => chunks.push(chunk));
+        response.on("end", () =>
+          resolve({
+            status: response.statusCode ?? 0,
+            headers: response.headers,
+            body: Buffer.concat(chunks),
+          }),
+        );
+      })
+        .on("error", reject)
+        .end();
+    },
+  );
+
+describe("the web client's files", () => {
+  let web: string;
   const code = "console.log('loaded');\n".repeat(500);
+  // Marked, so a copy the gateway compressed itself would not pass for the build's.
+  const copies = {
+    br: NodeZlib.brotliCompressSync(`/* br */${code}`),
+    gz: NodeZlib.gzipSync(`/* gz */${code}`),
+  };
 
-  try {
+  beforeEach(async () => {
+    web = await NodeFs.mkdtemp(NodePath.join(NodeOs.tmpdir(), "mori-static-"));
     await NodeFs.mkdir(NodePath.join(web, "assets"));
+    await NodeFs.writeFile(NodePath.join(web, "index.html"), "<main>web</main>");
     await NodeFs.writeFile(NodePath.join(web, "assets", "app.js"), code);
-    const gateway = await start({ web });
-    const url = `${gateway.origin}/assets/app.js`;
+    await NodeFs.writeFile(NodePath.join(web, "assets", "app.js.br"), copies.br);
+    await NodeFs.writeFile(NodePath.join(web, "assets", "app.js.gz"), copies.gz);
+    await NodeFs.writeFile(NodePath.join(web, "assets", "bare.js"), code);
+  });
 
-    const plain = await fetch(url, { headers: { "accept-encoding": "gzip;q=0, *" } });
-    expect(plain.headers.get("content-encoding")).toBeNull();
-    expect(plain.headers.get("vary")).toBe("Accept-Encoding");
-    expect(await plain.text()).toBe(code);
+  afterEach(() => NodeFs.rm(web, { recursive: true, force: true }));
 
-    const compressed = await fetch(url, { headers: { "accept-encoding": "gzip" } });
-    expect(compressed.headers.get("content-encoding")).toBe("gzip");
-    expect(Number(compressed.headers.get("content-length"))).toBeLessThan(code.length);
-    expect(await compressed.text()).toBe(code);
+  it("sends the copy the build compressed in the encoding a request accepts", async () => {
+    const url = `${(await start({ web })).origin}/assets/app.js`;
+    const plain = await wire(url, { "accept-encoding": "br;q=0, gzip;q=0, *" });
+    expect(plain.headers["content-encoding"]).toBeUndefined();
+    expect(plain.body.toString()).toBe(code);
 
-    const head = await fetch(url, {
-      method: "HEAD",
-      headers: { "accept-encoding": "gzip" },
+    const br = await wire(url, { "accept-encoding": "gzip, deflate, br, zstd" });
+    expect(br.headers["content-encoding"]).toBe("br");
+    expect(br.body.equals(copies.br)).toBe(true);
+
+    const gz = await wire(url, { "accept-encoding": "br;q=0.5, gzip" });
+    expect(gz.headers["content-encoding"]).toBe("gzip");
+    expect(gz.body.equals(copies.gz)).toBe(true);
+
+    for (const { headers, body } of [plain, br, gz]) {
+      expect(headers.vary).toBe("Accept-Encoding");
+      expect(headers["content-length"]).toBe(String(body.length));
+      expect(headers["cache-control"]).toBe("public, max-age=31536000, immutable");
+    }
+    // Each encoding is a representation of its own, so no tag stands for two.
+    expect(new Set([plain, br, gz].map(({ headers }) => headers.etag)).size).toBe(3);
+
+    const head = await wire(url, { "accept-encoding": "br" }, "HEAD");
+    expect(head.headers["content-length"]).toBe(String(copies.br.length));
+    expect(head.body).toHaveLength(0);
+  });
+
+  it("sends a file without a compressed copy as it is", async () => {
+    const { origin } = await start({ web });
+    const bare = await wire(`${origin}/assets/bare.js`, { "accept-encoding": "br" });
+    expect(bare.headers["content-encoding"]).toBeUndefined();
+    expect(bare.body.toString()).toBe(code);
+  });
+
+  it("answers a page the browser still holds with an empty 304", async () => {
+    const { origin } = await start({ web });
+    const first = await wire(`${origin}/h/js/n/pricing.js`, {});
+    expect(first.headers["cache-control"]).toBe("no-cache");
+    const again = await wire(`${origin}/`, {
+      "if-none-match": first.headers.etag ?? "",
     });
-    expect(head.headers.get("content-encoding")).toBe("gzip");
-    expect(head.headers.get("content-length")).toBe(
-      compressed.headers.get("content-length"),
-    );
-    expect(await head.text()).toBe("");
-  } finally {
-    await NodeFs.rm(web, { recursive: true, force: true });
+    expect(again.status).toBe(304);
+    expect(again.body).toHaveLength(0);
+
+    await NodeFs.writeFile(NodePath.join(web, "index.html"), "<main>next</main>");
+    const next = await wire(`${origin}/`, {
+      "if-none-match": first.headers.etag ?? "",
+    });
+    expect(next.status).toBe(200);
+    expect(next.body.toString()).toBe("<main>next</main>");
+  });
+});
+
+/** A host whose event streams the test writes to itself. */
+async function streaming() {
+  const open: Array<NodeHttp.ServerResponse> = [];
+  let closed = 0;
+  const server = NodeHttp.createServer((_request, response) => {
+    response.writeHead(200, { "content-type": "text/event-stream" });
+    response.flushHeaders();
+    response.on("close", () => {
+      closed += 1;
+    });
+    open.push(response);
+  });
+  servers.push(server);
+  await new Promise<void>((resolve) => {
+    server.listen(0, "127.0.0.1", () => resolve());
+  });
+  const address = server.address();
+  if (address === null || typeof address === "string") {
+    throw new Error("The upstream host has no TCP address");
   }
+  return {
+    url: `http://127.0.0.1:${address.port}/api/marimo/v1`,
+    open,
+    closed: () => closed,
+  };
+}
+
+/** Opens the host's event stream through a gateway, as the bytes arrive. */
+async function followed(host: { readonly url: string }, encoding: "br" | "gzip") {
+  const served = await start({
+    hosts: [{ id: "js", name: "JavaScript", url: host.url, token: "t" }],
+  });
+  const headers = { ...(await session(served)), "accept-encoding": encoding };
+
+  return new Promise<NodeHttp.IncomingMessage>((resolve, reject) => {
+    NodeHttp.get(
+      `${served.origin}/api/hosts/js/marimo/events`,
+      { headers },
+      resolve,
+    ).on("error", reject);
+  });
+}
+
+describe("a compressed event stream", () => {
+  it.each(["br", "gzip"] as const)(
+    "delivers each small event with %s before the host sends another",
+    async (encoding) => {
+      const host = await streaming();
+      const response = await followed(host, encoding);
+      expect(response.headers["content-encoding"]).toBe(encoding);
+      expect(response.headers.vary).toBe("Accept-Encoding");
+      const decoder =
+        encoding === "br" ? NodeZlib.createBrotliDecompress() : NodeZlib.createGunzip();
+      let read = "";
+      response.pipe(decoder).on("data", (chunk: Buffer) => {
+        read += chunk.toString();
+      });
+
+      let sent = "";
+      for (const event of ["data: 1\n\n", ": ping\n\n", "data: 2\n\n"]) {
+        host.open[0]?.write(event);
+        sent += event;
+        // The host's stream stays open and silent until this one arrived.
+        await expect.poll(() => read).toBe(sent);
+      }
+
+      response.destroy();
+      await expect.poll(() => host.closed()).toBe(1);
+    },
+  );
+
+  it("shrinks repeated records to a fraction", async () => {
+    const host = await streaming();
+    const response = await followed(host, "br");
+    const record = `data: ${JSON.stringify({ text: "a row of a table ".repeat(4000) })}\n\n`;
+    let wired = 0;
+    let read = 0;
+    const decoder = NodeZlib.createBrotliDecompress();
+    response.on("data", (chunk: Buffer) => {
+      wired += chunk.length;
+    });
+    response.pipe(decoder).on("data", (chunk: Buffer) => {
+      read += chunk.length;
+    });
+    host.open[0]?.write(record);
+    await expect.poll(() => read).toBe(record.length);
+    expect(wired).toBeLessThan(record.length / 20);
+    response.destroy();
+  });
+
+  it("stops reading from the host while its client does not read, and once it left", async () => {
+    const host = await streaming();
+    const response = await followed(host, "br");
+    response.pause();
+    const upstreamResponse = host.open[0];
+    let written = 0;
+    // Random text does not shrink, so what the client leaves unread fills every buffer.
+    const push = () => {
+      while (upstreamResponse?.writable === true && written < 256 * 1024 * 1024) {
+        const chunk = NodeCrypto.randomBytes(48 * 1024).toString("base64");
+        written += chunk.length;
+        if (!upstreamResponse.write(chunk)) {
+          upstreamResponse.once("drain", push);
+          return;
+        }
+      }
+    };
+    push();
+
+    let before = -1;
+    await expect
+      .poll(
+        () => {
+          const still = written === before;
+          before = written;
+          return still;
+        },
+        { interval: 250, timeout: 10_000 },
+      )
+      .toBe(true);
+    expect(written).toBeLessThan(64 * 1024 * 1024);
+
+    response.destroy();
+    await expect.poll(() => host.closed()).toBe(1);
+  });
+});
+
+it("compresses its own list of hosts and leaves a short answer alone", async () => {
+  const host = await upstream();
+  const hosts = Array.from({ length: 12 }, (_, index) => ({
+    id: `h${index}`,
+    name: `Host ${index}`,
+    url: host.url,
+    token: "t",
+  }));
+  const served = await start({ hosts });
+  const headers = { ...(await session(served)), "accept-encoding": "br, gzip" };
+
+  const listed = await wire(`${served.origin}/api/hosts`, headers);
+  expect(listed.headers["content-encoding"]).toBe("br");
+  expect(listed.headers["content-length"]).toBe(String(listed.body.length));
+  expect(
+    decodeHosts(JSON.parse(NodeZlib.brotliDecompressSync(listed.body).toString())),
+  ).toHaveLength(12);
+
+  const short = await wire(`${served.origin}/api/session`, headers);
+  expect(short.headers["content-encoding"]).toBeUndefined();
 });

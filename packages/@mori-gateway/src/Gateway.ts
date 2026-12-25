@@ -42,11 +42,7 @@
  */
 import * as NodeCrypto from "node:crypto";
 import { once } from "node:events";
-import * as NodeFs from "node:fs/promises";
 import * as NodeHttp from "node:http";
-import * as NodePath from "node:path";
-import * as NodeUtil from "node:util";
-import * as NodeZlib from "node:zlib";
 import type * as Canvas from "@mori/protocol/Canvas";
 import * as Proxy from "@mori/protocol/Proxy";
 import { parquetMediaType } from "@mori/protocol/Relations";
@@ -57,8 +53,10 @@ import type { Context, Tracer } from "effect";
 import { Cause, Effect, Option, Schema } from "effect";
 import { HttpTraceContext } from "effect/http";
 import * as Connections from "./Connections.ts";
+import * as Encoding from "./Encoding.ts";
 import * as Layouts from "./Layouts.ts";
 import * as NotebookLinks from "./NotebookLinks.ts";
+import * as WebFiles from "./WebFiles.ts";
 
 export type { ManagedHost } from "./Connections.ts";
 
@@ -147,15 +145,31 @@ const json = (
   response: NodeHttp.ServerResponse,
   status: number,
   body: unknown,
-  type = "application/json",
+  { type = "application/json" } = {},
 ) => {
-  response
-    .writeHead(status, {
-      "content-type": type,
-      "cache-control": "no-store",
-      "x-content-type-options": "nosniff",
-    })
-    .end(JSON.stringify(body));
+  const text = Buffer.from(JSON.stringify(body));
+  const send = (payload: Buffer) => {
+    response.setHeader("content-length", payload.length);
+    response.end(payload);
+  };
+  response.statusCode = status;
+  response.setHeader("content-type", type);
+  response.setHeader("cache-control", "no-store");
+  response.setHeader("x-content-type-options", "nosniff");
+
+  if (text.length < Encoding.minimum) {
+    send(text);
+    return;
+  }
+  const encoding = Encoding.preferred(response.req.headers["accept-encoding"]);
+  response.setHeader("vary", "Accept-Encoding");
+
+  if (encoding === undefined) {
+    send(text);
+    return;
+  }
+  response.setHeader("content-encoding", encoding);
+  void Encoding.encode(encoding, text).then(send);
 };
 
 const answer = (
@@ -212,7 +226,7 @@ const tooLarge = (
         status: 413,
         detail: `The request body exceeds ${limit} bytes`,
       },
-      "application/problem+json",
+      { type: "application/problem+json" },
     );
   } else {
     json(response, 413, {
@@ -222,8 +236,12 @@ const tooLarge = (
   }
 };
 
-const settled = (effect: Effect.Effect<Connections.Answer, LocalHosts.Refusal>) =>
-  Effect.catch(effect, (error) => Effect.succeed(Connections.refused(error)));
+const settled = (
+  effect: Effect.Effect<
+    Connections.Answer,
+    LocalHosts.Refusal | Connections.CatalogUnavailable
+  >,
+) => Effect.catch(effect, (error) => Effect.succeed(Connections.refused(error)));
 
 /** What `POST /api/hosts` takes. */
 const decodeConnectInput = Schema.decodeUnknownOption(
@@ -238,58 +256,21 @@ const decodeConnectInput = Schema.decodeUnknownOption(
   ),
 );
 
-const types = new Map([
-  [".html", "text/html; charset=utf-8"],
-  [".js", "text/javascript; charset=utf-8"],
-  [".css", "text/css; charset=utf-8"],
-  [".svg", "image/svg+xml"],
-  [".json", "application/json"],
-  [".png", "image/png"],
-  [".ico", "image/x-icon"],
-  [".woff2", "font/woff2"],
-  [".woff", "font/woff"],
-]);
-
-const gzip = NodeUtil.promisify(NodeZlib.gzip);
-const compressible = new Set([".html", ".js", ".css", ".svg", ".json"]);
-
-function acceptsGzip(header: string | undefined) {
-  const quality = new Map<string, number>();
-
-  for (const entry of (header ?? "").toLowerCase().split(",")) {
-    const [name, ...parameters] = entry.trim().split(";");
-    const weight = parameters
-      .map((parameter) => parameter.trim())
-      .find((parameter) => parameter.startsWith("q="));
-
-    if (name !== undefined) {
-      quality.set(name.trim(), weight === undefined ? 1 : Number(weight.slice(2)));
-    }
-  }
-
-  const accepted = quality.get("gzip") ?? quality.get("*") ?? 0;
-
-  return accepted > 0 && accepted <= 1;
-}
-
 // Request headers, response headers, and media types derived from the protocol contract.
 // Everything else, cookies included, stays on the gateway origin.
 const forwarded = Proxy.allowlist.requestHeaders;
 const returned = Proxy.allowlist.responseHeaders;
 const protocolTypes = Proxy.allowlist.mediaTypes;
 
+/** The protocol's media types that are text, which the gateway compresses. */
+const texts = new Set([
+  "application/json",
+  "application/problem+json",
+  "text/event-stream",
+]);
+
 const mediaType = (header: string | null) =>
   (header ?? "").split(";")[0]?.trim().toLowerCase() ?? "";
-
-const isInside = (root: string, path: string) => {
-  const inside = NodePath.relative(root, path);
-
-  return (
-    inside !== ".." &&
-    !inside.startsWith(`..${NodePath.sep}`) &&
-    !NodePath.isAbsolute(inside)
-  );
-};
 
 /** Whether `origin`, one the gateway answers as, is a page on this machine. */
 const isLoopback = (origin: string) =>
@@ -558,12 +539,25 @@ function createHandler(options: Serving) {
         }
       }
 
+      const type = mediaType(upstream.headers.get("content-type"));
       const length = upstream.headers.get("content-length");
-      if (
-        length !== null &&
-        mediaType(upstream.headers.get("content-type")) === parquetMediaType
-      ) {
+      if (length !== null && type === parquetMediaType) {
         response.setHeader("content-length", length);
+      }
+      // A stream of events or a page of a table shrinks to a tenth or less.
+      const varies =
+        upstream.body !== null &&
+        request.method !== "HEAD" &&
+        texts.has(type) &&
+        (length === null || Number(length) >= Encoding.minimum);
+      const encoding = varies
+        ? Encoding.preferred(request.headers["accept-encoding"])
+        : undefined;
+      if (varies) {
+        response.setHeader("vary", "Accept-Encoding");
+      }
+      if (encoding !== undefined) {
+        response.setHeader("content-encoding", encoding);
       }
       response.writeHead(upstream.status);
       response.flushHeaders();
@@ -576,6 +570,10 @@ function createHandler(options: Serving) {
 
       // Read in this scope, so a client that disconnects aborts the upstream stream.
       const reader = upstream.body.getReader();
+      const encoder = encoding === undefined ? undefined : Encoding.encoder(encoding);
+      encoder?.pipe(response);
+      signal.addEventListener("abort", () => encoder?.destroy(), { once: true });
+      const sink = encoder ?? response;
 
       for (;;) {
         const chunk = await reader.read();
@@ -584,12 +582,12 @@ function createHandler(options: Serving) {
           break;
         }
 
-        if (!response.write(chunk.value)) {
-          await once(response, "drain", { signal });
+        if (!sink.write(chunk.value)) {
+          await once(sink, "drain", { signal });
         }
       }
 
-      response.end();
+      sink.end();
     } catch (error) {
       if (signal.aborted) {
         return;
@@ -630,65 +628,9 @@ function createHandler(options: Serving) {
       return;
     }
 
-    const file = NodePath.join(root, pathname === "/" ? "index.html" : pathname);
-
-    if (!isInside(root, file)) {
-      response.writeHead(404).end();
-
-      return;
-    }
-
-    // Containment is checked again on real paths, so a symbolic link in the build
-    // can't serve a file from outside it.
-    const realRoot = await NodeFs.realpath(root).catch(() => undefined);
-    const read = async (path: string) => {
-      const real = await NodeFs.realpath(path).catch(() => undefined);
-
-      return realRoot === undefined || real === undefined || !isInside(realRoot, real)
-        ? undefined
-        : NodeFs.readFile(real).catch(() => undefined);
-    };
-
-    // A file that exists is served as is. Any other path outside `assets/` is a page of
-    // the app, even one that looks like a file name, such as `/h/js/n/pricing.js`.
-    const asset = NodePath.relative(root, file).startsWith("assets");
-    const found = await read(file);
-    const page = found === undefined && !asset;
-    const body = page ? await read(NodePath.join(root, "index.html")) : found;
-
-    if (body === undefined) {
+    if (!(await WebFiles.serve(root, request, response, pathname))) {
       json(response, 404, { error: "Not found" });
-
-      return;
     }
-
-    const extension = NodePath.extname(page ? "index.html" : file);
-    const canCompress = body.length >= 1024 && compressible.has(extension);
-    const encoding = canCompress && acceptsGzip(request.headers["accept-encoding"]);
-    const payload = encoding ? await gzip(body) : body;
-
-    if (canCompress) {
-      response.setHeader("vary", "Accept-Encoding");
-    }
-
-    if (encoding) {
-      response.setHeader("content-encoding", "gzip");
-    }
-
-    // Only the app's own documents may register WebMCP tools. Frames that show cell
-    // output have opaque origins, so the policy keeps them out.
-    if (extension === ".html") {
-      response.setHeader("permissions-policy", "tools=(self)");
-    }
-
-    response.writeHead(200, {
-      "content-type": types.get(extension) ?? "application/octet-stream",
-      "content-length": payload.length,
-      "cache-control": asset ? "public, max-age=31536000, immutable" : "no-cache",
-      "x-content-type-options": "nosniff",
-      "referrer-policy": "no-referrer",
-    });
-    response.end(request.method === "HEAD" ? undefined : payload);
   }
 
   async function handle(
