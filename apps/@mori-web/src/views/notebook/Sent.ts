@@ -135,10 +135,12 @@ const changeFor = 180_000;
 const followFor = 120_000;
 
 /** What a page that loads goes on with, and what it is too late for. */
-const Loaded = Schema.Struct({ work: Work, late: Schema.Array(Schema.String) });
-type Loaded = typeof Loaded.Type;
+interface Loaded {
+  readonly work: Work;
+  readonly late: ReadonlyArray<string>;
+}
 
-/** The work the tab kept before the page loaded. */
+/** The work the tab keeps. */
 export const stored = Effect.gen(function* () {
   const work = (yield* kept.read) ?? none;
   const now = yield* Clock.currentTimeMillis;
@@ -382,8 +384,8 @@ const asks = (follow: Omit<Following, "key" | "since">): ReadonlyArray<Following
 export const Sent = Html.component({
   name: "Sent",
   props: Schema.Struct({
-    /** The work the tab kept before the page loaded. */
-    initial: Schema.optional(Loaded),
+    /** Reads the work the tab keeps, which the provider goes on with. */
+    stored: Schema.optional(TabStorage.Reader<Loaded>()),
   }),
   model: Schema.Struct({
     ...Work.fields,
@@ -406,7 +408,7 @@ export const Sent = Html.component({
   },
 }).make({
   init: ($) => {
-    const { work, late } = $.props.initial ?? { work: none, late: [] };
+    const { work, late } = $.props.stored?.() ?? { work: none, late: [] };
     return $.set({ ...work, kept: true }).run(
       ...[...work.entries].flatMap(([slot, entry]) => [...request(slot, entry)]),
       ...work.following.map(settle),

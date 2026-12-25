@@ -7,17 +7,18 @@
  * first, and the run and the save follow once the host took it. A page that loads sends
  * what was out once more under the same key. The host does the work of a key once and
  * answers it the same way for as long as it remembers the key. A request that left a page
- * can arrive after that page went. While code is on its way its cell is locked.
+ * can arrive after that page went. The provider that holds the work can also start again in
+ * the same page, and goes on as after a load. While code is on its way its cell is locked.
  *
  * The run and the save are one request here, since `Settle` sends one after the other.
  * An identical request whose answer was lost gives its key to the next one, as
  * `RequestKeys.tla.ts` checks, and the tab keeps which key that was.
  *
- * @covers apps/@mori-web/src/views/notebook/Sent.ts eb55c231449f2869
+ * @covers apps/@mori-web/src/views/notebook/Sent.ts 9a131d92062d14df
  * @covers packages/@mori-view/src/Notebook.ts#Keys 096cc72d50f26bd1
  * @covers packages/@mori-view/src/Notebook.ts#Settle f6f4e5d98900b0f9
  * @covers apps/@mori-web/src/views/notebook/NotebookView.ts#NotebookViewUpdate.run 6af985bb458d8df8
- * @bounds two texts typed, two presses, one load of the page and one mishap, which is a lost answer, an edit by a peer or a stop of the runtime, or two of these with `--full`
+ * @bounds two texts typed, two presses, one load of the page, one more start of the provider in a page and one mishap, which is a lost answer, an edit by a peer or a stop of the runtime, or two of these with `--full`
  * @omits A press whose page goes in the same task, which the browser does not allow. A browser that refuses to keep the work, whose page asks before it goes. Values of controls, whose order `ValueWrites.tla.ts` checks and whose reload is that of code: `Sent.test.ts` covers it. A duplicated tab, which sends the same keys.
  * @mutation keepsLater whatWasAskedIsDone the write to the tab's storage in the task of the press
  * @mutation leavesUnlocked discardedCodeNeverLands the lock of a cell whose code goes out again, so nobody discards what still lands
@@ -26,6 +27,7 @@
  * @mutation resumesLate eachPressRunsOnce the age up to which a run goes on, before the host forgets its key
  * @mutation resumesSilently whatWasAskedIsDone the notice when the work of an earlier page fails
  * @mutation forgetsTheStop aStoppedRunStaysOut the stop of the runtime, after which a page that loads runs nothing that waits
+ * @mutation startsFromLoad whatWasAskedIsDone the read of what the tab keeps as the provider starts, so one that starts a second time in a page has what was done since the page loaded
  * @module
  */
 const variant = "none" as
@@ -36,7 +38,8 @@ const variant = "none" as
   | "ignoresDoubt"
   | "resumesLate"
   | "resumesSilently"
-  | "forgetsTheStop";
+  | "forgetsTheStop"
+  | "startsFromLoad";
 
 const tier = "quick" as "quick" | "full";
 const mishaps = tier === "full" ? 2 : 1;
@@ -70,6 +73,9 @@ let draft: Text | null = null;
 /** The work of the page, and the copy in the tab's storage. */
 let work: Work | null = null;
 let stored: Work | null = null;
+/** What the tab kept as the page loaded, which only `startsFromLoad` reads. */
+let found: Work | null = null;
+let hasStartedAgain = false;
 /** What the host said to the work that is out. */
 let answer: "none" | "ok" | "refused" = "none";
 let onTheirWay: ReadonlyArray<Request> = [];
@@ -293,6 +299,9 @@ export const loads = () => {
   }
   isOpen = true;
   page += 1;
+  if (variant === "startsFromLoad") {
+    found = stored;
+  }
   if (stored === null) {
     return;
   }
@@ -307,6 +316,21 @@ export const loads = () => {
     send({ ...stored, key: keys, sent: keys });
   } else {
     send(variant === "ignoresDoubt" ? { ...stored, sent: stored.key } : stored);
+  }
+};
+
+// The app takes the documents away and mounts them again in the same page.
+export const startsAgain = () => {
+  if (!isOpen || hasStartedAgain) {
+    return;
+  }
+  hasStartedAgain = true;
+  const next = variant === "startsFromLoad" ? found : stored;
+  if (next === null) {
+    work = null;
+    answer = "none";
+  } else {
+    send(next);
   }
 };
 

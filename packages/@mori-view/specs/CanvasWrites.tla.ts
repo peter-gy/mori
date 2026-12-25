@@ -24,15 +24,16 @@
  * A page that loads again goes on with the writes its tab kept. It sends a write to a
  * document again under the same key, and gets the answer of the first. A layout file
  * takes no keys, so the page counts that write as one without an answer, and what the
- * earlier page sent can still land.
+ * earlier page sent can still land. The provider that holds the writes can also start again
+ * in the same page, and goes on in the same way.
  *
  * @covers packages/@mori-view/src/internal/patches.ts 7b8b49216cae40a8
  * @covers packages/@mori-core/src/LayoutFile.ts 3f59ee26369f7958
  * @covers apps/@mori-web/src/views/canvas/CanvasChanges.ts#KeepBoards 5e244b6550e56d29
  * @covers apps/@mori-web/src/views/canvas/CanvasChanges.ts#stored 8af58f062dfecb03
  * @covers apps/@mori-web/src/views/canvas/CanvasChanges.ts#unanswered b827cf1b102c0387
- * @covers apps/@mori-web/src/views/canvas/CanvasChanges.ts#CanvasChanges 793cb7c581f0c9f3
- * @bounds one browser with two moves of one node, or one change that changes nothing, a peer with one move of another node and one step back to the start, one lost answer, one reload
+ * @covers apps/@mori-web/src/views/canvas/CanvasChanges.ts#CanvasChanges 911b769e8c375712
+ * @bounds one browser with two moves of one node, or one change that changes nothing, a peer with one move of another node and one step back to the start, one lost answer, one reload or one more start of the provider in the page
  * @omits a write the host refuses for good, which drops its patch and says so. A notebook that leaves its host, whose canvas goes with it. The pane, since the app holds the writes: `CanvasChanges.test.ts` covers that.
  * @mutation comparesEtags deadlock the versions in `shows`, so a browser waits forever for a canvas that someone took back
  * @mutation dropsStale ownMoveStaysOnScreen the patch of a write that met a newer canvas
@@ -41,6 +42,7 @@
  * @mutation forgetsAccepted ownMoveStaysOnScreen the accepted write kept on top until the stream shows it
  * @mutation forgetsOnReload ownMoveStaysOnScreen the tab's storage, so a page that loads again still has the changes on their way
  * @mutation awaitsNobody deadlock the look at the write that was out in `stored`, so a page does not wait for an answer that went to the page before it
+ * @mutation startsFromLoad ownMoveStaysOnScreen the read of what the tab keeps as the provider starts, so one that starts a second time in a page has what was done since the page loaded
  * @mutation overwritesUnread peersMovesStay the second look at the revision as a writer replaces the canvas
  * @module
  */
@@ -55,6 +57,7 @@ const variant = "none" as
   | "forgetsAccepted"
   | "forgetsOnReload"
   | "awaitsNobody"
+  | "startsFromLoad"
   | "overwritesUnread";
 
 /** A canvas: which of the browser's moves placed its node, and whether the peer moved its. */
@@ -82,21 +85,23 @@ let held: Held = { canvas: start, version: 0 };
 
 // The browser's writes, the canvas its view shows, the write the gateway is about to put
 // in place, and the answer on its way back.
-let writes: Patches.State<Patch> = {
+const nothing: Patches.State<Patch> = {
   pending: null,
   sending: null,
   accepted: null,
   failedOn: null,
 };
+let writes = nothing;
 let shown: Held = held;
 let staged: Held | null = null;
-/** A write of the page before this one, which the gateway is about to put in place. */
+/** A write nobody waits for any more, which the gateway is about to put in place. */
 let left: Held | null = null;
 let answer: { readonly ok: boolean; readonly written: Patches.Revision } | null = null;
 
 let moves: 0 | 1 | 2 | "reapplied" = 0;
 let losses = 0;
-let reloads = 0;
+/** How often the writes started again, with the page or in it. */
+let starts = 0;
 let peerMoved = false;
 let peerRestored = false;
 
@@ -241,14 +246,7 @@ export const observe = () => {
 };
 
 // stored() and the first snapshot in CanvasChanges.
-export const loadsAgain = () => {
-  if (keeper === "unknown" || reloads >= 1) {
-    return;
-  }
-  reloads += 1;
-  if (variant === "forgetsOnReload") {
-    writes = { pending: null, sending: null, accepted: null, failedOn: null };
-  }
+const goOn = () => {
   if (keeper === "file") {
     left = staged;
     staged = null;
@@ -260,6 +258,30 @@ export const loadsAgain = () => {
   }
   shown = held;
   writes = Patches.observed(writes, revisionOf(held));
+};
+
+export const loadsAgain = () => {
+  if (keeper === "unknown" || starts >= 1) {
+    return;
+  }
+  starts += 1;
+  if (variant === "forgetsOnReload") {
+    writes = nothing;
+  }
+  goOn();
+};
+
+// The app takes the documents away and mounts them again in the same page, which had no
+// writes as it loaded.
+export const startsAgain = () => {
+  if (keeper === "unknown" || starts >= 1) {
+    return;
+  }
+  starts += 1;
+  if (variant === "startsFromLoad") {
+    writes = nothing;
+  }
+  goOn();
 };
 
 export const peerMoves = () => {

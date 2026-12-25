@@ -62,7 +62,7 @@ const remembered = 240_000;
 const patience = 3_600_000;
 
 /**
- * The changes the tab kept before the page loaded. A write that hosts may have forgotten
+ * The changes the tab keeps. A write that hosts may have forgotten
  * goes again as one that got no answer.
  */
 export const stored = Effect.gen(function* () {
@@ -133,9 +133,16 @@ export const WaitBeforeRetry = Command.make(
   () => Effect.sleep("5 seconds"),
 );
 
-/** How a write failed. A write without an answer may have landed. */
+/**
+ * How a write failed. A write without an answer may have landed. One that a gateway asked
+ * a new session for says nothing about the canvas, and goes again too.
+ */
 const failureOf = ({ status }: Notebook.OperationFailed): CanvasWrites.Failure =>
-  status === 412 ? "stale" : status === 0 || mayHaveRun(status) ? "unknown" : "refused";
+  status === 412
+    ? "stale"
+    : status === 0 || status === 401 || mayHaveRun(status)
+      ? "unknown"
+      : "refused";
 
 const problemOf = (
   failure: CanvasWrites.Failure,
@@ -164,8 +171,8 @@ const answered = (target: Notebook.Target) =>
 export const CanvasChanges = Component.define({
   name: "CanvasChanges",
   props: Schema.Struct({
-    /** The changes the tab kept before the page loaded. */
-    initial: Schema.optional(Boards),
+    /** Reads the changes the tab keeps, which the provider starts from. */
+    stored: Schema.optional(TabStorage.Reader<Boards>()),
   }),
   model: Schema.Struct({
     boards: Boards,
@@ -194,7 +201,7 @@ export const CanvasChanges = Component.define({
   },
 }).make({
   init: ($) => {
-    const boards = $.props.initial ?? new Map<string, Board>();
+    const boards = $.props.stored?.() ?? new Map<string, Board>();
     return $.set({ boards, kept: true }).run(
       ...[...boards.values()].flatMap(({ target, request }) =>
         request === null
@@ -217,7 +224,11 @@ export const CanvasChanges = Component.define({
     };
     const gone = (target: Notebook.Target) => {
       const notebook = $.queries.notebooks.get(target);
-      return Option.isSome(notebook) && AsyncResult.isFailure(notebook.value.result);
+      return (
+        Option.isSome(notebook) &&
+        AsyncResult.isFailure(notebook.value.result) &&
+        Notebook.stopped(notebook.value.result).reason === "removed"
+      );
     };
 
     /** Moves the boards on by what their streams show, and sends what may go now. */

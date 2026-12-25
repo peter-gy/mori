@@ -40,6 +40,23 @@
   padding: 24px 16px;
 }
 
+/* Over an app that was open, which stays as it is underneath. */
+.gate-over {
+  position: fixed;
+  inset: 0;
+  box-sizing: border-box;
+  width: 100%;
+  max-width: none;
+  height: 100%;
+  max-height: none;
+  margin: 0;
+  border: 0;
+  overflow: auto;
+  outline: none;
+  background: var(--canvas);
+  color: inherit;
+}
+
 .gate-card {
   display: grid;
   gap: 16px;

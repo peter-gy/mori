@@ -2,7 +2,7 @@
 
 The browser app opens documents from connected hosts and shows each document in up to three linked panes. A document is what one notebook file holds, such as a `.py`, `.mori`, or `.sql` file, and the Notebook, Canvas, Graph, and other views each show the same document. Start the [local demo](../../README.md#getting-started), or run `mori web --print-launch-link` to open hosts that are already running. [CLI commands](../@mori-cli/README.md#commands)
 
-The app reads the launch key from the link's fragment, trades it for a session token with the gateway, and removes it from the address bar. Every request sends the token as `Authorization: Bearer <token>`, and the tab keeps it in `sessionStorage`, so a reload keeps the session and a new tab needs the launch link. A tab without a session shows how to open the link.
+The app reads the launch key from the link's fragment, trades it for a session token with the gateway, and removes it from the address bar. Every request sends the token as `Authorization: Bearer <token>`, and the tab keeps it in `sessionStorage`, so a reload keeps the session and a new tab needs the launch link. A tab without a session shows how to open the link. A gateway that starts again ends every session, and an open tab then asks for the new link over the page, which keeps its unsent work underneath.
 
 ## Query the demo data
 

@@ -6,7 +6,8 @@
  * view does. The host checks an edit's etag against the cell and applies it at once. The
  * tab shows a revision its stream brought, the answer to an edit reaches it later or
  * never, and a reload forgets everything but what the tab stored. An edit that was out
- * goes out again as it was, which the host answers once, and its cell stays locked. Code
+ * goes out again as it was, which the host answers once, and its cell stays locked. The
+ * provider that holds the drafts can also start again in the same page. Code
  * typed after the answer starts from the page's own revision, also while the stream is
  * behind. The peer is anyone
  * else on the cell, such as a second tab, whose drafts this one does not show in its cells.
@@ -19,10 +20,10 @@
  * @covers apps/@mori-web/src/views/notebook/Sent.ts#isSending 1e523f278a801bba
  * @covers apps/@mori-web/src/views/notebook/NotebookView.ts#NotebookViewUpdate e7264071cb1649bb
  * @covers apps/@mori-web/src/views/notebook/Drafts.ts#StoreDrafts 2d965f9ea04e42b8
- * @covers apps/@mori-web/src/views/notebook/Drafts.ts#Drafts 0a55ba73f8744afb
+ * @covers apps/@mori-web/src/views/notebook/Drafts.ts#Drafts c875bd4d056d305e
  * @covers apps/@mori-web/src/views/notebook/DraftTabs.ts#session 1df20a07151285d6
  * @covers apps/@mori-web/src/views/notebook/NotebookView.ts#NotebookViewUpdate.run 6af985bb458d8df8
- * @bounds one tab, one cell, two texts typed one after the other, one edit and one change of settings by a peer, one reload
+ * @bounds one tab, one cell, two texts typed one after the other, one edit and one change of settings by a peer, one reload or one more start of the provider in the page
  * @omits The drafts of closed tabs, which `DraftTabs.tla.ts` covers.
  * @omits A crash between a keystroke and its storage, which run in one task. A host's restart, which gives cells new ids: `Drafts.test.ts` checks which cell each draft finds. Deleting the cell, which keeps the draft and offers it back.
  * @mutation forgetsOnReload typedCodeIsKept the tab's storage, so a reload starts without drafts
@@ -32,6 +33,7 @@
  * @mutation keepsSentDraft settledDraftsStayGone the drop of a draft whose answer was lost once the stream shows its code
  * @mutation typesOverOldCode onlyNewCodeConflicts the page's own revision in `known`, so code typed right after an answer is refused for the page's own edit
  * @mutation unlocksOnReload typedCodeIsKept the lock of a cell whose edit goes out again, whose answer would take what was typed meanwhile
+ * @mutation startsFromLoad typedCodeIsKept the read of what the tab keeps as the provider starts, so one that starts a second time in a page has what was done since the page loaded
  * @finding refusedWhileBehind onlyNewCodeConflicts a draft sent before the page shows that someone changed the cell's name or settings is refused. The draft stays, its mark goes once the page shows the change, and running it again lands.
  * @module
  */
@@ -46,6 +48,7 @@ const variant = "none" as
   | "keepsSentDraft"
   | "typesOverOldCode"
   | "unlocksOnReload"
+  | "startsFromLoad"
   | "refusedWhileBehind";
 
 type Code = "start" | "mine" | "more" | "theirs";
@@ -91,7 +94,8 @@ let shownVersion = 0;
 let own: Held | null = null;
 let draft: Draft | null = null;
 let history: Draft | null = null;
-let reloads = 0;
+/** How often the drafts started again, with the page or in it. */
+let starts = 0;
 
 // The code the tab waits on an answer for, the edit still on its way to the host, and
 // the answer still on its way back with the cell's etag.
@@ -258,24 +262,40 @@ export const hide = () => {
   version += 1;
 };
 
-// The browser loads the page again. An edit that was out goes out once more under its key,
-// so its answer comes to this page.
-export const reload = () => {
-  if (reloads >= 1) {
-    return;
-  }
-  reloads += 1;
-  if (variant === "forgetsOnReload") {
-    draft = null;
-  }
-  if (variant === "restoresHistory" && draft === null) {
-    draft = history;
-  }
+/** The drafts start from `kept`, and the notebook opens again. */
+const start = (kept: Draft | null) => {
+  draft = kept;
   resumed = sending !== null;
   shown = host;
   shownVersion = version;
   own = null;
   settle();
+};
+
+// The browser loads the page again. An edit that was out goes out once more under its key,
+// so its answer comes to this page.
+export const reload = () => {
+  if (starts >= 1) {
+    return;
+  }
+  starts += 1;
+  start(
+    variant === "forgetsOnReload"
+      ? null
+      : variant === "restoresHistory"
+        ? (draft ?? history)
+        : draft,
+  );
+};
+
+// The app takes the documents away and mounts them again in the same page, which had no
+// draft as it loaded.
+export const startsAgain = () => {
+  if (starts >= 1) {
+    return;
+  }
+  starts += 1;
+  start(variant === "startsFromLoad" ? null : draft);
 };
 
 // A page with no unsent code and no edit on its way can stay as it is.
