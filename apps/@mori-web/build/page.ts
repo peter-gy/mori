@@ -99,12 +99,7 @@ function pages(bundle: Bundle) {
 
   return {
     launcher: beyond("/src/pages/LauncherPage.ts"),
-    document: [
-      ...beyond("/src/Documents.ts"),
-      `/${font(bundle, "jetbrains-mono")}`,
-      // Its code shows at once and takes its colors when the highlighter is here.
-      ...beyond("/packages/@mori-design/src/highlighter.ts"),
-    ],
+    document: [...beyond("/src/Documents.ts"), `/${font(bundle, "jetbrains-mono")}`],
     views: Object.fromEntries(views),
   };
 }

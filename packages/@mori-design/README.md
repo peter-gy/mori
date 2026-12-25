@@ -90,7 +90,7 @@ Text tokens reach 4.5:1 on their theme's paper, series reach 3:1, and gridlines 
 
 ## Code
 
-`@mori/design/Code` draws code in mori's syntax colors with [Shiki](https://shiki.style), the TextMate-grammar highlighter. `CodeTokens` shows the code as plain text at once and colors it when Shiki's core, its [JavaScript regex engine](https://shiki.style/guide/regex-engines#javascript-regexp-engine), and the grammar of its language arrive. Each of those loads in a chunk of its own the first time code of that language mounts, so a page without code downloads none of them, and no WebAssembly is involved.
+`@mori/design/Code` draws code in mori's syntax colors with [Shiki](https://shiki.style), the TextMate-grammar highlighter. `CodeTokens` shows the code as plain text at once and in color once its answer arrives from a worker, which runs Shiki's core with its [JavaScript regex engine](https://shiki.style/guide/regex-engines#javascript-regexp-engine) and so needs no WebAssembly. The worker and the grammar of a language load the first time code of that language mounts, so a page without code downloads neither, and coloring never holds up the page. While someone types, the code around the edit keeps its colors until the answer for the new code is there. Where a page has no workers, and on a server, the highlighter runs in place.
 
 ```ts
 import { CodeTokens, editorSize, languageOf } from "@mori/design/Code";

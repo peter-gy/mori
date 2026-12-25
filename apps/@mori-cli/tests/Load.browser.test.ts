@@ -385,3 +385,27 @@ describe("the launcher's buttons", () => {
     },
   );
 });
+
+it("colors code beside the page, and keeps the colors around what someone types", async () => {
+  const { page, pages, close } = await tab({ viewport: { width: 1280, height: 800 } });
+  const scripts: Array<string> = [];
+  page.on("request", (request) => {
+    if (request.frame().url() !== "" && request.resourceType() === "script") {
+      scripts.push(new URL(request.url()).pathname);
+    }
+  });
+  try {
+    await page.goto(pages.document);
+    await settled.document(page);
+    expect(page.workers()).toHaveLength(1);
+    expect(scripts.filter((path) => /highlighter-|\/sql-/.test(path))).toEqual([]);
+
+    const editor = page.getByRole("textbox", { name: "Code of cups", exact: true });
+    const line = page.locator(".md-code-line", { hasText: "const cups" });
+    await editor.fill((await editor.inputValue()).replace("42", "4200"));
+    await line.locator(".md-tok-number", { hasText: "4200" }).waitFor();
+    expect(await line.locator(".md-tok-keyword").textContent()).toBe("const");
+  } finally {
+    await close();
+  }
+});

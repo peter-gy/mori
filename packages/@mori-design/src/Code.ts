@@ -1,10 +1,11 @@
 /**
  * Code in mori's syntax colors, highlighted by Shiki once its language loads.
  *
- * {@link CodeTokens} draws code at once as plain text and in color as soon as Shiki
- * and the grammars of its {@link Language} arrive. They load the first time code of
- * that language mounts, in chunks of their own, so a page that shows no code never
- * downloads them.
+ * {@link CodeTokens} draws code at once as plain text and in color as soon as its
+ * answer arrives from Shiki, which runs in a worker of the page. The worker and the
+ * grammars of a {@link Language} load the first time code of that language mounts, so a
+ * page that shows no code never downloads them, and coloring never holds up the page.
+ * An edit keeps the colors around it until its own arrive.
  *
  * To edit highlighted code in place, stack the tokens under a transparent
  * `textarea` in an `md-code` surface. The two layers share every metric in
@@ -30,8 +31,9 @@
  */
 import { Command, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
-import { Effect, Schema } from "effect";
-import type * as Highlighter from "./highlighter.ts";
+import { Effect, Predicate, Schema } from "effect";
+import * as Coloring from "./coloring.ts";
+import type { Lines } from "./highlighter.ts";
 
 /** The languages mori colors. */
 export const Language = Schema.Literals([
@@ -96,44 +98,35 @@ export const codeHeight = (code: string) => ({
   "--code-lines": String(code.split("\n").length),
 });
 
-/** The highlighter module once a Command has loaded it. */
-let highlighter: typeof Highlighter | undefined;
+/** The colors of some code, which compare as one value. */
+const Colored = Schema.declare(
+  (value: unknown): value is Coloring.Colored =>
+    Predicate.hasProperty(value, "code") && Predicate.hasProperty(value, "lines"),
+);
 
-/** What happens to a {@link CodeTokens}: its language loaded, or failed to. */
+/**
+ * What happens to a {@link CodeTokens}: its code changed, perhaps to another language, its
+ * colors arrived, or its language failed to load.
+ */
 export const CodeTokensMessage = UiSchema.TaggedEnum({
-  SucceededLoadLanguage: {},
-  FailedLoadLanguage: {},
+  ChangedCode: { isOther: Schema.Boolean },
+  SucceededColor: { colored: Colored },
+  FailedColor: {},
 });
 
-/** Loads Shiki and the grammars a language needs, each in a chunk of its own. */
-export const LoadLanguage = Command.make(
-  "LoadLanguage",
-  { args: { language: Language } },
-  ({ language }) =>
-    Effect.tryPromise({
-      try: async () => {
-        const module = await import("./highlighter.ts");
-        await module.load(language);
-
-        return module;
-      },
-      catch: (cause) => cause,
-    }).pipe(
+/** Colors code with Shiki and the grammars its language needs, beside the page. */
+export const Color = Command.make(
+  "Color",
+  { args: { code: Schema.String, language: Language }, mode: "switch" },
+  ({ code, language }) =>
+    Effect.tryPromise(() => Coloring.color(code, language)).pipe(
       Effect.match({
-        onSuccess: (module) => {
-          highlighter = module;
-
-          return CodeTokensMessage.SucceededLoadLanguage();
-        },
-        // The code stays plain text, which still reads and edits.
-        onFailure: () => CodeTokensMessage.FailedLoadLanguage(),
+        onSuccess: (colored) => CodeTokensMessage.SucceededColor({ colored }),
+        // The code keeps the colors it has or stays plain, which still reads and edits.
+        onFailure: () => CodeTokensMessage.FailedColor(),
       }),
     ),
 );
-
-/** Whether `language` colors at once, so a new instance draws no plain frame first. */
-const ready = (language: Language) =>
-  language === "text" || highlighter?.has(language) === true;
 
 const kinds = new Set([
   "comment",
@@ -148,12 +141,7 @@ const kinds = new Set([
 ]);
 
 /** One line of code, as text and a `span` for each token with a kind. */
-const lineView = <M>(
-  h: Html.H<M>,
-  line: Highlighter.Lines[number],
-  key: string,
-  last: boolean,
-) =>
+const lineView = <M>(h: Html.H<M>, line: Lines[number], key: string, last: boolean) =>
   h.span
     .key(key)
     .class("md-code-line")
@@ -179,10 +167,6 @@ export function lineKeys(code: string): ReadonlyArray<string> {
   });
 }
 
-/** Code as lines without colors. */
-const plain = (code: string): Highlighter.Lines =>
-  code.split("\n").map((content) => [{ content, kind: undefined }]);
-
 /**
  * Code drawn in mori's syntax colors as a `pre.md-code-tokens`.
  *
@@ -194,24 +178,45 @@ const plain = (code: string): Highlighter.Lines =>
 export const CodeTokens = Html.component({
   name: "CodeTokens",
   props: Schema.Struct({ code: Schema.String, language: Language }),
-  model: Schema.Struct({ ready: Schema.Boolean }),
+  model: Schema.Struct({
+    /** The colors that arrived last, which the code may have moved on from. */
+    colored: Schema.NullOr(Colored),
+  }),
   message: CodeTokensMessage,
   restore: false,
 }).make({
-  init: ($) =>
-    ready($.props.language)
-      ? $.set({ ready: true })
-      : $.set({ ready: false }).run(LoadLanguage.make({ language: $.props.language })),
+  init: ($) => {
+    const { code, language } = $.props;
+    const known = Coloring.peek(code, language) ?? null;
+    const drawn = $.set({ colored: known });
+    return known !== null || language === "text"
+      ? drawn
+      : drawn.run(Color.make({ code, language }));
+  },
+  onPropsChange: ({ language }, previous) =>
+    CodeTokensMessage.ChangedCode({ isOther: language !== previous.language }),
   update: {
-    SucceededLoadLanguage: ($) => $.evolve({ ready: true }),
-    FailedLoadLanguage: ($) => $.model,
+    ChangedCode: ($, { isOther }) => {
+      const { code, language } = $.props;
+      const known = Coloring.peek(code, language);
+      const drawn = $.set({
+        colored: known ?? (isOther ? null : $.model.colored),
+      });
+      return known !== undefined || language === "text"
+        ? drawn
+        : drawn.run(Color.make({ code, language }));
+    },
+    // An answer that comes after the colors of the present code were known is older.
+    SucceededColor: ($, { colored }) =>
+      $.model.colored?.code === $.props.code ? $.model : { colored },
+    FailedColor: ($) => $.model,
   },
   view: (h, model) => {
     const { code, language } = h.props;
     const lines =
-      language !== "text" && model.ready && highlighter !== undefined
-        ? highlighter.tokenize(code, language)
-        : plain(code);
+      language === "text" || model.colored === null
+        ? Coloring.plain(code)
+        : Coloring.carry(model.colored, code);
     const keys = lineKeys(code);
 
     return h.pre
