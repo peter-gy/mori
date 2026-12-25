@@ -11,6 +11,10 @@
  * falls in one step with the listing it is based on. Then the request connects. The host
  * can change between any two steps.
  *
+ * A look lists every host, as an agent does every two seconds to close the streams of
+ * hosts that are gone. It waits for one `ps` about all the processes whose check is due,
+ * so the check of a host that was not due can grow old while the look waits for others.
+ *
  * @covers packages/@mori-core/src/internal/standing.ts d7bcd2578b3e59d3
  * @covers packages/@mori-core/src/internal/processes.ts 5e0fb4a54c727011
  * @covers packages/@mori-core/src/LocalHosts.ts#make.listing 608486850f5c5c1b
@@ -18,10 +22,13 @@
  * @covers packages/@mori-core/src/LocalHosts.ts#make.check 7a71e4c2ed2af875
  * @covers packages/@mori-core/src/LocalHosts.ts#make.standing 6346026eecf23b48
  * @covers packages/@mori-core/src/LocalHosts.ts#make.reach e6b0f23dd25c208a
- * @bounds two requests, one host that starts and ends once, one rival that claims its
+ * @covers packages/@mori-core/src/LocalHosts.ts#make.list 7706810220daa605
+ * @bounds two requests, one look, one host that starts and ends once, one rival that claims its
  *   address and stays, one process that gets the host's id
  * @omits the bound on how often a request checks again, since a request past it is refused
  * @omits a check that fails for a process that claims the address, which refuses the request
+ * @omits a look that lists a host whose process id another process has since, which costs
+ *   nothing, since each request to that host is judged on its own
  * @omits a host someone named by its URL and token, or that this program started, whose
  *   address no record vouches for
  * @mutation ignoresRecord goneHostGetsNothing a host whose record is gone is gone
@@ -32,6 +39,10 @@
  *   contests it
  * @mutation asksForAll runningHostIsReached only records that claim the address take part
  * @mutation checksBeside oneCheckAtATime a request joins the check of a process under way
+ * @mutation forgetsMeanwhile runningHostIsListed a check that runs out while a look
+ *   waits for others does not rule its process out
+ * @mutation listsEnded endedHostIsNotListed a look leaves out a process that ended while it
+ *   waited
  * @finding stopsMeanwhile goneHostGetsNothing a host that stops after the verdict and
  *   before the connection can lose its token to the next program at its address. A host
  *   cannot prove itself before a request carries the token
@@ -51,6 +62,8 @@ const variant = "none" as
   | "ignoresRivals"
   | "asksForAll"
   | "checksBeside"
+  | "forgetsMeanwhile"
+  | "listsEnded"
   | "stopsMeanwhile"
   | "reusedSoon";
 
@@ -76,6 +89,15 @@ const step = { q1: "idle" as Step, q2: "idle" as Step };
 const stood = { q1: false, q2: false };
 /** Whether the record stood when the request last listed them before a check. */
 const saw = { q1: false, q2: false };
+
+// The look: whether it waits for the host's own check, whether the host was among the
+// records it began with, and whether the host stood at every moment since then.
+let look: "idle" | "waiting" | "done" = "idle";
+let lookAsks = false;
+let lookHolds = false;
+let lookStood = false;
+let leftOut = false;
+let listedEnded = false;
 
 // What happened to the token, for the rules.
 let sentWhenGone = false;
@@ -105,6 +127,7 @@ export const withdraw = () => {
     return;
   }
   recorded = false;
+  lookStood = false;
   unsettle();
 };
 
@@ -114,6 +137,7 @@ export const end = () => {
     return;
   }
   running = false;
+  lookStood = false;
   unsettle();
 };
 
@@ -151,7 +175,7 @@ export const ask = (request: Request) => {
 
 /** stateOf(): what a request knows of the host's process without waiting. */
 const processNow = (): Standing.Claim["process"] => {
-  if (!running && !reused && variant !== "ignoresProcess") {
+  if (!running && !reused) {
     return "gone";
   }
   if (checked === "never" || (!recent && variant !== "keepsCheck")) {
@@ -167,7 +191,7 @@ const claims = (request: Request): ReadonlyArray<Standing.Claim> => {
       ? started
       : recorded;
   const own: ReadonlyArray<Standing.Claim> = listed
-    ? [{ mine: true, process: processNow() }]
+    ? [{ mine: true, process: variant === "ignoresProcess" ? "runs" : processNow() }]
     : [];
   const rival: ReadonlyArray<Standing.Claim> =
     claimed && variant !== "ignoresRivals" ? [{ mine: false, process: "runs" }] : [];
@@ -203,11 +227,45 @@ export const answered = () => {
   checks = 0;
   checked = running ? "runs" : "gone";
   recent = true;
+  lookAsks = false;
   for (const request of requests) {
     if (step[request] === "checking") {
       step[request] = "asked";
     }
   }
+};
+
+// list(): lists the records, and asks `ps` about every process whose check is due. That can
+// be another host's alone.
+export const looks = () => {
+  if (look !== "idle") {
+    return;
+  }
+  const known = recorded ? processNow() : "gone";
+  look = "waiting";
+  lookStood = recorded && running;
+  lookHolds = known !== "gone";
+  lookAsks = known === "unknown";
+  if (lookAsks && (checks === 0 || variant === "checksBeside")) {
+    checks += 1;
+  }
+};
+
+// list(): `ps` has answered, however long it took.
+export const lists = () => {
+  if (look !== "waiting" || lookAsks) {
+    return;
+  }
+  const now = processNow();
+  const isListed =
+    lookHolds &&
+    (variant === "listsEnded" ||
+      (variant === "forgetsMeanwhile" ? now === "runs" : now !== "gone"));
+  leftOut = lookStood && !isListed;
+  listedEnded = isListed && !running && !reused;
+  look = "done";
+  lookStood = false;
+  lookHolds = false;
 };
 
 // standing(): lists the records and judges them in one step.
@@ -261,6 +319,12 @@ export const rivalsGetNothing = () => !sentWithRival;
 
 /** A host that stood since the request arrived is reached, whatever other records say. */
 export const runningHostIsReached = () => !missed;
+
+/** A host that stood since a look began is listed, however long the look waited. */
+export const runningHostIsListed = () => !leftOut;
+
+/** A look lists no host whose process has ended by the time it answers. */
+export const endedHostIsNotListed = () => !listedEnded;
 
 /** One check of a process runs at a time, however many requests wait for it. */
 export const oneCheckAtATime = () => checks <= 1;
