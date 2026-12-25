@@ -41,6 +41,8 @@ const Message = UiSchema.TaggedEnum({
   EditedText: { text: Schema.String },
   SubmittedText: {},
   DiscardedText: {},
+  /** The number's field holds text that is no value, and why, or null once it is gone. */
+  Refused: { reason: Schema.NullOr(Schema.String) },
   /** A step button is held down, and then let go. */
   Stepped: { direction: Schema.Literals([1, -1]) },
   Released: {},
@@ -120,6 +122,8 @@ export const SourceParameter = Html.component({
   model: Schema.Struct({
     /** The number a held button has reached, and the cell's revision as it began. */
     held: Schema.NullOr(Schema.Struct({ value: Schema.Finite, seen: Revision })),
+    /** Counts the values set by hand, each of which replaces text the field refused. */
+    turn: Schema.Number,
     draft: Schema.NullOr(Draft),
     error: Schema.NullOr(Schema.String),
   }),
@@ -127,7 +131,7 @@ export const SourceParameter = Html.component({
   restore: false,
   reads: { sent: Sent.Sent },
 }).make({
-  init: () => ({ held: null, draft: null, error: null }),
+  init: () => ({ held: null, turn: 0, draft: null, error: null }),
   update: ($, message) => {
     const { target, cell, parameter, run, save } = $.props;
     const { draft, held } = $.model;
@@ -141,7 +145,12 @@ export const SourceParameter = Html.component({
       const code = Snapshot.withParameter(cell.code, parameter, next);
       return code === undefined
         ? $.evolve({ held: null, error: "This value does not fit the literal." })
-        : $.set({ held: null, draft: null, error: null }).send(
+        : $.set({
+            held: null,
+            turn: $.model.turn + 1,
+            draft: null,
+            error: null,
+          }).send(
             Sent.Sent,
             Sent.SentMessage.ChangedValue({
               target,
@@ -190,6 +199,7 @@ export const SourceParameter = Html.component({
         return literal.kind !== "number" || typeof from !== "number"
           ? $.model
           : $.evolve({
+              turn: (turn) => turn + 1,
               held: {
                 value: Snapshot.step({ ...literal, value: from }, direction),
                 seen: held?.seen ?? revisionOf(cell),
@@ -197,6 +207,7 @@ export const SourceParameter = Html.component({
             });
       },
       Released: () => (held === null ? $.model : commit(held.value, held.seen)),
+      Refused: ({ reason }) => $.evolve({ error: reason }),
     });
   },
   view: (h, model) => {
@@ -239,9 +250,10 @@ export const SourceParameter = Html.component({
                 step: literal.integer
                   ? 1
                   : Number((Math.abs(now) * 0.01 || 0.01).toPrecision(2)),
+                turn: model.turn,
                 variant: "nudge",
               },
-              onEmit: { Committed: Message.Committed },
+              onEmit: { Committed: Message.Committed, Refused: Message.Refused },
             }),
           ),
           nudge(1),

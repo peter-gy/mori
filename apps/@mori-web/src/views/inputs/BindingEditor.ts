@@ -43,6 +43,8 @@ const Message = UiSchema.TaggedEnum({
   Moved: { seen: Revision, value: Schema.Finite },
   Stepped: { direction: Schema.Literals([1, -1]) },
   Released: {},
+  /** The number's field holds text that is no value, and why, or null once it is gone. */
+  Refused: { reason: Schema.NullOr(Schema.String) },
   /** The notebook or the last change moved on, so the next value may go. */
   Followed: {},
 });
@@ -64,6 +66,8 @@ const Editor = Html.component({
   model: Schema.Struct({
     /** Where a hand has moved the number, and the revision it began at. */
     held: Schema.NullOr(Schema.Struct({ value: Schema.Finite, seen: Revision })),
+    /** Counts the values set by hand, each of which replaces text the field refused. */
+    turn: Schema.Number,
     draft: Schema.NullOr(Draft),
     error: Schema.NullOr(Schema.String),
   }),
@@ -126,7 +130,7 @@ const refusedText = (
       : JSON.stringify(refused.value, null, 2);
 
 export const BindingEditor = Editor.make({
-  init: () => ({ held: null, draft: null, error: null }),
+  init: () => ({ held: null, turn: 0, draft: null, error: null }),
   onPropsChange: () => Message.Followed(),
   update: ($, message) => {
     const { target } = $.props;
@@ -143,7 +147,12 @@ export const BindingEditor = Editor.make({
       still: typeof held = null,
     ) =>
       $.props.writable && $.props.ready && !retired
-        ? $.set({ held: still, draft: null, error: null }).send(
+        ? $.set({
+            held: still,
+            turn: $.model.turn + 1,
+            draft: null,
+            error: null,
+          }).send(
             Sent.Sent,
             Sent.SentMessage.ChangedValue({
               target,
@@ -168,7 +177,7 @@ export const BindingEditor = Editor.make({
       $.props.ready &&
       now.value !== value
         ? commit(now.value, now.seen, now)
-        : $.evolve({ held: now });
+        : $.evolve({ held: now, turn: (turn) => turn + 1 });
     /** Ends the gesture at `next`, which the runtime may hold already. */
     const release = (next: Schema.Json, seen: ValueWrites.Revision) =>
       held !== null && next === value ? $.evolve({ held: null }) : commit(next, seen);
@@ -202,6 +211,7 @@ export const BindingEditor = Editor.make({
           Sent.SentMessage.LetGo({ target, place }),
         ),
       Committed: ({ seen, value: next }) => release(next, seen),
+      Refused: ({ reason }) => $.evolve({ error: reason }),
       Moved: ({ seen, value: next }) => follow({ value: next, seen }),
       Stepped: ({ direction }) => {
         const { control } = binding;
@@ -330,9 +340,10 @@ export const BindingEditor = Editor.make({
                     seen,
                     disabled: retired,
                     pending: !h.props.ready,
+                    turn: model.turn,
                     variant: "binding",
                   },
-                  onEmit: { Committed: Message.Committed },
+                  onEmit: { Committed: Message.Committed, Refused: Message.Refused },
                 }),
                 h.div.class("binding-slide").children(
                   nudge(-1),
