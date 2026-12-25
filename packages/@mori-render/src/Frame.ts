@@ -104,6 +104,10 @@ const reporter = `(() => {
       target.postMessage({ height }, "*");
     }
   }).observe(root);
+  // A finger that scrolls the page is taken away before it moves here.
+  root.addEventListener("pointerdown", () => {
+    target.postMessage({ pointer: true }, "*");
+  }, { passive: true });
   let moved = -Infinity;
   root.addEventListener("pointermove", () => {
     const now = performance.now();
@@ -268,7 +272,8 @@ const settleAfterLoad = 400;
  * Creates a sandboxed frame in the node once it comes near the visible part of the
  * pane, loads sanitized HTML into it, and sizes the frame to the height its reporter
  * sends. While the pointer is over the frame shown, the node carries `data-pointer`,
- * which the notebook reads as hover over the cell.
+ * which the notebook reads as hover over the cell. A press marks it too, so the page
+ * learns of a finger that scrolls it from inside the frame.
  *
  * New HTML, as a rerun sends, loads into a second, hidden frame laid over the first.
  * The replacement takes the first one's place once it reports its height, so the

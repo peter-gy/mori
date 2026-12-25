@@ -21,6 +21,12 @@ const source = [
     (_, index) => `// @cell step${index}\nconst step${index} = rate * ${index};\n`,
   ),
 ].join("\n");
+/** A document whose first screen is one output in a frame. */
+const framed = [
+  '// @cell tall {"hide_code":true}',
+  'html`<div style="height: 1600px; background: #36a37c">tall</div>`',
+  "",
+].join("\n");
 let browser: Playwright.Browser;
 let directory: string;
 let launch: string;
@@ -38,6 +44,7 @@ beforeAll(async () => {
       NodeFs.writeFile(NodePath.join(notebooks, `${name}.js`), source),
     ),
   );
+  await NodeFs.writeFile(NodePath.join(notebooks, "framed.js"), framed);
   const served = await Effect.runPromise(
     Effect.gen(function* () {
       const js = yield* serveHost({
@@ -355,27 +362,26 @@ it("closes a dialog's sheet with Back, and one Back after it leaves the page", a
   });
 });
 
+/** The lower edge of the header and the upper edge of the bar of views. */
+const bars = (page: Playwright.Page) =>
+  page.evaluate(() => {
+    const top = document.querySelector(".ws-bar")?.getBoundingClientRect();
+    const bottom = document.querySelector(".view-bar")?.getBoundingClientRect();
+    return [Math.round(top?.bottom ?? -1), Math.round(bottom?.top ?? -1)];
+  });
+const inPlace = [48, phone.height - 56];
+const away = [0, phone.height];
+
+/** Reads on by `distance` pixels with a finger, or back when it is negative. */
+const read = (page: Playwright.Page, distance: number) =>
+  swipe(page, { x: 200, y: distance > 0 ? 640 : 240 }, { y: -distance });
+
 it("slides the bars away while a view scrolls down, without moving its content", async () => {
   await on(phone, async (page) => {
     await open(page);
     await page.getByRole("article").nth(8).waitFor({ state: "attached" });
     const body = page.locator(".pane-body");
-    const bars = () =>
-      page.evaluate(() => {
-        const top = document.querySelector(".ws-bar")?.getBoundingClientRect();
-        const bottom = document.querySelector(".view-bar")?.getBoundingClientRect();
-        return [Math.round(top?.bottom ?? -1), Math.round(bottom?.top ?? -1)];
-      });
-    const scroll = (by: number) =>
-      body.evaluate(async (pane, distance) => {
-        for (let step = 0; step < 10; step += 1) {
-          pane.scrollTop += distance / 10;
-          await new Promise((resolve) => {
-            requestAnimationFrame(resolve);
-          });
-        }
-      }, by);
-    const shown = await bars();
+    const shown = await bars(page);
     expect(shown[0]).toBeLessThanOrEqual(48);
 
     const shifts = await page.evaluateHandle(() => {
@@ -389,17 +395,98 @@ it("slides the bars away while a view scrolls down, without moving its content",
       }).observe({ type: "layout-shift" });
       return seen;
     });
-    await scroll(400);
+    await read(page, 400);
     const height = await body.evaluate((pane) => pane.scrollHeight);
-    await expect.poll(bars).toEqual([0, phone.height]);
+    await expect.poll(() => bars(page)).toEqual([0, phone.height]);
     expect(await body.evaluate((pane) => pane.scrollHeight)).toBe(height);
     expect(await shifts.evaluate(({ total }) => total)).toBeLessThan(0.01);
 
-    await scroll(-60);
-    await expect.poll(bars).toEqual(shown);
+    await read(page, -60);
+    await expect.poll(() => bars(page)).toEqual(shown);
     // The end of a document is never hidden under a bar that is on its way.
-    await scroll(20_000);
-    await expect.poll(bars).toEqual(shown);
+    await body.evaluate((pane) => {
+      pane.scrollTop = pane.scrollHeight;
+    });
+    await expect.poll(() => bars(page)).toEqual(shown);
+  });
+});
+
+it("has the bars in place in every view it shows, and at a place it returns to", async () => {
+  await on(phone, async (page) => {
+    await open(page, "?panes=notebook,canvas");
+    await page.getByRole("article").nth(8).waitFor({ state: "attached" });
+    const body = page.locator(".pane-body");
+    await tab(page, "Canvas").tap();
+    await expect.poll(() => views(page)).toEqual(["Canvas view"]);
+    await tab(page, "Notebook").tap();
+    await page.getByRole("article").nth(8).waitFor({ state: "attached" });
+    await read(page, 400);
+    await expect.poll(() => bars(page)).toEqual(away);
+    const left = await body.evaluate((pane) => pane.scrollTop);
+
+    // The canvas doesn't scroll, so nothing a person does there could bring them back.
+    await page.goBack();
+    await expect.poll(() => views(page)).toEqual(["Canvas view"]);
+    await expect.poll(() => bars(page)).toEqual(inPlace);
+
+    // The page scrolls the notebook to the place itself, which is no reading on.
+    await page.goForward();
+    await expect.poll(() => views(page)).toEqual(["Notebook view"]);
+    await expect
+      .poll(() => body.evaluate((pane, top) => Math.abs(pane.scrollTop - top), left))
+      .toBeLessThan(80);
+    await page.waitForTimeout(400);
+    expect(await bars(page)).toEqual(inPlace);
+
+    await read(page, 200);
+    await expect.poll(() => bars(page)).toEqual(away);
+  });
+});
+
+it("slides the bars away for a finger that lands on an output's frame", async () => {
+  await on(phone, async (page) => {
+    await page.getByRole("link", { name: /^framed\.js/ }).tap();
+    await page.getByRole("button", { name: /^Run document/ }).tap();
+    const frame = page.locator("iframe.media-html");
+    await frame.contentFrame().getByText("tall").waitFor();
+    await expect
+      .poll(async () => (await frame.boundingBox())?.height ?? 0)
+      .toBeGreaterThan(1500);
+    // A reload forgets the taps so far, and the first swipe starts inside the frame.
+    await page.reload();
+    await frame.contentFrame().getByText("tall").waitFor();
+    await expect
+      .poll(async () => (await frame.boundingBox())?.height ?? 0)
+      .toBeGreaterThan(1500);
+    expect(await bars(page)).toEqual(inPlace);
+    await read(page, 300);
+    await expect.poll(() => bars(page)).toEqual(away);
+  });
+});
+
+it("brings the bars back to a view that has nothing left to scroll", async () => {
+  await on(phone, async (page) => {
+    await open(page);
+    await page.getByRole("article").nth(8).waitFor({ state: "attached" });
+    const body = page.locator(".pane-body");
+    const height = await body.evaluate((pane) => pane.scrollHeight);
+
+    // The window grows, as when the keyboard closes or the phone turns.
+    await read(page, 400);
+    await expect.poll(() => bars(page)).toEqual(away);
+    await page.setViewportSize({ width: phone.width, height: height + 200 });
+    await expect.poll(() => bars(page)).toEqual([48, height + 200 - 56]);
+    await page.setViewportSize(phone);
+
+    // The content shrinks, as when its outputs are cleared.
+    await read(page, 400);
+    await expect.poll(() => bars(page)).toEqual(away);
+    await body.evaluate((pane) => {
+      for (const cell of pane.querySelectorAll("article")) {
+        cell.remove();
+      }
+    });
+    await expect.poll(() => bars(page)).toEqual(inPlace);
   });
 });
 
@@ -445,8 +532,10 @@ const smallTargets = (page: Playwright.Page, within: string) =>
     return [...document.querySelectorAll<HTMLElement>(selector)].flatMap((root) =>
       [...root.querySelectorAll<HTMLElement>("a[href], button, input, select")].flatMap(
         (control) => {
+          // The edge of the window would cut off a control that is half out of it.
+          control.scrollIntoView({ block: "center", behavior: "instant" });
           const box = control.getBoundingClientRect();
-          if (box.width === 0 || box.bottom <= 0 || box.top >= innerHeight) {
+          if (box.width === 0) {
             return [];
           }
           const x = box.left + box.width / 2;
