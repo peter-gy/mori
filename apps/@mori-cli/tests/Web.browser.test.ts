@@ -1193,16 +1193,42 @@ it("retries a launch exchange after the address bar has been cleared", async () 
   const page = await browser.newPage();
 
   try {
-    await page.route("**/api/session", (route) => route.abort(), { times: 1 });
+    await page.route("**/api/session", (route) => route.abort());
     await page.goto(site.open);
     await page.getByRole("heading", { name: "The gateway is not answering" }).waitFor();
     expect(new URL(page.url()).hash).toBe("");
-    await page.getByRole("button", { name: "Check again" }).click();
+    await page.unroute("**/api/session");
+    // Nobody has to ask for the next try.
     await page.getByRole("link", { name: /^model\.js/ }).waitFor();
   } finally {
     await page.close();
   }
 }, 120_000);
+
+it("opens a document whose first check of the session got lost", async () => {
+  const site = await serve({ js: ["model.js"] });
+  const page = await browser.newPage();
+
+  try {
+    await page.goto(site.open);
+    const link = page.getByRole("link", { name: /^model\.js/ });
+    const address = new URL((await link.getAttribute("href")) ?? "", site.open);
+    let lost = 0;
+    await page.route(
+      "**/api/session",
+      (route) => {
+        lost += 1;
+        return route.abort("connectionreset");
+      },
+      { times: 1 },
+    );
+    await page.goto(address.toString());
+    await page.getByRole("button", { name: /^Run (document|stale)/ }).waitFor();
+    expect(lost).toBe(1);
+  } finally {
+    await page.close();
+  }
+}, 60_000);
 
 /** Waits until `target` has stayed in one place for a few frames. */
 async function settled(target: Playwright.Locator) {

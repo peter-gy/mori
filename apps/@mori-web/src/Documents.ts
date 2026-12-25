@@ -46,7 +46,7 @@ const WorkspaceLinkMessage = UiSchema.TaggedEnum({
   ClickedRetry: {},
   /** The open notebook's stream was lost, or came back. */
   ChangedStream: { lost: Schema.Boolean },
-  /** Time passed while the stream was lost. */
+  /** Time passed while the stream was lost, or since the document was not found. */
   Waited: {},
 });
 
@@ -62,7 +62,13 @@ const Found = UiSchema.TaggedEnum({
     /** Whether the gateway is asked where the notebook is now. */
     asking: Schema.Boolean,
   },
-  Unavailable: { reason: Schema.String },
+  Unavailable: {
+    reason: Schema.String,
+    /** Whether that can pass, as when the gateway does not answer or the host starts. */
+    passing: Schema.Boolean,
+    /** Whether the gateway is asked again. */
+    asking: Schema.Boolean,
+  },
 });
 
 const causeOf = Match.type<
@@ -156,7 +162,11 @@ export const makeNoDeps = <R>(views: ReadonlyArray<View.View<R>>) => {
           open._tag !== "Open" ||
           (cause === "missing" && open.stream !== "followed")
         ) {
-          return Found.Unavailable({ reason });
+          return Found.Unavailable({
+            reason,
+            passing: cause !== "missing",
+            asking: false,
+          });
         }
 
         return Found.Open({
@@ -177,11 +187,16 @@ export const makeNoDeps = <R>(views: ReadonlyArray<View.View<R>>) => {
             ? $.set(Found.Open({ ...$.model, asking: true })).run(
                 resolve($.props.route),
               )
-            : $.model,
+            : $.model._tag === "Unavailable" && !$.model.asking
+              ? $.set(Found.Unavailable({ ...$.model, asking: true })).run(
+                  resolve($.props.route),
+                )
+              : $.model,
     },
     // A host that starts again serves the notebook under a new address.
     subscriptions: ({ model }) => [
       (model._tag === "Locked" ||
+        (model._tag === "Unavailable" && model.passing) ||
         (model._tag === "Open" && model.stream !== "followed")) &&
         Subscription.make(
           "look-again",

@@ -548,6 +548,92 @@ it.layer(missing.layer, { buildPerTest: true })(
   },
 );
 
+/** A page whose gateway answers neither a session nor a document until `up` is set. */
+const unanswered = () => {
+  const gateway = { up: false, checks: 0 };
+  const opened = host(
+    "/h/py/n/n1?panes=graph",
+    forecast(["current", "current", "current"]),
+  );
+  return {
+    gateway,
+    layer: Layer.merge(
+      opened.layer,
+      App.Authenticate.toLayer(() =>
+        Effect.sync(() => {
+          gateway.checks += 1;
+          return gateway.up
+            ? App.AppMessage.SucceededAuthenticate({ canRegisterHosts: true })
+            : App.AppMessage.FailedAuthenticate({ reason: "Down", session: false });
+        }),
+      ),
+    ),
+  };
+};
+const gate = HtmlLocator.role("heading", { name: "The gateway is not answering" });
+
+const alone = unanswered();
+it.layer(alone.layer, { buildPerTest: true })("A gateway that is away", (it) => {
+  it.effect("opens the document once it answers, without anyone asking", () =>
+    Effect.gen(function* () {
+      const play = yield* HtmlPlay.make(Web, props);
+      yield* play.expect(gate).toExist();
+      yield* TestClock.adjust("2 seconds");
+      yield* TestClock.adjust("2 seconds");
+      yield* play.expect(gate).toExist();
+      assert.strictEqual(alone.gateway.checks, 3);
+
+      alone.gateway.up = true;
+      yield* TestClock.adjust("2 seconds");
+      yield* play.expect(region("Graph view")).toExist();
+      // Nothing checks a session that stands.
+      yield* TestClock.adjust("10 seconds");
+      assert.strictEqual(alone.gateway.checks, 4);
+    }),
+  );
+});
+
+const asked = unanswered();
+it.layer(asked.layer, { buildPerTest: true })("A gateway that came back", (it) => {
+  it.effect("is found at once by someone who checks again", () =>
+    Effect.gen(function* () {
+      const play = yield* HtmlPlay.make(Web, props);
+      asked.gateway.up = true;
+      yield* play.click(HtmlLocator.role("button", { name: "Check again" }));
+      yield* play.expect(region("Graph view")).toExist();
+    }),
+  );
+});
+
+const lookup = { fails: true };
+const unfound = host(
+  "/h/py/n/n1?panes=graph",
+  forecast(["current", "current", "current"]),
+);
+it.layer(
+  Layer.merge(
+    unfound.layer,
+    Gateway.ResolveNotebook.toLayer(({ address }) =>
+      Effect.suspend(() =>
+        lookup.fails || !("host" in address)
+          ? Effect.fail(new Gateway.Unreachable({ message: "Down for now." }))
+          : Effect.succeed({ ...address, source: null }),
+      ),
+    ),
+  ),
+  { buildPerTest: true },
+)("A document the gateway cannot look up yet", (it) => {
+  it.effect("opens once it can", () =>
+    Effect.gen(function* () {
+      const play = yield* HtmlPlay.make(Web, props);
+      yield* play.expect(Locator.text("Down for now.")).toExist();
+      lookup.fails = false;
+      yield* TestClock.adjust("2 seconds");
+      yield* play.expect(region("Graph view")).toExist();
+    }),
+  );
+});
+
 const deleted = restarting();
 it.layer(deleted.layer, { buildPerTest: true })("A deleted document", (it) => {
   it.effect("shows the code nobody sent, to copy", () =>

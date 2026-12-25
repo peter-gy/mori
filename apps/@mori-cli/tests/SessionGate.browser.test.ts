@@ -222,7 +222,7 @@ it("runs code that was on its way when a launch link opened, once", async () => 
   }
 }, 60_000);
 
-it("keeps typed code, focus and undo through Check again", async () => {
+it("keeps typed code, focus and undo until the gateway answers again", async () => {
   const { page, served, beta, gate, follow, close } = await open("away");
   try {
     await beta.click();
@@ -246,7 +246,6 @@ it("keeps typed code, focus and undo through Check again", async () => {
     ).toBe(true);
 
     await page.unroute("**/api/session");
-    await gate.getByRole("button", { name: "Check again" }).click();
     await gate.waitFor({ state: "detached" });
     expect(await beta.inputValue()).toBe("const beta = 6;");
     expect(await beta.evaluate((node) => node === document.activeElement)).toBe(true);

@@ -131,6 +131,51 @@ describe("Gateway.authenticate", () => {
   });
 });
 
+const silent = () => new Promise<Response>(() => {});
+const broken = () => Promise.reject(new TypeError("Failed to fetch"));
+/** Checks the session with a gateway whose first answers are `lost`. */
+const check = (lost: ReadonlyArray<() => Promise<Response>>) => {
+  let asked = 0;
+  const fetch: typeof globalThis.fetch = () => {
+    const answer = lost[asked];
+    asked += 1;
+    return answer?.() ?? Promise.resolve(Response.json({ canRegisterHosts: true }));
+  };
+  return {
+    asked: () => asked,
+    result: Gateway.authenticate(null).pipe(
+      Effect.provide(Gateway.layer({ origin, identity: "tab", fetch })),
+    ),
+  };
+};
+
+describe("Gateway.authenticate on a gateway that does not answer", () => {
+  it.effect.each([
+    { name: "one that broke off", lost: [broken], wait: "250 millis" },
+    { name: "one that never ends", lost: [silent], wait: "10250 millis" },
+  ] as const)("asks again after $name", ({ lost, wait }) =>
+    Effect.gen(function* () {
+      const { asked, result } = check(lost);
+      const fiber = yield* Effect.forkChild(result);
+      yield* TestClock.adjust(wait);
+
+      assert.deepStrictEqual(yield* Fiber.join(fiber), { canRegisterHosts: true });
+      assert.strictEqual(asked(), 2);
+    }),
+  );
+
+  it.effect("says so after three tries", () =>
+    Effect.gen(function* () {
+      const { asked, result } = check([broken, broken, broken]);
+      const fiber = yield* Effect.forkChild(Effect.flip(result));
+      yield* TestClock.adjust("1 second");
+
+      assert.strictEqual((yield* Fiber.join(fiber))._tag, "@mori/view/Unreachable");
+      assert.strictEqual(asked(), 3);
+    }),
+  );
+});
+
 describe("Gateway.ResolveNotebook", () => {
   const address = { source: "v1.host.path.file" };
   const link = { host: "h1", notebook: "n1", source: address.source };
@@ -161,7 +206,7 @@ describe("Gateway.ResolveNotebook", () => {
     "tries again while the gateway answers that the host's catalog is down",
     () =>
       Effect.gen(function* () {
-        const gateway = answering([503, 503]);
+        const gateway = answering([503, 502]);
         const fiber = yield* Effect.forkChild(resolve(gateway.fetch));
         yield* TestClock.adjust("2 seconds");
 
@@ -178,6 +223,23 @@ describe("Gateway.ResolveNotebook", () => {
 
       assert.strictEqual((yield* Fiber.join(fiber))._tag, "@mori/view/Unreachable");
       assert.strictEqual(gateway.asked(), 3);
+    }),
+  );
+
+  it.effect("asks again when an answer never comes", () =>
+    Effect.gen(function* () {
+      const gateway = answering([]);
+      let asked = 0;
+      const fiber = yield* Effect.forkChild(
+        resolve((input, init) => {
+          asked += 1;
+          return asked === 1 ? new Promise(() => {}) : gateway.fetch(input, init);
+        }),
+      );
+      yield* TestClock.adjust("11 seconds");
+
+      assert.deepStrictEqual(yield* Fiber.join(fiber), link);
+      assert.strictEqual(asked, 2);
     }),
   );
 
