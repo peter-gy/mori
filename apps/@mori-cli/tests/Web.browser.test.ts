@@ -945,6 +945,11 @@ it("opens the game and its inputs together, runs its scene, and navigates direct
     await game.getByRole("article", { name: /: scene$/ }).scrollIntoViewIfNeeded();
     const ball = game.getByRole("img", { name: "Bouncing balls at gravity 240" });
     await ball.waitFor();
+    // The bar of views returns when the reader scrolls up.
+    await page
+      .locator(".pane-body")
+      .first()
+      .evaluate((pane) => pane.scrollBy(0, -60));
     // Inputs lies over the game, which stays in sight.
     await page
       .getByRole("navigation", { name: "Views" })

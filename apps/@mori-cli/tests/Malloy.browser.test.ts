@@ -150,6 +150,11 @@ it.each([
 
       // A phone opens Inputs as a sheet over the notebook.
       if (width === 390) {
+        // The bar of views returns when the reader scrolls up.
+        await page
+          .locator(".pane-body")
+          .first()
+          .evaluate((pane) => pane.scrollBy(0, -60));
         await page
           .getByRole("navigation", { name: "Views" })
           .getByRole("button", { name: "Inputs" })
