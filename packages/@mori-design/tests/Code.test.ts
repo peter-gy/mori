@@ -6,6 +6,7 @@ import {
   CodeTokens,
   CodeTokensMessage,
   Color,
+  codeHeight,
   languageOf,
   lineKeys,
 } from "../src/Code.ts";
@@ -239,5 +240,12 @@ describe("languageOf", () => {
   it("draws a language mori does not color as plain text", () => {
     assert.strictEqual(languageOf("plaintext"), "text");
     assert.strictEqual(languageOf("rust"), "text");
+  });
+});
+
+describe("codeHeight", () => {
+  it("gives a height only to code long enough that skipping it saves work", () => {
+    assert.deepStrictEqual(codeHeight("\n".repeat(58)), {});
+    assert.deepStrictEqual(codeHeight("\n".repeat(59)), { "--code-lines": "60" });
   });
 });

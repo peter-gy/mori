@@ -15,7 +15,8 @@ import { Context, Effect, Queue, Stream } from "effect";
 const isElement = (node: Node): node is Element => node.nodeType === node.ELEMENT_NODE;
 
 /** How far outside the visible area an element counts as near. */
-const margin = "800px 0px";
+const ahead = 800;
+const margin = `${ahead}px 0px`;
 
 /**
  * The nearest ancestor of `node` whose content scrolls vertically, or null for the
@@ -71,59 +72,137 @@ export const Near = Context.Reference<(node: Element) => Effect.Effect<void>>(
 /** Counts every element as near at once, for a render that captures the whole page. */
 export const eager = (_node: Element): Effect.Effect<void> => Effect.void;
 
+/** A stretch of the page from top to bottom, in pixels. */
+export interface Stretch {
+  readonly top: number;
+  readonly bottom: number;
+}
+
+/**
+ * Which of `count` elements, one below the other, reach into `visible`: from `from` up to
+ * and without `to`. It asks `at` for a few of them, however many there are.
+ */
+export function reaching(
+  count: number,
+  at: (index: number) => Stretch,
+  visible: Stretch,
+) {
+  /** The first element `past` holds for, as it does for every one after it. */
+  const first = (from: number, past: (stretch: Stretch) => boolean) => {
+    let low = from;
+    let high = count;
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (past(at(middle))) {
+        high = middle;
+      } else {
+        low = middle + 1;
+      }
+    }
+    return low;
+  };
+  const from = first(0, ({ bottom }) => bottom > visible.top);
+  return { from, to: first(from, ({ top }) => top >= visible.bottom) };
+}
+
+/** How often elements are reported while a scroll goes on, in milliseconds. */
+const pace = 400;
+
+/** How long a page holds still before it counts as at rest, in milliseconds. */
+const rest = 100;
+
+const marked = "[data-near]";
+
+const holdsMarked = (node: Node) =>
+  isElement(node) && (node.matches(marked) || node.querySelector(marked) !== null);
+
 /**
  * Reports the `data-near` value of each element under the node that comes near,
  * including elements added later, in batches.
+ *
+ * The elements stand one below the other, as the cells of a notebook do. After a scroll
+ * or a change of size it looks up the few that are near, where an observer would check
+ * each of a thousand waiting cells in every frame. While a scroll goes on it reports a few
+ * times a second, since drawing what came near takes longer than a frame has.
  */
 export const TrackNear = Mount.makeStream("TrackNear", {}, (node: HTMLElement) =>
   Stream.callback<ReadonlyArray<string>>(
     Effect.fnUntraced(function* (queue) {
       yield* Effect.acquireRelease(
         Effect.sync(() => {
-          const intersections = new IntersectionObserver(
-            (entries) => {
-              const found = entries.flatMap((entry) => {
-                const id = entry.target.getAttribute("data-near");
-
-                if (!entry.isIntersecting || id === null) {
-                  return [];
-                }
-                intersections.unobserve(entry.target);
-
-                return [id];
-              });
-
-              if (found.length > 0) {
-                Queue.offerUnsafe(queue, found);
-              }
-            },
-            { root: scroller(node), rootMargin: margin },
-          );
-          const watch = (root: Element) => {
-            if (root.hasAttribute("data-near")) {
-              intersections.observe(root);
+          let waiting: Array<Element> | undefined;
+          let frame = 0;
+          let looked = Number.NEGATIVE_INFINITY;
+          let resting: ReturnType<typeof setTimeout> | undefined;
+          const look = () => {
+            frame = 0;
+            looked = performance.now();
+            waiting ??= [...node.querySelectorAll(marked)];
+            const elements = waiting;
+            if (elements.length === 0) {
+              return;
             }
-            for (const element of root.querySelectorAll("[data-near]")) {
-              intersections.observe(element);
+            const area = scroller(node)?.getBoundingClientRect() ?? {
+              top: 0,
+              bottom: globalThis.innerHeight,
+            };
+            const { from, to } = reaching(
+              elements.length,
+              (index) => elements[index].getBoundingClientRect(),
+              { top: area.top - ahead, bottom: area.bottom + ahead },
+            );
+            const found = elements
+              .splice(from, to - from)
+              .flatMap((element) => element.getAttribute("data-near") ?? []);
+            if (found.length > 0) {
+              Queue.offerUnsafe(queue, found);
             }
           };
-          // Only what was added is searched, since a keystroke changes a page too.
+          const request = () => {
+            if (frame === 0) {
+              frame = requestAnimationFrame(look);
+            }
+          };
+          const scrolled = () => {
+            clearTimeout(resting);
+            resting = setTimeout(request, rest);
+            if (performance.now() - looked >= pace) {
+              request();
+            }
+          };
           const mutations = new MutationObserver((records) => {
-            for (const { addedNodes } of records) {
-              for (const added of addedNodes) {
-                if (isElement(added)) {
-                  watch(added);
-                }
-              }
+            // A keystroke changes the page too, and brings no cell.
+            if (
+              records.some(
+                ({ addedNodes, removedNodes }) =>
+                  [...addedNodes].some(holdsMarked) ||
+                  [...removedNodes].some(holdsMarked),
+              )
+            ) {
+              waiting = undefined;
+              request();
             }
           });
+          const resized = new ResizeObserver(request);
+          const controller = new AbortController();
+          const { signal } = controller;
 
-          watch(node);
           mutations.observe(node, { childList: true, subtree: true });
+          resized.observe(node);
+          document.addEventListener("scroll", scrolled, {
+            signal,
+            capture: true,
+            passive: true,
+          });
+          globalThis.addEventListener("resize", request, { signal });
+          request();
 
           return () => {
-            intersections.disconnect();
+            controller.abort();
+            clearTimeout(resting);
+            cancelAnimationFrame(frame);
             mutations.disconnect();
+            resized.disconnect();
           };
         }),
         (stop) => Effect.sync(stop),
