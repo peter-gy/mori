@@ -204,6 +204,33 @@ describe("lost connections", () => {
     }),
   );
 
+  it.effect("waits for the session a gateway asks for once it started again", () =>
+    Effect.gen(function* () {
+      let hasSession = true;
+      let tries = 0;
+      const client = yield* clientOf(() => {
+        tries += 1;
+        return Promise.resolve(
+          hasSession
+            ? new Response([...documentOf("a"), ready("1")].join(""), {
+                headers: { "content-type": "text/event-stream" },
+              })
+            : Response.json({ code: "session-required" }, { status: 401 }),
+        );
+      });
+      const session = new Session.NotebookSession(client.notebook("n1"));
+      yield* flush;
+      hasSession = false;
+      yield* pass(30);
+
+      assert.isAtLeast(tries, 6);
+      assert.isUndefined(session.error);
+      assert.strictEqual(session.state.status, "connecting");
+      assert.deepStrictEqual(cells(session), ["a"]);
+      session.close();
+    }),
+  );
+
   it.effect("stops after a fourth failure of the host itself in a row", () =>
     Effect.gen(function* () {
       let tries = 0;
