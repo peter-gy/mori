@@ -72,7 +72,11 @@
   cursor: grab;
 }
 
-.canvas[data-gesture="pan"] .canvas-viewport {
+/* The viewport captures the pointer, so its cursor is the one that shows. A rule for what
+   it holds would style the whole canvas whenever a gesture starts or ends. */
+.canvas:is([data-gesture="pan"], [data-gesture="drag"])
+  > .canvas-area
+  > .canvas-viewport {
   cursor: grabbing;
 }
 
@@ -104,10 +108,6 @@
   transform-origin: 0 0;
 }
 
-.canvas[data-moving] [data-live] .canvas-node-output {
-  pointer-events: none;
-}
-
 /* Nodes */
 
 .canvas-node {
@@ -130,6 +130,17 @@
 
 .canvas-node[data-placed]:not([data-away]) {
   visibility: visible;
+}
+
+/* A card that holds a large output skips it instead, since visibility is inherited and
+   would style each of its elements. The card keeps the size it had. */
+.canvas-node[data-placed][data-heavy]:not([data-pending]) {
+  visibility: visible;
+  contain-intrinsic-block-size: auto var(--node-height);
+}
+
+.canvas-node[data-heavy][data-away]:not([data-pending]) {
+  content-visibility: hidden;
 }
 
 .canvas-node:focus-visible {
@@ -166,11 +177,6 @@
 .canvas[data-arrangement="free"] .canvas-node:not([data-live]),
 .canvas[data-arrangement="free"] .canvas-node-head {
   cursor: grab;
-}
-
-.canvas[data-gesture="drag"],
-.canvas[data-gesture="drag"] * {
-  cursor: grabbing !important;
 }
 
 .canvas-node-head {
