@@ -1843,6 +1843,16 @@
     background: var(--surface);
   }
 
+  /* The phone's clock keeps its ground while the lists scroll under it. */
+  .launcher::before {
+    position: fixed;
+    inset: 0 0 auto;
+    z-index: 4;
+    height: var(--safe-top);
+    background: var(--surface);
+    content: "";
+  }
+
   .app-bar {
     height: calc(52px + var(--safe-top));
     padding: var(--safe-top) calc(8px + var(--safe-right)) 0
@@ -1876,10 +1886,10 @@
 
   .launcher-heading {
     position: sticky;
-    top: 0;
+    top: var(--safe-top);
     z-index: 3;
     margin: 0;
-    padding: max(4px, var(--safe-top)) 16px 10px;
+    padding: 4px 16px 10px;
     background: var(--surface);
   }
 
