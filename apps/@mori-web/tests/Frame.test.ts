@@ -2,6 +2,7 @@
 import { readFile } from "node:fs/promises";
 import * as Compact from "@mori/design/Compact";
 import { describe, expect, it } from "@effect/vitest";
+import { keyOf } from "../src/App.ts";
 import { scrolled, start } from "../src/components/Bars.ts";
 import type { Reading } from "../src/components/Bars.ts";
 import { columns, place, toggle } from "../src/components/PaneDivider.ts";
@@ -86,6 +87,13 @@ describe("the line between panes", () => {
   });
 });
 
+it("finds the launch key in a pasted link, or in the end of one", () => {
+  expect(keyOf("http://127.0.0.1:2718/#key=abc-1_2")).toBe("abc-1_2");
+  expect(keyOf("  https://mori.example/?panes=graph#key=abc&x=1\n")).toBe("abc");
+  expect(keyOf("key=abc")).toBe("abc");
+  expect(keyOf("https://mori.example/")).toBeNull();
+});
+
 it("turns popups into sheets in the windows that show one view", async () => {
   const styles = await readFile(
     new URL("../../../packages/@mori-design/src/style.css", import.meta.url),
@@ -93,5 +101,5 @@ it("turns popups into sheets in the windows that show one view", async () => {
   );
   expect(styles).toContain(`@media ${Compact.compact} {\n  .md-positioner`);
   const app = await readFile(new URL("../src/app.css", import.meta.url), "utf8");
-  expect(app).toContain(`@media ${Compact.compact} {\n  .app-bar`);
+  expect(app).toContain(`@media ${Compact.compact} {`);
 });

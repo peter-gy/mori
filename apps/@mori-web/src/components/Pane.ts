@@ -4,7 +4,7 @@
  *
  * @module
  */
-import { Component, Mount, Router, UiSchema } from "effect/ui";
+import { Router, UiSchema } from "effect/ui";
 import { Select } from "effect/ui/kit";
 import { Html } from "effect/ui/html";
 import { Icon, TipButton, isIconName } from "@mori/design";
@@ -196,7 +196,7 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) =>
             .onMount(
               KeepPlace({
                 of: JSON.stringify([h.props.host, h.props.notebook, h.props.view]),
-              }).pipe(Mount.map(() => Component.noop)),
+              }),
             )
             .children(
               current === undefined || !available

@@ -64,7 +64,7 @@ const measured = (row: HTMLElement) => {
 };
 
 /** Follows the pointer and the keys on a line, and reports the shares it ends with. */
-export const DragDivider = Mount.makeStream(
+const DragDivider = Mount.makeStream(
   "DragDivider",
   { args: { index: Schema.Number } },
   (node: HTMLElement, { index }) =>
@@ -77,7 +77,6 @@ export const DragDivider = Mount.makeStream(
         const listening = new AbortController();
         yield* Effect.addFinalizer(() => Effect.sync(() => listening.abort()));
         const { signal } = listening;
-        const report = (shares: Shares) => Queue.offerUnsafe(queue, shares);
 
         node.addEventListener(
           "pointerdown",
@@ -113,10 +112,10 @@ export const DragDivider = Mount.makeStream(
               cancelAnimationFrame(frame);
               delete row.dataset.resizing;
               if (event.type === "pointerup") {
-                report(next ?? toggle(shares, index));
+                Queue.offerUnsafe(queue, next ?? toggle(shares, index));
               } else if (next !== null) {
                 row.style.setProperty("--panes", columns(shares));
-                report(shares);
+                Queue.offerUnsafe(queue, shares);
               }
             };
             node.addEventListener("pointerup", end, { signal: during });
@@ -142,7 +141,7 @@ export const DragDivider = Mount.makeStream(
             const move = moves.get(event.key);
             if (move !== undefined) {
               event.preventDefault();
-              report(move());
+              Queue.offerUnsafe(queue, move());
             }
           },
           { signal },
@@ -155,7 +154,7 @@ export const DragDivider = Mount.makeStream(
 const PaneDividerMessage = UiSchema.TaggedEnum({ Moved: { shares: Shares } });
 
 /** What a line reports: the shares of the whole row. */
-export const PaneDividerEvents = UiSchema.TaggedEnum({ Sized: { shares: Shares } });
+const PaneDividerEvents = UiSchema.TaggedEnum({ Sized: { shares: Shares } });
 
 export const PaneDivider = Html.component({
   name: "PaneDivider",

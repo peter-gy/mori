@@ -1,4 +1,3 @@
-import { Component } from "effect/ui";
 import { Select, SelectEvents } from "effect/ui/kit";
 import { Html } from "effect/ui/html";
 import { HtmlLocator, HtmlScene } from "effect/ui/html/testing";
@@ -55,9 +54,7 @@ const props = {
 };
 
 const openPane = (given: Parameters<typeof HtmlScene.make<typeof PaneOf>>[1]) =>
-  Effect.map(HtmlScene.make(PaneOf, given), (scene) =>
-    scene.mounted(KeepPlace, Component.noop),
-  );
+  Effect.map(HtmlScene.make(PaneOf, given), (scene) => scene.mounted(KeepPlace));
 
 describe("Pane", () => {
   it.effect(
