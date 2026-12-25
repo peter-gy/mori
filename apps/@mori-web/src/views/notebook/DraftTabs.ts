@@ -33,7 +33,7 @@ export const Locks = Context.Reference<Pick<LockManager, "request"> | undefined>
 /** The tab's drafts across a reload. */
 const session = TabStorage.slot(keys.drafts, Stored);
 
-/** The drafts the tab stored before the page loaded. */
+/** The drafts the tab keeps. */
 export const stored = Effect.map(session.read, (drafts) => drafts ?? none);
 
 const idKey = "mori-web-tab";

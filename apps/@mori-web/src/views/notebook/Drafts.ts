@@ -26,6 +26,7 @@
 import { Command, Component, UiSchema } from "effect/ui";
 import * as EditPlan from "@mori/clients/Edit";
 import * as Notebook from "@mori/view/Notebook";
+import * as TabStorage from "@mori/view/TabStorage";
 import { Effect, Schema } from "effect";
 import { askBeforeUnload } from "../../components/BeforeUnload.ts";
 import { Draft, Offer, Stored, none } from "./Draft.ts";
@@ -193,8 +194,8 @@ const toStore = ({ notebooks, sources }: Stored): Stored => ({
 const DraftsDef = Component.define({
   name: "Drafts",
   props: Schema.Struct({
-    /** The drafts the tab stored before the page loaded. */
-    initial: Schema.optional(Stored),
+    /** Reads the drafts the tab keeps, which the provider starts from. */
+    stored: Schema.optional(TabStorage.Reader<Stored>()),
   }),
   model: Schema.Struct({
     ...Stored.fields,
@@ -336,7 +337,7 @@ const take = (places: ReadonlyArray<string>, codes: ReadonlyArray<string> = []) 
 /** Holds every notebook's drafts for the views below the app. */
 export const Drafts = DraftsDef.make({
   init: ($) => {
-    const drafts = $.props.initial ?? none;
+    const drafts = $.props.stored?.() ?? none;
     return $.set({ ...drafts, offers: [], stored: false }).run(
       StoreDrafts.make({ drafts }).pipe(stored),
     );

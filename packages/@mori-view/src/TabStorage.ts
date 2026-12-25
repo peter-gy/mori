@@ -31,6 +31,15 @@ export interface Slot<A> {
   readonly write: (value: A | undefined) => Effect.Effect<boolean>;
 }
 
+/**
+ * A prop that reads what the tab keeps, for a provider to start from.
+ *
+ * A provider can start more than once in a page, and what an earlier one stored since is
+ * newer than any value read as the page loaded.
+ */
+export const Reader = <A>() =>
+  Schema.declare((value: unknown): value is () => A => typeof value === "function");
+
 /** The value of `schema` the tab keeps under `key`. */
 export const slot = <A, I>(key: string, schema: Schema.Codec<A, I>): Slot<A> => {
   const json = Schema.fromJsonString(Schema.toCodecJson(schema));

@@ -54,16 +54,16 @@ const written = Schema.decodeUnknownSync(
 const keyed = Schema.decodeUnknownSync(Schema.Struct({ key: Schema.String }));
 
 /**
- * A story of the app's canvas changes in a page that found the `initial` ones, in a
+ * A story of the app's canvas changes in a page that `found` some, in a
  * browser that `takes` what it is to keep.
  */
 const start = Effect.fnUntraced(function* (
-  initial?: typeof CanvasChanges.Boards.Type,
+  found?: typeof CanvasChanges.Boards.Type,
   takes = true,
 ) {
   const story = yield* Story.make(
     CanvasChanges.CanvasChanges,
-    initial === undefined ? {} : { initial },
+    found === undefined ? {} : { stored: () => found },
   );
   const keep = () => {
     while (
@@ -153,20 +153,24 @@ describe("a canvas a notebook keeps", () => {
     }),
   );
 
-  it.effect("tries again after a write that got no answer", () =>
-    Effect.gen(function* () {
-      const { story, keep, send, out, show, take, fail } = yield* start();
-      const problem = () => CanvasChanges.of(story.model.boards, target).problem;
-      send(arranged("across"));
-      show(notebook(1));
-      fail(502).expectExact(CanvasChanges.WaitBeforeRetry);
-      assert.include(problem(), "not saved yet");
-      story.resolve(CanvasChanges.WaitBeforeRetry, undefined);
-      keep().expectExact(Notebook.Configure);
-      assert.deepStrictEqual(out(), ["config-down", "across"]);
-      take("across", 2);
-      assert.isNull(problem());
-    }),
+  it.effect(
+    "tries again after a write that got no answer, or needs a new session",
+    () =>
+      Effect.gen(function* () {
+        const { story, keep, send, out, show, take, fail } = yield* start();
+        const problem = () => CanvasChanges.of(story.model.boards, target).problem;
+        send(arranged("across"));
+        show(notebook(1));
+        for (const status of [502, 401]) {
+          fail(status).expectExact(CanvasChanges.WaitBeforeRetry);
+          assert.include(problem(), "not saved yet");
+          story.resolve(CanvasChanges.WaitBeforeRetry, undefined);
+          keep().expectExact(Notebook.Configure);
+          assert.deepStrictEqual(out(), ["config-down", "across"]);
+        }
+        take("across", 2);
+        assert.isNull(problem());
+      }),
   );
 
   it.effect("drops a write the host refuses and says why", () =>

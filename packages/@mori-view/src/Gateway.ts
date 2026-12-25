@@ -367,7 +367,7 @@ export class ResolveNotebook extends Command.Service<ResolveNotebook>()(
       ]),
     },
     success: NotebookLink,
-    error: Schema.Union([Rejected, Unreachable, HostAway]),
+    error: Schema.Union([Rejected, Unreachable, HostAway, SessionRequired]),
   },
 ) {
   static readonly layer = this.toLayer(
@@ -388,6 +388,9 @@ export class ResolveNotebook extends Command.Service<ResolveNotebook>()(
               response,
               "The gateway could not open the document.",
             );
+            if (code === "session-required") {
+              return yield* new SessionRequired({ message });
+            }
             return yield* response.status === 503
               ? new Unreachable({ message })
               : code === "notebook-link-host-unavailable"

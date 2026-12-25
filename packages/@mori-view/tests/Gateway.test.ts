@@ -191,6 +191,16 @@ describe("Gateway.ResolveNotebook", () => {
     }),
   );
 
+  it.effect("says that the gateway wants a new session", () =>
+    Effect.gen(function* () {
+      const gateway = answering([401], "session-required");
+      const error = yield* Effect.flip(resolve(gateway.fetch));
+
+      assert.strictEqual(error._tag, "@mori/view/SessionRequired");
+      assert.strictEqual(gateway.asked(), 1);
+    }),
+  );
+
   it.effect("rejects a missing notebook at once", () =>
     Effect.gen(function* () {
       const gateway = answering([404]);

@@ -91,8 +91,8 @@ const reload = Effect.fnUntraced(function* (page: Page, later: Duration.Input = 
     work: { entries: page.model.entries, following: page.model.following },
   }).effect.pipe(Effect.provide(Sent.KeepWork.layer));
   yield* TestClock.adjust(later);
-  const initial = yield* Sent.stored;
-  const next = yield* Story.make(Sent.Sent, { initial });
+  const found = yield* Sent.stored;
+  const next = yield* Story.make(Sent.Sent, { stored: () => found });
   return next.shared(Drafts.Drafts, { ...none, offers: [] });
 });
 const inTab = <A, E, R>(test: Effect.Effect<A, E, R>) =>

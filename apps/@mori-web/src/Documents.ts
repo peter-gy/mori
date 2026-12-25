@@ -35,7 +35,10 @@ import { KeptDrafts } from "./views/notebook/KeptDrafts.ts";
 import * as Sent from "./views/notebook/Sent.ts";
 
 /** Why an address leads to no notebook now, and whether waiting can help. */
-const Unresolved = Schema.Literals(["away", "unreachable", "missing"]);
+const Unresolved = Schema.Literals(["away", "unreachable", "missing", "session"]);
+
+/** The gateway wants a new session before it answers for a document. */
+export const DocumentsEvents = UiSchema.TaggedEnum({ EndedSession: {} });
 
 const WorkspaceLinkMessage = UiSchema.TaggedEnum({
   SucceededResolve: { link: Gateway.NotebookLink },
@@ -50,6 +53,8 @@ const WorkspaceLinkMessage = UiSchema.TaggedEnum({
 /** The notebook at a workspace address. */
 const Found = UiSchema.TaggedEnum({
   Opening: {},
+  /** Looked up again once the browser has a session. */
+  Locked: {},
   Open: {
     target: Notebook.Target,
     /** Its stream: followed, lost, or lost because its host's process stopped. */
@@ -61,12 +66,13 @@ const Found = UiSchema.TaggedEnum({
 });
 
 const causeOf = Match.type<
-  Gateway.Rejected | Gateway.Unreachable | Gateway.HostAway
+  Gateway.Rejected | Gateway.Unreachable | Gateway.HostAway | Gateway.SessionRequired
 >().pipe(
   Match.withReturnType<typeof Unresolved.Type>(),
   Match.tag("@mori/view/HostAway", () => "away"),
   Match.tag("@mori/view/Unreachable", () => "unreachable"),
   Match.tag("@mori/view/Rejected", () => "missing"),
+  Match.tag("@mori/view/SessionRequired", () => "session"),
   Match.exhaustive,
 );
 
@@ -82,23 +88,20 @@ const resolve = (route: WorkspaceRoute) =>
     }),
   );
 
-/** What the tab kept before the page loaded. */
-const kept = Effect.all({
-  drafts: DraftTabs.stored,
-  canvases: Canvases.stored,
-  sent: Sent.stored,
-});
+/** What the tab keeps, read anew by each provider that starts. */
+const drafts = () => Effect.runSync(DraftTabs.stored);
+const canvases = () => Effect.runSync(Canvases.stored);
+const sent = () => Effect.runSync(Sent.stored);
 
-const build = <R>(
-  views: ReadonlyArray<View.View<R>>,
-  initial: Effect.Success<typeof kept>,
-) => {
+/** Builds the documents with services supplied by the caller. */
+export const makeNoDeps = <R>(views: ReadonlyArray<View.View<R>>) => {
   const Workspace = WorkspacePage.make(views);
   const WorkspaceLink = Html.component({
     name: "WorkspaceLink",
     props: Schema.Struct({ route: WorkspaceRoute }),
     model: Found,
     message: WorkspaceLinkMessage,
+    events: DocumentsEvents,
     // The host may have started again since, so the notebook is looked up anew.
     restore: false,
   }).make({
@@ -142,6 +145,13 @@ const build = <R>(
       },
       FailedResolve: ($, { cause, reason }) => {
         const open = $.model;
+        if (cause === "session") {
+          return $.set(
+            open._tag === "Open"
+              ? Found.Open({ ...open, asking: false })
+              : Found.Locked(),
+          ).emit(DocumentsEvents.EndedSession());
+        }
         if (
           open._tag !== "Open" ||
           (cause === "missing" && open.stream !== "followed")
@@ -161,14 +171,18 @@ const build = <R>(
           ? Found.Open({ ...$.model, stream: lost ? "lost" : "followed" })
           : $.model,
       Waited: ($) =>
-        $.model._tag === "Open" && !$.model.asking
-          ? $.set(Found.Open({ ...$.model, asking: true })).run(resolve($.props.route))
-          : $.model,
+        $.model._tag === "Locked"
+          ? $.set(Found.Opening()).run(resolve($.props.route))
+          : $.model._tag === "Open" && !$.model.asking
+            ? $.set(Found.Open({ ...$.model, asking: true })).run(
+                resolve($.props.route),
+              )
+            : $.model,
     },
     // A host that starts again serves the notebook under a new address.
     subscriptions: ({ model }) => [
-      model._tag === "Open" &&
-        model.stream !== "followed" &&
+      (model._tag === "Locked" ||
+        (model._tag === "Open" && model.stream !== "followed")) &&
         Subscription.make(
           "look-again",
           Stream.tick("2 seconds").pipe(
@@ -194,7 +208,7 @@ const build = <R>(
         : h.main.class("gate").children(
             h.div.class("gate-card md-card").children(
               Brand.Lockup(h, { size: 30, label: "mori" }),
-              model._tag === "Opening"
+              model._tag !== "Unavailable"
                 ? h.p.class("md-caption").children("Opening document…")
                 : h.div.class("gate-body").children(
                     h.h1.class("md-heading").children("Document unavailable"),
@@ -221,10 +235,11 @@ const build = <R>(
       route: Schema.NullOr(WorkspaceRoute),
     }),
     model: Schema.Struct({}),
-    message: Schema.Never,
+    message: DocumentsEvents,
+    events: DocumentsEvents,
   }).make({
     init: () => ({}),
-    update: ($) => $.model,
+    update: ($, event) => $.emit(event),
     view: (h) =>
       h.div.class("documents").children(
         SaveDecisionProvider(h, {
@@ -233,13 +248,14 @@ const build = <R>(
           view: () =>
             Sent.Sent(h, {
               key: "sent",
-              props: { initial: initial.sent },
+              props: { stored: sent },
               view: () =>
                 h.div.class("documents").children(
                   h.props.route !== null &&
                     WorkspaceLink(h, {
                       key: AppRoute.printPath(h.props.route),
                       props: { route: h.props.route },
+                      onEmit: { EndedSession: () => DocumentsEvents.EndedSession() },
                     }),
                   SaveDecisionDialog(h, {}),
                 ),
@@ -249,23 +265,19 @@ const build = <R>(
   });
 
   return Component.provide(Documents, [
-    { provider: Drafts, props: () => ({ initial: initial.drafts }) },
+    { provider: Drafts, props: () => ({ stored: drafts }) },
     Layer.mergeAll(StoreDrafts.layer, TakeOffers.layer, SettleOffers.layer).pipe(
       Layer.provide(DraftTabs.DraftTabs.layer),
     ),
-    { provider: Canvases.CanvasChanges, props: () => ({ initial: initial.canvases }) },
+    { provider: Canvases.CanvasChanges, props: () => ({ stored: canvases }) },
     Canvases.KeepBoards.layer,
     Sent.KeepWork.layer,
   ]);
 };
 
-/** Reads what the tab kept and builds the documents with services supplied by the caller. */
-export const makeNoDeps = <R>(views: ReadonlyArray<View.View<R>>) =>
-  Effect.runPromise(Effect.map(kept, (initial) => build(views, initial)));
-
 /** Like {@link makeNoDeps}, reaching hosts through the page's gateway. */
 export const make = <R>(views: ReadonlyArray<View.View<R>>) =>
-  makeNoDeps(views).then(
+  makeNoDeps(views).pipe(
     Component.provide(
       Layer.mergeAll(
         Notebook.layer,

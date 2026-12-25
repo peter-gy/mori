@@ -26,9 +26,11 @@ import * as Host from "@mori/view/Host";
 import type * as View from "@mori/view/View";
 import { Effect, Layer, Schema, Stream } from "effect";
 import * as Agent from "./agent/Agent.ts";
+import type { DocumentsEvents } from "./Documents.ts";
 import type { WorkspaceRoute } from "./routes.ts";
 import { AppRoute } from "./routes.ts";
 import { Frame, Room } from "./components/Frame.ts";
+import { StandOver } from "./components/Gate.ts";
 import { pause } from "./components/idle.ts";
 
 export const AppMessage = UiSchema.TaggedEnum({
@@ -36,6 +38,8 @@ export const AppMessage = UiSchema.TaggedEnum({
   SucceededAuthenticate: { canRegisterHosts: Schema.Boolean },
   FailedAuthenticate: { reason: Schema.String, session: Schema.Boolean },
   RequestedAuthentication: {},
+  /** The gateway refused a document's request, as one that started again does. */
+  EndedSession: {},
   /** A person gave the launch link in an app that no link opens, such as one on a home screen. */
   SubmittedLink: { link: Schema.String },
 });
@@ -134,7 +138,11 @@ const isWorkspace = (route: AppRoute): route is WorkspaceRoute =>
 
 const root = <R, Services>(
   views: ReadonlyArray<View.View<R>>,
-  Documents: Component.Lazy<{ readonly route: WorkspaceRoute | null }, never, Services>,
+  Documents: Component.Lazy<
+    { readonly route: WorkspaceRoute | null },
+    typeof DocumentsEvents.Type,
+    Services
+  >,
 ) => {
   const infos = views.map(({ component: _component, ...info }) => info);
   const App = Html.component({
@@ -151,6 +159,8 @@ const root = <R, Services>(
     model: Schema.Struct({
       route: AppRoute,
       session: Session,
+      /** Whether there has been a session, since when the gate stands over the app. */
+      opened: Schema.Boolean,
       reason: Schema.String,
       /** What was wrong with the link a person pasted last, or an empty string. */
       refused: Schema.String,
@@ -164,6 +174,7 @@ const root = <R, Services>(
       $.set({
         route: $.props.route,
         session: "checking",
+        opened: false,
         reason: "",
         refused: "",
         canRegisterHosts: false,
@@ -173,9 +184,21 @@ const root = <R, Services>(
       ChangedRoute: ($, { route }) =>
         $.evolve({ route, documents: (mounted) => mounted || isWorkspace(route) }),
       SucceededAuthenticate: ($, { canRegisterHosts }) =>
-        $.evolve({ session: "ready", reason: "", canRegisterHosts }),
+        $.evolve({
+          session: "ready",
+          opened: true,
+          reason: "",
+          refused: "",
+          canRegisterHosts,
+        }),
       FailedAuthenticate: ($, { reason, session }) =>
-        $.evolve({ session: session ? "required" : "unreachable", reason }),
+        // Documents wait by themselves for a gateway that does not answer.
+        $.model.session === "ready" && !session
+          ? $.model
+          : $.evolve({ session: session ? "required" : "unreachable", reason }),
+      // The refusal can be for a request from before the present session, so it is checked.
+      EndedSession: ($) =>
+        $.model.session === "ready" ? $.run(Authenticate.make({ key: null })) : $.model,
       RequestedAuthentication: ($) =>
         $.evolve({ session: "checking" }).run(Authenticate.make({ key: null })),
       SubmittedLink: ($, { link }) => {
@@ -199,70 +222,69 @@ const root = <R, Services>(
     ],
     head: () => [Head.titleTemplate((title) => `${title} · mori`), HtmlHead.lang("en")],
     view: (h, model) => {
-      if (model.session !== "ready") {
-        return h.main.class("gate").children(
-          h.div.class("gate-card md-card").children(
-            Brand.Lockup(h, { size: 30, label: "mori" }),
-            model.session === "checking"
-              ? h.p.class("md-caption").children("Connecting to the gateway…")
-              : h.div.class("gate-body").children(
-                  h.h1
-                    .class("md-heading")
-                    .children(
-                      model.session === "required"
-                        ? "Open mori from its launch link"
-                        : "The gateway is not answering",
-                    ),
-                  h.p
-                    .class("md-body")
-                    .children(
-                      model.session === "required"
-                        ? "Open the link printed by mori web --print-launch-link to start a session in this browser."
-                        : model.reason,
-                    ),
-                  model.session === "required" &&
-                    h.pre
-                      .class("gate-command")
-                      .children(
-                        "bun apps/@mori-cli/src/main.ts web --print-launch-link",
-                      ),
-                  model.session === "required"
-                    ? h.form
-                        .class("gate-link")
-                        .on("submit", ({ entries }) =>
-                          AppMessage.SubmittedLink({
-                            link: String(
-                              entries.find(([name]) => name === "link")?.[1] ?? "",
-                            ),
-                          }),
-                        )
-                        .children(
-                          h.label.class("md-field").children(
-                            h.span
-                              .class("md-field-label")
-                              .children("Or paste the link here"),
-                            h.input.class("md-input").attrs({
-                              name: "link",
-                              type: "password",
-                              required: "",
-                              autocomplete: "off",
-                            }),
+      const gate =
+        model.session !== "ready" &&
+        h.div.class("gate-card md-card").children(
+          Brand.Lockup(h, { size: 30, label: "mori" }),
+          model.session === "checking"
+            ? h.p.class("md-caption").children("Connecting to the gateway…")
+            : h.div.class("gate-body").children(
+                h.h1
+                  .class("md-heading")
+                  .children(
+                    model.session === "required"
+                      ? "Open mori from its launch link"
+                      : "The gateway is not answering",
+                  ),
+                h.p
+                  .class("md-body")
+                  .children(
+                    model.session === "required"
+                      ? "Open the link printed by mori web --print-launch-link to start a session in this browser."
+                      : model.reason,
+                  ),
+                model.session === "required" &&
+                  h.pre
+                    .class("gate-command")
+                    .children("bun apps/@mori-cli/src/main.ts web --print-launch-link"),
+                model.session === "required"
+                  ? h.form
+                      .class("gate-link")
+                      .on("submit", ({ entries }) =>
+                        AppMessage.SubmittedLink({
+                          link: String(
+                            entries.find(([name]) => name === "link")?.[1] ?? "",
                           ),
-                          Button(h, { variant: "secondary" })
-                            .attr("type", "submit")
-                            .children("Open"),
-                          model.refused !== "" &&
-                            h.p
-                              .class("form-error")
-                              .attr("role", "alert")
-                              .children(model.refused),
-                        )
-                    : Button(h, { variant: "secondary" })
-                        .on("click", AppMessage.RequestedAuthentication())
-                        .children(Icon(h, "restart"), "Check again"),
-                ),
-          ),
+                        }),
+                      )
+                      .children(
+                        h.label.class("md-field").children(
+                          h.span
+                            .class("md-field-label")
+                            .children("Or paste the link here"),
+                          h.input.class("md-input").attrs({
+                            name: "link",
+                            type: "password",
+                            required: "",
+                            autocomplete: "off",
+                          }),
+                        ),
+                        Button(h, { variant: "secondary" })
+                          .attr("type", "submit")
+                          .children("Open"),
+                        model.refused !== "" &&
+                          h.p
+                            .class("form-error")
+                            .attr("role", "alert")
+                            .children(model.refused),
+                      )
+                  : Button(h, { variant: "secondary" })
+                      .on("click", AppMessage.RequestedAuthentication())
+                      .children(Icon(h, "restart"), "Check again"),
+              ),
         );
+      if (!model.opened) {
+        return h.main.class("gate").children(gate);
       }
 
       return ToastProvider(h, {
@@ -299,6 +321,7 @@ const root = <R, Services>(
                 Documents(h, {
                   key: "documents",
                   props: { route: isWorkspace(model.route) ? model.route : null },
+                  onEmit: { EndedSession: () => AppMessage.EndedSession() },
                   fallback: (result) =>
                     result._tag === "Initial"
                       ? h.text("")
@@ -341,6 +364,13 @@ const root = <R, Services>(
                     ),
                 ),
               ),
+              gate !== false &&
+                h.dialog
+                  .key("gate")
+                  .class("gate gate-over")
+                  .attr("aria-label", "Session with the gateway")
+                  .onMount(StandOver().pipe(Mount.map(() => Component.noop)))
+                  .children(gate),
             ),
       });
     },

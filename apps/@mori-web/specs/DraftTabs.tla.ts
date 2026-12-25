@@ -13,7 +13,7 @@
  *
  * @covers apps/@mori-web/src/views/notebook/DraftTabs.ts#DraftTabs 439bac21a2e74dc7
  * @covers apps/@mori-web/src/views/notebook/DraftTabs.ts#split 2cfe58c70c4e53e9
- * @covers apps/@mori-web/src/views/notebook/Drafts.ts#Drafts 0a55ba73f8744afb
+ * @covers apps/@mori-web/src/views/notebook/Drafts.ts#Drafts c875bd4d056d305e
  * @bounds three tabs, two of which type one text each, one reload, a page looks at most twice
  * @omits The thirty days after which a record goes, a duplicated tab, which gets an id of its own, and a browser without locks or with a full storage, which asks before the tab closes: `DraftTabs.test.ts` covers them. What happens to a draft in its own tab, which `Drafts.tla.ts` covers.
  * @omits A page that crashes between its two writes and loads again, which offers the code beside the next tab that looks.
