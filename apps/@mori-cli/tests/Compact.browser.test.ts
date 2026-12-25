@@ -345,8 +345,8 @@ it("returns to the place in a view that a person left", async () => {
       .poll(() => body.evaluate((pane) => pane.scrollTop))
       .toBeGreaterThan(500);
     const left = await body.evaluate((pane) => pane.scrollTop);
-    await tab(page, "Canvas").tap();
-    await expect.poll(() => views(page)).toEqual(["Canvas view"]);
+    await tab(page, "Graph").tap();
+    await expect.poll(() => views(page)).toEqual(["Graph view"]);
     await tab(page, "Notebook").tap();
     await expect
       .poll(() => body.evaluate((pane, top) => Math.abs(pane.scrollTop - top), left))
