@@ -1743,9 +1743,13 @@
   background: none;
 }
 
-/* What the sheet covers can still be scrolled into the part above it. */
+/* What the sheet covers can still be scrolled into the part above it: the bar of views and
+   half of what is over the bar. It is a length, since a percentage counts from the width in
+   a padding and from the height in a position, and views read it for both. */
 .workspace[data-sheet="half"]:not([data-landscape]) .ws-panes > .pane {
-  --pane-bottom: calc(50% + var(--bar-bottom));
+  --pane-bottom: calc(
+    (100dvh - var(--keyboard-inset, 0px) + var(--bar-bottom) + var(--safe-bottom)) / 2
+  );
 }
 
 /* A phone on its side: height is what it lacks, so the views stand in a rail. */

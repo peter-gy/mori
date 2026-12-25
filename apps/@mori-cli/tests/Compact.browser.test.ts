@@ -177,6 +177,23 @@ it("shows one view on a phone and keeps the document's panes", async () => {
   });
 });
 
+/** Waits until the sheet of a view stopped moving, and returns where its top is. */
+const restingSheet = async (page: Playwright.Page) => {
+  let top = Number.NaN;
+  await expect
+    .poll(
+      async () => {
+        const now = (await page.locator(".view-sheet").boundingBox())?.y ?? Number.NaN;
+        const rests = now === top;
+        top = now;
+        return rests;
+      },
+      { interval: 100 },
+    )
+    .toBe(true);
+  return top;
+};
+
 it("opens Inputs over the view that shows its results", async () => {
   await on(phone, async (page) => {
     await open(page);
@@ -188,15 +205,17 @@ it("opens Inputs over the view that shows its results", async () => {
     expect(await views(page)).toEqual(["Notebook view", "Inputs view"]);
     await page.getByRole("heading", { name: "Inputs", exact: true }).waitFor();
 
-    // The view above still scrolls, down to its last cell.
-    await notebook.getByRole("article").last().scrollIntoViewIfNeeded();
+    // The view above still scrolls, until its last cell is clear of the sheet at rest.
+    const top = await restingSheet(page);
     await expect
       .poll(async () => {
+        await notebook.locator(".pane-body").evaluate((pane) => {
+          pane.scrollTop = pane.scrollHeight;
+        });
         const last = await notebook.getByRole("article").last().boundingBox();
-        const sheet = await page.locator(".view-sheet").boundingBox();
-        return last !== null && sheet !== null && last.y < sheet.y;
+        return last === null ? Number.NaN : last.y + last.height - top;
       })
-      .toBe(true);
+      .toBeLessThanOrEqual(0);
 
     await page.goBack();
     await inputs.waitFor({ state: "detached" });
@@ -216,6 +235,58 @@ it("opens Inputs over the view that shows its results", async () => {
     await page.goBack();
     await page.getByRole("heading", { name: "Documents", exact: true }).waitFor();
   });
+});
+
+/** What the pane keeps free at its foot, and where the caret's line ends in it. */
+const foot = (page: Playwright.Page) =>
+  page.locator(".ws-panes > .pane .pane-body").evaluate((pane) => {
+    const field = pane.querySelector<HTMLTextAreaElement>("textarea:focus");
+    const style = field === null ? null : getComputedStyle(field);
+    const lines = field?.value.slice(0, field.selectionStart).split("\n").length ?? 0;
+    return {
+      ends: pane.getBoundingClientRect().bottom,
+      reserved: Number.parseFloat(getComputedStyle(pane).paddingBottom),
+      caret:
+        field === null || style === null
+          ? Number.NaN
+          : field.getBoundingClientRect().top +
+            Number.parseFloat(style.paddingTop) +
+            lines * Number.parseFloat(style.lineHeight),
+    };
+  });
+
+it("reserves what the open sheet covers, and keeps the caret above it and the keyboard", async () => {
+  for (const { screen, covers } of [
+    { screen: phone, covers: true },
+    // On its side the sheet is a panel beside the view.
+    { screen: side, covers: false },
+  ]) {
+    await on(screen, async (page) => {
+      await open(page);
+      await tab(page, "Inputs").tap();
+      for (const keyboard of [0, 160]) {
+        // The app writes the height of the on-screen keyboard here.
+        await page.locator(".app").evaluate((app, height) => {
+          app.style.setProperty("--keyboard-inset", `${height}px`);
+        }, keyboard);
+        const sheet = await restingSheet(page);
+        const field = page.locator(".ws-panes > .pane textarea").last();
+        await field.evaluate((node: HTMLTextAreaElement) => {
+          node.focus({ preventScroll: true });
+          node.setSelectionRange(node.value.length, node.value.length);
+        });
+        await expect
+          .poll(async () => {
+            const { caret, ends } = await foot(page);
+            return caret - (covers ? sheet : ends);
+          })
+          .toBeLessThan(0);
+        const { ends, reserved } = await foot(page);
+        expect(ends).toBeCloseTo(screen.height - keyboard, 0);
+        expect(reserved).toBeCloseTo(covers ? ends - sheet : 0, 0);
+      }
+    });
+  }
 });
 
 it("closes a menu's sheet with a swipe, Escape and Back, and stays on the page", async () => {
