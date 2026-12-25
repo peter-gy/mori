@@ -115,7 +115,7 @@ const holds: Record<
 };
 
 /** Whether the text of any number can contain `term`, which is in lowercase. */
-const spellsNumber = (term: string) => /^(?:[-+.\de]+|[-infty]+|[na]+)$/.test(term);
+const spellsNumber = (term: string) => /^(?:[-+.\de]*|[-infty]+|[na]+)$/.test(term);
 
 /** Answers whether a column's display text contains `term`, which is in lowercase. */
 function containing(column: Values, term: string): (row: number) => boolean {
@@ -276,7 +276,8 @@ function tallyNumbers(
     while (end < count && floatCompare(sorted[end], value) === 0) {
       end++;
     }
-    groups.push({ value, count: end - start });
+    // Zeros sort as -0 before 0, and one with both is 0.
+    groups.push({ value: sorted[end - 1], count: end - start });
     start = end;
   }
   return {
