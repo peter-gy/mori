@@ -1,24 +1,114 @@
 /*
- * The output fills the pane. A table's grid shrinks to make room for its row
- * inspector, which docks beside the grid when the pane is wide enough.
+ * The output fills the pane under its bar. A table's grid takes the height that is left
+ * and shrinks to make room for its row inspector, which docks beside the grid when the
+ * pane is wide enough. Anything else scrolls with the pane, under the bar.
  */
 .results-view {
-  --relation-grid-height: max(320px, calc(100dvh - 230px));
-  container: results / inline-size;
   display: flex;
   flex-direction: column;
   box-sizing: border-box;
-  height: 100%;
+  min-height: 100%;
   min-width: 0;
-  gap: 12px;
-  padding: 12px;
 }
 
-.results-view > * {
+.results-view:has(> .results-output > .relation-table) {
+  --relation-grid-height: none;
+
+  height: 100%;
+}
+
+.results-bar {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  min-height: 44px;
+  padding: 0 8px;
+  border-bottom: 1px solid var(--hairline-faint);
+  background: var(--surface);
+}
+
+.results-bar [data-step="back"] .md-icon {
+  transform: rotate(90deg);
+}
+
+.results-bar [data-step="on"] .md-icon {
+  transform: rotate(-90deg);
+}
+
+.results-picker {
+  position: relative;
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  color: var(--ink-muted);
+  font-size: var(--text-caption);
+}
+
+.results-picker-label {
   flex: none;
 }
 
-.results-view > .relation-table {
+.results-picker select {
+  appearance: none;
+  min-width: 0;
+  max-width: 100%;
+  padding-right: 30px;
+  overflow: hidden;
+  background: transparent;
+  box-shadow: none;
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: var(--text-caption);
+  font-weight: 500;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.results-picker > .md-icon {
+  position: absolute;
+  right: 10px;
+  pointer-events: none;
+}
+
+.results-count {
+  flex: none;
+  color: var(--ink-muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.results-output {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  min-height: 0;
+  padding: 12px;
+}
+
+.results-output > * {
+  flex: none;
+  min-width: 0;
+}
+
+.results-error {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--tone-failed-wash);
+  color: var(--tone-failed);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.results-output > .relation-table {
   display: flex;
   flex: 0 1 auto;
   flex-direction: column;
@@ -31,7 +121,7 @@
 
 .results-view .relation-table > .relation-scroll {
   flex: 0 1 auto;
-  min-height: calc(var(--relation-head) + 3 * 28px);
+  min-height: calc(var(--relation-head) + 3 * var(--relation-row, 28px));
 }
 
 .results-view .relation-table > .relation-inspector {
@@ -44,8 +134,8 @@
   overflow: auto;
 }
 
-@container results (min-width: 760px) {
-  .results-view > .relation-table:has(> .relation-inspector) {
+@container pane (min-width: 760px) {
+  .results-output > .relation-table:has(> .relation-inspector) {
     display: grid;
     flex: 1 1 auto;
     grid-template-rows: auto auto minmax(0, 1fr);
@@ -72,5 +162,41 @@
 
   .results-view .relation-inspector dl > div {
     grid-template-columns: 1fr;
+  }
+}
+
+/* On a narrow pane the name takes the bar, between the two steps a thumb reaches. */
+@container pane (max-width: 560px) {
+  .results-picker {
+    flex: 1 1 0;
+  }
+
+  .results-picker-label {
+    position: absolute;
+    overflow: hidden;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+  }
+
+  .results-picker select {
+    width: 100%;
+  }
+}
+
+@media (hover: hover) {
+  .results-picker select:hover {
+    background: var(--hover-wash);
+  }
+}
+
+@media (pointer: coarse) {
+  .results-picker .md-input {
+    height: 44px;
+  }
+
+  .results-bar .md-icon-button {
+    width: 44px;
+    height: 44px;
   }
 }
