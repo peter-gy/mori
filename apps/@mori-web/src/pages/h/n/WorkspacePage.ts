@@ -22,7 +22,7 @@
  *
  * @module
  */
-import { Command, Component, Head, Mount, Router, UiSchema } from "effect/ui";
+import { Command, Head, Router, UiSchema } from "effect/ui";
 import {
   Dialog,
   Drawer,
@@ -240,8 +240,6 @@ const closeSheet = (route: WorkspaceRoute, opened: boolean) =>
   opened
     ? Router.Back.make({}).pipe(Command.asNoop)
     : Router.patchSearch(AppRoute, route, { sheet: undefined }).pipe(Command.asNoop);
-
-const slideBars = SlideBars().pipe(Mount.map(() => Component.noop));
 
 /** The heights a sheet rests at: the view above stays in sight, or the sheet fills it. */
 const sheetHeights = [0.5, 1] as const;
@@ -1514,7 +1512,7 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
                   ? "full"
                   : "half",
           })
-          .onMount(slideBars)
+          .onMount(SlideBars())
           .children(
             h.header.class("ws-bar").children(
               homeLink.children(Brand.Mark(h, { size: 24 })),

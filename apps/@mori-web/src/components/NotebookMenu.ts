@@ -45,7 +45,7 @@ const NotebookMenuMessage = UiSchema.TaggedEnum({
 });
 
 /** What the menu asks of the workspace it is in. */
-export const NotebookMenuEvents = UiSchema.TaggedEnum({
+const NotebookMenuEvents = UiSchema.TaggedEnum({
   PickedRuntimeAction: { action: Schema.String },
 });
 

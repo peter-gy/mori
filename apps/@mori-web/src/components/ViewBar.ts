@@ -43,7 +43,7 @@ const ViewBarMessage = UiSchema.TaggedEnum({
 });
 
 /** What the bar asks of its workspace. */
-export const ViewBarEvents = UiSchema.TaggedEnum({
+const ViewBarEvents = UiSchema.TaggedEnum({
   Picked: { view: Schema.String },
 });
 
