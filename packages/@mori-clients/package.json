@@ -4,6 +4,7 @@
   "type": "module",
   "exports": {
     "./AsciiGraph": "./src/AsciiGraph.ts",
+    "./Catalog": "./src/Catalog.ts",
     "./Edit": "./src/Edit.ts",
     "./Events": "./src/Events.ts",
     "./Freshness": "./src/Freshness.ts",

@@ -21,53 +21,20 @@
  * @module
  */
 import { Command, Query, UiSchema } from "effect/ui";
-import { EventUnreadable, StreamRefused } from "@mori/clients/Client";
+import { Catalog } from "@mori/clients/Catalog";
+import type { Project } from "@mori/clients/Catalog";
+import { StreamRefused } from "@mori/clients/Client";
 import type { Client, NotebookClient, Result as Reply } from "@mori/clients/Client";
 import * as EditPlan from "@mori/clients/Edit";
 import * as Session from "@mori/clients/Session";
 import * as Files from "@mori/protocol/Files";
 import { Schemas } from "@mori/protocol/Schemas";
 import * as Sql from "@mori/protocol/Sql";
-import { DateTime, Deferred, Effect, Option, Result, Schema, Semaphore } from "effect";
+import { Effect, Result, Schema, Semaphore } from "effect";
 import * as Gateway from "./Gateway.ts";
-import { Attachment, Runtime } from "./Presence.ts";
 import * as Transient from "./Transient.ts";
 
-/** A notebook as the host's catalog describes it. */
-export const Notebook = Schema.Struct({
-  id: Schema.String,
-  name: Schema.String,
-  path: Schema.NullOr(Schema.String),
-  project: Schema.String,
-  operations: Schema.Array(Schema.String),
-  engines: Schema.Array(Schema.String),
-  /** The runtime's status, or null while the notebook has none. */
-  runtime: Schema.NullOr(Runtime),
-  attachments: Schema.Array(Attachment),
-  modifiedAt: Schema.NullOr(Schema.Number),
-});
-export type Notebook = typeof Notebook.Type;
-
-/** A project, the unit a host indexes notebooks in. */
-export const Project = Schema.Struct({
-  id: Schema.String,
-  name: Schema.String,
-  root: Schema.NullOr(Schema.String),
-  status: Schema.Literals(["indexing", "indexed", "partial"]),
-  /** The operations the host grants for this project. */
-  operations: Schema.Array(Schema.String),
-});
-export type Project = typeof Project.Type;
-
-/** What a host's catalog says, with notebooks in name order. */
-export const Catalog = Schema.Struct({
-  phase: Schema.Literals(["snapshot", "replay", "live"]),
-  connection: Schema.Literals(["connecting", "connected", "closed"]),
-  operations: Schema.Array(Schema.String),
-  projects: Schema.Array(Project),
-  notebooks: Schema.Array(Notebook),
-});
-export type Catalog = typeof Catalog.Type;
+export { Catalog, Notebook, Project } from "@mori/clients/Catalog";
 
 /** Projects where this client may create a notebook. */
 export const creatable = (catalog: Catalog): ReadonlyArray<Project> =>
@@ -99,73 +66,13 @@ export class Disconnected extends Schema.TaggedError<Disconnected>()(
   },
 ) {}
 
-const millis = (iso: string | null) =>
-  iso === null
-    ? null
-    : DateTime.make(iso).pipe(Option.map(DateTime.toEpochMillis), Option.getOrNull);
-
-/** Folds a `@mori/clients` catalog state into a {@link Catalog}. */
-export function fromState(state: Session.CatalogState): Catalog {
-  const runtimes = Session.runtimesByNotebook(state);
-  const attachments = Session.attachmentsByNotebook(state);
-
-  return {
-    phase: state.phase,
-    connection: state.status,
-    operations: state.host?.operations ?? [],
-    projects: [...state.projects.values()].map((project) => ({
-      id: project.id,
-      name: project.name,
-      root: project.root,
-      status: project.status,
-      operations: project.operations,
-    })),
-    notebooks: [...state.notebooks.values()]
-      .map((notebook): Notebook => {
-        const runtime = runtimes.get(notebook.id);
-
-        return {
-          id: notebook.id,
-          name: notebook.name,
-          path: notebook.path,
-          project: notebook.project_id,
-          operations: notebook.operations,
-          engines: Object.keys(state.composites.get(notebook.id)?.engines ?? {}),
-          runtime:
-            runtime === undefined
-              ? null
-              : {
-                  id: runtime.id,
-                  status: runtime.state.status,
-                  message:
-                    runtime.state.status === "starting" ? runtime.state.message : null,
-                  failed:
-                    runtime.state.status === "ended" &&
-                    runtime.state.outcome.kind === "failed",
-                },
-          attachments: (attachments.get(notebook.id) ?? []).map((attachment) => ({
-            id: attachment.id,
-            kind: attachment.kind,
-            name: attachment.name,
-            identity: attachment.identity,
-            createdAt: millis(attachment.created_at) ?? 0,
-          })),
-          modifiedAt: millis(notebook.modified_at),
-        };
-      })
-      .sort((a, b) => a.name.localeCompare(b.name)),
-  };
-}
-
 /**
  * The catalog of one host, read once per fetch and refetched every few seconds.
  *
- * Each read opens the catalog stream, takes its snapshot, and closes it, so a page
- * that lists many hosts keeps no stream open per host. A browser allows six
- * connections to the gateway's origin, and a notebook's own stream needs one, so
- * reads share four. A read fails as soon as the stream is refused, since the next
- * refetch is the retry. Hosts whose last read failed retry through one of the four
- * connections, so a batch of slow hosts never holds back the hosts that answer.
+ * The gateway reads the host's catalog and answers it whole, or says that it has not
+ * changed. A browser allows six connections to the gateway's origin, and a notebook's
+ * own stream needs one, so reads share four. Hosts whose last read failed retry through
+ * one of the four, so a batch of slow hosts never holds back the hosts that answer.
  */
 export class Notebooks extends Query.Service<Notebooks>()("@mori/view/Host/Notebooks", {
   args: { host: Schema.String },
@@ -182,45 +89,27 @@ export class Notebooks extends Query.Service<Notebooks>()("@mori/view/Host/Noteb
       const retrying = yield* Semaphore.make(1);
       const failing = new Set<string>();
 
-      const read = (host: string) =>
-        Effect.acquireUseRelease(
-          Effect.sync(() => {
-            const refused = Deferred.makeUnsafe<never, Disconnected>();
-            const session = new Session.HostSession(
-              gateway.observed(host, (response) => {
-                if (!response.ok) {
-                  Deferred.doneUnsafe(
-                    refused,
-                    Effect.fail(
-                      new Disconnected({
-                        message: `The host did not answer (HTTP ${response.status}).`,
-                      }),
-                    ),
-                  );
-                }
-              }),
-            );
+      const read = Effect.fnUntraced(function* (host: string) {
+        const path = `/api/hosts/${encodeURIComponent(host)}/catalog`;
+        const response = yield* gateway.request(path);
 
-            return { session, refused };
-          }),
-          ({ session, refused }) =>
-            Effect.raceFirst(
-              Effect.tryPromise({
-                try: () => session.waitFor((state) => state.phase === "live", 4000),
-                catch: (cause) =>
-                  new Disconnected({
-                    message: Schema.is(EventUnreadable)(cause)
-                      ? `The host sent a "${cause.event}" event that this version of Mori cannot read.`
-                      : "The host did not answer.",
-                  }),
-              }),
-              Deferred.await(refused),
-            ).pipe(Effect.map(fromState)),
-          ({ session }) => Effect.sync(() => session.close()),
-        );
+        if (!response.ok) {
+          return yield* new Disconnected(
+            yield* Gateway.reasonOf(response, "The host did not answer."),
+          );
+        }
+        return yield* Gateway.readJson(Catalog)(response);
+      });
 
       return ({ host }) =>
         read(host).pipe(
+          Effect.timeoutOrElse({
+            duration: "6 seconds",
+            orElse: () => new Disconnected({ message: "The host did not answer." }),
+          }),
+          Effect.catchTag("@mori/view/Unreachable", ({ message }) =>
+            Effect.fail(new Disconnected({ message })),
+          ),
           (failing.has(host) ? retrying : answering).withPermits(1),
           Effect.tap(() => Effect.sync(() => failing.delete(host))),
           Effect.tapError(() => Effect.sync(() => failing.add(host))),

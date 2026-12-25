@@ -52,8 +52,10 @@ import type * as LocalHosts from "@mori/core/LocalHosts";
 import type { Context, Tracer } from "effect";
 import { Cause, Effect, Option, Schema } from "effect";
 import { HttpTraceContext } from "effect/http";
+import * as Catalogs from "./Catalogs.ts";
 import * as Connections from "./Connections.ts";
 import * as Encoding from "./Encoding.ts";
+import * as EntityTag from "./EntityTag.ts";
 import * as Layouts from "./Layouts.ts";
 import * as NotebookLinks from "./NotebookLinks.ts";
 import * as WebFiles from "./WebFiles.ts";
@@ -145,7 +147,7 @@ const json = (
   response: NodeHttp.ServerResponse,
   status: number,
   body: unknown,
-  { type = "application/json" } = {},
+  { type = "application/json", cache = "no-store" } = {},
 ) => {
   const text = Buffer.from(JSON.stringify(body));
   const send = (payload: Buffer) => {
@@ -154,7 +156,7 @@ const json = (
   };
   response.statusCode = status;
   response.setHeader("content-type", type);
-  response.setHeader("cache-control", "no-store");
+  response.setHeader("cache-control", cache);
   response.setHeader("x-content-type-options", "nosniff");
 
   if (text.length < Encoding.minimum) {
@@ -170,6 +172,30 @@ const json = (
   }
   response.setHeader("content-encoding", encoding);
   void Encoding.encode(encoding, text).then(send);
+};
+
+/**
+ * Sends a JSON answer that a browser keeps and asks about again, which gets an empty
+ * `304` while nothing changed.
+ */
+const revalidated = (
+  response: NodeHttp.ServerResponse,
+  { status, body }: Connections.Answer,
+) => {
+  if (status !== 200) {
+    json(response, status, body);
+    return;
+  }
+  // The same JSON leaves in several encodings, so the tag names it weakly.
+  const tag = EntityTag.of(Buffer.from(JSON.stringify(body)));
+  response.setHeader("etag", `W/${tag}`);
+
+  if (EntityTag.matches(response.req.headers["if-none-match"], tag)) {
+    response.setHeader("cache-control", "private, no-cache");
+    response.writeHead(304).end();
+    return;
+  }
+  json(response, status, body, { cache: "private, no-cache" });
 };
 
 const answer = (
@@ -763,6 +789,16 @@ function createHandler(options: Serving) {
         ),
       );
       answer(response, await run(registered, { signal }));
+
+      return;
+    }
+
+    const catalogRoute = /^\/api\/hosts\/([A-Za-z0-9_-]{1,64})\/catalog$/.exec(
+      url.pathname,
+    );
+    if (catalogRoute?.[1] !== undefined && request.method === "GET") {
+      const read = Catalogs.read(connections, catalogRoute[1]);
+      revalidated(response, await run(settled(read), { signal }));
 
       return;
     }

@@ -4,8 +4,13 @@ import { TestQuery } from "effect/ui/testing";
 import * as Gateway from "../src/Gateway.ts";
 import * as Host from "../src/Host.ts";
 
-const catalog =
-  'event: host\ndata: {"host":{"operations":[]}}\n\nid: c-0\nevent: ready\ndata: {}\n\n';
+const catalog = {
+  phase: "live",
+  connection: "connected",
+  operations: [],
+  projects: [],
+  notebooks: [],
+};
 
 const wait = (ms: number, signal: AbortSignal | null | undefined) =>
   new Promise<void>((resolve, reject) => {
@@ -34,7 +39,7 @@ const gateway = (delay: () => number) => {
       return Response.json({ code: "host-unreachable" }, { status: 503 });
     }
 
-    return new Response(catalog, { headers: { "content-type": "text/event-stream" } });
+    return Response.json(catalog);
   };
 
   return Host.Notebooks.layer.pipe(
@@ -52,7 +57,7 @@ const timed = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   });
 
 describe("Host.Notebooks", () => {
-  it.live("fails a catalog read as soon as the host refuses the stream", () =>
+  it.live("fails a catalog read as soon as the gateway says the host is away", () =>
     Effect.gen(function* () {
       const read = yield* Host.Notebooks;
       const { result, ms } = yield* timed(read({ host: "slow-1" }));

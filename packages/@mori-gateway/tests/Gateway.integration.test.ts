@@ -5,6 +5,7 @@ import * as NodeHttp from "node:http";
 import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
 import * as NodeZlib from "node:zlib";
+import { Catalog } from "@mori/clients/Catalog";
 import * as SaveReceipts from "@mori/core/SaveReceipts";
 import * as Observed from "@mori/core/testing/Observed";
 import * as Canvas from "@mori/protocol/Canvas";
@@ -1770,6 +1771,122 @@ describe("a compressed event stream", () => {
 
     response.destroy();
     await expect.poll(() => host.closed()).toBe(1);
+  });
+});
+
+describe("a host's catalog", () => {
+  const records = [
+    { event: "host", data: { host: { operations: ["notebook.create"] } } },
+    {
+      event: "project",
+      data: {
+        project: {
+          id: "p1",
+          name: "SQL",
+          root: "/work",
+          status: "indexed",
+          message: null,
+          operations: ["notebook.create"],
+        },
+      },
+    },
+    ...["review.sql", "audit.sql"].map((name, index) => ({
+      event: "notebook",
+      data: {
+        notebook: {
+          id: `n${index}`,
+          project_id: "p1",
+          name,
+          path: name,
+          created_at: "2026-01-01T00:00:00Z",
+          modified_at: "2026-01-01T00:00:00Z",
+          operations: [],
+        },
+      },
+    })),
+  ];
+  const decodeCatalog = Schema.decodeUnknownSync(Schema.fromJsonString(Catalog));
+
+  it("answers the whole catalog, and an empty 304 until it changes", async () => {
+    let listed = records;
+    const host = await upstream(undefined, () => listed);
+    const served = await start({
+      hosts: [{ id: "sql", name: "SQL", url: host.url, token: "t" }],
+    });
+    const url = `${served.origin}/api/hosts/sql/catalog`;
+    const headers = await session(served);
+
+    const first = await wire(url, headers);
+    expect(first.status).toBe(200);
+    expect(first.headers["cache-control"]).toBe("private, no-cache");
+    const catalog = decodeCatalog(first.body.toString());
+    expect(catalog.operations).toEqual(["notebook.create"]);
+    expect(catalog.projects.map(({ id }) => id)).toEqual(["p1"]);
+    expect(catalog.notebooks.map(({ name }) => name)).toEqual([
+      "audit.sql",
+      "review.sql",
+    ]);
+
+    const held = { ...headers, "if-none-match": first.headers.etag ?? "" };
+    const same = await wire(url, held);
+    expect(same.status).toBe(304);
+    expect(same.body).toHaveLength(0);
+
+    listed = records.slice(0, -1);
+    const changed = await wire(url, held);
+    expect(changed.status).toBe(200);
+    expect(
+      decodeCatalog(changed.body.toString()).notebooks.map(({ name }) => name),
+    ).toEqual(["review.sql"]);
+    // Every read closed the stream it opened on the host.
+    await expect.poll(() => host.streamsClosed()).toBe(3);
+  });
+
+  it("refuses a request without a session or from another site", async () => {
+    const host = await upstream(undefined, () => records);
+    const served = await start({
+      hosts: [{ id: "sql", name: "SQL", url: host.url, token: "t" }],
+    });
+    const url = `${served.origin}/api/hosts/sql/catalog`;
+
+    expect((await wire(url, {})).status).toBe(401);
+    expect((await wire(url, { authorization: "Bearer guess" })).status).toBe(401);
+    const headers = await session(served);
+    expect(
+      (await wire(url, { ...headers, origin: "https://elsewhere.example" })).status,
+    ).toBe(403);
+    expect(await requestWithHost(served, "elsewhere.example")).toBe(403);
+    expect(host.seen).toHaveLength(0);
+  });
+
+  it("says that a host is away while the others answer", async () => {
+    const well = await upstream(undefined, () => records);
+    const failing = await upstream({ status: 500, type: "text/plain" });
+    const silent = await streaming();
+    const served = await start({
+      hosts: [
+        { id: "well", name: "Well", url: well.url, token: "t" },
+        { id: "failing", name: "Failing", url: failing.url, token: "t" },
+        { id: "silent", name: "Silent", url: silent.url, token: "t" },
+        { id: "stopped", name: "Stopped", url: "http://127.0.0.1:9", token: "t" },
+      ],
+    });
+    const headers = await session(served);
+    const read = (id: string) =>
+      wire(`${served.origin}/api/hosts/${id}/catalog`, headers);
+
+    const slow = read("silent");
+    expect((await read("well")).status).toBe(200);
+    for (const id of ["failing", "stopped"]) {
+      const { status, headers: answered, body } = await read(id);
+      expect(status).toBe(503);
+      expect(answered["cache-control"]).toBe("no-store");
+      expect(body.toString()).toContain("host-catalog-unavailable");
+    }
+    expect((await read("unknown")).status).toBe(404);
+    // A host that accepts the stream and says nothing is given up on.
+    expect((await slow).status).toBe(503);
+    await expect.poll(() => silent.closed()).toBe(1);
   });
 });
 
