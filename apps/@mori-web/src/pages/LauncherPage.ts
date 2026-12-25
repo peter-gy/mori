@@ -403,14 +403,11 @@ const recentOf = (
 ) =>
   visits
     .flatMap((visit) =>
-      served.flatMap(({ host, catalog }) =>
-        catalog.notebooks.flatMap((notebook) => {
-          const candidate = Visits.visitOf(host.name, notebook);
-          return candidate.host === visit.host && candidate.document === visit.document
-            ? [{ host, catalog, notebook }]
-            : [];
-        }),
-      ),
+      served.flatMap(({ host, catalog }) => {
+        const notebook =
+          host.name === visit.host ? Visits.find(visit, catalog.notebooks) : undefined;
+        return notebook === undefined ? [] : [{ host, catalog, notebook }];
+      }),
     )
     .slice(0, recentLimit);
 

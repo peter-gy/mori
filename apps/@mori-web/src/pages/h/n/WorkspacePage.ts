@@ -174,14 +174,12 @@ const saveFailure = (failure: Bridge.Question & { readonly _tag: "Save" }) =>
 
 const Popup = Schema.Literals(["host", "notebook", "runtime"]);
 
-/** Puts a document among the ones the launcher shows first. */
-const keepVisit = (host: Gateway.HostSummary, live: Snapshot.Snapshot) =>
-  Visits.KeepVisit.make({
-    visit: Visits.visitOf(host.name, {
-      name: live.name ?? "Untitled",
-      path: live.path,
-    }),
-  });
+/** An open document as the launcher remembers it, under the name it has now. */
+const visitOf = (
+  { notebook: id }: Notebook.Target,
+  host: Gateway.HostSummary,
+  { name, path }: Snapshot.Snapshot,
+) => Visits.visitOf(host.name, { id, name: name ?? "Untitled", path });
 
 /** The cells of an open notebook, as its unsent code finds them. */
 const seenOf = ({ cells }: Snapshot.Snapshot) =>
@@ -336,8 +334,8 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
       runCells: Schema.Array(Schema.String),
       /** The scratch code the latest such question asks to run, or null. */
       runCode: Schema.NullOr(Schema.String),
-      /** Whether this visit is among the documents opened last. */
-      visited: Schema.Boolean,
+      /** This visit as the launcher remembers it, or null before it does. */
+      visited: Schema.NullOr(Visits.Visit),
       /** The route and operations the agent's tools were last offered. */
       offered: Schema.NullOr(Schema.String),
       /** The notebook's host as last listed, which names it while it is stopped. */
@@ -918,7 +916,7 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
       sheetHeight: sheetHeights[0],
       sheetOpened: false,
       placed: false,
-      visited: false,
+      visited: null,
     }),
     onPropsChange: ({ route }, { route: previous }) =>
       openIn(route) === openIn(previous) ? undefined : WorkspacePageMessage.LeftView(),
@@ -1304,10 +1302,15 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
               );
         // The host's name and the document arrive in either order.
         const { host, visited } = $.model;
+        const visit =
+          live === undefined || host === null
+            ? null
+            : visitOf($.props.target, host, live);
+        // A document that gets another name while it is open is remembered under it.
         const visiting =
-          live === undefined || host === null || visited
+          visit === null || Visits.isCurrent(visited, visit)
             ? opening
-            : opening.evolve({ visited: true }).run(keepVisit(host, live));
+            : opening.evolve({ visited: visit }).run(Visits.KeepVisit.make({ visit }));
         const lost =
           AsyncResult.isSuccess(result) && result.value.connection !== "connected";
         return lost === $.model.lost
@@ -1323,9 +1326,13 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
           return $.model;
         }
         const live = Notebook.ready($.queries.notebook);
-        return live === undefined || $.model.visited
+        if (live === undefined) {
+          return $.evolve({ host });
+        }
+        const visit = visitOf($.props.target, host, live);
+        return Visits.isCurrent($.model.visited, visit)
           ? $.evolve({ host })
-          : $.evolve({ host, visited: true }).run(keepVisit(host, live));
+          : $.evolve({ host, visited: visit }).run(Visits.KeepVisit.make({ visit }));
       },
       AgentDeletedNotebook: ($) =>
         $.run(Router.replace(AppRoute, AppRoute.Launcher()).pipe(Command.asNoop)),

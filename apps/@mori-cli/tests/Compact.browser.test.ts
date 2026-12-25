@@ -43,7 +43,7 @@ beforeAll(async () => {
   const notebooks = NodePath.join(directory, "notebooks");
   await NodeFs.mkdir(notebooks);
   await Promise.all(
-    ["steps", "other"].map((name) =>
+    ["steps", "other", "draft"].map((name) =>
       NodeFs.writeFile(NodePath.join(notebooks, `${name}.js`), source),
     ),
   );
@@ -779,6 +779,35 @@ it("leaves a mouse the slider and the text in the Inputs sheet of a narrow windo
   } finally {
     await page.close();
   }
+});
+
+it("keeps a renamed document among the ones opened last", async () => {
+  await on(phone, async (page) => {
+    const recent = page.getByRole("region", { name: "Recent" });
+    const rename = async (name: string) => {
+      await page.getByRole("menuitem", { name: "Rename document" }).tap();
+      const dialog = page.getByRole("dialog", { name: "Rename document" });
+      await dialog.getByRole("textbox", { name: "Name" }).fill(name);
+      await dialog.getByRole("textbox", { name: "Path" }).fill(name);
+      await dialog.getByRole("button", { name: "Rename document" }).tap();
+      await dialog.waitFor({ state: "hidden" });
+    };
+    await page.getByRole("link", { name: /^draft\.js/ }).tap();
+    await page.getByRole("article").first().waitFor();
+    await page.getByRole("button", { name: "Document actions" }).tap();
+    await rename("chapter.js");
+    await page.getByRole("combobox", { name: "Document: chapter.js" }).waitFor();
+    await page.getByRole("link", { name: "All hosts" }).tap();
+    await recent.getByRole("link", { name: /^chapter\.js/ }).waitFor();
+
+    // The launcher renames it too, and nobody has opened it since.
+    await recent.getByRole("button", { name: "Document actions for chapter.js" }).tap();
+    await rename("book.js");
+    await recent.getByRole("link", { name: /^book\.js/ }).waitFor();
+    await page.reload();
+    await recent.getByRole("link", { name: /^book\.js/ }).waitFor();
+    expect(await recent.getByRole("link").count()).toBe(1);
+  });
 });
 
 it("puts the documents opened last at the top of a phone's launcher", async () => {
