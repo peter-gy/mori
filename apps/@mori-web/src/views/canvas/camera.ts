@@ -150,6 +150,28 @@ export function reading(box: Box, { room }: Screen): Camera {
 }
 
 /**
+ * The card a canvas opens on: the selected one, or the first that has something to show,
+ * or the first. A canvas that opened on `before` stays there while cells run, unless that
+ * card is still empty.
+ */
+export function openingOn<
+  Card extends { readonly id: string; readonly empty: boolean },
+>(
+  cards: ReadonlyArray<Card>,
+  selected: string | null,
+  before: string | null,
+): Card | undefined {
+  const of = (id: string | null) => cards.find((card) => card.id === id);
+  const stays = of(before);
+  return (
+    of(selected) ??
+    (stays?.empty === false ? stays : undefined) ??
+    cards.find((card) => !card.empty) ??
+    cards[0]
+  );
+}
+
+/**
  * The camera a canvas opens with: every card when their text can be read, and
  * otherwise `first`, the card a reader starts with.
  */

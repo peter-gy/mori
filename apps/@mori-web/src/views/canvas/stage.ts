@@ -28,6 +28,8 @@ import type { Place as Kept } from "./place.ts";
 /** Where a node should be drawn, in canvas units. */
 export interface Place extends Box {
   readonly id: string;
+  /** Whether the card has nothing to show yet. */
+  readonly empty: boolean;
 }
 
 /** An edge as the view arranged it, with its path for when nodes rest at their places. */
@@ -362,6 +364,8 @@ export function stage(
    * someone moves it: the view the canvas opened with, every card, or a new frame.
    */
   let holds: "opening" | "all" | { readonly frame: string } | null = null;
+  /** The card the canvas opened on. */
+  let opened: string | null = null;
   /** The visit to a new frame, which waits for the frame to be placed. */
   let visiting: ReturnType<typeof setTimeout> | undefined;
   let gesture: Gesture = { kind: "idle" };
@@ -2082,7 +2086,12 @@ export function stage(
   /** The camera the canvas opens with, on the selected card or the first. */
   const afresh = () => {
     const all = Camera.bounds(targets.values());
-    const first = targets.get(scene.selected ?? "") ?? scene.places[0];
+    const first = Camera.openingOn(
+      scene.places.filter((place) => !framed(place.id)),
+      scene.selected,
+      opened,
+    );
+    opened = first?.id ?? null;
     return all === null
       ? camera
       : whole
