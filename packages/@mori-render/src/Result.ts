@@ -29,6 +29,12 @@ export function statusText(
 export const skippedText = (cell: Pick<Snapshot.Cell, "detail">) =>
   cell.detail === null ? "Skipped" : `Skipped: ${cell.detail}`;
 
+/** Why a cancelled cell shows nothing, as its picture and alt text say it. */
+export const cancelledText = (cell: Pick<Snapshot.Cell, "startedAt">) =>
+  cell.startedAt === null
+    ? "Cancelled before it started"
+    : "Cancelled before it finished";
+
 /** What the reason for an outdated result means, in a phrase. */
 export const reasonText: Record<Snapshot.Reason, string> = {
   edited: "Its code changed since it ran",

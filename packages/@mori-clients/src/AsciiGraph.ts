@@ -41,6 +41,7 @@ export interface Options {
 const ansi = {
   current: "\u001b[32m",
   failed: "\u001b[31m",
+  cancelled: "\u001b[2m",
   updated: "\u001b[33m",
   edited: "\u001b[35m",
   replaced: "\u001b[36m",
@@ -169,6 +170,7 @@ export function draw(
         );
       } else if (
         tone === "failed" ||
+        tone === "cancelled" ||
         tone === "running" ||
         tone === "queued" ||
         tone === "ended" ||

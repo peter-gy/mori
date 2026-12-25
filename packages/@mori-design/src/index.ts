@@ -44,6 +44,7 @@ export type Tone =
   | "outdated"
   | "failed"
   | "skipped"
+  | "cancelled"
   | "unexecuted";
 
 /** How much a button stands out: one `primary` per surface, `accent` for the rare urgent one. */

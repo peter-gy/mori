@@ -212,3 +212,43 @@ it.layer(current.layer, { buildPerTest: true })("A current document", (it) => {
     }),
   );
 });
+
+const cancelled = following(runs, forecast(["failed", "cancelled", "current"]));
+it.layer(cancelled.layer, { buildPerTest: true })("An interrupted run", (it) => {
+  it.effect("lists the cancelled cell among those that need a run", () =>
+    Effect.gen(function* () {
+      const { play } = yield* cancelled.open;
+      const needs = HtmlLocator.role("region", { name: "Needs a run" });
+      yield* play
+        .expect(
+          Locator.inside(needs, Locator.text("It was cancelled before it finished")),
+        )
+        .toExist();
+      yield* play.click(button("Run forecast"));
+      assert.strictEqual(cancelled.sent.length, 1);
+      assert.match(cancelled.sent[0] ?? "", /^run forecast@/);
+    }),
+  );
+});
+
+const failing = following(runs, forecast(["failed", "failed", "skipped"]));
+it.layer(failing.layer, { buildPerTest: true })("A document that failed", (it) => {
+  it.effect("doesn't say that every result describes it", () =>
+    Effect.gen(function* () {
+      const { play, show } = yield* failing.open;
+      yield* play
+        .expect(
+          Locator.text("No cell needs a run now, though 2 failed and 1 was skipped."),
+        )
+        .toExist();
+      yield* show(forecast(["current", "running", "failed"]));
+      yield* play
+        .expect(
+          Locator.text(
+            "No cell needs a run now, though 1 is still running and 1 failed.",
+          ),
+        )
+        .toExist();
+    }),
+  );
+});

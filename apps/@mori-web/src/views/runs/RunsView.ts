@@ -238,7 +238,11 @@ const live = (cell: Snapshot.Cell) =>
  * holds, by residency, then outdated live results, by reason.
  */
 const groups: ReadonlyArray<{
-  readonly key: Snapshot.Reason | Exclude<Snapshot.Residency, "live"> | "unexecuted";
+  readonly key:
+    | Snapshot.Reason
+    | Exclude<Snapshot.Residency, "live">
+    | "cancelled"
+    | "unexecuted";
   readonly title: string;
   readonly matches: (cell: Snapshot.Cell) => boolean;
 }> = [
@@ -268,6 +272,11 @@ const groups: ReadonlyArray<{
     matches: (cell) => live(cell) && cell.reason === "updated",
   },
   {
+    key: "cancelled",
+    title: "Cancelled",
+    matches: (cell) => live(cell) && cell.status === "cancelled",
+  },
+  {
     key: "unexecuted",
     title: "Never ran",
     matches: (cell) => cell.status === "unexecuted",
@@ -292,6 +301,27 @@ const causeOf = (
         ? { cause: cell.reason === null ? null : reasonText[cell.reason], via: [] }
         : explain(cell.detail);
 
+/**
+ * What to say when no cell needs a run. Only results that all succeeded describe the
+ * document, so the sentence names the cells that have none.
+ */
+const settledText = (count: (status: Snapshot.Status) => number) => {
+  const running = count("running") + count("queued");
+  const failed = count("failed");
+  const skipped = count("skipped");
+  const without = [
+    ...(running > 0
+      ? [`${running} ${running === 1 ? "is" : "are"} still running`]
+      : []),
+    ...(failed > 0 ? [`${failed} failed`] : []),
+    ...(skipped > 0 ? [`${skipped} ${skipped === 1 ? "was" : "were"} skipped`] : []),
+  ];
+
+  return without.length === 0
+    ? "Every result describes the document as it is now."
+    : `No cell needs a run now, though ${without.join(", ").replace(/, ([^,]*)$/, " and $1")}.`;
+};
+
 /** The cells that need a run, by group, with counts of every state above them. */
 const NeedsRun = RunsViewDef.fragment(
   (h, snapshot: Snapshot.Snapshot, runnable: boolean, whole: ReadonlyArray<string>) => {
@@ -309,6 +339,7 @@ const NeedsRun = RunsViewDef.fragment(
       ["failed", "failed", count("failed")],
       ["skipped", "skipped", count("skipped")],
     ];
+    const cancelled = count("cancelled");
     const group = (
       reason: string,
       title: string,
@@ -350,7 +381,11 @@ const NeedsRun = RunsViewDef.fragment(
       .children(
         h.h3.class("runs-title md-label").children("Needs a run"),
         h.dl.class("stale-stats").children(
-          stats.map(([status, label, value]) =>
+          // The last column is empty while no run was cancelled, so none of them moves.
+          [
+            ...stats,
+            ...(cancelled > 0 ? [["cancelled", "cancelled", cancelled] as const] : []),
+          ].map(([status, label, value]) =>
             h.div
               .key(status)
               .class("stale-stat")
@@ -368,8 +403,9 @@ const NeedsRun = RunsViewDef.fragment(
           ? h.p
               .class("stale-clear")
               .children(
-                Icon(h, "check", 16),
-                "Every result describes the document as it is now.",
+                count("running", "queued", "failed", "skipped") === 0 &&
+                  Icon(h, "check", 16),
+                settledText(count),
               )
           : [
               ...groups.map(({ key, title, matches }) =>

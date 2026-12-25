@@ -435,6 +435,10 @@
   border-style: dashed;
 }
 
+.canvas-node[data-status="cancelled"] .canvas-node-mark {
+  background: var(--tone-unexecuted);
+}
+
 .canvas-node[data-status="unexecuted"] .canvas-node-mark {
   background: var(--hairline);
 }

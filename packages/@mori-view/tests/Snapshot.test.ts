@@ -299,6 +299,34 @@ describe("Snapshot.fromState", () => {
     expect(appended.cells[2]?.console[0]).toBe(written.cells[2]?.console[0]);
   });
 
+  it("tells a cancelled run apart from a current result, and has the cell run again", () => {
+    const before = ran("e1", growth, {});
+    const cancelled = (started_at: string | null) =>
+      Snapshot.fromState({
+        ...state({
+          cells: [growth],
+          graph: {},
+          executions: [
+            Schema.decodeUnknownSync(Schemas.Execution)({
+              ...before,
+              runtime_id: live.id,
+              state: { ...before.state, started_at, outcome: { kind: "cancelled" } },
+            }),
+          ],
+        }),
+        runtime: live,
+      });
+
+    const interrupted = cancelled(before.created_at);
+    expect(interrupted.cells[0]).toMatchObject({
+      status: "cancelled",
+      detail: "It was cancelled before it finished",
+      needsRun: true,
+    });
+    expect(Snapshot.stale(interrupted).map(({ id }) => id)).toEqual(["growth"]);
+    expect(cancelled(null).cells[0]?.detail).toBe("It was cancelled before it started");
+  });
+
   it("shows the host's retained output while its successor runs, even when the clock regresses", () => {
     const previous = ran("previous", growth, {});
     const successor = ran("next", growth, {}, "2026-11-27T11:59:00.000Z");

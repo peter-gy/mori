@@ -107,6 +107,11 @@ function notesOf(cells: ReadonlyArray<Snapshot.Cell>): ReadonlyArray<string> {
     if (cell.status === "outdated") {
       notes.push(`${cell.label} is outdated: the picture shows its last result.`);
     }
+    if (cell.status === "cancelled") {
+      notes.push(
+        `${cell.label} has no complete result. ${Result.cancelledText(cell)}.`,
+      );
+    }
     if (cell.status === "skipped") {
       notes.push(`${cell.label} did not run. ${Result.skippedText(cell)}.`);
     }
@@ -125,6 +130,9 @@ function altOf(cell: Snapshot.Cell, operations: ReadonlyArray<string>): string {
   }
   if (cell.status === "skipped") {
     return `${cell.label}: ${Result.skippedText(cell)}`;
+  }
+  if (cell.output === null && cell.status === "cancelled") {
+    return `${cell.label}: ${Result.cancelledText(cell)}`;
   }
   if (cell.output === null) {
     return `${cell.label} shows no output`;

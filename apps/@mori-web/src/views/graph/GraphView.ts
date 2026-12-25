@@ -162,6 +162,7 @@ const legend: ReadonlyArray<readonly [Snapshot.Status, string]> = [
   ["running", "running"],
   ["failed", "failed"],
   ["skipped", "skipped"],
+  ["cancelled", "cancelled"],
   ["unexecuted", "not run"],
 ];
 

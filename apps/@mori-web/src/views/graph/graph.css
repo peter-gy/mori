@@ -261,6 +261,10 @@
   stroke-dasharray: 3 3;
 }
 
+.graph-node[data-status="cancelled"] .graph-node-mark {
+  fill: var(--tone-unexecuted);
+}
+
 .graph-node[data-status="unexecuted"] .graph-node-mark {
   fill: var(--hairline);
 }

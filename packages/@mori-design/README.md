@@ -58,6 +58,7 @@ Every view colors a cell's state with the same `Tone`, and `--tone-<state>` and 
 | `queued`     | Seafoam outline         | A run will execute the cell.                           |
 | `running`    | Seafoam `#36a37c`       | The cell is executing.                                 |
 | `failed`     | Brick `#c2391f`         | The latest execution raised an error.                  |
+| `cancelled`  | Steel `#99a49e`         | The run was cancelled before the cell finished.        |
 | `unexecuted` | Steel outline `#99a49e` | No execution produced a result.                        |
 
 Running seafoam is deepened from `#44b48b` to reach 3:1 against white, so a mark reads on its own.

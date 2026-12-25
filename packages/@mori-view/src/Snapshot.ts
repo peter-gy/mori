@@ -43,7 +43,7 @@ export { Attachment, Runtime } from "@mori/clients/Catalog";
 
 /**
  * What the views show of a cell's latest result: its freshness by the protocol's rules,
- * with a failed or skipped result told apart. Whether the live runtime holds the
+ * with a failed, skipped or cancelled run told apart. Whether the live runtime holds the
  * result's values is the cell's separate `residency`.
  */
 export const Status = Schema.Literals([
@@ -54,6 +54,7 @@ export const Status = Schema.Literals([
   "outdated",
   "failed",
   "skipped",
+  "cancelled",
 ]);
 export type Status = typeof Status.Type;
 
@@ -181,9 +182,9 @@ export const Cell = Schema.Struct({
   reason: Schema.NullOr(Reason),
   /** Where the latest completed result's values live, or null before one completes. */
   residency: Schema.NullOr(Residency),
-  /** Whether a run would change the cell: it never ran, is outdated, or is not live. */
+  /** Whether a run would change the cell, as `Freshness.needsRun` decides. */
   needsRun: Schema.Boolean,
-  /** A sentence naming what made the result outdated, or why it was skipped. */
+  /** A sentence naming what made the result outdated, or why it was skipped or cancelled. */
   detail: Schema.NullOr(Schema.String),
   /** How the latest execution ended when a newer host names a kind of its own, or null. */
   ended: Schema.NullOr(Schema.String),
@@ -691,6 +692,9 @@ function statusOf(freshness: Freshness.Freshness | undefined): Status {
   if (freshness.status === "current" && freshness.outcome === "skipped") {
     return "skipped";
   }
+  if (Freshness.isCancelled(freshness)) {
+    return "cancelled";
+  }
   return Freshness.isFailed(freshness) && freshness.status === "current"
     ? "failed"
     : freshness.status;
@@ -1119,13 +1123,15 @@ export function projector() {
         detail:
           fresh?.status === "outdated"
             ? fresh.detail
-            : held === "ended"
-              ? "It ran in a runtime that has ended"
-              : held === "restored"
-                ? "It shows a result kept from an earlier session"
-                : outcome?.kind === "skipped"
-                  ? outcome.message
-                  : null,
+            : outcome?.kind === "cancelled"
+              ? `It was cancelled before it ${completed?.started_at === null ? "started" : "finished"}`
+              : held === "ended"
+                ? "It ran in a runtime that has ended"
+                : held === "restored"
+                  ? "It shows a result kept from an earlier session"
+                  : outcome?.kind === "skipped"
+                    ? outcome.message
+                    : null,
         ended: outcome?.kind === "unknown" ? outcome.name : null,
         execution: execution?.id ?? null,
         output: mediaOf(state, output),

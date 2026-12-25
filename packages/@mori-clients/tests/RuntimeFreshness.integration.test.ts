@@ -264,7 +264,34 @@ describe("cell freshness across runtimes", () => {
     }
   });
 
-  it("reads a run a stop cancelled as ended", async () => {
+  it("reads an interrupted run as cancelled, and as in need of a run", async () => {
+    const served = await serve([["a", "sleep 300\nlet x = 1"]]);
+    const session = new Session.NotebookSession(
+      Session.connect({ url: served.url, token }).notebook(notebookId),
+    );
+    try {
+      await session.ready;
+      expect((await session.client.start()).ok).toBe(true);
+      await session.waitFor((state) => state.runtime?.state.status === "ready");
+      expect((await session.client.run({ cells: [{ id: "a" }] })).ok).toBe(true);
+      await session.waitFor(
+        (state) => Freshness.compute(state).get("a")?.status === "running",
+      );
+      expect((await session.client.interrupt()).ok).toBe(true);
+      await session.waitFor(
+        (state) => Freshness.compute(state).get("a")?.status === "current",
+      );
+      expect(words(session.state).a).toBe("cancelled");
+      expect(Freshness.stale(Session.dependencies(session.state).dependents)).toEqual([
+        "a",
+      ]);
+    } finally {
+      session.close();
+      await served.close();
+    }
+  });
+
+  it("reads a run a stop cancelled as cancelled, in a runtime that ended", async () => {
     const served = await serve([["a", "sleep 300\nlet x = 1"]]);
     const session = new Session.NotebookSession(
       Session.connect({ url: served.url, token }).notebook(notebookId),
@@ -280,7 +307,7 @@ describe("cell freshness across runtimes", () => {
       );
       expect((await session.client.stop()).ok).toBe(true);
       await session.waitFor((state) => state.runtime?.state.status === "ended");
-      expect(words(session.state).a).toBe("current, ended");
+      expect(words(session.state).a).toBe("cancelled, ended");
     } finally {
       session.close();
       await served.close();

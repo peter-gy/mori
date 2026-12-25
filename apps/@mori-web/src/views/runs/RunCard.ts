@@ -25,6 +25,7 @@ const ToneName = Schema.Literals([
   "outdated",
   "failed",
   "skipped",
+  "cancelled",
   "unexecuted",
 ]);
 
