@@ -54,20 +54,27 @@ export const toggle = (shares: Shares, index: number): Shares => {
 export const columns = (shares: Shares): string =>
   shares.map((share) => `minmax(0, ${share.toFixed(4)}fr)`).join(" 0px ");
 
+const panesOf = (row: HTMLElement) => [
+  ...row.querySelectorAll<HTMLElement>(":scope > .pane"),
+];
+
 /** The shares the panes of a row have on screen. */
 const measured = (row: HTMLElement) => {
-  const widths = [...row.querySelectorAll<HTMLElement>(":scope > .pane")].map(
-    (pane) => pane.offsetWidth,
-  );
+  const widths = panesOf(row).map((pane) => pane.offsetWidth);
   const total = widths.reduce((sum, width) => sum + width, 0);
   return { width: total, shares: widths.map((width) => width / total) };
 };
 
-/** Follows the pointer and the keys on a line, and reports the shares it ends with. */
+/**
+ * Follows the pointer and the keys on a line, and reports the shares it ends with.
+ *
+ * The view owns the row's `--panes`. A drag writes the columns themselves over it, and
+ * lets go of them once the view shows the shares it reported.
+ */
 const DragDivider = Mount.makeStream(
   "DragDivider",
-  { args: { index: Schema.Number } },
-  (node: HTMLElement, { index }) =>
+  { args: { index: Schema.Number, shares: Schema.NullOr(Shares) } },
+  (node: HTMLElement, { index }, changes) =>
     Stream.callback<Shares>((queue) =>
       Effect.gen(function* () {
         const row = node.parentElement;
@@ -75,8 +82,19 @@ const DragDivider = Mount.makeStream(
           return;
         }
         const listening = new AbortController();
-        yield* Effect.addFinalizer(() => Effect.sync(() => listening.abort()));
         const { signal } = listening;
+        // Ends the drag under way and puts the row back.
+        let cancel: (() => void) | undefined;
+        const hold = (shares: Shares) =>
+          row.style.setProperty("grid-template-columns", columns(shares));
+        const release = () => row.style.removeProperty("grid-template-columns");
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            listening.abort();
+            cancel?.();
+            release();
+          }),
+        );
 
         node.addEventListener(
           "pointerdown",
@@ -84,11 +102,32 @@ const DragDivider = Mount.makeStream(
             if (down.button !== 0) {
               return;
             }
-            const drag = new AbortController();
-            const during = AbortSignal.any([signal, drag.signal]);
+            cancel?.();
+            // WebKit forgets a signal made of two others, and its listeners stay for good,
+            // so a drag has a signal of its own.
+            const held = new AbortController();
             const { width, shares } = measured(row);
             let next: Shares | null = null;
             let frame = 0;
+            const stop = () => {
+              held.abort();
+              cancel = undefined;
+              cancelAnimationFrame(frame);
+              panes.disconnect();
+              delete row.dataset.resizing;
+            };
+            const undo = () => {
+              stop();
+              release();
+            };
+            // Back or another person can take a pane away while the line is held.
+            const panes = new MutationObserver(() => {
+              if (panesOf(row).length !== shares.length) {
+                undo();
+              }
+            });
+            panes.observe(row, { childList: true });
+            cancel = undo;
             node.setPointerCapture(down.pointerId);
             row.dataset.resizing = "";
             node.addEventListener(
@@ -98,31 +137,39 @@ const DragDivider = Mount.makeStream(
                 if (next === null && Math.abs(by) < 4) {
                   return;
                 }
-                next = place(shares, index, (shares[index] ?? 0) + by / width, width);
-                cancelAnimationFrame(frame);
-                const template = columns(next);
-                frame = requestAnimationFrame(() =>
-                  row.style.setProperty("--panes", template),
+                const moved = place(
+                  shares,
+                  index,
+                  (shares[index] ?? 0) + by / width,
+                  width,
                 );
+                next = moved;
+                cancelAnimationFrame(frame);
+                frame = requestAnimationFrame(() => hold(moved));
               },
-              { signal: during },
+              { signal: held.signal },
             );
-            const end = (event: PointerEvent) => {
-              drag.abort();
-              cancelAnimationFrame(frame);
-              delete row.dataset.resizing;
-              if (event.type === "pointerup") {
+            node.addEventListener(
+              "pointerup",
+              () => {
+                stop();
+                if (next !== null) {
+                  hold(next);
+                }
                 Queue.offerUnsafe(queue, next ?? toggle(shares, index));
-              } else if (next !== null) {
-                row.style.setProperty("--panes", columns(shares));
-                Queue.offerUnsafe(queue, shares);
-              }
-            };
-            node.addEventListener("pointerup", end, { signal: during });
-            node.addEventListener("pointercancel", end, { signal: during });
+              },
+              { signal: held.signal },
+            );
+            node.addEventListener("pointercancel", undo, { signal: held.signal });
           },
           { signal },
         );
+
+        // A press on the line can select the text beside it. The next press then drags that
+        // text, and the browser sends no more pointer events, not even a cancel.
+        for (const type of ["selectstart", "dragstart"]) {
+          node.addEventListener(type, (event) => event.preventDefault(), { signal });
+        }
 
         node.addEventListener(
           "keydown",
@@ -146,7 +193,13 @@ const DragDivider = Mount.makeStream(
           },
           { signal },
         );
-        yield* Effect.never;
+        yield* Stream.runForEach(changes, () =>
+          Effect.sync(() => {
+            if (cancel === undefined) {
+              release();
+            }
+          }),
+        );
       }),
     ),
 );
@@ -192,7 +245,7 @@ export const PaneDivider = Html.component({
         "data-folded": folded,
       })
       .onMount(
-        DragDivider({ index }).pipe(
+        DragDivider({ index, shares }).pipe(
           Mount.map((next) => PaneDividerMessage.Moved({ shares: next })),
         ),
       )

@@ -620,6 +620,78 @@ it("sizes and folds panes on a tablet with a finger and the keyboard", async () 
   });
 });
 
+it("lets go of the line between panes where the pointer left it, in WebKit", async () => {
+  const webkit = await Playwright.webkit.launch();
+  try {
+    const page = await webkit.newPage({ viewport: tablet });
+    // Frames come late, as on a busy tablet, so one always waits when the pointer lifts.
+    await page.addInitScript(() => {
+      globalThis.requestAnimationFrame = (draw) =>
+        window.setTimeout(() => draw(performance.now()), 60);
+      globalThis.cancelAnimationFrame = (frame) => window.clearTimeout(frame);
+    });
+    await page.goto(launch);
+    const link = page.getByRole("link", { name: /^steps\.js/ });
+    const address = new URL((await link.getAttribute("href")) ?? "", launch);
+    address.search = "?panes=notebook,graph";
+    await page.goto(address.href);
+    const line = page.getByRole("separator", { name: "Resize Notebook and Graph" });
+    await page.getByRole("region", { name: "Graph view" }).waitFor();
+    const widths = () =>
+      page
+        .locator(".ws-panes > .pane")
+        .evaluateAll((panes) =>
+          panes.map((pane) => Math.round(pane.getBoundingClientRect().width)),
+        );
+    const drag = async (over: number, to: number, rest = 0) => {
+      // The line of a folded pane lies on the edge of the window.
+      const at = await line.evaluate((node) => node.getBoundingClientRect().left);
+      await page.mouse.move(Math.min(at + 1, tablet.width - 2), 500);
+      await page.mouse.down();
+      await page.waitForTimeout(rest);
+      await page.mouse.move(over, 500);
+      await page.waitForTimeout(150);
+      await page.mouse.move(to, 500);
+      await page.mouse.up();
+    };
+    expect(await widths()).toEqual([410, 410]);
+
+    await drag(300, 20);
+    await expect.poll(widths).toEqual([0, 820]);
+    await drag(200, 500);
+    await expect.poll(widths).toEqual([499, 321]);
+    // A press that rests on selected text would drag the text, and take the pointer along.
+    await page.evaluate(() => {
+      document.getSelection()?.selectAllChildren(document.body);
+    });
+    await drag(600, 800, 250);
+    await expect.poll(widths).toEqual([820, 0]);
+    // The line is 2 pixels right of the pointer that takes it.
+    await drag(700, 408);
+    await expect.poll(widths).toEqual([410, 410]);
+
+    // A pane that is added takes its share, whatever was dragged before.
+    await page.getByRole("button", { name: "Add a pane" }).first().click();
+    await expect.poll(widths).toEqual([273, 273, 273]);
+
+    // Back takes that pane away under a line that is still held, before a frame drew it.
+    await page.mouse.move(274, 500);
+    await page.mouse.down();
+    await page.mouse.move(400, 500);
+    await page.goBack();
+    await page
+      .getByRole("region", { name: "Inputs view" })
+      .waitFor({ state: "detached" });
+    await page.waitForTimeout(150);
+    expect(await widths()).toEqual([410, 410]);
+    await page.mouse.up();
+    await page.waitForTimeout(150);
+    expect(await widths()).toEqual([410, 410]);
+  } finally {
+    await webkit.close();
+  }
+});
+
 it("puts the documents opened last at the top of a phone's launcher", async () => {
   await on(phone, async (page) => {
     const recent = page.getByRole("region", { name: "Recent" });
