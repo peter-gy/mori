@@ -969,6 +969,8 @@ it("opens the game and its inputs together, runs its scene, and navigates direct
     await page.getByRole("link", { name: "All hosts" }).click();
     await page
       .getByRole("button", { name: "Document actions for physics.lua" })
+      // The document is among the ones opened last, and in its host's list.
+      .first()
       .focus();
     await page.keyboard.press("Enter");
     await page.getByRole("menuitem", { name: "Inputs" }).click();
