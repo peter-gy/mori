@@ -84,7 +84,9 @@ export const CellView = <M>(
                   ? "Waiting for output…"
                   : cell.status === "unexecuted"
                     ? "Not run yet"
-                    : "No output",
+                    : cell.status === "cancelled"
+                      ? Result.cancelledText(cell)
+                      : "No output",
               );
 
 /** One cell, frame or canvas, laid out at the render's width. */

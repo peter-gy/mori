@@ -350,6 +350,34 @@ const dependent = (
   ...fields,
 });
 
+it("calls a cancelled run cancelled, and has the cell run again", () => {
+  const [verdict] = Freshness.compute(
+    inputs(
+      [{ id: "a", name: "a", code_fingerprint: "f" }],
+      [
+        [
+          record({
+            id: "e1",
+            cell_id: "a",
+            code_fingerprint: "f",
+            state: completed({}, { kind: "cancelled" }),
+          }),
+        ],
+      ],
+    ),
+  ).values();
+  // Nothing it read changed, so the protocol has it current.
+  expect(verdict?.status).toBe("current");
+  if (verdict !== undefined) {
+    expect(Freshness.describe(verdict, "live")).toBe("cancelled");
+    expect(Freshness.describe(verdict, "ended")).toBe("cancelled, ended");
+    expect(Freshness.tone(verdict, "live")).toBe("cancelled");
+    expect(Freshness.glyph(verdict, "live")).toBe("■");
+    expect(Freshness.needsRun(verdict, "live")).toBe(true);
+    expect(Freshness.isFailed(verdict)).toBe(false);
+  }
+});
+
 describe("stale", () => {
   it("runs the cells that need a run and leaves current failures to be named", () => {
     expect(

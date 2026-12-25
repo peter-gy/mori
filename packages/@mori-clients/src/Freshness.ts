@@ -18,6 +18,10 @@
  * The protocol calls such a result live. A cell needs a run when its result is
  * outdated or not live, which {@link needsRun} combines.
  *
+ * Current compares what an execution read, whatever became of it, so an execution that
+ * was cancelled is current too while its code and inputs stay the same. It left no result
+ * to rely on. Clients say `cancelled` for it, and the cell needs a run.
+ *
  * @example
  * ```ts
  * import * as Freshness from "@mori/clients/Freshness";
@@ -437,14 +441,20 @@ function nameOf(cells: ReadonlyMap<string, Cell>, cellId: string): string {
   return cell === undefined ? `cell ${cellId}` : cellLabel(cell).toLowerCase();
 }
 
+/** Whether the latest execution was cancelled and nothing it read changed since. */
+export function isCancelled(freshness: Freshness): boolean {
+  return freshness.status === "current" && freshness.outcome === "cancelled";
+}
+
 /**
- * Whether a cell needs to run: it never ran, its result is outdated, or the live
- * runtime does not hold its values.
+ * Whether a cell needs to run: it never ran, its run was cancelled, its result is
+ * outdated, or the live runtime does not hold its values.
  */
 export function needsRun(freshness: Freshness, residency?: Residency): boolean {
   return (
     freshness.status === "unexecuted" ||
     freshness.status === "outdated" ||
+    isCancelled(freshness) ||
     (freshness.status === "current" && residency !== undefined && residency !== "live")
   );
 }
@@ -548,17 +558,19 @@ export function isFailed(freshness: Freshness): boolean {
  * `current, ended`.
  *
  * A failed execution reads as `failed` while it is current, because its result is the
- * error itself. A completed result the live runtime does not hold adds its residency.
+ * error itself, and a skipped or cancelled one as what became of it. A completed result
+ * the live runtime does not hold adds its residency.
  */
 export function describe(freshness: Freshness, residency?: Residency): string {
   const state =
     freshness.status === "outdated"
       ? `outdated (${freshness.reason})`
-      : freshness.status === "current" && freshness.outcome === "failed"
-        ? "failed"
-        : freshness.status === "current" && freshness.outcome === "skipped"
-          ? "skipped"
-          : freshness.status;
+      : freshness.status === "current" &&
+          (freshness.outcome === "failed" ||
+            freshness.outcome === "skipped" ||
+            freshness.outcome === "cancelled")
+        ? freshness.outcome
+        : freshness.status;
 
   return residency === undefined || residency === "live"
     ? state
@@ -566,7 +578,8 @@ export function describe(freshness: Freshness, residency?: Residency): string {
 }
 
 /**
- * The glyph clients show for a state: `●`, `○`, `◐`, `✎`, `↻`, `◌`, `▶`, `⧗`, or `✕`.
+ * The glyph clients show for a state: `●`, `○`, `◐`, `✎`, `↻`, `◌`, `▶`, `⧗`, `■`, or
+ * `✕`.
  *
  * A result the live runtime does not hold shows `○`.
  */
@@ -582,7 +595,11 @@ export function glyph(freshness: Freshness, residency?: Residency): string {
       if (residency !== undefined && residency !== "live") {
         return "○";
       }
-      return freshness.outcome === "failed" ? "✕" : "●";
+      return freshness.outcome === "failed"
+        ? "✕"
+        : freshness.outcome === "cancelled"
+          ? "■"
+          : "●";
     case "outdated":
       if (residency !== undefined && residency !== "live") {
         return "○";
@@ -614,6 +631,7 @@ export function tone(
   | "running"
   | "current"
   | "failed"
+  | "cancelled"
   | Reason
   | Exclude<Residency, "live"> {
   if (residency !== undefined && residency !== "live") {
@@ -626,6 +644,10 @@ export function tone(
 
   if (isFailed(freshness)) {
     return "failed";
+  }
+
+  if (isCancelled(freshness)) {
+    return "cancelled";
   }
 
   return freshness.status;

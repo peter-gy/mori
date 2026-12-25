@@ -40,13 +40,15 @@ const cell = (
   status,
   reason: status === "outdated" ? "edited" : null,
   residency: execution === null ? null : "live",
-  needsRun: status === "outdated" || status === "unexecuted",
+  needsRun: status === "outdated" || status === "unexecuted" || status === "cancelled",
   detail:
     status === "outdated"
       ? id === "growth"
         ? "Cell growth changed since it ran"
         : "growth comes from cell growth, which is outdated: Cell growth changed since it ran"
-      : null,
+      : status === "cancelled"
+        ? "It was cancelled before it finished"
+        : null,
   ended: null,
   execution,
   output: null,

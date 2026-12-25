@@ -16,7 +16,7 @@ import type * as Snapshot from "@mori/view/Snapshot";
 import * as Table from "@mori/view/Table";
 import * as Media from "./Media.ts";
 import * as Vega from "./Vega.ts";
-import { duration, skippedText, statusText } from "./Result.ts";
+import { cancelledText, duration, skippedText, statusText } from "./Result.ts";
 
 /** What a cell's card shows, which sets how wide the card is. */
 export type Kind =
@@ -144,7 +144,9 @@ export const OutputView = <M>(h: Html.H<M>, context: Context, cell: Snapshot.Cel
                       ? "Waiting for output…"
                       : cell.status === "unexecuted"
                         ? "Not run yet"
-                        : "No output",
+                        : cell.status === "cancelled"
+                          ? cancelledText(cell)
+                          : "No output",
                   ),
     );
 

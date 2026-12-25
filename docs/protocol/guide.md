@@ -215,7 +215,7 @@ The contract is Effect [`HttpApi`](https://effect.website/docs/v4/api/effect/htt
 - A **table descriptor** is the `mori.relation` metadata in a table output's mimebundle: the table's revision, columns, row count, and export formats.
 - A **preview** is the `mori.preview` metadata in a capped text output's mimebundle, which names the full text's revision and size.
 - A result is **current** by the core's freshness rules and **outdated** otherwise, for the reason `replaced`, `updated`, or `edited`.
-- A result's **residency** says whether the live runtime holds its values: `live`, `ended`, or `restored`. A cell **needs a run** when it never ran, is outdated, or is not live.
+- A result's **residency** says whether the live runtime holds its values: `live`, `ended`, or `restored`. A cell **needs a run** when it never ran, its run was cancelled, or its result is outdated or not live. By the protocol a cancelled execution stays current while its code and inputs do, since current compares only those. Clients call it `cancelled`, as they call a current failure `failed`.
 - A **binding** is a value a running engine exposes for a client to commit, at a runtime and a revision.
 - A **guide** is guidance for agents a host declares on its catalog stream, layered per notebook by `Guide.compose`.
 - A **document change group** is the core's unit of a live edit: the changed cells and their syntax, ending with the `document` they belong to.

@@ -11,7 +11,9 @@
  * binding, while its results and their variables stay published. A restart ends the
  * runtime and publishes its replacement `starting`. So does a reset, which an engine
  * reports when it terminated a worker that ignored an interrupt and so lost every
- * value the runtime held, as `Worker.ts` does.
+ * value the runtime held, as `Worker.ts` does. An interrupt that the worker heeds ends the
+ * execution and leaves the runtime as it is. An execution that ends unfinished, by either,
+ * is cancelled: it bound nothing, though nothing it recorded changed.
  *
  * A cell's previous result stays published while its next execution runs and until the
  * host drops it, one event after the next one completed. The protocol lets the host
@@ -22,14 +24,15 @@
  * Freshness is the protocol's: a result is current exactly when its fingerprint matches
  * its cell and every revision it read is still bound by a current execution, whatever
  * the runtime does. Residency is the client's: a cell is up to date, current and live, only
- * if the live runtime executed it and holds the values it bound and read. After a
+ * if the live runtime executed it to its end and holds the values it bound and read. After a
  * restart nothing is therefore up to date until it runs again.
  *
  * @covers packages/@mori-clients/src/Freshness.ts#cellExecutions baeaa9528277e04f
  * @covers packages/@mori-clients/src/Freshness.ts#compute 48946b09e17c0f03
  * @covers packages/@mori-clients/src/Freshness.ts#boundSince d8655b309989dee2
  * @covers packages/@mori-clients/src/Freshness.ts#residency c972689d3ecbf1c1
- * @covers packages/@mori-clients/src/Freshness.ts#needsRun 7a246a7768412c62
+ * @covers packages/@mori-clients/src/Freshness.ts#isCancelled b950d8b2b49c1a9a
+ * @covers packages/@mori-clients/src/Freshness.ts#needsRun d607c0b5d0f20c9e
  * @covers packages/@mori-clients/src/internal/executions.ts 3c992a5583844009
  * @covers packages/@mori-clients/src/Session.ts#reduceNotebook 8abe3cd672db1b2f
  * @covers packages/@mori-core/src/internal/executions.ts#Executions.plan d7e050ba46a51517
@@ -47,6 +50,7 @@
  * @mutation ignoresEdits currentIsTheProtocolsVerdict A result would stay current after an edit of its cell.
  * @mutation keepsItsPlace currentIsTheProtocolsVerdict A new result that arrived before the one it replaces would keep its place before it.
  * @mutation missesTheEnd upToDateOnlyFromTheLiveRuntime Results of a runtime that stopped would need no run.
+ * @mutation missesTheCancel upToDateRanToItsEnd A cell whose run was cancelled would need no run.
  * @mutation keepsTheRuntime upToDateHoldsItsBindings A runtime that lost its values would keep its id instead of being replaced.
  * @mutation keepsTheRevision upToDateReadsWhatTheRuntimeHolds A cell's new value would be published under the revision of its old one.
  * @module
@@ -59,6 +63,7 @@ const variant = "none" as
   | "ignoresEdits"
   | "keepsItsPlace"
   | "missesTheEnd"
+  | "missesTheCancel"
   | "keepsTheRuntime"
   | "keepsTheRevision";
 
@@ -69,7 +74,7 @@ interface Execution {
   readonly id: string;
   readonly runtime: string;
   readonly fingerprint: number;
-  readonly status: "running" | "completed";
+  readonly status: "running" | "completed" | "cancelled";
   readonly dependsOn: Record<string, Freshness.Revision | null>;
   // The ticks of the model's clock at which it started and completed.
   readonly startedAt: number;
@@ -124,7 +129,12 @@ const record = (cell: CellId, execution: Execution): Freshness.Execution => ({
           status: "completed",
           started_at: timestamp(execution.startedAt),
           completed_at: timestamp(execution.completedAt),
-          outcome: { kind: "succeeded" },
+          outcome: {
+            kind:
+              execution.status === "cancelled" && variant !== "missesTheCancel"
+                ? "cancelled"
+                : "succeeded",
+          },
           depends_on: execution.dependsOn,
         },
 });
@@ -139,13 +149,18 @@ const publish = (cell: CellId, execution: Execution) => {
       : Executions.publish(new Map(held), published);
 };
 
-/** endRuntime(): completes the unfinished execution and forgets every binding. */
-const end = () => {
+/** interrupt(): cancels the unfinished execution, which bound and recorded nothing. */
+const cancel = () => {
   const cell = running();
   const execution = cell === undefined ? null : (latest.get(cell) ?? null);
   if (cell !== undefined && execution !== null) {
-    publish(cell, { ...execution, status: "completed", completedAt: tick() });
+    publish(cell, { ...execution, status: "cancelled", completedAt: tick() });
   }
+};
+
+/** endRuntime(): cancels the unfinished execution and forgets every binding. */
+const end = () => {
+  cancel();
   namespace = "none";
   status = "ended";
 };
@@ -277,6 +292,14 @@ export const finish = () => {
   });
 };
 
+/** The backend reports that the worker heeded an interrupt. */
+export const interrupt = () => {
+  if (status !== "ready" || running() === undefined) {
+    return;
+  }
+  cancel();
+};
+
 /** `execution.removed`: the host drops the result that the new one replaced. */
 export const retire = () => {
   if (retained === null || running() !== undefined) {
@@ -376,7 +399,7 @@ const protocolCurrent = (cell: CellId): boolean => {
   if (
     execution === null ||
     execution === undefined ||
-    execution.status !== "completed" ||
+    execution.status === "running" ||
     execution.fingerprint !== fingerprint.get(cell)
   ) {
     return false;
@@ -416,6 +439,10 @@ export const upToDateOnlyFromTheLiveRuntime = () =>
     (cell) =>
       !upToDate(cell) || (latest.get(cell)?.runtime === runtime && status !== "ended"),
   );
+
+/** Only an execution that ran to its end leaves its cell up to date. */
+export const upToDateRanToItsEnd = () =>
+  cells.every((cell) => !upToDate(cell) || latest.get(cell)?.status === "completed");
 
 /** An up-to-date `a` is the execution the live namespace binds `x` to. */
 export const upToDateHoldsItsBindings = () =>
