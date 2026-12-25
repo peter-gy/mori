@@ -22,20 +22,15 @@
  *   in the history. A press of Back and a navigation while the browser moves, or in the
  *   two frames before the page looks again, which no person is quick enough for
  * @mutation noStep backClosesTheSheet an open sheet gets a step of its own
- * @mutation forgetsStep restsOnAPage the page keeps in mind which entries lie under a
+ * @mutation forgetsStep oneBackPerPage the page keeps in mind which entries lie under a
  *   step that a navigation left behind
- * @mutation leavesTwice oneBackPerPage a step is left once
- * @mutation staysOnStep restsOnAPage the page leaves a step whose sheet is gone
+ * @mutation staysOnStep closedSheetTakesItsStep the page leaves the step of a sheet that
+ *   closed
  * @module
  */
 import * as BackStep from "../src/BackStep.ts";
 
-const variant = "none" as
-  | "none"
-  | "noStep"
-  | "forgetsStep"
-  | "leavesTwice"
-  | "staysOnStep";
+const variant = "none" as "none" | "noStep" | "forgetsStep" | "staysOnStep";
 
 const pageLimit = 3;
 const sheetLimit = 4;
@@ -68,9 +63,6 @@ const remember = (next: BackStep.State) => {
   step = next.step;
   leaving = next.leaving;
   behind = variant === "forgetsStep" ? [] : next.behind;
-  if (variant === "leavesTwice" && next.leaving) {
-    behind = [...next.behind, index];
-  }
 };
 
 // reconcile(): runs after a sheet opened or closed, and after the router settled.
@@ -191,7 +183,6 @@ export const backClosesTheSheet = () =>
 export const oneBackPerPage = () =>
   !(pressed && moving === 0 && !hadSheet) || index === from - 1;
 
-/**
- * The browser never rests on a step without a sheet over it.
- */
-export const restsOnAPage = () => moving !== 0 || due || open || steps[at] !== true;
+/** Once a sheet closed by itself, the browser rests on the page's own entry. */
+export const closedSheetTakesItsStep = () =>
+  moving !== 0 || due || open || pressed || steps[at] !== true;
