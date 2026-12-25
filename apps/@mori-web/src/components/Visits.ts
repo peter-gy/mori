@@ -15,6 +15,8 @@ import { SharedStorage } from "./SharedStorage.ts";
 /** A document by the names a person knows. */
 export const Visit = Schema.Struct({
   host: Schema.String,
+  /** Its id, which outlasts a new name but not a restart of its host. */
+  id: Schema.String,
   /** Its path, or its name when it has no file. */
   document: Schema.String,
 });
@@ -51,18 +53,39 @@ const change = (next: (kept: Kept) => Kept) =>
     Effect.as(Component.noop),
   );
 
-const same = (a: Visit, b: Visit) => a.host === b.host && a.document === b.document;
+/** Whether two visits led to one document, which may have got a new name in between. */
+const same = (a: Visit, b: Visit) =>
+  a.host === b.host && (a.id === b.id || a.document === b.document);
 
-/** The document `notebook` of a host as a {@link Visit}. */
-export const visitOf = (
-  host: string,
-  notebook: { readonly name: string; readonly path: string | null },
-): Visit => ({ host, document: notebook.path ?? notebook.name });
+/** Whether a visit still says what the document is called. */
+export const isCurrent = (visit: Visit | null, now: Visit) =>
+  visit !== null &&
+  visit.host === now.host &&
+  visit.id === now.id &&
+  visit.document === now.document;
+
+interface Document {
+  readonly id: string;
+  readonly name: string;
+  readonly path: string | null;
+}
+
+/** A document of a host as a {@link Visit}. */
+export const visitOf = (host: string, { id, name, path }: Document): Visit => ({
+  host,
+  id,
+  document: path ?? name,
+});
+
+/** The document a visit led to, among those its host serves now. */
+export const find = <D extends Document>(visit: Visit, served: ReadonlyArray<D>) =>
+  served.find(({ id }) => id === visit.id) ??
+  served.find(({ name, path }) => (path ?? name) === visit.document);
 
 /** Reads what the launcher remembers. */
 export const ReadKept = Command.make("ReadKept", { args: {} }, () => sharing(read));
 
-/** Remembers that a document was opened. */
+/** Remembers that a document was opened, or got a new name since. */
 export const KeepVisit = Command.make(
   "KeepVisit",
   { args: { visit: Visit } },
