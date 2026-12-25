@@ -77,7 +77,8 @@
     opacity var(--duration) var(--ease);
 }
 
-.nb-cell:is(:hover, :has(.media-frame[data-pointer])) .nb-state {
+/* The state's own color outranks this one, so pointing at a cell never hides its state. */
+.nb-cell:where(:hover, :has(.media-frame[data-pointer])) .nb-state {
   background-color: color-mix(in srgb, var(--tone-current) 34%, transparent);
 }
 
@@ -111,6 +112,10 @@
 
 .nb-cell[data-status="running"] .nb-state {
   background: var(--tone-running);
+}
+
+.nb-cell[data-status="cancelled"] .nb-state {
+  background: var(--tone-unexecuted);
 }
 
 .nb-cell[data-status="unexecuted"] .nb-state {
