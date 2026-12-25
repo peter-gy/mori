@@ -76,7 +76,7 @@ const tools = Handlers.layer.pipe(
 
 ## WebMCP in the browser
 
-`WebMcp.register` registers a toolkit on the page's WebMCP provider for as long as its scope stays open and does nothing in browsers without [WebMCP](https://webmachinelearning.github.io/webmcp/). It supports W3C `window.toolManager` (`ToolManagerTool` with `naturalLanguageProperties`, `title`, `inputSchema`, `outputSchema`, and `annotations`) as well as Chromium's `document.modelContext` and `navigator.modelContext`.
+`WebMcp.register` registers a toolkit on the page's WebMCP provider for as long as its scope stays open and does nothing in browsers without [WebMCP](https://webmachinelearning.github.io/webmcp/). It supports W3C `window.toolManager` (`ToolManagerTool` with `naturalLanguageProperties`, `title`, `inputSchema`, `outputSchema`, and `annotations`) as well as Chromium's `document.modelContext` and `navigator.modelContext`. `Provider.Current` finds that provider without loading the toolkit, so the web app loads its tools only in a browser that has an agent.
 
 `bound` strips the required `host` and `notebook` from the tools and fills them on each call. `catalog` keeps its optional `host`, and a `guide` without a target is the one for the notebook the page shows. `notebook_save`'s `decisions` is withheld so only the person resolves file conflicts in the page. `offered` streams the target's advertised operations so tools register and unregister without interrupting running calls.
 

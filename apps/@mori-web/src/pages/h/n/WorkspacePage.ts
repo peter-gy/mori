@@ -1238,7 +1238,7 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
               ? []
               : undefined
             : [...live.operations].sort();
-        const route = Agent.workspaceRoute($.props.target);
+        const route = Bridge.workspaceRoute($.props.target);
         const offered =
           operations === undefined ? null : `${route} ${operations.join(" ")}`;
         const offering =

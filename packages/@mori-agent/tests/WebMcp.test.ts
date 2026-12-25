@@ -6,18 +6,19 @@ import { vi } from "vite-plus/test";
 import * as Calls from "../src/Calls.ts";
 import * as Failure from "../src/Failure.ts";
 import * as Tools from "../src/Tools.ts";
+import * as Provider from "../src/Provider.ts";
 import * as WebMcp from "../src/WebMcp.ts";
 
 /** A model context that keeps what the page registered, as a browser would. */
 const fakeContext = () => {
   const registered = new Map<
     string,
-    { readonly tool: WebMcp.Definition; readonly signal: AbortSignal }
+    { readonly tool: Provider.Definition; readonly signal: AbortSignal }
   >();
   const waits: Array<Promise<void>> = [];
   /** Each registration as `+name` and each unregistration as `-name`, in order. */
   const changes = Effect.runSync(Queue.unbounded<string>());
-  const context: WebMcp.ModelContext = {
+  const context: Provider.ModelContext = {
     registerTool: (tool, { signal }) => {
       registered.set(tool.name, { tool, signal });
       Queue.offerUnsafe(changes, `+${tool.name}`);
@@ -44,9 +45,9 @@ const fakeContext = () => {
 const fakeToolManager = () => {
   const registered = new Map<
     string,
-    { readonly tool: WebMcp.ToolManagerTool; readonly signal: AbortSignal }
+    { readonly tool: Provider.ToolManagerTool; readonly signal: AbortSignal }
   >();
-  const manager: WebMcp.ToolManager = {
+  const manager: Provider.ToolManager = {
     registerTool: (tool, { signal }) => {
       registered.set(tool.name, { tool, signal });
       return Promise.resolve();
@@ -120,7 +121,7 @@ const registerIn = (
     const scope = yield* Scope.make();
     yield* WebMcp.register(toolkit, options).pipe(
       Effect.provide(layer),
-      Effect.provideService(WebMcp.CurrentProvider, WebMcp.modelContext(fake.context)),
+      Effect.provideService(Provider.Current, Provider.modelContext(fake.context)),
       Scope.provide(scope),
     );
     return scope;
@@ -159,7 +160,7 @@ it.live("registers on W3C window.toolManager with naturalLanguageProperties", ()
     const scope = yield* Scope.make();
     yield* WebMcp.register(toolkit, { bound: { host: "sql", notebook: "n1" } }).pipe(
       Effect.provide(handlers([])),
-      Effect.provideService(WebMcp.CurrentProvider, WebMcp.toolManager(fake.manager)),
+      Effect.provideService(Provider.Current, Provider.toolManager(fake.manager)),
       Scope.provide(scope),
     );
 
@@ -190,7 +191,7 @@ it.live("registers nothing in a page without WebMCP", () =>
   Effect.gen(function* () {
     yield* WebMcp.register(toolkit).pipe(
       Effect.provide(handlers([])),
-      Effect.provideService(WebMcp.CurrentProvider, undefined),
+      Effect.provideService(Provider.Current, undefined),
       Effect.scoped,
     );
   }),
@@ -340,11 +341,11 @@ it.live("saves with the person's decision and drops one a caller passes", () =>
 
 it.live("registers on Chrome 149's navigator.modelContext and runs its calls", () =>
   Effect.gen(function* () {
-    const registered = new Map<string, WebMcp.Definition>();
+    const registered = new Map<string, Provider.Definition>();
     vi.stubGlobal("navigator", {
       modelContext: {
         registerTool: (
-          tool: WebMcp.Definition,
+          tool: Provider.Definition,
           { signal }: { signal: AbortSignal },
         ) => {
           registered.set(tool.name, tool);

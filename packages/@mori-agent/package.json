@@ -11,6 +11,7 @@
     "./Instructions": "./src/Instructions.ts",
     "./Local": "./src/Local.ts",
     "./Mcp": "./src/Mcp.ts",
+    "./Provider": "./src/Provider.ts",
     "./Reads": "./src/Reads.ts",
     "./Shell": "./src/Shell.ts",
     "./Tools": "./src/Tools.ts",
