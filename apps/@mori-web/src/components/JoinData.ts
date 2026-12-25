@@ -8,6 +8,7 @@ import * as Host from "@mori/view/Host";
 import { Schema } from "effect";
 import { AsyncResult } from "effect/reactivity";
 import { AppRoute } from "../routes.ts";
+import "./data-import.css";
 
 const Message = UiSchema.TaggedEnum({
   Opened: {},
@@ -218,6 +219,12 @@ export const JoinData = Def.make({
                             ),
                         ),
                       ],
+                  // The field cuts off a long path, so the whole of it stands here.
+                  first !== undefined &&
+                    sourceLabel(first).length > 32 &&
+                    h.p
+                      .class("data-import-choice")
+                      .children(`Source 1 is ${first.path ?? first.name}.`),
                   error !== "" &&
                     h.p.class("form-error").attr("role", "alert").children(error),
                   h.div.class("dialog-actions").children(
