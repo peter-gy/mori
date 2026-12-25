@@ -1,3 +1,4 @@
+import * as Query from "@mori/relations/Query";
 import { expect, it } from "@effect/vitest";
 import * as Bundle from "@mori/protocol/Bundle";
 import * as Http from "@mori/protocol/Http";
@@ -105,5 +106,7 @@ it("keeps the digits of an id that a JavaScript number would round", () => {
   expect(object.media.data).toContain(id);
   expect(JSON.stringify(table.media)).toContain(id);
   expect(JSON.stringify(table.media)).toContain("0.00002");
-  expect(table.rows?.data).toEqual([[id, "0.00002"]]);
+  expect(
+    table.rows && Query.query(table.rows, { kind: "page", offset: 0, limit: 10 }),
+  ).toMatchObject({ rows: [[id, "0.00002"]] });
 });

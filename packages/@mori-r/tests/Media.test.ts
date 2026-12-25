@@ -1,5 +1,6 @@
 import * as Chart from "@mori/design/Chart";
 import { describe, expect, it } from "@effect/vitest";
+import * as Query from "@mori/relations/Query";
 import * as Media from "../src/internal/media.ts";
 
 describe("R media", () => {
@@ -36,23 +37,58 @@ describe("R media", () => {
   });
 
   it("renders relation snapshots and HTML fallback tables", () => {
-    const built = Media.relation({
-      columns: ["species", "mass_g"],
-      numeric: ["mass_g"],
-      rows: [
-        { species: "NaN", mass_g: "NaN" },
-        { species: "Adelie", mass_g: 3700 },
-      ],
-    });
+    const species = Buffer.from('["NaN","Adelie",null,"Gentoo"]');
+    const mass = Buffer.from(new Float64Array([Number.NaN, 3700, 0, 5000.5]).buffer);
+    // R's NA is the NaN whose low word is 1954.
+    mass.writeUInt32LE(1954, 16);
+    mass.writeUInt32LE(0x7f_f0_00_00, 20);
+    const year = Buffer.from(new Int32Array([2007, 2008, 2009, -(2 ** 31)]).buffer);
+    const built = Media.relation(
+      {
+        rows: 4,
+        path: "unused",
+        columns: [
+          { name: "species", kind: "json", bytes: species.length, numeric: false },
+          { name: "mass_g", kind: "double", bytes: mass.length, numeric: true },
+          { name: "year", kind: "integer", bytes: year.length, numeric: true },
+        ],
+      },
+      Buffer.concat([species, mass, year]),
+    );
 
     expect(built.output.mimetype).toBe("text/html");
     expect(built.output.data).toContain("Adelie");
-    expect(built.output.data).toContain("2 rows × 2 columns");
-    expect(built.rows?.columns.map((c) => c.name)).toEqual(["species", "mass_g"]);
-    expect(built.rows?.columns.map((c) => c.type)).toEqual(["string", "number"]);
-    expect(built.rows?.data).toEqual([
-      ["NaN", "NaN"],
-      ["Adelie", "3700"],
+    expect(built.output.data).toContain("4 rows × 3 columns");
+    expect(built.rows?.columns).toEqual([
+      { name: "species", type: "string" },
+      { name: "mass_g", type: "number" },
+      { name: "year", type: "number" },
     ]);
+    expect(
+      built.rows && Query.query(built.rows, { kind: "page", offset: 0, limit: 10 }),
+    ).toMatchObject({
+      rows: [
+        ["NaN", "NaN", "2007"],
+        ["Adelie", "3700", "2008"],
+        [null, null, "2009"],
+        ["Gentoo", "5000.5", null],
+      ],
+    });
+  });
+
+  it("draws the first rows of a table too large to page, and says why", () => {
+    const n = Buffer.from(new Int32Array([1, 2]).buffer);
+    const { output, rows } = Media.relation(
+      {
+        rows: 2_000_000,
+        path: "unused",
+        columns: [{ name: "n", kind: "integer", bytes: n.length, numeric: true }],
+      },
+      n,
+    );
+
+    expect(rows).toBeUndefined();
+    expect(output.data).toContain("2,000,000 rows × 1 column, showing the first 50");
+    expect(output.data).toContain("The table has more than 1,000,000 rows, so");
   });
 });

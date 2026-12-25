@@ -57,7 +57,7 @@ const signals = new Int32Array(shared.signals);
 const revisions = new Map<string, { executionId: string; update: number }>();
 const namespace = new Map<string, unknown>();
 
-const post = (reply: Messages.Reply) => port?.postMessage(reply);
+const post = (reply: Messages.Reply) => Messages.send(port, reply);
 const write = Console.writer(shared.console, () => post({ kind: "console" }));
 
 /** The execution code runs for, and the generation it stops at. */

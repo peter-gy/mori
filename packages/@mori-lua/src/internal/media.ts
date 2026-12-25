@@ -1,13 +1,11 @@
 /**
  * Turns what the Lua prelude produces into bytes and markup the protocol carries:
- * PNG images for canvas pixels, an HTML table for records, and Lua literals for the
+ * PNG images for canvas pixels, and Lua literals for the
  * JSON values a runtime binds.
  *
  * @module
  */
 import * as NodeZlib from "node:zlib";
-import type * as Rows from "@mori/relations";
-import { renderTable } from "@mori/relations/Html";
 import { Predicate } from "effect";
 import type { Schema } from "effect";
 import { quote } from "../Analysis.ts";
@@ -75,12 +73,6 @@ export function png(cols: number, rows: number, hex: string): string {
 
 /** A record of an imported value. */
 type Row = { readonly [column: string]: Schema.Json };
-
-/** Renders records as an HTML table of the first 50 rows, for clients without relations. */
-export const table = (
-  records: ReadonlyArray<Rows.RecordRow>,
-  columns: ReadonlyArray<string>,
-): string => renderTable(records, { columns });
 
 const plain = (value: unknown): value is Row =>
   Predicate.isObject(value) &&

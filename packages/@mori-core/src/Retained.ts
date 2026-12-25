@@ -9,33 +9,15 @@
  * @module
  */
 import * as Relations from "@mori/protocol/Relations";
-import type * as Rows from "@mori/relations";
+import * as Rows from "@mori/relations";
 import { unviewed } from "@mori/relations/Html";
 import * as Query from "@mori/relations/Query";
 import { Effect } from "effect";
 import * as Backend from "./Backend.ts";
 import type * as Protocol from "./Protocol.ts";
 
-/** The bytes one notebook's tables may take, by {@link sizeOf}. */
+/** The bytes one notebook's tables may take, by `Rows.sizeOf`. */
 export const limit = 256 * 1024 * 1024;
-
-/** What a string takes beside its text. */
-const cellBytes = 16;
-
-/** About how many bytes of memory a table's rows take. */
-export function sizeOf(rows: Rows.Snapshot): number {
-  let size = 0;
-
-  for (const table of [rows.data, rows.json ?? []]) {
-    for (const row of table) {
-      for (const cell of row) {
-        size += cell === null ? 0 : cellBytes + cell.length;
-      }
-    }
-  }
-
-  return size;
-}
 
 /** An execution's output and the rows of the table it shows, if it shows one. */
 export interface Shown {
@@ -76,7 +58,7 @@ export function make(capacity: number = limit): Tables {
       if (rows === undefined) {
         return Backend.Event.OutputDisplayed({ executionId, media });
       }
-      const size = sizeOf(rows);
+      const size = Rows.sizeOf(rows);
       let used = size;
 
       for (const table of held.values()) {
@@ -88,7 +70,7 @@ export function make(capacity: number = limit): Tables {
         return Backend.Event.OutputDisplayed({
           executionId,
           media: unviewed(
-            media ?? { mimetype: "text/plain", data: `${rows.data.length} rows` },
+            media ?? { mimetype: "text/plain", data: `${rows.rows} rows` },
             `The tables of this document would take more than ${capacity / 1024 / 1024} MiB`,
           ),
         });
@@ -101,7 +83,7 @@ export function make(capacity: number = limit): Tables {
         relation: {
           revision: Relations.Revision.make(executionId),
           columns: rows.columns,
-          rows: rows.data.length,
+          rows: rows.rows,
         },
       });
     },

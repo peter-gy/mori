@@ -479,20 +479,49 @@ scale_fill_mori <- function(...) {
   if (is.na(val)) NULL else val
 }
 
-.mori_df_rows <- function(df) {
-  norm <- .mori_normalize_df(df)
-  cols <- names(norm)
-  n <- nrow(norm)
-  numeric <- as.list(cols[vapply(norm, is.numeric, logical(1))])
-  if (n == 0L) {
-    return(list(columns = as.list(cols), numeric = numeric, rows = list()))
+# The most a table may hold for people to page it, as `Rows.refusal` in `@mori/relations`
+# says. The host gets the first rows of a larger one, which it draws.
+.mori_holds <- function(rows, columns) {
+  rows <= 1000000 && columns <= 2048 && rows * columns * 8 <= 128 * 1024^2
+}
+.mori_drawn <- 50L
+
+# Writes the columns of a data frame one after another to a file of its own, which the
+# host reads and deletes. Numbers travel as the bytes R keeps, where NA stays apart from
+# NaN, and any other column as one JSON array.
+.mori_frame <- function(df) {
+  rows <- nrow(df)
+  if (!.mori_holds(rows, ncol(df))) {
+    df <- utils::head(as.data.frame(df, stringsAsFactors = FALSE), .mori_drawn)
   }
-  rows <- lapply(seq_len(n), function(i) {
-    row <- lapply(cols, function(col) .mori_cell(norm[[col]][[i]]))
-    names(row) <- cols
-    row
+  norm <- .mori_normalize_df(df)
+  shown <- nrow(norm)
+  path <- tempfile("table-")
+  out <- file(path, "wb")
+  written <- FALSE
+  # An interrupt leaves no file behind, since the host never hears of it.
+  on.exit({
+    close(out)
+    if (!written) unlink(path)
+  }, add = TRUE)
+  columns <- lapply(seq_along(norm), function(i) {
+    col <- norm[[i]]
+    plain <- is.atomic(col) && !is.object(col) && is.null(dim(col))
+    if (plain && is.numeric(col)) {
+      size <- if (is.integer(col)) 4L else 8L
+      writeBin(as.vector(col), out, size = size, endian = "little")
+      kind <- if (is.integer(col)) "integer" else "double"
+      return(list(name = names(norm)[[i]], kind = kind, bytes = size * shown, numeric = TRUE))
+    }
+    if (!plain || is.complex(col)) {
+      col <- lapply(seq_len(shown), function(row) .mori_cell(norm[[i]][[row]]))
+    }
+    text <- charToRaw(enc2utf8(.mori_encode(I(col))))
+    writeBin(text, out)
+    list(name = names(norm)[[i]], kind = "json", bytes = length(text), numeric = is.numeric(norm[[i]]))
   })
-  list(columns = as.list(cols), numeric = numeric, rows = rows)
+  written <- TRUE
+  list(rows = rows, path = path, columns = columns)
 }
 
 .mori_is_plot_object <- function(val) {
@@ -837,7 +866,7 @@ scale_fill_mori <- function(...) {
         output_alt <- rendered$alt
       }
     } else if (is.data.frame(last_val)) {
-      output_table <- .mori_df_rows(last_val)
+      output_table <- .mori_frame(last_val)
     } else if (is.atomic(last_val) && length(last_val) == 1L && is.null(attributes(last_val))) {
       # One plain value reads as itself, as other engines show it, without `[1]`.
       output_media <- list(mimetype = "text/plain", data = if (is.na(last_val)) "NA" else format(last_val))

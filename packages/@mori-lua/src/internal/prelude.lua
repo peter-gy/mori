@@ -3,7 +3,8 @@
 -- The worker hands in three host functions and the chart theme: `stopped` answers
 -- whether the running execution was interrupted or cancelled, `write` appends console
 -- text, `png` encodes RGB pixels as a base64 PNG, and `theme` holds the light colors
--- and stylesheet of `@mori/design/Chart`. `NAN` is the text that stands for NaN in rows. The prelude answers the entry points the worker
+-- and stylesheet of `@mori/design/Chart`. `NAN` is the text that stands for NaN in exported rows. `tableOf` and
+-- `columnOf` take the rows a cell shows, where the key `EXACT` marks a number JSON cannot hold. The prelude answers the entry points the worker
 -- calls, which take and return strings so values never cross the boundary as
 -- wasmoon proxies.
 --
@@ -11,7 +12,7 @@
 -- environment that holds the values of the names it reads and falls back to the
 -- globals, so a cell's global assignments stay in that environment until the
 -- execution binds them.
-local stopped, write, png, theme, NAN = ...
+local stopped, write, png, tableOf, columnOf, theme, NAN, EXACT = ...
 
 local NS = {}
 local INTERRUPTED = setmetatable({}, { __tostring = function() return "Interrupted" end })
@@ -404,30 +405,50 @@ local function encode(value, strict, limits)
   return table.concat(parts)
 end
 
--- Encodes rows as JSON records whose fields follow the rows' columns.
-local function encodeRecords(rows)
+-- Hands the host a table of rows, one JSON array for each column, so no row and no field
+-- name is written more than once. The host answers how many rows it takes, which are the
+-- first ones of a table too large to keep. A number JSON cannot spell exactly, or that is
+-- not finite, travels as an object whose one key is the host's secret, and the column is
+-- marked for it.
+local function sendRows(rows)
   local columns = columnsOf(rows)
-  local parts = { "[" }
-  for index, row in ipairs(rows) do
-    if index > 1 then
-      parts[#parts + 1] = ","
-    end
-    parts[#parts + 1] = "{"
-    local first = true
-    for _, column in ipairs(columns) do
-      local field = row[column]
-      if field ~= nil then
-        if not first then
-          parts[#parts + 1] = ","
+  local count = tableOf(rawlen(rows), #columns)
+  local limits = { depth = 8, items = 200 }
+  for _, column in ipairs(columns) do
+    -- Texts repeat in a column, and `table.concat` writes an integer as it is.
+    local parts, texts, marked = {}, {}, false
+    for index = 1, count do
+      local field = rows[index][column]
+      local kind = type(field)
+      local text
+      if field == nil then
+        text = "null"
+      elseif kind == "number" then
+        if math.type(field) == "integer" then
+          text = field
+          if field > 9007199254740991 or field < -9007199254740991 then
+            marked, text = true, '{"' .. EXACT .. '":"' .. field .. '"}'
+          end
+        elseif field ~= field or field == math.huge or field == -math.huge then
+          marked, text = true, '{"' .. EXACT .. '":"' .. spelled(field) .. '"}'
+        else
+          text = string.format("%.17g", field)
         end
-        first = false
-        parts[#parts + 1] = jsonString(column) .. ":" .. encode(field, false, { depth = 8, items = 200, nan = type(field) == "number" and NAN or nil })
+      elseif kind == "string" then
+        text = texts[field]
+        if text == nil then
+          text = jsonString(field)
+          texts[field] = text
+        end
+      elseif kind == "boolean" then
+        text = field and "true" or "false"
+      else
+        text = encode(field, false, limits)
       end
+      parts[index] = text
     end
-    parts[#parts + 1] = "}"
+    columnOf(column, marked, "[" .. table.concat(parts, ",") .. "]")
   end
-  parts[#parts + 1] = "]"
-  return table.concat(parts), columns
 end
 
 local function typeName(value)
@@ -968,30 +989,31 @@ local function lines(text)
   return found
 end
 
--- The display of a value: its media, and records as JSON when it is a table of rows.
+-- The display of a value as media. A table of rows goes to the host, which draws it.
 local function display(value)
   if value == nil then
-    return "null", nil
+    return "null"
   end
   local meta = getmetatable(value)
   if meta == Canvas then
-    return string.format('{"mimetype":"image/svg+xml","data":%s}', jsonString(svg(value))), nil
+    return string.format('{"mimetype":"image/svg+xml","data":%s}', jsonString(svg(value)))
   elseif meta == Media then
-    return string.format('{"mimetype":%s,"data":%s}', jsonString(value.mimetype), jsonString(value.data)), nil
+    return string.format('{"mimetype":%s,"data":%s}', jsonString(value.mimetype), jsonString(value.data))
   end
   local kind = type(value)
   if kind == "string" then
-    return string.format('{"mimetype":"text/plain","data":%s}', jsonString(value)), nil
+    return string.format('{"mimetype":"text/plain","data":%s}', jsonString(value))
   elseif kind == "number" or kind == "boolean" then
-    return string.format('{"mimetype":"text/plain","data":%s}', jsonString(number(value) or spelled(value))), nil
+    return string.format('{"mimetype":"text/plain","data":%s}', jsonString(number(value) or spelled(value)))
   elseif kind == "table" then
     if isRecords(value) then
-      return "null", (encodeRecords(value))
+      sendRows(value)
+      return "null"
     end
     return string.format('{"mimetype":"application/json","data":%s}',
-      jsonString(encode(value, false, { depth = 8, items = 200 }))), nil
+      jsonString(encode(value, false, { depth = 8, items = 200 })))
   end
-  return string.format('{"mimetype":"text/plain","data":%s}', jsonString(preview(value))), nil
+  return string.format('{"mimetype":"text/plain","data":%s}', jsonString(preview(value)))
 end
 
 -- The cell frames of an error's stack, innermost first. Only the innermost levels
@@ -1069,15 +1091,15 @@ local function evaluate(source, chunkname, inputs, outputs, track)
   end
 
   -- The display and the previews may run the cell's metamethods, so the hook stays on.
-  local shown, media, records, variables
+  local shown, media, variables
   if ok then
-    shown, media, records, variables = raw.pcall(function()
-      local media, records = display(value)
+    shown, media, variables = raw.pcall(function()
+      local media = display(value)
       local variables = {}
       for _, name in ipairs(lines(outputs)) do
         variables[#variables + 1] = variable(name, defs[name])
       end
-      return media, records, variables
+      return media, variables
     end)
   end
   raw.sethook()
@@ -1106,8 +1128,8 @@ local function evaluate(source, chunkname, inputs, outputs, track)
   for _, name in ipairs(lines(outputs)) do
     NS[name] = defs[name]
   end
-  return string.format('{"status":"succeeded","output":%s,"records":%s,"variables":[%s]}', media,
-    records and jsonString(records) or "null", table.concat(variables, ",")), updated
+  return string.format('{"status":"succeeded","output":%s,"variables":[%s]}', media,
+    table.concat(variables, ",")), updated
 end
 
 --- Evaluates a compiled cell as `evaluate` does, answering one JSON object with the

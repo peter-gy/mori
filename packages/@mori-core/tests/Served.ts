@@ -211,6 +211,50 @@ export interface Notebook {
   readonly state: () => Promise<State>;
 }
 
+/**
+ * Runs `cell` of the one document `files` holds, whose value is a table, and answers the table's descriptor with the
+ * greatest row by the first column, as a client that sorts the table reads it.
+ */
+export async function greatest(
+  engine: Pick<Engine.Implementation, "host">,
+  files: Readonly<Record<string, string>>,
+  cell: string,
+) {
+  const s = await open(engine, files);
+
+  try {
+    const notebook = await s.notebook(Object.keys(files)[0] ?? "");
+
+    await notebook.start();
+    await notebook.run(cell);
+    const { execution, relation } = result(await notebook.state(), cell);
+
+    if (execution === undefined || relation === undefined) {
+      throw new Error(`Cell ${cell} shows no table`);
+    }
+    const page = await Effect.runPromise(
+      s.host.queryRelation(
+        Protocol.Schemas.NotebookId.make(notebook.id),
+        execution.id,
+        relation.revision,
+        {
+          kind: "page",
+          offset: 0,
+          limit: 1,
+          sort: [{ column: 0, direction: "desc" }],
+        },
+      ),
+    );
+
+    return {
+      relation: { columns: relation.columns, rows: relation.rows },
+      row: page.kind === "page" ? page.rows[0] : undefined,
+    };
+  } finally {
+    await s.close();
+  }
+}
+
 /** Serves `host` on a free loopback port to `token`, answering its API's URL and a stop. */
 async function listen(host: Host.Interface, token: string) {
   const app = Http.toWebHandler(Layer.succeed(Host.Service, host), { token });

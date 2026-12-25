@@ -6,12 +6,10 @@
  * @module
  */
 import * as Chart from "@mori/design/Chart";
-import * as Rows from "@mori/relations";
-import { renderTable, unviewed } from "@mori/relations/Html";
-import type { Schema } from "effect";
-
-/** A JSON record, as one row of a data frame holds it. */
-type Row = { readonly [column: string]: Schema.Json };
+import type * as Rows from "@mori/relations";
+import { present } from "@mori/relations/Html";
+import { Schema } from "effect";
+import type { Frame } from "./messages.ts";
 
 const escapeXml = (text: string) =>
   text.replaceAll(
@@ -178,33 +176,63 @@ export function themeSvg(raw: string, alt?: string): string {
   return svg;
 }
 
-/** A data frame as R sends it. */
-export interface Frame {
-  readonly columns: ReadonlyArray<string>;
-  /** The columns of numbers, where `NaN`, `Infinity`, and `-Infinity` arrive as text. */
-  readonly numeric: ReadonlyArray<string>;
-  readonly rows: ReadonlyArray<Row>;
+/** The low word of the NaN that R keeps for a missing double. */
+const missingWord = 1954;
+/** What R keeps for a missing integer. */
+const missingInteger = -(2 ** 31);
+
+/** The numbers of one column, of which R marks the missing ones. */
+function numbers(kind: "double" | "integer", bytes: ArrayBuffer): Rows.Numbers {
+  const words = new Int32Array(bytes);
+  const values = kind === "double" ? new Float64Array(bytes) : Float64Array.from(words);
+  let missing: Rows.Numbers["missing"] = null;
+
+  for (let row = 0; row < values.length; row++) {
+    const value = values[row];
+
+    if (
+      kind === "double"
+        ? Number.isNaN(value) && words[2 * row] === missingWord
+        : value === missingInteger
+    ) {
+      missing ??= new Uint8Array(values.length);
+      missing[row] = 1;
+    }
+  }
+
+  return { kind: "numbers", values, missing };
+}
+
+const decodeValues = Schema.decodeUnknownSync(
+  Schema.fromJsonString(Schema.declare(Array.isArray)),
+);
+
+/** Reads the columns of a frame out of the file the worker wrote. */
+function columnsOf({ columns }: Frame, file: Uint8Array): Array<Rows.Column> {
+  let at = 0;
+
+  return columns.map(({ name, kind, bytes, numeric }) => {
+    // A copy starts at a multiple of eight, as a view of doubles has to.
+    const part = new Uint8Array(file.subarray(at, at + bytes));
+
+    at += bytes;
+    if (kind !== "json") {
+      return { name, values: numbers(kind, part.buffer) };
+    }
+    const values: ReadonlyArray<unknown> = decodeValues(new TextDecoder().decode(part));
+
+    return {
+      name,
+      values: numeric
+        ? values.map((value) => (typeof value === "string" ? Number(value) : value))
+        : values,
+    };
+  });
 }
 
 /**
- * Builds a `@mori/relations` snapshot and HTML fallback from an R data frame. A table past
- * the snapshot's limits shows the fallback alone, with the reason.
+ * Builds a `@mori/relations` snapshot and HTML fallback from an R data frame, whose
+ * columns `file` holds.
  */
-export function relation({ columns, numeric, rows }: Frame) {
-  const numbers = new Set(numeric);
-  const records = rows.map((row) =>
-    Object.fromEntries(
-      Object.entries(row).map(([name, value]) => [
-        name,
-        numbers.has(name) && typeof value === "string" ? Number(value) : value,
-      ]),
-    ),
-  );
-  const output = { mimetype: "text/html", data: renderTable(records, { columns }) };
-
-  try {
-    return { output, rows: Rows.fromRecords(records) };
-  } catch (error) {
-    return { output: unviewed(output, error), rows: undefined };
-  }
-}
+export const relation = (frame: Frame, file: Uint8Array) =>
+  present(columnsOf(frame, file), frame.rows);

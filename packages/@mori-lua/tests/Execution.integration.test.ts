@@ -3,7 +3,7 @@ import * as Protocol from "@mori/core/Protocol";
 import * as Chart from "@mori/design/Chart";
 import { describe, expect, it } from "@effect/vitest";
 import { Effect } from "effect";
-import { cellFile, open, result } from "@mori/core/testing/Served";
+import { cellFile, greatest, open, result } from "@mori/core/testing/Served";
 import { implementation } from "../src/host.ts";
 
 const notebookFile = cellFile("--");
@@ -105,6 +105,31 @@ describe("outputs", () => {
           data: "LuaError: too far: 2\n    at helper, line 2 in explode\n    at caller, line 2",
         },
       },
+    });
+  });
+
+  it("keeps a table of 300,000 rows for the table viewer", async () => {
+    const code = [
+      "local rows = {}",
+      "for i = 1, 300000 do rows[i] = { id = i, name = 'n' .. i % 1000, value = i / 2 } end",
+      "rows",
+    ].join("\n");
+    const shown = await greatest(
+      implementation,
+      { "rows.lua": notebookFile({ rows: code }) },
+      "rows",
+    );
+
+    expect(shown).toEqual({
+      relation: {
+        columns: [
+          { name: "id", type: "number" },
+          { name: "name", type: "string" },
+          { name: "value", type: "number" },
+        ],
+        rows: 300_000,
+      },
+      row: ["300000", "n0", "150000"],
     });
   });
 
