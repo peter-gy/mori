@@ -9,6 +9,7 @@
   },
   "dependencies": {
     "@mori/agent": "workspace:*",
+    "@mori/brand": "workspace:*",
     "@mori/clients": "workspace:*",
     "@mori/compose": "workspace:*",
     "@mori/design": "workspace:*",

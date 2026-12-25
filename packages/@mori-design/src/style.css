@@ -806,23 +806,6 @@ samp {
   border-radius: 3px;
 }
 
-/* Wordmark */
-
-.md-wordmark {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  color: var(--ink);
-  font-size: 15px;
-  font-weight: 600;
-  letter-spacing: -0.015em;
-  text-decoration: none;
-}
-
-.md-wordmark svg {
-  display: block;
-}
-
 /* Form controls */
 
 .md-input {

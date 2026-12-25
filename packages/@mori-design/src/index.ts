@@ -118,36 +118,3 @@ export const EngineMark = <Msg>(
         : logos.map((logo) => Logo(h, logo, pixels))),
     );
 };
-
-/** mori's wordmark: three trees of a grove beside the name. */
-export const Wordmark = <Msg>(h: Pick<Html.H<Msg>, "span" | "svg" | "circle">) =>
-  h.span.class("md-wordmark").children(
-    h.svg
-      .attrs({
-        viewBox: "0 0 20 20",
-        width: "20",
-        height: "20",
-        "aria-hidden": "true",
-      })
-      .children(
-        h.circle.attrs({
-          cx: "6",
-          cy: "13",
-          r: "4",
-          fill: "var(--ink)",
-        }),
-        h.circle.attrs({
-          cx: "14",
-          cy: "13",
-          r: "4",
-          fill: "var(--ink)",
-        }),
-        h.circle.attrs({
-          cx: "10",
-          cy: "6.5",
-          r: "4",
-          fill: "var(--data-bright)",
-        }),
-      ),
-    "mori",
-  );

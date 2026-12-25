@@ -6,7 +6,8 @@
 import { Head, Router, UiSchema } from "effect/ui";
 import { Dialog, ToastProvider } from "effect/ui/kit";
 import { Html } from "effect/ui/html";
-import { Button, Dot, Icon, Logo, Tag, Wordmark } from "@mori/design";
+import * as Brand from "@mori/brand";
+import { Button, Dot, Icon, Logo, Tag } from "@mori/design";
 import { cellEngineLabel, cellLogo, engineOf, notebookFileLogo } from "../engines.ts";
 import type { LogoName } from "@mori/design";
 import * as Gateway from "@mori/view/Gateway";
@@ -425,7 +426,7 @@ export const LauncherPage = LauncherPageDef.make({
         h.a
           .class("app-home")
           .attr("href", AppRoute.print(AppRoute.Launcher()))
-          .children(Wordmark(h)),
+          .children(Brand.Lockup(h, { size: 22, label: "mori" })),
         h.div.class("app-bar-actions").children(
           h.props.canRegisterHosts &&
             Dialog(h, {

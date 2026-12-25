@@ -31,7 +31,7 @@ Each function takes the caller's `h` and returns the element's builder, so attri
 | `Tag(h, tone)` and `Dot(h, tone)`                                    | A rounded label and a 7 pixel dot in a result state's color.                                                                                                                                       |
 | `EngineMark(h, engine, size)`                                        | The logos of an engine side by side, from its id, label, and logos, such as DuckDB and SQLite for `sql`. An engine without logos draws as a server.                                                |
 | `Logo(h, name, size)`                                                | One logo at `size` pixels in its own colors. `isLogo` tells whether a name, such as one an engine declares, is a logo mori draws, and `logoLabel` names it.                                        |
-| `Card(h)`, `Label(h)`, `Kbd(h)`, `Wordmark(h)`                       | A white surface with a hairline edge, an uppercase group label, a key cap, and mori's wordmark.                                                                                                    |
+| `Card(h)`, `Label(h)`, `Kbd(h)`                                      | A white surface with a hairline edge, an uppercase group label, and a key cap. mori's own logo comes from [`@mori/brand`](../@mori-brand/README.md).                                               |
 
 ## Logos
 

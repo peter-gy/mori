@@ -42,6 +42,10 @@
   padding: 32px;
 }
 
+.gate-card > svg {
+  color: var(--ink);
+}
+
 .gate-body {
   display: grid;
   gap: 12px;
@@ -144,7 +148,7 @@
   align-items: center;
   gap: 10px;
   border-radius: var(--radius-sm);
-  color: inherit;
+  color: var(--ink);
   text-decoration: none;
 }
 
@@ -1258,12 +1262,6 @@
 }
 
 @media (max-width: 480px) {
-  /* The mark alone links home, leaving the crumbs room for their names. */
-  .ws-crumbs .md-wordmark {
-    gap: 0;
-    font-size: 0;
-  }
-
   .crumb-trigger {
     max-width: 100%;
   }

@@ -10,7 +10,8 @@
 import { Command, Component, Head, Router, Subscription, UiSchema } from "effect/ui";
 import { ToastProvider } from "effect/ui/kit";
 import { Html, HtmlHead } from "effect/ui/html";
-import { Button, Icon, Wordmark } from "@mori/design";
+import * as Brand from "@mori/brand";
+import { Button, Icon } from "@mori/design";
 import { LinkButton } from "@mori/design/Kit";
 import * as Gateway from "@mori/view/Gateway";
 import * as Host from "@mori/view/Host";
@@ -288,7 +289,7 @@ const root = <R, Services>(
           })
         : h.main.class("gate").children(
             h.div.class("gate-card md-card").children(
-              Wordmark(h),
+              Brand.Lockup(h, { size: 30, label: "mori" }),
               model._tag === "Opening"
                 ? h.p.class("md-caption").children("Opening document…")
                 : h.div.class("gate-body").children(
@@ -361,7 +362,7 @@ const root = <R, Services>(
             h.div
               .class("gate-card md-card")
               .children(
-                Wordmark(h),
+                Brand.Lockup(h, { size: 30, label: "mori" }),
                 model.session === "checking"
                   ? h.p.class("md-caption").children("Connecting to the gateway…")
                   : h.div

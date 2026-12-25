@@ -1,0 +1,15 @@
+{
+  "name": "@mori/brand",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./Files": "./src/Files.ts"
+  },
+  "scripts": {
+    "assets": "bun scripts/assets.ts"
+  },
+  "dependencies": {
+    "effect": "4.2.1"
+  }
+}

@@ -19,7 +19,8 @@
 import { Command, Head, Router, UiSchema } from "effect/ui";
 import { Dialog, Menu, Select, ToastProvider } from "effect/ui/kit";
 import { Html } from "effect/ui/html";
-import { Button, Dot, EngineMark, Icon, Logo, Wordmark } from "@mori/design";
+import * as Brand from "@mori/brand";
+import { Button, Dot, EngineMark, Icon, Logo } from "@mori/design";
 import { DangerButton } from "@mori/design/Kit";
 import { engineOf, notebookFileLogo } from "../../../engines.ts";
 import * as Gateway from "@mori/view/Gateway";
@@ -1265,7 +1266,7 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
                   href: AppRoute.print(AppRoute.Launcher()),
                   "aria-label": "All hosts",
                 })
-                .children(Wordmark(h)),
+                .children(Brand.Mark(h)),
               h.span.class("crumb-sep").attr("aria-hidden", "true").children("/"),
               HostSwitcher(h, model, hosts),
               h.span.class("crumb-sep").attr("aria-hidden", "true").children("/"),

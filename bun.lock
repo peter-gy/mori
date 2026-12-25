@@ -50,6 +50,7 @@
       "name": "@mori/web",
       "dependencies": {
         "@mori/agent": "workspace:*",
+        "@mori/brand": "workspace:*",
         "@mori/clients": "workspace:*",
         "@mori/compose": "workspace:*",
         "@mori/design": "workspace:*",
@@ -91,6 +92,12 @@
       },
       "devDependencies": {
         "@modelcontextprotocol/client": "2.6.0",
+      },
+    },
+    "packages/@mori-brand": {
+      "name": "@mori/brand",
+      "dependencies": {
+        "effect": "4.2.1",
       },
     },
     "packages/@mori-clients": {
@@ -463,6 +470,8 @@
     "@modelcontextprotocol/core": ["@modelcontextprotocol/core@2.6.0", "", { "dependencies": { "zod": "^4.2.0" } }, "sha512-FQ6rdYfD52Nn+wQCUYi+QpHNvFfiBobEcWyUYsWCo4gbmwHoaDwaTTjRQccRW7d4MtfQgdG1JlNlkGh5OzR5bA=="],
 
     "@mori/agent": ["@mori/agent@workspace:packages/@mori-agent"],
+
+    "@mori/brand": ["@mori/brand@workspace:packages/@mori-brand"],
 
     "@mori/cli": ["@mori/cli@workspace:apps/@mori-cli"],
 
