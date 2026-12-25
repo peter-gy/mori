@@ -5,6 +5,8 @@ import stylex from "@stylexjs/unplugin/vite";
 import * as Vite from "vite-plus";
 import { install } from "./install.ts";
 import client from "../../vendor/client/package.json";
+import { compress } from "./build/compress.ts";
+import { page } from "./build/page.ts";
 
 const workspaceRoot = NodePath.resolve(import.meta.dirname, "../..");
 
@@ -91,6 +93,8 @@ export default Vite.defineConfig({
     noticesPlugin,
     install,
     gatewayPlugin,
+    page,
+    compress,
   ],
   build: {
     outDir: "dist",
@@ -99,16 +103,6 @@ export default Vite.defineConfig({
       // render.html is the page a renderer loads into headless Chromium to hydrate one
       // server-rendered cell, frame or canvas.
       input: { index: "index.html", render: "render.html" },
-      output: {
-        codeSplitting: {
-          groups: [
-            {
-              name: "marimo-client",
-              test: /node_modules\/(?:zod|@marimo-team\/client)\//,
-            },
-          ],
-        },
-      },
     },
   },
 });

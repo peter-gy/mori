@@ -4,6 +4,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./Drawing": "./src/Drawing.ts",
     "./Files": "./src/Files.ts"
   },
   "scripts": {

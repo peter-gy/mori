@@ -14,6 +14,7 @@ import type * as View from "@mori/view/View";
 import { Effect, Layer } from "effect";
 import * as App from "./App.ts";
 import * as Frame from "./components/Frame.ts";
+import * as Early from "./Early.ts";
 import { AppRoute } from "./routes.ts";
 import * as Canvases from "./views/canvas/CanvasChanges.ts";
 import { stored } from "./views/notebook/DraftTabs.ts";
@@ -62,7 +63,10 @@ const Main = BrowserHost.mount(
   root,
 ).pipe(
   Layer.merge(Sheets.layer),
-  Layer.provide([BrowserRouter.layer({ routes: AppRoute }), Gateway.layerBrowser]),
+  Layer.provide([
+    BrowserRouter.layer({ routes: AppRoute }),
+    Gateway.layerBrowser({ fetch: Early.fetch }),
+  ]),
 );
 
 Layer.launch(Main).pipe(Effect.runFork);

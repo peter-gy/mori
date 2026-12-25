@@ -20,7 +20,7 @@
  * const program = Effect.gen(function* () {
  *   const gateway = yield* Gateway.Service;
  *   const catalog = gateway.client("be8f345b00a0a8ef").events();
- * }).pipe(Effect.provide(Gateway.layerBrowser));
+ * }).pipe(Effect.provide(Gateway.layerBrowser()));
  * ```
  *
  * @module
@@ -233,13 +233,17 @@ const tabStorage = () => {
  * The identity and the session last as long as the tab, so a reload keeps one
  * attachment per tab and needs no launch link.
  */
-export const layerBrowser: Layer.Layer<Service> = Layer.sync(Service, () =>
-  make({
-    origin: globalThis.location.origin,
-    identity: tabIdentity(),
-    storage: tabStorage(),
-  }),
-);
+export const layerBrowser = (
+  options: Pick<Options, "fetch"> = {},
+): Layer.Layer<Service> =>
+  Layer.sync(Service, () =>
+    make({
+      ...options,
+      origin: globalThis.location.origin,
+      identity: tabIdentity(),
+      storage: tabStorage(),
+    }),
+  );
 
 const Problem = Schema.Struct({
   code: Schema.optional(Schema.String),

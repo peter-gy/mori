@@ -18,7 +18,7 @@
  *
  * const tools = Handlers.layer.pipe(
  *   Layer.provideMerge(Browser.layer({ name: "Browser agent" })),
- *   Layer.provide(Gateway.layerBrowser),
+ *   Layer.provide(Gateway.layerBrowser()),
  * );
  * ```
  *
