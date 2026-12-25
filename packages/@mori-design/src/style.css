@@ -29,7 +29,8 @@
   --ink-body: light-dark(#38433e, #c0cbc2);
   /* At least 4.6:1 on every light surface, so muted text stays readable at 12px. */
   --ink-muted: light-dark(#68736d, #8d9b93);
-  /* For marks that decorate, never for text that must be read. */
+  /* For marks beside their own text, such as a chevron. No text uses it, since it has
+     2.28:1 on the light surface, and neither does an icon that alone names its button. */
   --ink-faint: light-dark(#a4aea8, #586a61);
   --hairline: light-dark(#e6ebe6, #20332c);
   --hairline-strong: light-dark(#d4dbd5, #2d443b);
@@ -889,8 +890,8 @@ samp {
   transition: box-shadow var(--duration-fast) var(--ease);
 }
 
-.md-input::placeholder {
-  color: var(--ink-faint);
+::placeholder {
+  color: var(--ink-muted);
 }
 
 .md-input:focus {
