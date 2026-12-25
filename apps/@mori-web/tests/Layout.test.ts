@@ -1,6 +1,13 @@
 import { describe, expect, it } from "@effect/vitest";
 import type { Box, Edge, Layout, Node } from "../src/views/graph/layout.ts";
-import { connect, grid, layered } from "../src/views/graph/layout.ts";
+import {
+  column,
+  connect,
+  graphLayout,
+  grid,
+  layered,
+} from "../src/views/graph/layout.ts";
+import { forecast } from "./notebooks.ts";
 
 const node = (id: string, width = 120, height = 40, lane?: number): Node =>
   lane === undefined ? { id, width, height } : { id, width, height, lane };
@@ -303,6 +310,79 @@ describe("layered", () => {
     expect(first?.label).not.toBeNull();
     expect(second?.label).not.toBeNull();
     expect(first?.label).not.toEqual(second?.label);
+  });
+});
+
+describe("column", () => {
+  it("fits a phone's width with rows a finger can hit, each below what it reads", () => {
+    const { nodes, edges } = notebook();
+    const drawn = column(nodes, edges, 380);
+
+    expect(drawn.width).toBe(380);
+    expectNoOverlap(drawn);
+    for (const placed of drawn.boxes.values()) {
+      expect(placed.x).toBeGreaterThanOrEqual(0);
+      expect(placed.x + placed.width).toBeLessThanOrEqual(380);
+      expect(placed.width).toBeGreaterThan(200);
+      expect(placed.height).toBeGreaterThanOrEqual(44);
+    }
+    for (const { from, to } of edges) {
+      expect(box(drawn, from).y).toBeLessThan(box(drawn, to).y);
+    }
+  });
+
+  it("runs every edge in the gutter, clear of the nodes between its ends", () => {
+    const { nodes, edges } = notebook();
+    const drawn = column(nodes, edges, 380);
+
+    for (const route of drawn.routes) {
+      const points = [...route.d.matchAll(/(-?[\d.]+) (-?[\d.]+)/g)].map(
+        ([, x, y]) => ({ x: Number(x), y: Number(y) }),
+      );
+      for (const point of points) {
+        expect(point.x).toBeGreaterThanOrEqual(0);
+        for (const placed of drawn.boxes.values()) {
+          expect(inside(point, placed), `${route.from} → ${route.to}`).toBe(false);
+        }
+      }
+    }
+  });
+
+  it("keeps document order where the edges allow it", () => {
+    const drawn = column(
+      [node("total"), node("note"), node("a"), node("b")],
+      [edge("a", "total"), edge("b", "total")],
+      380,
+    );
+    const order = [...drawn.boxes.values()]
+      .toSorted((one, other) => one.y - other.y)
+      .map((placed) => placed.id);
+
+    expect(order).toEqual(["note", "a", "b", "total"]);
+  });
+
+  it("places every node of a cycle", () => {
+    const drawn = column(
+      [node("a"), node("b"), node("c")],
+      [edge("a", "b"), edge("b", "a"), edge("b", "c")],
+      380,
+    );
+
+    expect(drawn.boxes.size).toBe(3);
+    expect(drawn.routes.map((route) => route.back)).toEqual([false, true, false]);
+  });
+});
+
+describe("graphLayout", () => {
+  it("fits a narrow pane at full size, and any other when it shrinks to 80%", () => {
+    const { cells, edges } = forecast(["current", "current", "current"]);
+
+    for (const width of [320, 390, 560]) {
+      expect(graphLayout(cells, edges, width).width).toBeLessThanOrEqual(width);
+    }
+    for (const width of [561, 820, 1440]) {
+      expect(graphLayout(cells, edges, width).width * 0.8).toBeLessThanOrEqual(width);
+    }
   });
 });
 

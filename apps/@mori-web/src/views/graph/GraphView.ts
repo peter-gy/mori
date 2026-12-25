@@ -10,9 +10,9 @@
  *
  * @module
  */
-import { Mount, UiSchema } from "effect/ui";
+import { Component, Mount, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
-import { Dot, Logo } from "@mori/design";
+import { Dot, Icon, Logo } from "@mori/design";
 import { cellEngineLabel, cellLogo } from "../../engines.ts";
 import * as Composite from "@mori/view/Composite";
 import * as Notebook from "@mori/view/Notebook";
@@ -33,7 +33,8 @@ import {
   touch,
 } from "../../components/Afterglow.ts";
 import { duration, statusText, transferText } from "@mori/render/Result";
-import { fit, graphLayout, nodeHeight, nodeWidth } from "./layout.ts";
+import { graphLayout } from "./layout.ts";
+import type { Box, Route } from "./layout.ts";
 import "./graph.css";
 
 const GraphViewMessage = UiSchema.TaggedEnum({
@@ -43,7 +44,19 @@ const GraphViewMessage = UiSchema.TaggedEnum({
   ChangedNotebook,
   TouchedCells,
   ResizedCanvas: { width: Schema.Number },
+  ToggledLegend: {},
 });
+
+/** Scrolls the node of the selected cell into the pane once it is selected. */
+export const RevealNode = Mount.make(
+  "RevealGraphNode",
+  { args: { cell: Schema.String } },
+  (node: SVGElement) =>
+    Effect.sync(() => {
+      node.scrollIntoView({ block: "nearest" });
+      return Component.noop;
+    }),
+);
 
 /** Reports the canvas's width whenever it changes, so rows wrap to fit the pane. */
 export const TrackWidth = Mount.makeStream("TrackWidth", {}, (node: HTMLElement) =>
@@ -97,7 +110,13 @@ const legend: ReadonlyArray<readonly [Snapshot.Status, string]> = [
 const GraphViewDef = Html.component({
   name: "GraphView",
   props: View.Props,
-  model: Schema.Struct({ ...AfterglowFields, width: Schema.Number }),
+  model: Schema.Struct({
+    ...AfterglowFields,
+    /** The room for the drawing, or null until it is measured. */
+    width: Schema.NullOr(Schema.Number),
+    /** Whether a narrow pane shows the legend, which folds away there. */
+    legend: Schema.Boolean,
+  }),
   message: GraphViewMessage,
   events: View.Events,
   queries: {
@@ -111,27 +130,141 @@ const GraphViewDef = Html.component({
   },
 });
 
+/** How a node or an edge relates to the selected cell. */
+type Relation = "selected" | "upstream" | "downstream" | "dim" | undefined;
+
+const Link = GraphViewDef.fragment(
+  (
+    h,
+    link: Route,
+    relation: Relation,
+    state: "flowing" | "outdated" | undefined,
+    /** The names of the engines' transfer, or null for an edge within one engine. */
+    crossing: string | null,
+    transferred: boolean,
+  ) =>
+    h.g
+      .key(JSON.stringify([link.from, link.to]))
+      .class("graph-link")
+      .attrs({
+        "data-crosses": crossing === null ? undefined : "",
+        "data-transfer": transferred ? "" : undefined,
+        role: crossing === null ? undefined : "img",
+        "aria-label": crossing ?? undefined,
+        "data-relation": relation,
+        "data-state": state,
+      })
+      .children(
+        h.path.attr("d", link.d),
+        crossing !== null && h.path.class("graph-link-tip").attr("d", link.tip),
+      ),
+);
+
+const Node = GraphViewDef.fragment(
+  (h, cell: Snapshot.Cell, box: Box, relation: Relation, glow: string | undefined) => {
+    const logo = cell.engine === null ? undefined : cellLogo(cell.engine);
+    const engine = cell.engine === null ? null : cellEngineLabel(cell.engine);
+    const { width, height } = box;
+    const selected = relation === "selected";
+    const node = h.g
+      .key(cell.id)
+      .class("graph-node")
+      .attrs({
+        "data-status": cell.status,
+        "data-relation": relation,
+        role: "button",
+        tabindex: "0",
+        "aria-pressed": selected ? "true" : "false",
+        "aria-label": [cell.label, engine, graphStatus(cell)]
+          .filter(Boolean)
+          .join(", "),
+      })
+      .style({ transform: `translate(${box.x}px, ${box.y}px)` })
+      .on("click", GraphViewMessage.ClickedNode({ cell: cell.id }))
+      .on(
+        "keydown",
+        ({ key }) =>
+          key === "Enter" || key === " " || key === "Escape"
+            ? GraphViewMessage.PressedNodeKey({ cell: cell.id, key })
+            : undefined,
+        { preventDefault: true },
+      );
+
+    return (selected ? node.onMount(RevealNode({ cell: cell.id })) : node).children(
+      cell.status === "running" &&
+        h.rect.class("graph-node-halo").attrs({
+          x: "-3",
+          y: "-3",
+          width: String(width + 6),
+          height: String(height + 6),
+          rx: "10",
+        }),
+      h.rect.class("graph-node-hit").attrs({
+        x: "-6",
+        y: "-6",
+        width: String(width + 12),
+        height: String(height + 12),
+      }),
+      h.rect.class("graph-node-box").attrs({
+        x: "0.5",
+        y: "0.5",
+        width: String(width - 1),
+        height: String(height - 1),
+        rx: "8",
+      }),
+      h.rect.class("graph-node-mark").attrs({
+        x: "10",
+        y: "11",
+        width: "2",
+        height: String(height - 22),
+        rx: "1",
+      }),
+      h.svgText
+        .class("graph-node-label")
+        .attrs({ x: "20", y: "19" })
+        .children(
+          clip(cell.label, Math.floor((width - (logo === undefined ? 32 : 56)) / 7)),
+        ),
+      logo !== undefined &&
+        h.foreignObject
+          .class("graph-node-logo")
+          .attrs({
+            x: String(width - 28),
+            y: "14",
+            width: "16",
+            height: "16",
+            "aria-hidden": "true",
+          })
+          .children(Logo(h, logo, 16)),
+      h.svgText
+        .class("graph-node-meta")
+        .attrs({ x: "20", y: "33" })
+        .children(clip(metaOf(cell), Math.floor((width - 32) / 5.6))),
+      glow !== undefined &&
+        h.rect
+          .key(`glow-${glow}`)
+          .class("graph-node-glow")
+          .attrs({
+            x: "0.5",
+            y: "0.5",
+            width: String(width - 1),
+            height: String(height - 1),
+            rx: "8",
+          })
+          .style({ animationDelay: delayOf(cell.layer) }),
+    );
+  },
+);
+
 const Canvas = GraphViewDef.fragment(
   (
     h,
     snapshot: Snapshot.Snapshot,
     glowing: ReadonlyMap<string, string>,
-    width: number,
+    width: number | null,
   ) => {
     const selected = h.props.selected;
-    // The canvas may shrink to 80% before it scrolls, so it fits a quarter more.
-    // Edges that pass between nodes take room too, so rows narrow until the drawing
-    // fits.
-    const room = width / 0.8;
-    const widest = width === 0 ? 4 : fit(room);
-    const drawings = Array.from({ length: widest }, (_, at) =>
-      graphLayout(snapshot.cells, snapshot.edges, widest - at),
-    );
-    const placed =
-      drawings.find((drawn) => width === 0 || drawn.width <= room) ??
-      drawings.reduce((narrowest, drawn) =>
-        drawn.width < narrowest.width ? drawn : narrowest,
-      );
+    const placed = graphLayout(snapshot.cells, snapshot.edges, width ?? 0);
     const byId = new Map(snapshot.cells.map((cell) => [cell.id, cell]));
     const received = Composite.received(snapshot);
     const up =
@@ -139,7 +272,7 @@ const Canvas = GraphViewDef.fragment(
     const down =
       selected === null ? new Set<string>() : Snapshot.downstream(snapshot, selected);
 
-    const relationOf = (id: string) =>
+    const relationOf = (id: string): Relation =>
       selected === null
         ? undefined
         : id === selected
@@ -150,21 +283,14 @@ const Canvas = GraphViewDef.fragment(
               ? "downstream"
               : "dim";
 
-    const linkRelation = (from: string, to: string) => {
-      if (selected === null) {
-        return undefined;
-      }
-
-      if ((to === selected || up.has(to)) && up.has(from)) {
-        return "upstream";
-      }
-
-      if ((from === selected || down.has(from)) && down.has(to)) {
-        return "downstream";
-      }
-
-      return "dim";
-    };
+    const linkRelation = ({ from, to }: Route): Relation =>
+      selected === null
+        ? undefined
+        : (to === selected || up.has(to)) && up.has(from)
+          ? "upstream"
+          : (from === selected || down.has(from)) && down.has(to)
+            ? "downstream"
+            : "dim";
 
     const linkState = (to: string) => {
       const status = byId.get(to)?.status;
@@ -182,6 +308,7 @@ const Canvas = GraphViewDef.fragment(
         viewBox: `0 0 ${placed.width} ${placed.height}`,
         role: "group",
         "aria-label": "Computation graph",
+        "data-measured": width === null ? undefined : "",
       })
       .style({ "--graph-width": `${placed.width}px` })
       .children(
@@ -202,120 +329,31 @@ const Canvas = GraphViewDef.fragment(
             const moved = (received.get(link.to) ?? []).filter((input) =>
               link.names.includes(input.name),
             );
+            const crossing = crosses
+              ? [
+                  `Transfer between engines, ${from?.label ?? link.from} to ${to?.label ?? link.to}`,
+                  ...(moved.length > 0
+                    ? moved.map((input) => `${input.name} ${transferText(input)}`)
+                    : link.names),
+                ].join(", ")
+              : null;
 
-            return h.g
-              .key(JSON.stringify([link.from, link.to]))
-              .class("graph-link")
-              .attrs({
-                "data-crosses": crosses ? "" : undefined,
-                "data-transfer": moved.length > 0 ? "" : undefined,
-                role: crosses ? "img" : undefined,
-                "aria-label":
-                  crosses && from && to
-                    ? [
-                        `Transfer between engines, ${from.label} to ${to.label}`,
-                        ...(moved.length > 0
-                          ? moved.map((input) => `${input.name} ${transferText(input)}`)
-                          : link.names),
-                      ].join(", ")
-                    : undefined,
-                "data-relation": linkRelation(link.from, link.to),
-                "data-state": linkState(link.to),
-              })
-              .children(
-                h.path.attr("d", link.d),
-                crosses && h.path.class("graph-link-tip").attr("d", link.tip),
-              );
+            return h.lazy(
+              Link,
+              link,
+              linkRelation(link),
+              linkState(link.to),
+              crossing,
+              moved.length > 0,
+            );
           }),
         ),
         h.g.class("graph-nodes").children(
           snapshot.cells.map((cell) => {
             const box = placed.boxes.get(cell.id);
-            const logo = cell.engine === null ? undefined : cellLogo(cell.engine);
-            const engine = cell.engine === null ? null : cellEngineLabel(cell.engine);
-
-            if (box === undefined) {
-              return null;
-            }
-
-            return h.g
-              .key(cell.id)
-              .class("graph-node")
-              .attrs({
-                "data-status": cell.status,
-                "data-relation": relationOf(cell.id),
-                role: "button",
-                tabindex: "0",
-                "aria-pressed": cell.id === selected ? "true" : "false",
-                "aria-label": [cell.label, engine, graphStatus(cell)]
-                  .filter(Boolean)
-                  .join(", "),
-              })
-              .style({ transform: `translate(${box.x}px, ${box.y}px)` })
-              .on("click", GraphViewMessage.ClickedNode({ cell: cell.id }))
-              .on(
-                "keydown",
-                ({ key }) =>
-                  key === "Enter" || key === " " || key === "Escape"
-                    ? GraphViewMessage.PressedNodeKey({ cell: cell.id, key })
-                    : undefined,
-                { preventDefault: true },
-              )
-              .children(
-                cell.status === "running" &&
-                  h.rect.class("graph-node-halo").attrs({
-                    x: "-3",
-                    y: "-3",
-                    width: String(nodeWidth + 6),
-                    height: String(nodeHeight + 6),
-                    rx: "10",
-                  }),
-                h.rect.class("graph-node-box").attrs({
-                  x: "0.5",
-                  y: "0.5",
-                  width: String(nodeWidth - 1),
-                  height: String(nodeHeight - 1),
-                  rx: "8",
-                }),
-                h.rect.class("graph-node-mark").attrs({
-                  x: "10",
-                  y: "11",
-                  width: "2",
-                  height: String(nodeHeight - 22),
-                  rx: "1",
-                }),
-                h.svgText
-                  .class("graph-node-label")
-                  .attrs({ x: "20", y: "19" })
-                  .children(clip(cell.label, logo === undefined ? 24 : 20)),
-                logo !== undefined &&
-                  h.foreignObject
-                    .class("graph-node-logo")
-                    .attrs({
-                      x: String(nodeWidth - 28),
-                      y: "14",
-                      width: "16",
-                      height: "16",
-                      "aria-hidden": "true",
-                    })
-                    .children(Logo(h, logo, 16)),
-                h.svgText
-                  .class("graph-node-meta")
-                  .attrs({ x: "20", y: "33" })
-                  .children(clip(metaOf(cell), 30)),
-                glowOf(glowing, cell) !== undefined &&
-                  h.rect
-                    .key(`glow-${glowOf(glowing, cell)}`)
-                    .class("graph-node-glow")
-                    .attrs({
-                      x: "0.5",
-                      y: "0.5",
-                      width: String(nodeWidth - 1),
-                      height: String(nodeHeight - 1),
-                      rx: "8",
-                    })
-                    .style({ animationDelay: delayOf(cell.layer) }),
-              );
+            return box === undefined
+              ? null
+              : h.lazy(Node, cell, box, relationOf(cell.id), glowOf(glowing, cell));
           }),
         ),
       );
@@ -323,7 +361,7 @@ const Canvas = GraphViewDef.fragment(
 );
 
 export const GraphView = GraphViewDef.make({
-  init: () => ({ ...initial, width: 0 }),
+  init: () => ({ ...initial, width: null, legend: false }),
   update: {
     ChangedNotebook: ($, { results }) => $.evolve(observe($.model, results)),
     TouchedCells: ($, { cells, key }) => {
@@ -331,6 +369,7 @@ export const GraphView = GraphViewDef.make({
       return live === undefined ? $.model : $.evolve(touch($.model, live, cells, key));
     },
     ResizedCanvas: ($, { width }) => $.evolve({ width }),
+    ToggledLegend: ($) => $.evolve({ legend: !$.model.legend }),
     ClickedNode: ($, { cell }) =>
       $.emit(View.Events.Selected({ cell: $.props.selected === cell ? null : cell })),
     PressedNodeKey: ($, { cell, key }) =>
@@ -360,9 +399,20 @@ export const GraphView = GraphViewDef.make({
           .class("graph")
           .attr("data-composite", snapshot.composite ? "" : undefined)
           .children(
+            h.button
+              .class("graph-legend-toggle")
+              .attrs({
+                type: "button",
+                "aria-expanded": model.legend ? "true" : "false",
+              })
+              .on("click", GraphViewMessage.ToggledLegend())
+              .children("Legend", Icon(h, "chevron-down", 14)),
             h.ul
               .class("graph-legend")
-              .attr("aria-label", "Legend")
+              .attrs({
+                "aria-label": "Legend",
+                "data-open": model.legend ? "" : undefined,
+              })
               .children(
                 legend.map(([status, label]) =>
                   h.li.key(status).children(Dot(h, status), label),
