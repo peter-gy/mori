@@ -12,6 +12,7 @@ import { assert, it } from "@effect/vitest";
 import { Effect, Layer, Option, Stream } from "effect";
 import * as Bridge from "../src/agent/Bridge.ts";
 import * as App from "../src/App.ts";
+import { wide } from "../src/components/Frame.ts";
 import { AppRoute } from "../src/routes.ts";
 import { database, graph } from "../src/views/registry.ts";
 import { host, props } from "./host.ts";
@@ -23,6 +24,15 @@ const live = forecast(["current", "current", "current"]);
 
 const router = Router.Router;
 const open = () => HtmlPlay.make(Web, props);
+/** The app in a window with room for one view. */
+const phone = () =>
+  HtmlPlay.make(
+    Web,
+    Effect.map(props, (shown) => ({
+      ...shown,
+      initialRoom: { ...wide, compact: true },
+    })),
+  );
 /** Leaves for the list of hosts, and waits until it has read them. */
 const leave = Effect.fnUntraced(function* (
   play: Effect.Success<ReturnType<typeof open>>,
@@ -119,9 +129,43 @@ it.layer(Layer.provideMerge(sql, queried.layer), { buildPerTest: true })(
         yield* leave(play);
         yield* back;
         yield* play.expect(submitting).toBeAbsent();
-        yield* play.click(relation);
+        // The address names the relation, so it is open again.
         yield* play.click(preview);
         yield* play.expect(submitting).toExist();
+      }),
+    );
+
+    const list = HtmlLocator.role("button", { name: /^sales/ });
+    const heading = HtmlLocator.role("heading", { name: "sales" });
+    const index = Effect.map(router, (service) => service.location().index);
+    it.effect("closes a relation on a phone before it leaves the document", () =>
+      Effect.gen(function* () {
+        const play = yield* phone();
+        const start = yield* index;
+        yield* play.click(list);
+        yield* play.expect(heading).toExist();
+        assert.strictEqual(yield* index, start + 1);
+        yield* back;
+        yield* play.expect(heading).toBeAbsent();
+        yield* play.expect(list).toExist();
+
+        // The button undoes the step it closes, so Back needs no extra press.
+        yield* play.click(list);
+        yield* play.click(HtmlLocator.role("button", { name: "All relations" }));
+        yield* play.expect(heading).toBeAbsent();
+        assert.strictEqual(yield* index, start);
+      }),
+    );
+
+    it.effect("keeps one history entry while relations open beside the list", () =>
+      Effect.gen(function* () {
+        const play = yield* open();
+        const start = yield* index;
+        yield* play.click(list);
+        yield* play.expect(heading).toExist();
+        yield* play.click(HtmlLocator.role("button", { name: "Close relation" }));
+        yield* play.expect(heading).toBeAbsent();
+        assert.strictEqual(yield* index, start);
       }),
     );
   },

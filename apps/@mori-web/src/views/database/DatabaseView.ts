@@ -2,7 +2,8 @@
  * Browses the current schema and runs relation previews in a SQL notebook.
  *
  * The view opens on the relations alone and reads no rows. A relation opens beside them,
- * or in their place in a narrow pane, where a button leads back.
+ * or in their place in a narrow pane, where a button leads back. The address names the
+ * open relation, so the browser's Back and a reload find it too.
  *
  * @module
  */
@@ -33,7 +34,7 @@ import {
   isLeft,
   scratchObservation,
 } from "./ScratchResult.ts";
-import { RelationButton, RelationTree } from "./RelationTree.ts";
+import { Left, RelationTree } from "./RelationTree.ts";
 import "./database.css";
 
 /** The sections of a relation: its rows, its column metadata, and its definition. */
@@ -43,6 +44,8 @@ const Message = UiSchema.TaggedEnum({
   ChoseSection: { section: Schema.String },
   Selected: { relation: Schema.String },
   Closed: {},
+  /** The view went from one relation to another, or to the list with null. */
+  Went: { from: Schema.NullOr(Schema.String), to: Schema.NullOr(Schema.String) },
   Refreshed: {},
   ChangedCatalog: { read: Schema.Boolean },
   Previewed: { relation: Schema.String },
@@ -64,8 +67,11 @@ const Def = Html.component({
   props: View.Props,
   events: View.Events,
   model: Schema.Struct({
-    selected: Schema.NullOr(Schema.String),
     section: Section,
+    /** The last return from a relation to the list, or null while one is open. */
+    left: Schema.NullOr(Left),
+    /** Counts the returns. */
+    returns: Schema.Number,
     refresh: Schema.Number,
     /** Counts completed catalog reads, so the open relation reads its rows again. */
     reads: Schema.Number,
@@ -77,6 +83,7 @@ const Def = Html.component({
   message: Message,
   restore: (model) => ({
     ...model,
+    left: null,
     preview:
       model.preview !== null && isLeft(model.preview.request) ? null : model.preview,
   }),
@@ -146,13 +153,16 @@ const query = (relation: Sql.Relation) =>
 /** A database pane for notebooks advertising `mori.sql.catalog`. */
 export const DatabaseView = Def.make({
   init: () => ({
-    selected: null,
     section: "data",
+    left: null,
+    returns: 0,
     refresh: 0,
     reads: 0,
     preview: null,
     inserted: null,
   }),
+  onPropsChange: ({ place = null }, { place: previous = null }) =>
+    place === previous ? undefined : Message.Went({ from: previous, to: place }),
   update: ($, message) => {
     const target = View.target($.props);
     const snapshot = Notebook.ready($.queries.notebook);
@@ -167,20 +177,21 @@ export const DatabaseView = Def.make({
         const chosen = Section.literals.find((item) => item === section);
         return chosen === undefined ? $.model : $.evolve({ section: chosen });
       },
-      Selected: ({ relation }) =>
-        // Only a narrow pane, which puts the relation in the list's place, has the
-        // button that takes the focus.
-        $.evolve({ selected: relation, inserted: null }).run(
-          HtmlCommand.focus(BackButton, () => Component.noop),
-        ),
-      Closed: () => {
-        const step = $.evolve({ selected: null, preview: null, inserted: null });
-        const { selected } = $.model;
-        return selected === null
+      Selected: ({ relation }) => $.emit(View.Events.Placed({ place: relation })),
+      Closed: () => $.emit(View.Events.Placed({ place: null })),
+      Went: ({ from, to }) => {
+        const returns = $.model.returns + 1;
+        const step = $.evolve({
+          preview: null,
+          inserted: null,
+          returns,
+          left: to === null && from !== null ? { relation: from, id: returns } : null,
+        });
+        return to === null
           ? step
-          : step.run(
-              HtmlCommand.focus(RelationButton.at(selected), () => Component.noop),
-            );
+          : // Only a narrow pane, which puts the relation in the list's place, has the
+            // button that takes the focus.
+            step.run(HtmlCommand.focus(BackButton, () => Component.noop));
       },
       Refreshed: () => $.evolve({ refresh: (n) => n + 1 }),
       ChangedCatalog: ({ read }) =>
@@ -300,7 +311,7 @@ export const DatabaseView = Def.make({
     }
 
     const { dialect, version, schemas, relations } = catalog.value;
-    const selected = relations.find(({ reference }) => reference === model.selected);
+    const selected = relations.find(({ reference }) => reference === h.props.place);
     const preview =
       model.preview?.relation === selected?.reference ? model.preview : null;
     const request = preview?.request;
@@ -330,6 +341,7 @@ export const DatabaseView = Def.make({
             schemas,
             relations,
             selected: selected?.reference ?? null,
+            left: model.left,
           },
           onEmit: {
             Selected: ({ relation }) => Message.Selected({ relation }),

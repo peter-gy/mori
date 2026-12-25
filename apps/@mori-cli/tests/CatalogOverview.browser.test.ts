@@ -325,10 +325,13 @@ it.each(scenarios)(
           "requestfailed",
           (failed) => failed === request,
         );
-        // A narrow pane shows the relation in the list's place.
-        const back = database.getByRole("button", { name: "All relations" });
-        if (await back.isVisible()) {
-          await back.click();
+        // A narrow pane shows the relation in the list's place, and Back leads to the list.
+        if (await database.getByRole("button", { name: "All relations" }).isVisible()) {
+          await page.goBack();
+          const row = database.getByRole("button", { name: /skewed_view/ });
+          await expect
+            .poll(() => row.evaluate((node) => node === document.activeElement))
+            .toBe(true);
         }
         await database.getByRole("button", { name: /^skewed\s*table$/ }).click();
         expect((await cancelled).failure()?.errorText).toMatch(/abort|cancel/i);

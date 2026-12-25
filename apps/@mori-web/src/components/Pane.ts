@@ -18,6 +18,7 @@ const PaneMessage = UiSchema.TaggedEnum({
   PickedViewSelectChoice: { view: Schema.String },
   SelectedCell: { cell: Schema.NullOr(Schema.String) },
   OpenedCell: { cell: Schema.String, view: Schema.String },
+  WentTo: { place: Schema.NullOr(Schema.String) },
   PressedSplit: {},
   PressedClose: {},
 });
@@ -29,6 +30,7 @@ export const PaneEvents = UiSchema.TaggedEnum({
   RequestedClose: {},
   Selected: { cell: Schema.NullOr(Schema.String) },
   Opened: { cell: Schema.String, view: Schema.String },
+  Placed: { place: Schema.NullOr(Schema.String) },
 });
 
 const PaneProps = Schema.Struct({
@@ -37,6 +39,8 @@ const PaneProps = Schema.Struct({
   host: Schema.String,
   notebook: Schema.String,
   selected: Schema.NullOr(Schema.String),
+  /** Where in its view the person is. */
+  place: Schema.optional(Schema.String),
   choices: Schema.Array(Schema.String),
   capabilities: Schema.Literals(["loading", "ready", "failed"]),
   canSplit: Schema.Boolean,
@@ -76,6 +80,7 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) =>
         $.evolve({ picking: false }).emit(PaneEvents.RequestedView({ view })),
       SelectedCell: ($, { cell }) => $.emit(PaneEvents.Selected({ cell })),
       OpenedCell: ($, { cell, view }) => $.emit(PaneEvents.Opened({ cell, view })),
+      WentTo: ($, { place }) => $.emit(PaneEvents.Placed({ place })),
       PressedSplit: ($) => $.emit(PaneEvents.RequestedSplit()),
       PressedClose: ($) => $.emit(PaneEvents.RequestedClose()),
     },
@@ -210,11 +215,13 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) =>
                       host: h.props.host,
                       notebook: h.props.notebook,
                       selected: h.props.selected,
+                      place: h.props.place,
                     },
                     onEmit: {
                       Selected: ({ cell }) => PaneMessage.SelectedCell({ cell }),
                       Opened: ({ cell, view }) =>
                         PaneMessage.OpenedCell({ cell, view }),
+                      Placed: ({ place }) => PaneMessage.WentTo({ place }),
                     },
                     fallback: (result) =>
                       result._tag === "Initial"

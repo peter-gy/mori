@@ -5,7 +5,7 @@
  */
 import type { View } from "effect/ui";
 import type { Html } from "effect/ui/html";
-import { VirtualList } from "effect/ui/kit";
+import { VirtualList, VirtualListScrollTarget } from "effect/ui/kit";
 
 /** A list this long mounts whole, since windowing it would cost more than its rows. */
 const whole = 40;
@@ -28,10 +28,12 @@ export const Rows = <M>(
     readonly ordered?: boolean;
     readonly class: string;
     readonly label?: string | undefined;
+    /** The row to bring back into view, by its key. Another `id` asks for it again. */
+    readonly reveal?: { readonly key: string; readonly id: number } | null;
     readonly row: (index: number) => View.Input<M>;
   },
 ) => {
-  const { key, keys, size, row } = options;
+  const { key, keys, size, row, reveal = null } = options;
   const attrs = { class: options.class, "aria-label": options.label };
 
   if (keys.length <= whole) {
@@ -48,6 +50,14 @@ export const Rows = <M>(
       initialCount: 12,
       overscan: 6,
       scrollContainer: "nearest",
+      ...(reveal !== null &&
+        keys.includes(reveal.key) && {
+          scrollTo: {
+            target: VirtualListScrollTarget.Key({ key: reveal.key }),
+            align: "nearest" as const,
+            id: reveal.id,
+          },
+        }),
     },
     view: (rows) => {
       const items = rows.items.map((index) =>

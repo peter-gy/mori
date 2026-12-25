@@ -55,6 +55,8 @@ A view that shows a cell in a form another view tells better can emit `View.Even
 
 The workspace puts a view into a pane that scrolls and that is a CSS container named `pane`. Style a narrow pane with `@container pane (max-width: 560px)`, which matches on a phone and beside another pane on a desktop. On a phone the header and the bar of views lie over the pane, whose padding keeps content, `height: 100%` and `position: sticky` clear of them. A view that covers its pane with `position: absolute` keeps its controls clear with `var(--pane-top, 0px)` and `var(--pane-bottom, 0px)`.
 
+A view with a place of its own, such as a table that opens from a list, emits `View.Events.Placed({ place })` and shows the place its `place` prop names. The app keeps it in the address, so a reload and the browser's Back find it. Emit `null` to return to the start of the view.
+
 Register `outline` with the built-in views in the web app's [main.ts](../../apps/@mori-web/src/main.ts). Its id appears in workspace URLs, such as `?panes=outline,graph`, and `icon` names an icon from [`@mori/design`](../@mori-design/README.md).
 
 Declare `readOperations: ["mori.sql.catalog"]` when a view needs to read the database catalog. The app uses a notebook's advertised operations to offer the view in its catalog and pane menus. A direct link keeps its requested pane and explains when the notebook cannot supply the required data. Check write permissions separately with `View.permits(snapshot, operation)` before starting an action.

@@ -3,8 +3,8 @@
  *
  * @module
  */
-import { UiSchema } from "effect/ui";
-import { Html } from "effect/ui/html";
+import { Component, UiSchema } from "effect/ui";
+import { Html, HtmlCommand } from "effect/ui/html";
 import { Icon, Logo, TipButton } from "@mori/design";
 import type { LogoName } from "@mori/design";
 import * as Sql from "@mori/protocol/Sql";
@@ -17,11 +17,17 @@ const dialects = new Map<string, { readonly label: string; readonly logo: LogoNa
   ["sqlite", { label: "SQLite", logo: "sqlite" }],
 ]);
 
-/** The button of the relation with a reference, which takes the focus back from it. */
-export const RelationButton = Html.ref("RelationButton", "button");
+/** The row's own button. */
+const RowButton = Html.ref("RelationRow.button", "button");
 
-const RowMessage = UiSchema.TaggedEnum({ Pressed: {} });
+/** A return from a relation to the list, numbered so that two of them differ. */
+export const Left = Schema.Struct({ relation: Schema.String, id: Schema.Number });
+
+const RowMessage = UiSchema.TaggedEnum({ Pressed: {}, Returned: {}, Shown: {} });
 const RowEvents = UiSchema.TaggedEnum({ Selected: { relation: Schema.String } });
+
+/** The relation hid the list in a narrow pane, and nothing hidden takes the focus. */
+const shown = HtmlCommand.waitForPaint(() => RowMessage.Shown());
 
 const RelationRow = Html.component({
   name: "RelationRow",
@@ -32,20 +38,27 @@ const RelationRow = Html.component({
     selected: Schema.Boolean,
     /** The columns the search found, when it did not find the name. */
     found: Schema.String,
+    /** Whether the person just came back from this relation, which gives it the focus. */
+    left: Schema.Boolean,
   }),
   model: Schema.Null,
   message: RowMessage,
   events: RowEvents,
 }).make({
-  init: () => null,
+  // A long list mounts the row as it scrolls back to it.
+  init: ($) => ($.props.left ? $.set(null).run(shown) : null),
+  onPropsChange: ({ left }, previous) =>
+    left && !previous.left ? RowMessage.Returned() : undefined,
   update: {
+    Returned: ($) => $.run(shown),
+    Shown: ($) => $.run(HtmlCommand.focus(RowButton, () => Component.noop)),
     Pressed: ($) => $.emit(RowEvents.Selected({ relation: $.props.reference })),
   },
   view: (h) => {
-    const { reference, name, kind, selected, found } = h.props;
+    const { name, kind, selected, found } = h.props;
     return h.button
       .class("db-relation")
-      .ref(RelationButton.at(reference))
+      .ref(RowButton)
       .attrs({ type: "button", "aria-pressed": selected ? "true" : "false" })
       .on("click", RowMessage.Pressed())
       .children(
@@ -78,6 +91,8 @@ export const RelationTree = Html.component({
     schemas: Schema.Array(Schema.String),
     relations: Schema.Array(Sql.Relation),
     selected: Schema.NullOr(Schema.String),
+    /** The last return from a relation, or null. */
+    left: Schema.NullOr(Left),
   }),
   model: Schema.Struct({ search: Schema.String, schema: Schema.String }),
   message: Message,
@@ -91,7 +106,7 @@ export const RelationTree = Html.component({
     Refreshed: ($) => $.emit(TreeEvents.Refreshed()),
   },
   view: (h, model) => {
-    const { dialect, version, schemas, relations, selected } = h.props;
+    const { dialect, version, schemas, relations, selected, left } = h.props;
     const names = schemas.toSorted((a, b) => a.localeCompare(b));
     const known = dialects.get(dialect);
     const chosen = schemas.includes(model.schema) ? model.schema : "";
@@ -175,6 +190,7 @@ export const RelationTree = Html.component({
                   keys: items.map(({ reference }) => reference),
                   size: 36,
                   class: "db-list",
+                  reveal: left && { key: left.relation, id: left.id },
                   row: (index) => {
                     const item = items[index];
                     return (
@@ -187,6 +203,7 @@ export const RelationTree = Html.component({
                           kind: item.kind,
                           found: item.found,
                           selected: item.reference === selected,
+                          left: item.reference === left?.relation,
                         },
                         onEmit: {
                           Selected: ({ relation }) => Message.Picked({ relation }),
