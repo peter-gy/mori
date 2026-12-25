@@ -1998,7 +1998,10 @@ it("runs one cell that needs a run from Runs and cancels a run in progress", asy
     await expect.poll(() => running.getAttribute("data-status")).toBe("completed");
     await running.locator("header").getByText("cancelled", { exact: true }).waitFor();
 
-    // In the notebook the line beside the cell says so too, also under the pointer.
+    // In the notebook the cell's header and the line beside it say so too, and the line
+    // does under the pointer as well.
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.mouse.move(0, 0);
     workspace.searchParams.set("panes", "notebook");
     await page.goto(workspace.toString());
     const cell = page.locator('article[data-status="cancelled"]');
@@ -2008,6 +2011,11 @@ it("runs one cell that needs a run from Runs and cancels a run in progress", asy
         .locator(".nb-state")
         .evaluate((node) => getComputedStyle(node).backgroundColor);
     await expect.poll(line).toBe("rgb(153, 164, 158)");
+    const header = cell.locator(".nb-caption");
+    expect(await header.getByText("cancelled", { exact: true }).count()).toBe(1);
+    await expect
+      .poll(() => header.evaluate((node) => getComputedStyle(node).opacity))
+      .toBe("1");
     await cell.hover();
     // The color would change over the length of its transition.
     await page.waitForTimeout(400);

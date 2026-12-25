@@ -234,7 +234,8 @@
     [data-menu],
     [data-lifted],
     [data-disabled],
-    [data-status="failed"]
+    [data-status="failed"],
+    [data-status="cancelled"]
   )
   .nb-caption,
 .nb-cell[data-engine]:not([data-engine="md"]) .nb-caption {
@@ -545,7 +546,9 @@
   font-size: 10px;
 }
 
+/* The state stays whole, and the name beside it gives way. */
 .nb-status {
+  flex: none;
   color: var(--ink-muted);
 }
 
@@ -562,7 +565,10 @@
 }
 
 .nb-flag {
+  min-width: 0;
+  overflow: hidden;
   color: var(--ink-muted);
+  text-overflow: ellipsis;
   font-style: italic;
 }
 
@@ -795,12 +801,6 @@
 
   .nb-caption .nb-keys {
     display: none;
-  }
-
-  .nb-caption .nb-status {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
   }
 }
 
