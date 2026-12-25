@@ -29,6 +29,7 @@ import * as Agent from "./agent/Agent.ts";
 import type { WorkspaceRoute } from "./routes.ts";
 import { AppRoute } from "./routes.ts";
 import { Frame, Room } from "./components/Frame.ts";
+import { pause } from "./components/idle.ts";
 
 export const AppMessage = UiSchema.TaggedEnum({
   ChangedRoute: { route: AppRoute },
@@ -359,13 +360,23 @@ export const makeNoDeps = <R>(views: ReadonlyArray<View.View<R>>) =>
     ),
   );
 
+/**
+ * Loads what documents need in steps, since running all of it at once would hold up a
+ * phone for longer than a person waits for an answer. The files arrive together.
+ */
+const documents = async () => {
+  await import("@mori/protocol/Schemas");
+  await pause();
+  await import("@mori/clients/Session");
+  await pause();
+  return import("./Documents.ts");
+};
+
 /** The root component around the views the panes can show, reaching hosts through the gateway. */
 export const make = <R>(views: ReadonlyArray<View.View<R>>) =>
   root(
     views,
-    Component.lazy("Documents", () =>
-      import("./Documents.ts").then((module) => module.make(views)),
-    ),
+    Component.lazy("Documents", () => documents().then((module) => module.make(views))),
   ).pipe(
     Component.provide(
       Layer.mergeAll(
