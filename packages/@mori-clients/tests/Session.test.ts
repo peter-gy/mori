@@ -1,5 +1,6 @@
 import { assert, describe, it, vi } from "@effect/vitest";
-import { Effect, Fiber, Schema } from "effect";
+import { Clock, Effect, Fiber, Schema } from "effect";
+import { TestClock } from "effect/testing";
 import {
   Client,
   EventUnreadable,
@@ -277,6 +278,78 @@ describe("lost connections", () => {
       yield* flush;
 
       assert.include(session.error, { status: 404, reason: type });
+    }),
+  );
+
+  /** A host whose answer to each request begins after the next of `waits`, in seconds. */
+  const slow = Effect.fnUntraced(function* (waits: ReadonlyArray<number>) {
+    /** What became of each request. */
+    const asked: Array<"open" | "answered" | "given up"> = [];
+    const clock = yield* TestClock.testClockWith((clock) => Effect.succeed(clock));
+    const client = yield* clientOf((_input, init) => {
+      const at = asked.push("open") - 1;
+      return new Promise((resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => {
+          if (asked[at] === "open") {
+            asked[at] = "given up";
+            reject(new DOMException("Aborted", "AbortError"));
+          }
+        });
+        void Effect.runPromise(
+          Effect.sleep(`${waits[at] ?? 0} seconds`).pipe(
+            Effect.provideService(Clock.Clock, clock),
+          ),
+        ).then(() => {
+          if (asked[at] === "open") {
+            asked[at] = "answered";
+            resolve(
+              new Response([...documentOf("a"), ready("1")].join(""), {
+                headers: { "content-type": "text/event-stream" },
+              }),
+            );
+          }
+        });
+      });
+    });
+    return { client, asked };
+  });
+
+  it.effect(
+    "asks again after ten seconds when a notebook's stream gets no answer",
+    () =>
+      Effect.gen(function* () {
+        const { client, asked } = yield* slow([1_000_000]);
+        const session = new Session.NotebookSession(client.notebook("n1"));
+        yield* pass(9);
+        assert.deepStrictEqual(asked, ["open"]);
+        yield* pass(2);
+
+        assert.deepStrictEqual(asked.slice(0, 2), ["given up", "answered"]);
+        assert.deepStrictEqual(cells(session), ["a"]);
+        session.close();
+      }),
+  );
+
+  it.effect("reaches a host that takes half a minute to begin each answer", () =>
+    Effect.gen(function* () {
+      const { client, asked } = yield* slow([30, 30, 30]);
+      const session = new Session.NotebookSession(client.notebook("n1"));
+      // Ten seconds, then twenty, then up to forty.
+      yield* pass(64);
+
+      assert.deepStrictEqual(asked.slice(0, 3), ["given up", "given up", "answered"]);
+      assert.deepStrictEqual(cells(session), ["a"]);
+      session.close();
+    }),
+  );
+
+  it.effect("waits for a catalog that a host indexes before it answers", () =>
+    Effect.gen(function* () {
+      const { client, asked } = yield* slow([40]);
+      const session = new Session.HostSession(client);
+      yield* pass(39);
+      assert.deepStrictEqual(asked, ["open"]);
+      session.close();
     }),
   );
 

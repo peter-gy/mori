@@ -203,10 +203,22 @@ const patience = 3;
 const steady = 10_000;
 
 /**
- * How long a host may stay silent before the stream connects again, from the request on.
- * A host writes a ping when it has had nothing to say for 15 seconds.
+ * How long a host may stay silent before the stream connects again, in milliseconds. A
+ * host writes a ping when it has had nothing to say for 15 seconds.
  */
-const silence = "45 seconds";
+const silence = 45_000;
+
+/**
+ * How long a host may take to begin its answer to a request for a notebook's stream, in
+ * milliseconds, when it answered the last one. A host answers at once, so a longer wait
+ * means that the request or its answer got lost, as on a phone that changes networks.
+ *
+ * A busy host can need longer, as marimo does while kernels start on a slow machine, so
+ * each request in a row that gets no answer waits twice as long as the one before, up to
+ * {@link silence}. A catalog's stream waits that long from the start, because marimo
+ * indexes the whole project before it answers.
+ */
+const promptness = 10_000;
 
 /** Doubles the wait from 250 milliseconds up to 5 seconds, or waits as the host asks. */
 const backoff = Schedule.min([
@@ -269,6 +281,8 @@ function follow<A, E>(
   let position = Records.from(options.cursor);
   let removed = false;
   let failures = 0;
+  /** How many requests in a row got no answer in time. */
+  let unanswered = 0;
 
   const receive = (
     frame: Sse.Event,
@@ -312,10 +326,17 @@ function follow<A, E>(
       const response = yield* request(position.cursor).pipe(
         Effect.mapError(() => new Dropped()),
         Effect.timeoutOrElse({
-          duration: silence,
-          orElse: () => Effect.fail(new Dropped()),
+          duration:
+            notebookId === undefined
+              ? silence
+              : Math.min(promptness * 2 ** unanswered, silence),
+          orElse: () => {
+            unanswered += 1;
+            return Effect.fail(new Dropped());
+          },
         }),
       );
+      unanswered = 0;
       const accepted =
         response.headers["content-type"]?.startsWith("text/event-stream");
       if (response.status !== 200 || accepted !== true) {

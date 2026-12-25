@@ -66,7 +66,7 @@ Keys start with the client's `sessionId`, so `client.isOwnRequest` and `session.
 
 ## Streams that end
 
-A stream reconnects after a lost connection, waiting 250 milliseconds at first and up to five seconds as failures repeat. A host that stays silent for 45 seconds, whether it answered the request or not, counts as a lost connection. The stream waits the same way, for as long as it takes, for a host that a proxy answers for with `502`, `503` or `504`, or that a gateway answers for with `404 host-unavailable`. Meanwhile `state.status` is `connecting`, and a session goes on showing the notebook as it last was. It ends for good in three cases, which a session reports in `session.error`:
+A stream reconnects after a lost connection, waiting 250 milliseconds at first and up to five seconds as failures repeat. A host that stays silent for 45 seconds counts as a lost connection. A request for a notebook's stream that gets no answer is given up after ten seconds, and each one after it in a row waits twice as long, up to 45 seconds, so a busy host is still reached. The stream waits the same way, for as long as it takes, for a host that a proxy answers for with `502`, `503` or `504`, or that a gateway answers for with `404 host-unavailable`. Meanwhile `state.status` is `connecting`, and a session goes on showing the notebook as it last was. It ends for good in three cases, which a session reports in `session.error`:
 
 - `NotebookRemoved`, once the host removed the notebook and ended its stream.
 - `StreamRefused`, when the host refuses the stream, such as with a `401`, or answers `408`, `429` or `500` a fourth time in a row. Its `reason` is the problem type or the gateway's code.
