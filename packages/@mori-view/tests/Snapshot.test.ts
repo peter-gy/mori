@@ -273,6 +273,32 @@ describe("Snapshot.fromState", () => {
     expect(project(settled).edges).toHaveLength(2);
   });
 
+  it("keeps the identity of every part an event left alone", () => {
+    const project = Snapshot.projector();
+    const before = project(settled);
+
+    expect(project({ ...settled, cells: new Map(settled.cells) })).toBe(before);
+
+    const written = project({
+      ...settled,
+      consoles: new Map([["l1", line("l1", "e3", "done")]]),
+    });
+    expect(written.cells[2]?.console.map((entry) => entry.text)).toEqual(["done"]);
+    expect(written.cells[2]).not.toBe(before.cells[2]);
+    expect(written.cells[0]).toBe(before.cells[0]);
+    expect(written.cells[1]).toBe(before.cells[1]);
+    expect(written.edges).toBe(before.edges);
+
+    const appended = project({
+      ...settled,
+      consoles: new Map([
+        ["l1", line("l1", "e3", "done")],
+        ["l2", line("l2", "e3", "again")],
+      ]),
+    });
+    expect(appended.cells[2]?.console[0]).toBe(written.cells[2]?.console[0]);
+  });
+
   it("shows the host's retained output while its successor runs, even when the clock regresses", () => {
     const previous = ran("previous", growth, {});
     const successor = ran("next", growth, {}, "2026-11-27T11:59:00.000Z");

@@ -460,6 +460,72 @@ const opened = (cells: ReadonlyArray<Protocol.CellOutput>) => () => {
   );
 };
 
+/** A host response that sends each part `after` milliseconds from the one before. */
+const paced = (parts: ReadonlyArray<{ after: number; text: string }>) => () =>
+  new Response(
+    new ReadableStream({
+      async start(controller) {
+        for (const { after, text } of parts) {
+          await new Promise((resolve) => {
+            setTimeout(resolve, after);
+          });
+          controller.enqueue(new TextEncoder().encode(text));
+        }
+      },
+    }),
+    { headers: { "content-type": "text/event-stream" } },
+  );
+
+/** The phase and the cells of each state a view gets until the stream is live. */
+const drawn = (host: ReturnType<typeof scripted>) =>
+  Effect.gen(function* () {
+    const follow = yield* Notebook.ScratchRun;
+    const states = yield* Stream.runCollect(
+      follow({ target, run: run.id }).pipe(
+        Stream.takeUntil(({ phase }) => phase === "live"),
+      ),
+    );
+    return [...states].map(({ phase, cells }) => [phase, cells.length]);
+  }).pipe(Effect.provide(host.layer));
+
+describe("the first draw of a notebook", () => {
+  const growth = cell("growth", "growth = 0.08");
+  const order = { ...document("doc-1", "doc-1"), order: ["growth"] };
+  const cells = frame("cell", { cell: growth }, 1);
+  const rest = frame("document", { document: order }, 2) + frame("ready", {}, 3);
+
+  it.live("waits for a snapshot that arrives in pieces", () =>
+    Effect.gen(function* () {
+      const host = scripted([
+        paced([
+          { after: 0, text: cells },
+          { after: 60, text: rest },
+        ]),
+      ]);
+      assert.deepStrictEqual(yield* drawn(host), [
+        ["snapshot", 0],
+        ["live", 1],
+      ]);
+    }),
+  );
+
+  it.live("shows what a slow host has sent so far", () =>
+    Effect.gen(function* () {
+      const host = scripted([
+        paced([
+          { after: 0, text: cells },
+          { after: 700, text: rest },
+        ]),
+      ]);
+      assert.deepStrictEqual(yield* drawn(host), [
+        ["snapshot", 0],
+        ["snapshot", 1],
+        ["live", 1],
+      ]);
+    }),
+  );
+});
+
 describe("Notebook.Edit", () => {
   it.effect(
     "keeps a cell's settings and returns the etags the host gave the edit",

@@ -36,6 +36,7 @@ import * as Guide from "@mori/protocol/Guide";
 import * as Graph from "@mori/clients/Graph";
 import * as Session from "@mori/clients/Session";
 import { DateTime, Option, Schema } from "effect";
+import { share } from "./internal/share.ts";
 import { Attachment, Runtime } from "./Presence.ts";
 
 export { Attachment, Runtime } from "./Presence.ts";
@@ -505,21 +506,27 @@ export const SqlFrame = Schema.Struct({
 });
 export type SqlFrame = typeof SqlFrame.Type;
 
-/** The frame of a cell's SQL, or undefined when the cell has none. */
-export function sqlFrame(cell: Cell): SqlFrame | undefined {
-  const at =
-    cell.code === null || cell.sql === null
-      ? undefined
-      : Syntax.span(cell.code, cell.sql.range);
+/** A value read from a part of a snapshot, computed once for that part. */
+const memo = <K extends object, V>(compute: (key: K) => V) => {
+  const known = new WeakMap<K, { readonly value: V }>();
+  return (key: K): V => {
+    let found = known.get(key);
+    if (found === undefined) {
+      found = { value: compute(key) };
+      known.set(key, found);
+    }
+    return found.value;
+  };
+};
 
-  return at === undefined || cell.code === null || cell.sql === null
+/** The frame of a cell's SQL, or undefined when the cell has none. */
+export const sqlFrame: (cell: Cell) => SqlFrame | undefined = memo(({ code, sql }) => {
+  const at = code === null || sql === null ? undefined : Syntax.span(code, sql.range);
+
+  return at === undefined || code === null || sql === null
     ? undefined
-    : {
-        head: cell.code.slice(0, at.start),
-        tail: cell.code.slice(at.end),
-        quoted: cell.sql.quoted,
-      };
-}
+    : { head: code.slice(0, at.start), tail: code.slice(at.end), quoted: sql.quoted };
+});
 
 /**
  * Where the SQL lies in `code`, the accepted source or a draft of it, or undefined when
@@ -944,7 +951,13 @@ const dependent = (cell: Cell): Freshness.Dependent => ({
   failed: cell.status === "failed",
 });
 
-/** Projects successive states of one session, reusing results while their input resources are unchanged. */
+/**
+ * Projects successive states of one session.
+ *
+ * Results are reused while their input resources are unchanged, and each snapshot shares
+ * every part that equals the one before, such as a cell no event touched. A view can
+ * therefore compare a cell by identity to know whether to draw it again.
+ */
 export function projector() {
   const graph = memoizeLast(topology);
   const compute = memoizeLast(
@@ -1008,7 +1021,8 @@ export function projector() {
   const syntaxOf = memoizeLast((cells: State["cells"], syntax: State["syntax"]) =>
     Session.describe({ cells, syntax }),
   );
-  return (state: State): Snapshot => {
+  let previous: Snapshot | undefined;
+  const project = (state: State): Snapshot => {
     const { ordered, markers, nodes, edges } = graph(
       state.cells,
       state.document,
@@ -1272,6 +1286,10 @@ export function projector() {
         .slice(0, 30),
     };
   };
+  return (state: State): Snapshot => {
+    previous = share(previous, project(state));
+    return previous;
+  };
 }
 
 /** Folds a notebook session's state into a {@link Snapshot}. */
@@ -1317,12 +1335,22 @@ export function stale(snapshot: Snapshot): ReadonlyArray<Cell> {
 export const runsOnEdit = (cell: Cell): boolean =>
   !cell.manual && !cell.config.disabled;
 
+const cellsById = memo(
+  (cells: Snapshot["cells"]) => new Map(cells.map((cell) => [cell.id, cell])),
+);
+
 /** The cell with `id`, if the notebook has it. */
 export function cell(snapshot: Snapshot, id: string | null): Cell | undefined {
-  return id === null
-    ? undefined
-    : snapshot.cells.find((candidate) => candidate.id === id);
+  return id === null ? undefined : cellsById(snapshot.cells).get(id);
 }
+
+const namesOf = memo((variables: Snapshot["variables"]) =>
+  variables.map((variable) => variable.name),
+);
+
+/** The names the notebook's cells bound, in the order of its variables. */
+export const names = (snapshot: Snapshot): ReadonlyArray<string> =>
+  namesOf(snapshot.variables);
 
 /** The cells upstream of `id`, which its result depends on, not including itself. */
 export function upstream(snapshot: Snapshot, id: string): ReadonlySet<string> {
