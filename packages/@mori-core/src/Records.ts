@@ -24,7 +24,17 @@
  *
  * @module
  */
-import { Cause, Clock, Deferred, Duration, Effect, Exit, Queue, Stream } from "effect";
+import {
+  Array as Arr,
+  Cause,
+  Clock,
+  Deferred,
+  Duration,
+  Effect,
+  Exit,
+  Queue,
+  Stream,
+} from "effect";
 import type { Scope } from "effect";
 import type * as Bindings from "@mori/protocol/Bindings";
 import type * as Guide from "@mori/protocol/Guide";
@@ -190,9 +200,10 @@ export interface Records {
    * A snapshot is every record, an owner before what it owns, and names a request only
    * while the run it caused is unfinished.
    *
-   * The stream ends after {@link Records.end}, and for a reader that falls behind,
-   * after the events it already holds, so that client resumes from its last cursor. A
-   * reader that fell behind is logged when it is cut off.
+   * A reader that falls behind keeps its stream. Once it took the events it holds, it is
+   * sent what it missed as a resume is, each record once, or `reset` and a snapshot, and
+   * another `ready`. So a burst of writes costs a slow client no more than what is current
+   * when it gets there. The stream ends after {@link Records.end}.
    */
   readonly open: (
     options?: OpenOptions,
@@ -215,8 +226,15 @@ export interface Records {
 export interface Options {
   /** How many removals and custom events a resume can replay. Defaults to 1000. */
   readonly history?: number | undefined;
-  /** How many undelivered events a reader may hold. Defaults to 1000. */
+  /** How many undelivered events a reader may hold before it catches up. Defaults to 1000. */
   readonly backlog?: number | undefined;
+}
+
+/** What a stream sends its reader. */
+interface Reader {
+  readonly filter: Filter;
+  /** The position before the first write it was not handed, or null while it keeps up. */
+  behind: number | null;
 }
 
 /** A write and its place in the stream. */
@@ -273,11 +291,8 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
   /** The newest position no longer in `passed`, before which no cursor resumes. */
   let floor = 0;
 
-  /** Each reader with what it selects, and `behind`, done when it is cut off. */
-  const readers = new Map<
-    Queue.Queue<Entry, Cause.Done>,
-    { readonly filter: Filter; readonly behind: Deferred.Deferred<void> }
-  >();
+  /** Each reader with what it selects. */
+  const readers = new Map<Queue.Queue<Entry, Cause.Done>, Reader>();
   /** Each follower with what fails when it throws. */
   const followers = new Map<(written: Written) => void, Deferred.Deferred<void>>();
 
@@ -310,14 +325,12 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
       }
     }
 
-    for (const [queue, { filter, behind }] of readers) {
-      if (!selects(filter, written)) {
+    for (const [queue, reader] of readers) {
+      if (reader.behind !== null || !selects(reader.filter, written)) {
         continue;
       }
       if (Queue.sizeUnsafe(queue) >= backlog) {
-        readers.delete(queue);
-        Queue.endUnsafe(queue);
-        Deferred.doneUnsafe(behind, Exit.void);
+        reader.behind = last - 1;
       } else {
         Queue.offerUnsafe(queue, written);
       }
@@ -401,6 +414,21 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
       .map(({ written }) => written);
   };
 
+  /** What brings a reader with `cursor`, or a new one, to what is current. */
+  const opening = (
+    cursor: string | undefined,
+    filter: Filter,
+  ): Arr.NonEmptyArray<Entry> => {
+    const missed = cursor === undefined ? undefined : since(cursor, filter);
+    const events: Array<Entry> =
+      missed ??
+      (cursor === undefined
+        ? snapshot(filter)
+        : [{ event: "reset", data: {} }, ...snapshot(filter)]);
+
+    return Arr.append(events, { event: "ready", id: cursorAt(last), data: {} });
+  };
+
   const records: Records = {
     put: (kind, record, requestId = null) => {
       const definition = definitions[kind];
@@ -461,13 +489,7 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
     current,
     open: Effect.fnUntraced(function* ({ cursor, ...filter }: OpenOptions = {}) {
       const queue = yield* Queue.unbounded<Entry, Cause.Done>();
-      const behind = Deferred.makeUnsafe<void>();
-
-      yield* Deferred.await(behind).pipe(
-        Effect.andThen(Effect.logWarning("mori.stream.reader_behind")),
-        Effect.annotateLogs({ backlog }),
-        Effect.forkScoped,
-      );
+      const reader: Reader = { filter, behind: null };
 
       yield* Effect.addFinalizer(() =>
         Effect.sync(() => {
@@ -476,25 +498,33 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
         }),
       );
 
+      // A write reaches a reader that is behind through the records alone, and it reads
+      // them and is handed the next write again in one step.
+      const next = Effect.suspend(() => {
+        if (reader.behind === null || Queue.sizeUnsafe(queue) > 0) {
+          return Queue.takeAll(queue);
+        }
+        const missed = opening(cursorAt(reader.behind), filter);
+        reader.behind = null;
+
+        return Effect.succeed(missed);
+      });
+
       // Nothing writes between the opening events and the first live one, because
       // reading them and joining the readers is one step.
       return yield* Effect.sync(() => {
-        const missed = cursor === undefined ? undefined : since(cursor, filter);
-        const opening: Array<Entry> =
-          missed ??
-          (cursor === undefined
-            ? snapshot(filter)
-            : [{ event: "reset", data: {} }, ...snapshot(filter)]);
-
-        opening.push({ event: "ready", id: cursorAt(last), data: {} });
+        const events = opening(cursor, filter);
 
         if (ended) {
           Queue.endUnsafe(queue);
         } else {
-          readers.set(queue, { filter, behind });
+          readers.set(queue, reader);
         }
 
-        return Stream.concat(Stream.fromIterable(opening), Stream.fromQueue(queue));
+        return Stream.concat(
+          Stream.fromIterable(events),
+          Stream.fromPull(Effect.succeed(next)),
+        );
       });
     }),
     follow: Effect.fnUntraced(function* (deliver) {
@@ -579,8 +609,8 @@ export function sse(
           }
         }).pipe(Effect.forever, Effect.forkScoped);
       }),
-    // A small buffer passes the reader's pace back to the subscription, so a client
-    // that stops reading falls behind and is closed instead of buffering here.
+    // A small buffer passes the reader's pace back to the subscription, so a client that
+    // stops reading falls behind there and catches up instead of buffering here.
     { bufferSize: 16, strategy: "suspend" },
   );
 

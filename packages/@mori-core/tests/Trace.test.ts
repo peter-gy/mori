@@ -4,7 +4,7 @@
  * reader that was cut off, and a request that failed.
  */
 import { describe as group, expect, it, onTestFinished } from "@effect/vitest";
-import { Deferred, Effect, Layer, Option, Stream } from "effect";
+import { Deferred, Effect, Layer, Option } from "effect";
 import type { Tracer } from "effect";
 import { TestClock } from "effect/testing";
 import type * as Backend from "../src/Backend.ts";
@@ -143,39 +143,6 @@ group("a backend call", () => {
       }).pipe(Effect.scoped, observed.provide);
     },
   );
-});
-
-group("a stream", () => {
-  it.effect("logs a reader that is cut off for falling behind", () => {
-    const observed = Observed.make();
-
-    return Effect.gen(function* () {
-      const { host } = yield* world({}, { backlog: 2 });
-      const open = yield* Deferred.make<void>();
-      const stream = yield* host.events({ notebookId: n1 });
-
-      // The reader takes everything up to `ready` and nothing after it.
-      yield* Stream.runForEach(stream, (entry) =>
-        entry.event === "ready"
-          ? Effect.andThen(Deferred.succeed(open, undefined), Effect.never)
-          : Effect.void,
-      ).pipe(Effect.forkScoped);
-      yield* Deferred.await(open);
-
-      for (let sent = 0; sent < 5; sent++) {
-        yield* host.emit({
-          key: null,
-          notebookId: n1,
-          body: { type: "example.tick", data: sent },
-        });
-      }
-      yield* Effect.yieldNow;
-
-      expect(observed.logged("mori.stream.reader_behind")).toMatchObject([
-        { level: "Warn", fields: { notebook_id: "n1", backlog: 2 } },
-      ]);
-    }).pipe(Effect.scoped, observed.provide);
-  });
 });
 
 group("the host API", () => {

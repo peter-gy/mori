@@ -211,7 +211,8 @@ A host that stops ends all its streams first, then releases its notebooks, and a
 `503` over HTTP to what it did not serve. `host.stopping()` says so to code in its process.
 
 The stream of a removed notebook sends `notebook.removed` and ends. A reader that falls
-1,000 events behind, or `backlog`, is ended too and resumes from its last cursor.
+1,000 events behind, or `backlog`, keeps its stream. It is sent what it missed as a client
+that reconnects is, each record once, or `reset` and a snapshot, and then `ready` again.
 
 Code in the host's process follows a notebook with `host.follow(notebookId, deliver)`,
 which calls `deliver` with each event as it is written.

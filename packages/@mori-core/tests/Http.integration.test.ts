@@ -8,6 +8,7 @@ import * as Http from "../src/Http.ts";
 import { Problems, Schemas } from "../src/Protocol.ts";
 import { cell, project, projectId } from "./fixtures.ts";
 import * as MockBackend from "./MockBackend.ts";
+import { until } from "./Served.ts";
 
 const token = "secret-token";
 const port = 2718;
@@ -896,7 +897,7 @@ describe("node listener", () => {
     await cancelled.promise;
   });
 
-  it("closes a stream its client stopped reading, which then resumes from its cursor", async () => {
+  it("keeps the stream of a client that stopped reading, which then catches up on it", async () => {
     const served = await listen({ backlog: 4 });
 
     try {
@@ -930,28 +931,14 @@ describe("node listener", () => {
       stalled.setEncoding("utf8");
       stalled.on("data", (chunk: string) => (text += chunk));
       stalled.resume();
-      await new Promise<void>((resolve, reject) => {
-        const timer = setTimeout(
-          () => reject(new Error("The stream stayed open")),
-          5000,
-        );
+      await until(() => text.split("event: ready").length === 3);
 
-        stalled.on("end", () => {
-          clearTimeout(timer);
-          resolve();
-        });
-      });
-      const ids = [...text.matchAll(/^id: (\S+)$/gm)].map((match) => match[1]);
-      expect(ids.length).toBeGreaterThan(0);
-      expect(text.split("event: custom").length - 1).toBeLessThan(200);
-
-      const resumed = await fetch(`${served.url}/notebooks/n1/events`, {
-        headers: { authorization: `Bearer ${token}`, "last-event-id": ids.at(-1)! },
-      });
-
-      const replay = await readUntil(resumed, "event: ready");
-      expect(replay.startsWith("event: reset")).toBe(false);
-      expect(replay).toContain("event: custom");
+      expect(text).not.toContain("event: reset");
+      expect(
+        [...text.matchAll(/"request_id":"load-(\d+)"/g)].map(([, n]) => n),
+      ).toEqual(Array.from({ length: 200 }, (_, n) => String(n)));
+      expect(stalled.readableEnded).toBe(false);
+      stalled.destroy();
     } finally {
       await served.close();
     }

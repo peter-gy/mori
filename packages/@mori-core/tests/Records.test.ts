@@ -269,18 +269,52 @@ describe("followers", () => {
 });
 
 describe("readers", () => {
-  it.live("end after the events they hold once they fall behind", () =>
+  it.live("catch up with each record once after a burst they could not hold", () =>
     Effect.gen(function* () {
       const records = yield* Records.make({ backlog: 2 });
       const stream = yield* records.open();
 
-      for (const id of ["a1", "a2", "a3", "a4"]) {
-        records.put("attachment", attachment(id));
+      for (let round = 0; round < 1000; round++) {
+        records.put("attachment", attachment("a1"));
+        records.put("attachment", attachment("a2"));
       }
-      expect(events([...(yield* Stream.runCollect(stream))])).toEqual([
+      records.remove("attachment", "a1");
+      const read = yield* watch(stream);
+
+      yield* read.ready;
+      expect(events(yield* read.until(({ event }) => event === "ready"))).toEqual([
+        // What it held as it fell behind, and then what is current.
+        "attachment",
+        "attachment",
+        "attachment",
+        "attachment.removed",
         "ready",
+      ]);
+      records.put("attachment", attachment("a3"));
+      expect(yield* read.until(() => true)).toMatchObject([
+        { event: "attachment", data: { attachment: { id: "a3" } } },
+      ]);
+    }).pipe(Effect.scoped, Effect.timeout("1 second")),
+  );
+
+  it.live("start again on their stream when the history no longer reaches them", () =>
+    Effect.gen(function* () {
+      const records = yield* Records.make({ backlog: 1, history: 1 });
+      const stream = yield* records.open();
+
+      for (const id of ["a1", "a2", "a3"]) {
+        records.put("attachment", attachment(id));
+        records.remove("attachment", id);
+      }
+      records.put("attachment", attachment("a4"));
+      const read = yield* watch(stream);
+
+      yield* read.ready;
+      expect(events(yield* read.until(({ event }) => event === "ready"))).toEqual([
         "attachment",
+        "reset",
         "attachment",
+        "ready",
       ]);
     }).pipe(Effect.scoped, Effect.timeout("1 second")),
   );
