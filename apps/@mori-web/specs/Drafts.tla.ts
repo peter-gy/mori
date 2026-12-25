@@ -17,7 +17,7 @@
  * @covers apps/@mori-web/src/views/notebook/DraftEdits.ts#landed f2d5c2bac887c008
  * @covers apps/@mori-web/src/views/notebook/Sent.ts#known 59e7f627d05dcf1f
  * @covers apps/@mori-web/src/views/notebook/Sent.ts#isSending 1e523f278a801bba
- * @covers apps/@mori-web/src/views/notebook/NotebookView.ts#NotebookViewUpdate 55c8a1b00ceca2b6
+ * @covers apps/@mori-web/src/views/notebook/NotebookView.ts#NotebookViewUpdate e7264071cb1649bb
  * @covers apps/@mori-web/src/views/notebook/Drafts.ts#StoreDrafts 2d965f9ea04e42b8
  * @covers apps/@mori-web/src/views/notebook/Drafts.ts#Drafts 0a55ba73f8744afb
  * @covers apps/@mori-web/src/views/notebook/DraftTabs.ts#session 94ace85270fe2189

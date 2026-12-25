@@ -122,10 +122,12 @@ async function shows(page: Playwright.Page, id: string, content: string | RegExp
 /** Checks the cells every engine but Python runs, and the links to every other host. */
 async function expectEnginesAndLinks(page: Playwright.Page) {
   await shows(page, "intro", "Next year's conference");
+  await cell(page, "travel").scrollIntoViewIfNeeded();
   await page
     .getByRole("grid", { name: "Rows of travel" })
     .getByRole("gridcell", { name: "University of Melbourne", exact: true })
     .waitFor();
+  await cell(page, "by_mode").scrollIntoViewIfNeeded();
   await page
     .getByRole("grid", { name: "Rows of by_mode" })
     .getByRole("gridcell", { name: "flight", exact: true })

@@ -2,7 +2,7 @@
 import { UiSchema } from "effect/ui";
 import { Html, HtmlCommand } from "effect/ui/html";
 import { Button } from "@mori/design";
-import { CodeTokens, editorSize, Language } from "@mori/design/Code";
+import { CodeTokens, codeHeight, editorSize, Language } from "@mori/design/Code";
 import { sx } from "@mori/design/sx";
 import { colors, radii, shadows, space, z } from "@mori/design/tokens.stylex";
 import { Catalog } from "@mori/protocol/Sql";
@@ -215,122 +215,134 @@ export const SqlEditor = Html.component({
     const active = completion !== null && (options?.choices.length ?? 0) > 0;
     const list = `sql-completions-${id}`;
     return sx(h.div, stylex.attrs(styles.root)).children(
-      h.div.class("md-code nb-code").children(
-        h.div.class("md-code-stack").children(
-          CodeTokens(h, {
-            key: props.language,
-            props: { code, language: props.language },
-          }),
-          h.textarea
-            .ref(Field)
-            .class("md-code-input")
-            .attrs({
-              ...editorSize(code),
-              wrap: "off",
-              spellcheck: "false",
-              autocomplete: "off",
-              autocapitalize: "off",
-              "aria-label": `Code of ${props.label}`,
-              "aria-keyshortcuts":
-                "Control+Enter Meta+Enter Shift+Enter Control+Space Control+/ Meta+/ Control+. Meta+." +
-                (props.livePreview === undefined
-                  ? ""
-                  : " Control+Shift+. Meta+Shift+."),
-              "aria-autocomplete": editable ? "list" : undefined,
-              "aria-controls": active ? list : undefined,
-              "aria-activedescendant": active
-                ? `${list}-${completion.index}`
-                : undefined,
-              readonly: editable ? undefined : "",
-            })
-            .value(code)
-            .on("input", ({ value, selectionStart, composing }) =>
-              Message.Typed({ code: value, caret: composing ? null : selectionStart }),
-            )
-            .on("blur", Message.Closed())
-            .on("pointerdown", Message.Closed())
-            .on(
-              "keydown",
-              ({
-                key,
-                ctrl,
-                meta,
-                shift,
-                alt,
-                composing,
-                selectionStart,
-                selectionEnd,
-              }) => {
-                if (composing) {
-                  return undefined;
-                }
-                const mod = ctrl || meta;
-                const start = selectionStart ?? 0;
-                const end = selectionEnd ?? start;
-                if (props.runnable && key === "Enter" && (mod || shift)) {
-                  if (mod && !shift && props.selectable && start !== end) {
-                    const selection = selectedSql(code, props.sql, start, end);
-                    return selection ? Message.Ran({ selection }) : Message.Closed();
+      h.div
+        .class("md-code nb-code")
+        .style(codeHeight(code))
+        .children(
+          h.div.class("md-code-stack").children(
+            CodeTokens(h, {
+              key: props.language,
+              props: { code, language: props.language },
+            }),
+            h.textarea
+              .ref(Field)
+              .class("md-code-input")
+              .attrs({
+                ...editorSize(code),
+                wrap: "off",
+                spellcheck: "false",
+                autocomplete: "off",
+                autocapitalize: "off",
+                autocorrect: "off",
+                "aria-label": `Code of ${props.label}`,
+                "aria-keyshortcuts":
+                  "Control+Enter Meta+Enter Shift+Enter Control+Space Control+/ Meta+/ Control+. Meta+." +
+                  (props.livePreview === undefined
+                    ? ""
+                    : " Control+Shift+. Meta+Shift+."),
+                "aria-autocomplete": editable ? "list" : undefined,
+                "aria-controls": active ? list : undefined,
+                "aria-activedescendant": active
+                  ? `${list}-${completion.index}`
+                  : undefined,
+                readonly: editable ? undefined : "",
+              })
+              .value(code)
+              .on("input", ({ value, selectionStart, composing }) =>
+                Message.Typed({
+                  code: value,
+                  caret: composing ? null : selectionStart,
+                }),
+              )
+              .on("blur", Message.Closed())
+              .on("pointerdown", Message.Closed())
+              .on(
+                "keydown",
+                ({
+                  key,
+                  ctrl,
+                  meta,
+                  shift,
+                  alt,
+                  composing,
+                  selectionStart,
+                  selectionEnd,
+                }) => {
+                  if (composing) {
+                    return undefined;
                   }
-                  return Message.Ran({ selection: "" });
-                }
-                if (
-                  props.livePreview !== undefined &&
-                  mod &&
-                  shift &&
-                  !alt &&
-                  (key === ">" || key === ".")
-                ) {
-                  return Message.ToggledLivePreview();
-                }
-                if (mod && !shift && key === ".") {
-                  if (props.cancellable) {
-                    return Message.Cancelled();
-                  }
-                  if (props.livePreview === true) {
-                    return Message.ToggledLivePreview();
-                  }
-                }
-                if (editable && ctrl && key === " ") {
-                  return Message.Prompted({ caret: start });
-                }
-                if (editable && mod && key === "/") {
-                  return Message.Commented({ start, end });
-                }
-                if (active && !mod && !alt && !shift) {
-                  if (key === "ArrowDown" || key === "ArrowUp") {
-                    return Message.Moved({ offset: key === "ArrowDown" ? 1 : -1 });
-                  }
-                  if (key === "Tab" || key === "Enter") {
-                    return Message.Accepted({ index: completion.index });
+                  const mod = ctrl || meta;
+                  const start = selectionStart ?? 0;
+                  const end = selectionEnd ?? start;
+                  if (props.runnable && key === "Enter" && (mod || shift)) {
+                    if (mod && !shift && props.selectable && start !== end) {
+                      const selection = selectedSql(code, props.sql, start, end);
+                      return selection ? Message.Ran({ selection }) : Message.Closed();
+                    }
+                    return Message.Ran({ selection: "" });
                   }
                   if (
-                    key === "Escape" ||
-                    key === "ArrowLeft" ||
-                    key === "ArrowRight" ||
-                    key === "Home" ||
-                    key === "End"
+                    props.livePreview !== undefined &&
+                    mod &&
+                    shift &&
+                    !alt &&
+                    (key === ">" || key === ".")
                   ) {
-                    return key === "Escape" ? Message.Closed() : undefined;
+                    return Message.ToggledLivePreview();
                   }
-                }
-                return key === "Escape"
-                  ? props.cancellable && !props.expanded
-                    ? Message.Cancelled()
-                    : Message.Escaped()
-                  : undefined;
-              },
-              { preventDefault: true },
-            )
-            .on("keyup", ({ key }) =>
-              ["ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown"].includes(
-                key,
+                  if (mod && !shift && key === ".") {
+                    if (props.cancellable) {
+                      return Message.Cancelled();
+                    }
+                    if (props.livePreview === true) {
+                      return Message.ToggledLivePreview();
+                    }
+                  }
+                  if (editable && ctrl && key === " ") {
+                    return Message.Prompted({ caret: start });
+                  }
+                  if (editable && mod && key === "/") {
+                    return Message.Commented({ start, end });
+                  }
+                  if (active && !mod && !alt && !shift) {
+                    if (key === "ArrowDown" || key === "ArrowUp") {
+                      return Message.Moved({ offset: key === "ArrowDown" ? 1 : -1 });
+                    }
+                    if (key === "Tab" || key === "Enter") {
+                      return Message.Accepted({ index: completion.index });
+                    }
+                    if (
+                      key === "Escape" ||
+                      key === "ArrowLeft" ||
+                      key === "ArrowRight" ||
+                      key === "Home" ||
+                      key === "End"
+                    ) {
+                      return key === "Escape" ? Message.Closed() : undefined;
+                    }
+                  }
+                  return key === "Escape"
+                    ? props.cancellable && !props.expanded
+                      ? Message.Cancelled()
+                      : Message.Escaped()
+                    : undefined;
+                },
+                { preventDefault: true },
               )
-                ? Message.Closed()
-                : undefined,
-            ),
+              .on("keyup", ({ key }) =>
+                [
+                  "ArrowLeft",
+                  "ArrowRight",
+                  "Home",
+                  "End",
+                  "PageUp",
+                  "PageDown",
+                ].includes(key)
+                  ? Message.Closed()
+                  : undefined,
+              ),
+          ),
         ),
-      ),
       active &&
         sx(h.ul, stylex.attrs(styles.completions))
           .id(list)

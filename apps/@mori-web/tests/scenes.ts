@@ -11,6 +11,8 @@ import { Story } from "effect/ui/testing";
 import * as Notebook from "@mori/view/Notebook";
 import type * as View from "@mori/view/View";
 import { Effect, Schema } from "effect";
+import { Frame, wide } from "../src/components/Frame.ts";
+import type { Room } from "../src/components/Frame.ts";
 import { none } from "../src/views/notebook/Draft.ts";
 import * as Drafts from "../src/views/notebook/Drafts.ts";
 import { NotebookView } from "../src/views/notebook/NotebookView.ts";
@@ -141,6 +143,7 @@ export const pass = <Scene extends Controlled>(control: Scene, work: Working) =>
 export const openNotebook = Effect.fnUntraced(function* (
   props: View.Props,
   earlier: Drafts.CellDrafts = new Map(),
+  room: Room = wide,
 ) {
   const provider = yield* drafting;
   const work = yield* working;
@@ -149,6 +152,7 @@ export const openNotebook = Effect.fnUntraced(function* (
     deliver(provider, Drafts.DraftsMessage.KeptDraft({ target, cell, draft }));
   }
   const scene = yield* HtmlScene.make(NotebookView, props);
+  scene.shared(Frame, room);
 
   /** Delivers what the view and its providers sent, and shows the view the result. */
   const keep = () => {

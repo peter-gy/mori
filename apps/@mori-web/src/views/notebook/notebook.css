@@ -10,8 +10,10 @@
 .nb {
   --nb-gutter: 56px;
   position: relative;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
+  /* A sticky item of a grid stays in its row. In a column it can rest at the pane's foot
+     for as long as the notebook is in view, as the dock and the notice do. */
+  display: flex;
+  flex-direction: column;
   row-gap: 34px;
   max-width: calc(720px + var(--nb-gutter) + 32px);
   margin: 0 auto;
@@ -26,12 +28,16 @@
    padding and the column's row gap hold that band, so they clear whatever comes
    before the list. */
 .nb-cells {
+  --nb-gap: 44px;
+
   position: relative;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  row-gap: 44px;
   min-width: 0;
   padding-top: 16px;
+}
+
+/* A plain column. A grid would size every row again for a change in one of them. */
+.nb-cell + .nb-cell {
+  margin-top: var(--nb-gap);
 }
 
 .nb-cell {
@@ -41,14 +47,18 @@
 }
 
 .nb-body {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 12px;
   min-width: 0;
   outline: none;
 }
 
-.nb-cell[data-disabled] .nb-body > :not(.nb-caption, .nb-toolbar) {
+.nb-parts {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  min-width: 0;
+}
+
+.nb-cell[data-disabled] .nb-parts > :not(.nb-caption, .nb-toolbar) {
   opacity: 0.5;
 }
 
@@ -243,9 +253,15 @@
   cursor: pointer;
 }
 
-.nb-label:hover {
-  background: var(--hover-wash);
-  color: var(--ink);
+@media (hover: hover) {
+  .nb-label:hover {
+    background: var(--hover-wash);
+    color: var(--ink);
+  }
+}
+
+.nb-label:active {
+  background: var(--press-wash);
 }
 
 .nb-label[aria-pressed="true"] {
@@ -316,8 +332,8 @@
 
 /* Code hidden on purpose keeps its eye in view, since the eye is the one control
    that shows the code again. The rest of the toolbar still waits for the pointer.
-   Touch and narrow panes keep the whole toolbar in view already. */
-@media (hover: hover) and (min-width: 601px) {
+   Touch keeps the whole toolbar in view already. */
+@media (hover: hover) {
   .nb-cell[data-code-hidden] .nb-toolbar {
     opacity: 1;
   }
@@ -651,7 +667,7 @@
 /* Code */
 
 .nb-code[data-draft] {
-  background: var(--code-surface-draft);
+  --code-ground: var(--code-surface-draft);
 }
 
 .nb-code[data-draft]:focus-within {
@@ -720,7 +736,7 @@
   z-index: 5;
   display: flex;
   align-items: center;
-  justify-self: center;
+  align-self: center;
   gap: 4px;
   max-width: 100%;
   padding: 4px 4px 4px 14px;
@@ -744,9 +760,9 @@
   }
 }
 
-/* Touch has no hover, and a narrow pane no gutter to spare: the handle and toolbar
-   stay in view, a little dimmed until the cell has focus. */
-@media (hover: none), (max-width: 600px) {
+/* Touch has no hover: the handle and the toolbar stay in view, a little dimmed until
+   the cell has focus. */
+@media (hover: none) {
   .nb-toolbar,
   .nb-handle {
     opacity: 0.6;
@@ -771,41 +787,73 @@
     overflow: hidden;
     text-overflow: ellipsis;
   }
-
-  .nb-cell:focus-within .nb-insert-plus {
-    opacity: 0.6;
-  }
 }
 
-/* A finger needs a larger target. The toolbar floats above the cell, the caption
-   leaves it the room, and wider gaps between cells hold it clear of the add lines. */
+/* A finger needs a larger target. The toolbar and the caption share a band as high as
+   one, and adding a cell is in the menu, since a line in the gap is too thin to hit. */
 @media (pointer: coarse) {
-  .nb-handle {
-    width: 26px;
-    height: 34px;
-    top: -4px;
+  .nb {
+    --nb-gutter: 60px;
   }
 
-  .nb-toolbar .md-icon-button {
-    width: 36px;
-    height: 36px;
+  .nb-handle {
+    top: -8px;
+    left: calc(2px - var(--nb-gutter));
+    width: 44px;
+    height: 44px;
   }
 
   .nb-caption {
-    right: 132px;
+    right: 144px;
+    height: 44px;
+    bottom: 100%;
+  }
+
+  .nb-toolbar {
+    bottom: 100%;
+  }
+
+  .nb-toolbar .md-icon-button {
+    width: 44px;
+    height: 44px;
+  }
+
+  .nb-label,
+  .nb-rename {
+    min-width: 44px;
+    height: 44px;
+    font-size: 13px;
+    text-align: start;
   }
 
   .nb-cells {
-    row-gap: 56px;
-    padding-top: 28px;
+    --nb-gap: 60px;
+
+    padding-top: 44px;
   }
 
-  .nb-insert[data-edge="top"] {
-    bottom: calc(100% + 42px);
+  .nb-head {
+    margin-top: 0;
+  }
+
+  .nb-insert {
+    display: none;
+  }
+
+  .nb-folded,
+  .nb-transfer {
+    min-height: 44px;
+  }
+
+  /* iOS zooms the page into a field whose text is smaller than 16px. The tokens and
+     the plain text of a cell out of reach share the size, so nothing moves. */
+  .nb-code {
+    --text-code: 16px;
+    --leading-code: 24px;
   }
 }
 
-@media (max-width: 600px) {
+@container pane (max-width: 560px) {
   .nb {
     --nb-gutter: 30px;
     padding: 44px 16px 72px var(--nb-gutter);
@@ -827,6 +875,190 @@
   .nb-glow {
     left: -5px;
   }
+}
+
+/* A narrow pane under a finger keeps a gutter as wide as the handle. */
+@media (pointer: coarse) {
+  @container pane (max-width: 560px) {
+    .nb {
+      --nb-gutter: 52px;
+    }
+
+    .nb-handle {
+      left: -52px;
+    }
+  }
+}
+
+/* A compact window, such as a phone: a cell takes the full width, and names itself in a
+   row of its own instead of the gap above it. Only the cell in hand shows its handle,
+   and its actions are in the dock. */
+.nb[data-compact] {
+  --nb-gutter: 16px;
+
+  box-sizing: border-box;
+  max-width: 760px;
+  min-height: 100%;
+  padding: 4px 0 0;
+  row-gap: 12px;
+}
+
+.nb[data-compact] .nb-cells {
+  --nb-gap: 20px;
+
+  padding-top: 0;
+}
+
+.nb[data-compact] .nb-cell {
+  padding-inline: var(--nb-gutter);
+  scroll-margin: 8px 0 72px;
+}
+
+.nb[data-compact] .nb-parts {
+  gap: 6px;
+}
+
+.nb[data-compact] .nb-caption {
+  position: static;
+  height: 44px;
+  padding-right: 48px;
+  font-size: 13px;
+}
+
+.nb[data-compact] .nb-label {
+  flex-shrink: 1;
+  height: 44px;
+  font-size: 13px;
+}
+
+/* The state marks the row that names the cell, since code and tables cover the edge. */
+.nb[data-compact] :is(.nb-state, .nb-glow) {
+  top: 10px;
+  bottom: auto;
+  left: 5px;
+  height: 24px;
+}
+
+.nb[data-compact] .nb-cell[data-selected] .nb-state {
+  left: 4px;
+}
+
+.nb[data-compact] .nb-handle {
+  top: 0;
+  right: 4px;
+  left: auto;
+  z-index: 1;
+  width: 44px;
+  height: 44px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.nb[data-compact]
+  .nb-cell:is(:focus-within, [data-selected], [data-menu], [data-lifted])
+  .nb-handle {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.nb[data-compact] .nb-insert {
+  display: none;
+}
+
+/* Hidden or not, an outline past the edge would let the pane scroll sideways. */
+.nb[data-compact] .nb-slot {
+  right: 0;
+  left: 0;
+}
+
+/* Code and tables reach both edges. */
+.nb[data-compact] :is(.nb-code, .nb-sql > *, .nb-output .relation-table) {
+  margin-inline: calc(-1 * var(--nb-gutter));
+}
+
+.nb[data-compact] .nb-sql .nb-code {
+  margin-inline: 0;
+}
+
+.nb[data-compact] .nb-output .relation-table {
+  max-width: none;
+}
+
+.nb[data-compact] .nb-output .relation-table .relation-bar {
+  padding-inline-start: var(--nb-gutter);
+}
+
+.nb[data-compact] .nb-code {
+  border-radius: 0;
+}
+
+.nb[data-compact] .nb-output {
+  overflow: visible;
+}
+
+.nb[data-compact] .nb-cell:is([data-lifted], [data-settling])::before {
+  inset: 0 4px -8px;
+}
+
+.nb[data-compact] .nb-head {
+  margin: 0 4px 0 0;
+}
+
+.nb[data-compact] .nb-add {
+  margin: 0 0 24px;
+  padding-inline: var(--nb-gutter);
+}
+
+.nb[data-compact] > .input-group {
+  margin-inline: var(--nb-gutter);
+}
+
+.nb[data-compact] .nb-notice {
+  bottom: 64px;
+  max-width: calc(100% - 2 * var(--nb-gutter));
+}
+
+.nb-dock {
+  position: sticky;
+  bottom: 0;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  margin-top: auto;
+  padding: 6px 12px 6px var(--nb-gutter);
+  border-top: 1px solid var(--hairline);
+  background: var(--surface);
+  touch-action: manipulation;
+}
+
+/* The bar under the dock slides away while a person reads, and the dock takes its place. */
+@media (prefers-reduced-motion: no-preference) {
+  .nb-dock {
+    transition: transform 260ms var(--ease);
+  }
+}
+
+.workspace[data-bars="away"]:not([data-sheet], [data-landscape]) .nb-dock {
+  padding-bottom: calc(6px + var(--safe-bottom, 0px));
+  transform: translateY(calc(var(--pane-bottom, 0px) - var(--safe-bottom, 0px)));
+}
+
+.nb-dock-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink-muted);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nb-dock .md-button {
+  min-width: 92px;
+  margin-left: 4px;
+  justify-content: center;
 }
 
 @media (prefers-reduced-motion: reduce) {

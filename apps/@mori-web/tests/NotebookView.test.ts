@@ -11,8 +11,10 @@ import { Effect, Schema } from "effect";
 import { TrackNear } from "@mori/render/Approach";
 import { RenderFrame } from "@mori/render/Frame";
 import { failure, notice } from "../src/components/Notice.ts";
+import { wide } from "../src/components/Frame.ts";
 import { Reveal } from "../src/components/Reveal.ts";
 import { SaveDecisionProvider, decide } from "../src/components/SaveDecision.ts";
+import { KeepCaret } from "../src/views/notebook/Caret.ts";
 import { SortCells } from "../src/views/notebook/SortCells.ts";
 import { forecast, linkedTier, tier } from "./notebooks.ts";
 import { openNotebook } from "./scenes.ts";
@@ -23,6 +25,19 @@ const sorting = SortCells({ preview: null });
 const target = { host: "py", notebook: "n1" };
 const code = (label: string) =>
   HtmlLocator.role("textbox", { name: `Code of ${label}` });
+/** The bar at the foot of a compact window, which acts on one cell. */
+const dock = (label: string) =>
+  HtmlLocator.role("toolbar", { name: `Actions for ${label}` });
+
+/** A live value a running engine declares. */
+const binding = (id: string): Snapshot.Binding => ({
+  id,
+  runtime_id: "rt1",
+  revision: 0,
+  control: { kind: "boolean" },
+  value: true,
+});
+
 /** The changes of an edit the view sent. */
 const sent = (args: unknown) =>
   Schema.decodeUnknownSync(
@@ -429,8 +444,8 @@ describe("NotebookView", () => {
 
       s.loaded("notebook", { ...base, cells, edges: [] })
         .expectMount(TrackNear())
-        .expect(code("c23"))
-        .toHaveValue("c23 = 23")
+        .expect(code("c3"))
+        .toHaveValue("c3 = 3")
         .expect(code("c28"))
         .toBeAbsent()
         .expect(Locator.text("c28 = 28"))
@@ -440,6 +455,57 @@ describe("NotebookView", () => {
         .toHaveValue("c28 = 28")
         .expect(code("c29"))
         .toBeAbsent();
+    }),
+  );
+
+  it.effect("acts on the cell in hand from one dock in a compact window", () =>
+    Effect.gen(function* () {
+      const { scene: s } = yield* openNotebook(
+        { ...props, selected: "growth" },
+        new Map(),
+        { ...wide, compact: true },
+      );
+      s.loaded("notebook", forecast(["current", "current", "current"]))
+        .expectMount(sorting)
+        .expectMount(KeepCaret())
+        .expectMount(Reveal({ id: "growth" }))
+        .expect(dock("growth"))
+        .toExist()
+        .expect(HtmlLocator.role("button", { name: "Run cell" }))
+        .toHaveCount(1);
+    }),
+  );
+
+  it.effect("shows a live value in the cell that defines it, not above the cells", () =>
+    Effect.gen(function* () {
+      const base = forecast(["current", "current", "current"]);
+      const { scene: s } = yield* openNotebook(props);
+      const list = HtmlLocator.role("region", { name: "Live bindings" });
+
+      s.loaded("notebook", { ...base, bindings: [binding("growth")] })
+        .expectMount(sorting)
+        .expect(Locator.attr("class", "nb-bindings"))
+        .toHaveCount(1)
+        .expect(list)
+        .toBeAbsent();
+      s.loaded("notebook", { ...base, bindings: [binding("elsewhere")] })
+        .expect(Locator.attr("class", "nb-bindings"))
+        .toBeAbsent()
+        .expect(list)
+        .toExist();
+    }),
+  );
+
+  it.effect("draws from values that stay equal while nothing changes", () =>
+    Effect.gen(function* () {
+      const { scene: s } = yield* openNotebook({ ...props, selected: "growth" });
+      s.loaded("notebook", forecast(["current", "outdated", "failed"]))
+        .expectMount(sorting)
+        .expectMount(Reveal({ id: "growth" }))
+        .expectLazyReused();
+
+      const { scene: composite } = yield* openNotebook(props);
+      composite.loaded("notebook", tier()).expectLazyReused();
     }),
   );
 

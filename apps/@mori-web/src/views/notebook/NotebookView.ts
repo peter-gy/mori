@@ -43,7 +43,6 @@ import { HtmlCommand } from "effect/ui/html";
 import type { Renderer } from "effect/ui";
 import { Button, Icon } from "@mori/design";
 import { SrOnly } from "@mori/design/Kit";
-import { languageOf } from "@mori/design/Code";
 import * as EditPlan from "@mori/clients/Edit";
 import * as Composite from "@mori/view/Composite";
 import * as Notebook from "@mori/view/Notebook";
@@ -66,20 +65,27 @@ import {
   decide,
   overtaken,
 } from "../../components/SaveDecision.ts";
+import { scratchObservation } from "../database/ScratchResult.ts";
 import type { ScratchRequest } from "../database/ScratchResult.ts";
 import { BindingEditor } from "../inputs/BindingEditor.ts";
 import { InputPrompt } from "../inputs/InputPrompt.ts";
 import { cellActions, isCellAction } from "./CellActions.ts";
+import { KeepCaret } from "./Caret.ts";
 import * as CodeVisibility from "./CodeVisibility.ts";
 import type { CellActionValue } from "./CellActions.ts";
 import * as CellOrder from "./CellOrder.ts";
 import {
+  CellContent,
+  CellDock,
   CellView,
   MenuEntries,
   contextCell,
   factsOf,
   itemsOf,
   labelOf,
+  settledCell,
+  settledNotebook,
+  transfersOf,
 } from "./CellView.ts";
 import {
   CellHandle,
@@ -88,6 +94,7 @@ import {
   NotebookViewDef,
   NotebookViewMessage,
   activeRun,
+  activeRuns,
   shownCode,
   snapshotOf,
 } from "./NotebookViewDef.ts";
@@ -99,11 +106,12 @@ import { SortCells } from "./SortCells.ts";
 import "./notebook.css";
 
 /**
- * How many leading cells always mount their editor. Later cells show their code as
- * plain text until they come near the visible part of the pane, so a long notebook
- * mounts editors and highlighting only for the cells someone reaches.
+ * How many leading cells mount their editor and their table at once, about a screen of
+ * them. Later cells show their code as plain text and their table as an outline of the
+ * same size until they come near the visible part of the pane, so a long notebook
+ * mounts only what someone reaches.
  */
-const eagerCells = 24;
+const eagerCells = 4;
 
 /** Waits while a notice stays up, then reports which notice it was. */
 export const WaitBeforeNoticeExpires = Command.make(
@@ -111,6 +119,9 @@ export const WaitBeforeNoticeExpires = Command.make(
   { args: { notice: Schema.Number } },
   () => Effect.sleep("10 seconds"),
 );
+
+/** An empty list that is the same each time, so that a cell with nothing keeps its props. */
+const none: ReadonlyArray<never> = [];
 
 const toggled = (set: ReadonlySet<string>, id: string): ReadonlySet<string> => {
   const next = new Set(set);
@@ -547,6 +558,10 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
   return NotebookViewMessage.match(message, {
     TouchedCells: ({ cells, key }) => $.evolve(touch($.model, snapshot, cells, key)),
     ClickedCell: ({ cell }) => toggle(cell),
+    FocusedCode: ({ cell }) => $.evolve({ focused: cell }),
+    // Focus that moves to another cell's code arrives there first or after.
+    BlurredCode: ({ cell }) =>
+      $.model.focused === cell ? $.evolve({ focused: null }) : $.model,
     SelectedProducer: ({ cell }) => $.emit(View.Events.Selected({ cell })),
     UpdatedDraft: ({ cell, code }) => {
       const found = Snapshot.cell(snapshot, cell);
@@ -671,8 +686,11 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
     RequestedOpenCellMenu: ({ cell }) =>
       $.model.lifted === null ? $.evolve({ menu: cell, context: null }) : $.model,
     RequestedCloseCellMenu: () => $.evolve({ menu: null }),
+    // A long press in code someone edits selects text there.
     RequestedOpenCellContextMenu: ({ cell }) =>
-      $.model.lifted === null ? $.evolve({ context: cell, menu: null }) : $.model,
+      $.model.lifted === null && $.model.focused !== cell
+        ? $.evolve({ context: cell, menu: null })
+        : $.model,
     RequestedCloseCellContextMenu: () => $.evolve({ context: null }),
     // A menu asks to close as it reports the pick, so the pick only acts.
     PickedCellMenuAction: ({ cell, action }) =>
@@ -1007,6 +1025,7 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
           expanded: known,
           menu: known,
           context: known,
+          focused: known,
           pending: next.pending,
           lifted:
             lifted !== null &&
@@ -1103,6 +1122,7 @@ export const NotebookView = NotebookViewDef.make({
     expanded: null,
     menu: null,
     context: null,
+    focused: null,
     near: new Set<string>(),
     written: null,
     lifted: null,
@@ -1126,22 +1146,10 @@ export const NotebookView = NotebookViewDef.make({
         h.p.class("view-empty").children(Notebook.stopped(failure).message),
       onSuccess: ({ value: snapshot }) => {
         const editable = snapshot.operations.includes("notebook.edit");
-        const runnable = snapshot.operations.includes("runtime.run");
         const connected = Notebook.ready(h.queries.notebook) !== undefined;
         const target = View.target(h.props);
         const drafts = Drafts.of(h.reads.drafts, target);
         const work = h.reads.sent;
-        const inputActions = {
-          edit: editable,
-          run: Snapshot.canRun(snapshot),
-          answer: new Set(
-            Snapshot.canReply(snapshot)
-              ? snapshot.prompts.map(({ input }) => input.id)
-              : [],
-          ),
-          save: snapshot.operations.includes("notebook.save"),
-          ready: connected,
-        };
         // This view's own delete drops the draft when its edit settles.
         const orphan =
           h.isRunning(Notebook.Edit) ||
@@ -1157,7 +1165,9 @@ export const NotebookView = NotebookViewDef.make({
         const count = cells.length;
         const reorderable = CellOrder.host(snapshot) !== undefined && count > 1;
         const insertable = editable && connected;
-        const notebook = h.div.class("nb");
+        const notebook = h.div
+          .class("nb")
+          .attr("data-compact", h.reads.frame.compact ? "" : undefined);
         const catalog = AsyncResult.isSuccess(h.queries.catalog)
           ? h.queries.catalog.value
           : undefined;
@@ -1175,71 +1185,132 @@ export const NotebookView = NotebookViewDef.make({
               drafts.has(cell.id) ||
               Sent.submissionOf(work, target, cell)?.typed === true,
           });
-        const groupsOf = (cell: Snapshot.Cell, index: number) =>
-          cellActions(
-            factsOf(snapshot, cell, {
-              sending: Sent.isSending(work, target, cell.id),
-              selection: model.selections.get(cell.id),
-              folded: model.folded.has(cell.id),
-              expanded: false,
-              position: reorderable ? { index, count } : undefined,
-            }),
-          );
+        const { compact } = h.reads.frame;
+        const running = activeRuns(snapshot);
+        const shared = settledNotebook({
+          target,
+          operations: snapshot.operations,
+          connected,
+          canRun: Snapshot.canRun(snapshot),
+          scratchSql: snapshot.language === "sql",
+          names: Snapshot.names(snapshot),
+          catalog,
+          downloading: h.isRunning(Notebook.DownloadOutput),
+          reorderable,
+          docked: compact,
+          commits: Snapshot.canCommitBinding(snapshot),
+          count,
+        });
+        const answerable = Snapshot.canReply(snapshot) ? snapshot.prompts : [];
+        // A live value shows in the cell that defines it. Above the cells, its control
+        // would push the whole document down when a first run declares it.
+        const definer = (binding: Snapshot.Binding) =>
+          cells.find((cell) => cell.defs.includes(binding.id))?.id;
+        const live = Map.groupBy(snapshot.bindings, definer);
+        const loose = live.get(undefined) ?? none;
+        const busy = Snapshot.active(snapshot);
+        const propsOf = (cell: Snapshot.Cell, index: number, expanded: boolean) => {
+          const selection = model.selections.get(cell.id);
+          const planned = transfers?.get(cell.id);
+          return settledCell({
+            notebook: shared,
+            cell,
+            index,
+            draft: drafts.get(cell.id),
+            submission: Sent.submissionOf(work, target, cell),
+            sending: Sent.isSending(work, target, cell.id),
+            selected: h.props.selected === cell.id,
+            folded: model.folded.has(cell.id),
+            answers:
+              cell.inputs.length === 0
+                ? none
+                : answerable.flatMap((prompt) =>
+                    prompt.cell === cell.id ? [prompt.input.id] : [],
+                  ),
+            active:
+              selection?.kind === "accepted"
+                ? activeRun(snapshot, cell.id, selection)?.id
+                : running.get(cell.id),
+            menu: !expanded && model.menu === cell.id,
+            link: Object.hasOwn(snapshot.links, cell.id)
+              ? snapshot.links[cell.id]
+              : undefined,
+            transfers: planned === undefined ? none : transfersOf(planned),
+            waitsFor: Snapshot.cell(snapshot, cell.waitsFor)?.label ?? null,
+            bindings: live.get(cell.id) ?? none,
+            // Only a live value waits for a run, so no other cell draws for one.
+            busy: busy && live.has(cell.id),
+            near: expanded || index < eagerCells || model.near.has(cell.id),
+            selection,
+            observation:
+              selection === undefined
+                ? undefined
+                : scratchObservation(snapshot, selection),
+            livePreview: model.livePreview?.cell === cell.id ? model.livePreview : null,
+            expanded,
+            renaming:
+              !expanded && model.renaming?.cell === cell.id
+                ? model.renaming.value
+                : undefined,
+            code: overrides.get(cell.id),
+          });
+        };
         const withCode = snapshot.cells.filter((cell) => cell.code !== null);
         const anyHidden = withCode.some((cell) => !codeShown(cell));
         const context = Snapshot.cell(snapshot, model.context);
         const contextGroups =
           context === undefined
             ? []
-            : groupsOf(
-                context,
-                cells.findIndex((cell) => cell.id === context.id),
+            : cellActions(
+                factsOf(
+                  propsOf(
+                    context,
+                    cells.findIndex((cell) => cell.id === context.id),
+                    false,
+                  ),
+                ),
               );
 
-        const renderCell = (
-          cell: Snapshot.Cell,
-          index: number,
-          trigger?: Parameters<typeof CellView>[1]["trigger"],
-        ) => {
-          const fullscreen = trigger === undefined;
-          return CellView(h, {
+        // The cells are built here rather than in the context menu's view below, which
+        // runs after this view has returned, when `h.lazy` has forgotten what it did not
+        // see used.
+        const drawn = cells.map((cell, index) => {
+          const props = propsOf(cell, index, false);
+          return { props, content: h.lazy(CellContent, cell.id, props) };
+        });
+
+        const expandedCell = (cell: Snapshot.Cell) => {
+          const props = propsOf(
             cell,
-            draft: drafts.get(cell.id),
-            submission: Sent.submissionOf(work, target, cell),
-            sending: Sent.isSending(work, target, cell.id),
-            editable: editable && cell.code !== null,
-            runnable,
-            inputActions,
-            glow: fullscreen ? undefined : glowOf(model.glowing, cell),
-            menu: !fullscreen && model.menu === cell.id,
-            active:
-              !fullscreen && (model.menu === cell.id || model.context === cell.id),
-            language: languageOf(cell.language),
-            link: Object.hasOwn(snapshot.links, cell.id)
-              ? snapshot.links[cell.id]
-              : undefined,
-            transfers: transfers?.get(cell.id) ?? [],
-            near: fullscreen || index < eagerCells || model.near.has(cell.id),
-            snapshot,
-            catalog,
-            selection: model.selections.get(cell.id),
-            livePreview: model.livePreview?.cell === cell.id ? model.livePreview : null,
-            expanded: fullscreen,
-            position: { index, count },
-            movable: reorderable && !fullscreen,
-            lifted: keyboard?.cell === cell.id,
-            renaming:
-              !fullscreen && model.renaming?.cell === cell.id
-                ? model.renaming.value
-                : undefined,
-            folded: model.folded.has(cell.id),
-            code: overrides.get(cell.id),
-            insertable: insertable && !fullscreen && model.lifted === null,
-            trigger,
-          });
+            Math.max(
+              0,
+              cells.findIndex((candidate) => candidate.id === cell.id),
+            ),
+            true,
+          );
+          return CellView(
+            h,
+            props,
+            {
+              glow: undefined,
+              active: false,
+              lifted: false,
+              insertable: false,
+              context: null,
+              still: true,
+            },
+            CellContent(h, cell.id, props),
+            undefined,
+          );
         };
 
+        const inHand = model.menu ?? model.focused ?? h.props.selected;
+        const docked = compact
+          ? drawn.find(({ props }) => props.cell.id === inHand)
+          : undefined;
+
         const list = h.div.class("nb-cells");
+        const sheet = h.div.class("nb-sheet");
 
         return (
           snapshot.cells.length > eagerCells
@@ -1268,26 +1339,6 @@ export const NotebookView = NotebookViewDef.make({
           snapshot.cells.length === 0 &&
             snapshot.phase === "live" &&
             h.p.class("view-empty").children("This document has no cells yet."),
-          snapshot.bindings.length > 0 &&
-            h.section
-              .key("live-bindings")
-              .class("input-group")
-              .attr("aria-label", "Live bindings")
-              .children(
-                h.h2.children("Live bindings"),
-                snapshot.bindings.map((binding) =>
-                  BindingEditor(h, {
-                    key: JSON.stringify([binding.runtime_id, binding.id]),
-                    props: {
-                      target,
-                      binding,
-                      writable: canCommit,
-                      ready: connected,
-                      busy: Snapshot.active(snapshot),
-                    },
-                  }),
-                ),
-              ),
           scratch.length > 0 &&
             h.section
               .key("scratch-prompts")
@@ -1301,7 +1352,7 @@ export const NotebookView = NotebookViewDef.make({
                     props: {
                       target,
                       input,
-                      writable: inputActions.answer.has(input.id),
+                      writable: Snapshot.canReply(snapshot),
                       ready: connected,
                     },
                   }),
@@ -1328,7 +1379,7 @@ export const NotebookView = NotebookViewDef.make({
               Settled: () => undefined,
             },
             view: (contextMenu) =>
-              h.div.class("nb-sheet").children(
+              (compact ? sheet.onMount(KeepCaret()) : sheet).children(
                 (reorderable
                   ? list.onMount(
                       SortCells({ preview: keyboard }).pipe(
@@ -1352,8 +1403,23 @@ export const NotebookView = NotebookViewDef.make({
                     h.div
                       .class("nb-slot")
                       .attrs({ "data-slot": "", "aria-hidden": "true" }),
-                  cells.map((cell, index) =>
-                    renderCell(cell, index, contextMenu.trigger),
+                  drawn.map(({ props, content }) =>
+                    CellView(
+                      h,
+                      props,
+                      {
+                        glow: glowOf(model.glowing, props.cell),
+                        active:
+                          model.menu === props.cell.id ||
+                          model.context === props.cell.id,
+                        lifted: keyboard?.cell === props.cell.id,
+                        insertable: insertable && model.lifted === null,
+                        context: model.context,
+                        still: model.lifted !== null,
+                      },
+                      content,
+                      contextMenu.trigger,
+                    ),
                   ),
                 ),
                 contextMenu
@@ -1410,17 +1476,31 @@ export const NotebookView = NotebookViewDef.make({
                           .on("click", NotebookViewMessage.CollapsedCell())
                           .children(Icon(h, "close", 14), "Close expanded cell"),
                       ),
-                      renderCell(
-                        expanded,
-                        Math.max(
-                          0,
-                          cells.findIndex((cell) => cell.id === expanded.id),
-                        ),
-                      ),
+                      expandedCell(expanded),
                     ),
                 ),
               ),
           }),
+          loose.length > 0 &&
+            h.section
+              .key("live-bindings")
+              .class("input-group")
+              .attr("aria-label", "Live bindings")
+              .children(
+                h.h2.children("Live bindings"),
+                loose.map((binding) =>
+                  BindingEditor(h, {
+                    key: JSON.stringify([binding.runtime_id, binding.id]),
+                    props: {
+                      target,
+                      binding,
+                      writable: canCommit,
+                      ready: connected,
+                      busy,
+                    },
+                  }),
+                ),
+              ),
           editable &&
             h.div.class("nb-add").children(
               Button(h, { variant: "quiet", size: "sm" })
@@ -1431,6 +1511,7 @@ export const NotebookView = NotebookViewDef.make({
                   h.props.selected === null ? "Add a cell" : "Add a cell below",
                 ),
             ),
+          docked !== undefined && model.lifted === null && CellDock(h, docked.props),
         );
       },
     }),

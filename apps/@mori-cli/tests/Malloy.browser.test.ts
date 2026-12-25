@@ -197,8 +197,11 @@ it("draws a composite day whose Malloy cells read SQL, JavaScript, and a linked 
     );
     const loyal = page.getByRole("grid", { name: "Rows of loyal" });
 
-    await loyal.waitFor({ state: "attached", timeout: 30_000 });
-    await loyal.scrollIntoViewIfNeeded();
+    // A table reads its rows once someone is near its cell.
+    await page.getByRole("article", { name: /: loyal$/ }).scrollIntoViewIfNeeded();
+    await loyal
+      .getByRole("gridcell", { name: "6", exact: true })
+      .waitFor({ timeout: 30_000 });
     expect(await loyal.getByRole("gridcell", { name: "6", exact: true }).count()).toBe(
       1,
     );
