@@ -688,6 +688,10 @@ export const submissionOf = (
   target: Notebook.Target,
   cell: Snapshot.Cell,
 ): Submission | undefined => {
+  // Every cell asks on every keystroke, and mostly nothing is on its way.
+  if (work.entries.size === 0) {
+    return undefined;
+  }
   const code = at(work, target, { _tag: "Code", cell: cell.id })?.writes.sending;
   if (code?.value.cell !== undefined && code.value.cell !== null) {
     return { _tag: "Sending", code: code.value.cell.code, typed: true };

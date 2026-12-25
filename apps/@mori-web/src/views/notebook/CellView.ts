@@ -13,7 +13,8 @@
  * @module
  */
 import { Equal, Struct } from "effect";
-import type { Component, View as UiView } from "effect/ui";
+import { View as UiView } from "effect/ui";
+import type { Component } from "effect/ui";
 import { Menu } from "effect/ui/kit";
 import type { ContextMenuParts } from "effect/ui/kit";
 import { Button, Icon, Kbd, Logo, TipButton } from "@mori/design";
@@ -1000,10 +1001,21 @@ export interface CellFrame {
   readonly still: boolean;
 }
 
-/** The frame last drawn around a content node, which belongs to one view alone. */
+/** A cell with its frame, as one node that the runtime knows again. */
+type FramedCell = UiView.Node<
+  NotebookViewMessage,
+  UiView.Requirements<ReturnType<typeof CellFrameView>>
+>;
+
+/**
+ * The frame last drawn around a content node, which belongs to one view alone.
+ *
+ * It keeps the finished node. The runtime makes a new one out of an element builder each
+ * time a view returns it, and would compare every cell with itself.
+ */
 const framed = new WeakMap<
   object,
-  { readonly frame: CellFrame; readonly drawn: ReturnType<typeof CellFrameView> }
+  { readonly frame: CellFrame; readonly drawn: FramedCell }
 >();
 
 /**
@@ -1019,12 +1031,12 @@ export const CellView = (
   frame: CellFrame,
   content: CellContent,
   trigger: ContextMenuParts["trigger"] | undefined,
-) => {
+): FramedCell => {
   const before = framed.get(content);
   if (before !== undefined && sameFields(before.frame, frame)) {
     return before.drawn;
   }
-  const drawn = CellFrameView(h, props, frame, content, trigger);
+  const drawn = UiView.toNode(CellFrameView(h, props, frame, content, trigger));
   framed.set(content, { frame, drawn });
   return drawn;
 };
