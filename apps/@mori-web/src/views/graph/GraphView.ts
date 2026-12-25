@@ -32,6 +32,7 @@ import {
   resultsOf,
   touch,
 } from "../../components/Afterglow.ts";
+import * as Approach from "@mori/render/Approach";
 import { duration, statusText, transferText } from "@mori/render/Result";
 import { graphLayout } from "./layout.ts";
 import type { Box, Route } from "./layout.ts";
@@ -47,13 +48,93 @@ const GraphViewMessage = UiSchema.TaggedEnum({
   ToggledLegend: {},
 });
 
-/** Scrolls the node of the selected cell into the pane once it is selected. */
-export const RevealNode = Mount.make(
-  "RevealGraphNode",
-  { args: { cell: Schema.String } },
-  (node: SVGElement) =>
-    Effect.sync(() => {
-      node.scrollIntoView({ block: "nearest" });
+/** Where each notebook's graph was left: how far its pane had scrolled, and the selection. */
+const places = new Map<string, { top: number; selected: string | null }>();
+
+/** Whether an event's target is an element rather than the document. */
+const isElement = (target: EventTarget | null): target is Element =>
+  target !== null && "scrollTop" in target;
+
+/** The space a shown node keeps from the pane's edges. */
+const margin = 12;
+
+/** Scrolls `pane` as little as it takes to show `node` between the pane's paddings. */
+const show = (node: Element, pane: Element) => {
+  const style = getComputedStyle(pane);
+  const box = node.getBoundingClientRect();
+  const view = pane.getBoundingClientRect();
+  const above =
+    box.top - view.top - (Number.parseFloat(style.paddingTop) || 0) - margin;
+  const below =
+    box.bottom - view.bottom + (Number.parseFloat(style.paddingBottom) || 0) + margin;
+  if (above < 0) {
+    pane.scrollTop += above;
+  } else if (below > 0) {
+    pane.scrollTop += Math.min(above, below);
+  }
+};
+/**
+ * Brings the graph back to where its pane had scrolled when it was last open, and
+ * scrolls to a node when its cell becomes the selected one, here or elsewhere.
+ */
+export const KeepPlace = Mount.make(
+  "KeepGraphPlace",
+  {
+    args: {
+      key: Schema.String,
+      /** Whether the drawing has its final size. */
+      drawn: Schema.Boolean,
+      selected: Schema.NullOr(Schema.String),
+    },
+  },
+  (root: HTMLElement, { key }, changes) =>
+    Effect.gen(function* () {
+      let selected: string | null | undefined;
+      const left = places.get(key);
+      yield* Effect.acquireRelease(
+        Effect.sync(() => {
+          const listening = new AbortController();
+          document.addEventListener(
+            "scroll",
+            ({ target }) => {
+              if (
+                selected !== undefined &&
+                isElement(target) &&
+                target.contains(root)
+              ) {
+                places.set(key, { top: target.scrollTop, selected });
+              }
+            },
+            { capture: true, passive: true, signal: listening.signal },
+          );
+          return listening;
+        }),
+        (listening) => Effect.sync(() => listening.abort()),
+      );
+      yield* Stream.runForEach(changes, (next) =>
+        Effect.sync(() => {
+          const pane = Approach.scroller(root);
+          if (!next.drawn || selected === next.selected) {
+            return;
+          }
+          const first = selected === undefined;
+          selected = next.selected;
+          if (first && left !== undefined && pane !== null) {
+            pane.scrollTop = left.top;
+          }
+          if (
+            selected !== null &&
+            pane !== null &&
+            !(first && left?.selected === selected)
+          ) {
+            const node = root.querySelector(`[data-cell="${CSS.escape(selected)}"]`);
+            if (node !== null) {
+              show(node, pane);
+            }
+          }
+          places.set(key, { top: pane?.scrollTop ?? 0, selected });
+        }),
+      );
       return Component.noop;
     }),
 );
@@ -165,16 +246,17 @@ const Node = GraphViewDef.fragment(
     const logo = cell.engine === null ? undefined : cellLogo(cell.engine);
     const engine = cell.engine === null ? null : cellEngineLabel(cell.engine);
     const { width, height } = box;
-    const selected = relation === "selected";
-    const node = h.g
+
+    return h.g
       .key(cell.id)
       .class("graph-node")
       .attrs({
+        "data-cell": cell.id,
         "data-status": cell.status,
         "data-relation": relation,
         role: "button",
         tabindex: "0",
-        "aria-pressed": selected ? "true" : "false",
+        "aria-pressed": relation === "selected" ? "true" : "false",
         "aria-label": [cell.label, engine, graphStatus(cell)]
           .filter(Boolean)
           .join(", "),
@@ -188,71 +270,70 @@ const Node = GraphViewDef.fragment(
             ? GraphViewMessage.PressedNodeKey({ cell: cell.id, key })
             : undefined,
         { preventDefault: true },
-      );
-
-    return (selected ? node.onMount(RevealNode({ cell: cell.id })) : node).children(
-      cell.status === "running" &&
-        h.rect.class("graph-node-halo").attrs({
-          x: "-3",
-          y: "-3",
-          width: String(width + 6),
-          height: String(height + 6),
-          rx: "10",
+      )
+      .children(
+        cell.status === "running" &&
+          h.rect.class("graph-node-halo").attrs({
+            x: "-3",
+            y: "-3",
+            width: String(width + 6),
+            height: String(height + 6),
+            rx: "10",
+          }),
+        h.rect.class("graph-node-hit").attrs({
+          x: "-6",
+          y: "-6",
+          width: String(width + 12),
+          height: String(height + 12),
         }),
-      h.rect.class("graph-node-hit").attrs({
-        x: "-6",
-        y: "-6",
-        width: String(width + 12),
-        height: String(height + 12),
-      }),
-      h.rect.class("graph-node-box").attrs({
-        x: "0.5",
-        y: "0.5",
-        width: String(width - 1),
-        height: String(height - 1),
-        rx: "8",
-      }),
-      h.rect.class("graph-node-mark").attrs({
-        x: "10",
-        y: "11",
-        width: "2",
-        height: String(height - 22),
-        rx: "1",
-      }),
-      h.svgText
-        .class("graph-node-label")
-        .attrs({ x: "20", y: "19" })
-        .children(
-          clip(cell.label, Math.floor((width - (logo === undefined ? 32 : 56)) / 7)),
-        ),
-      logo !== undefined &&
-        h.foreignObject
-          .class("graph-node-logo")
-          .attrs({
-            x: String(width - 28),
-            y: "14",
-            width: "16",
-            height: "16",
-            "aria-hidden": "true",
-          })
-          .children(Logo(h, logo, 16)),
-      h.svgText
-        .class("graph-node-meta")
-        .attrs({ x: "20", y: "33" })
-        .children(clip(metaOf(cell), Math.floor((width - 32) / 5.6))),
-      glow !== undefined &&
-        h.rect
-          .key(`glow-${glow}`)
-          .class("graph-node-glow")
-          .attrs({
-            x: "0.5",
-            y: "0.5",
-            width: String(width - 1),
-            height: String(height - 1),
-            rx: "8",
-          })
-          .style({ animationDelay: delayOf(cell.layer) }),
-    );
+        h.rect.class("graph-node-box").attrs({
+          x: "0.5",
+          y: "0.5",
+          width: String(width - 1),
+          height: String(height - 1),
+          rx: "8",
+        }),
+        h.rect.class("graph-node-mark").attrs({
+          x: "10",
+          y: "11",
+          width: "2",
+          height: String(height - 22),
+          rx: "1",
+        }),
+        h.svgText
+          .class("graph-node-label")
+          .attrs({ x: "20", y: "19" })
+          .children(
+            clip(cell.label, Math.floor((width - (logo === undefined ? 32 : 56)) / 7)),
+          ),
+        logo !== undefined &&
+          h.foreignObject
+            .class("graph-node-logo")
+            .attrs({
+              x: String(width - 28),
+              y: "14",
+              width: "16",
+              height: "16",
+              "aria-hidden": "true",
+            })
+            .children(Logo(h, logo, 16)),
+        h.svgText
+          .class("graph-node-meta")
+          .attrs({ x: "20", y: "33" })
+          .children(clip(metaOf(cell), Math.floor((width - 32) / 5.6))),
+        glow !== undefined &&
+          h.rect
+            .key(`glow-${glow}`)
+            .class("graph-node-glow")
+            .attrs({
+              x: "0.5",
+              y: "0.5",
+              width: String(width - 1),
+              height: String(height - 1),
+              rx: "8",
+            })
+            .style({ animationDelay: delayOf(cell.layer) }),
+      );
   },
 );
 
@@ -398,6 +479,13 @@ export const GraphView = GraphViewDef.make({
         return h.div
           .class("graph")
           .attr("data-composite", snapshot.composite ? "" : undefined)
+          .onMount(
+            KeepPlace({
+              key: JSON.stringify([h.props.host, h.props.notebook]),
+              drawn: model.width !== null && snapshot.cells.length > 0,
+              selected: h.props.selected,
+            }),
+          )
           .children(
             h.button
               .class("graph-legend-toggle")
