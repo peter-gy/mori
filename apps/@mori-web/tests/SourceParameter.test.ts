@@ -2,6 +2,7 @@ import { HtmlLocator, HtmlScene } from "effect/ui/html/testing";
 import { assert, describe, it } from "@effect/vitest";
 import * as Notebook from "@mori/view/Notebook";
 import { Effect, Schema } from "effect";
+import { Nudge, NudgeEvents } from "../src/components/Nudge.ts";
 import { SourceParameter } from "../src/views/inputs/SourceParameter.ts";
 import { forecast } from "./notebooks.ts";
 import { pass, working } from "./scenes.ts";
@@ -115,7 +116,7 @@ describe("SourceParameter", () => {
       const input = props("%%sql\ngrowth = 0.08");
       const { s, go, writes, follows, take, settle, work } = yield* control(input);
 
-      s.click(HtmlLocator.role("button", { name: "Increase growth" }));
+      s.childEmit(Nudge, "up", NudgeEvents.Pressed());
       go();
       assert.deepStrictEqual(writes(), [["%%sql\ngrowth = 0.088", input.cell.etag]]);
       take(2);
@@ -184,9 +185,8 @@ describe("SourceParameter", () => {
       const { s, go, writes, follows, take, settle, work } = yield* control(
         year(2020, 1),
       );
-      const increase = HtmlLocator.role("button", { name: "Increase year" });
       const press = () => {
-        s.click(increase);
+        s.childEmit(Nudge, "up", NudgeEvents.Pressed());
         go();
       };
 
@@ -216,14 +216,13 @@ describe("SourceParameter", () => {
   it.effect("goes on after someone put the value back", () =>
     Effect.gen(function* () {
       const { s, go, writes, take, settle } = yield* control(year(2020, 1));
-      const increase = HtmlLocator.role("button", { name: "Increase year" });
 
-      s.click(increase);
+      s.childEmit(Nudge, "up", NudgeEvents.Pressed());
       go();
       take(2, year(2021, 2).cell.etag).props(year(2021, 2));
       settle();
       // An etag names content, so the first one is back.
-      s.props(year(2020, 3)).click(increase);
+      s.props(year(2020, 3)).childEmit(Nudge, "up", NudgeEvents.Pressed());
       go();
       assert.deepStrictEqual(writes(), [
         ["%%sql\nyear = 2021", "etag-%%sql\nyear = 2020"],
@@ -236,7 +235,7 @@ describe("SourceParameter", () => {
   it.effect("shows the last value until the stream has it", () =>
     Effect.gen(function* () {
       const { s, go, take, settle } = yield* control(on("True", 1));
-      const field = HtmlLocator.role("checkbox", { name: "enabled" });
+      const field = HtmlLocator.role("switch", { name: "enabled" });
 
       s.click(field);
       go().expect(field).toBeChecked(false).click(field);
@@ -261,21 +260,47 @@ describe("SourceParameter", () => {
 
   it.effect("waits for another control of its cell until the page shows it", () =>
     Effect.gen(function* () {
-      const { s, go, work, take, settle } = yield* control(pair(3, 1).rate);
+      const { s, work, take, settle, writes } = yield* control(pair(3, 1).rate);
       const other = yield* HtmlScene.make(SourceParameter, pair(3, 1).months);
-      const more = HtmlLocator.role("button", { name: "Increase months" });
+      const press = () => {
+        pass(other, work).childEmit(Nudge, "up", NudgeEvents.Pressed());
+        pass(other, work);
+      };
 
-      s.click(HtmlLocator.role("button", { name: "Increase rate" }));
-      go();
-      pass(other, work).expect(more).toBeDisabled();
+      s.childEmit(Nudge, "up", NudgeEvents.Pressed());
+      pass(s, work);
+      assert.strictEqual(writes().length, 1);
       take(2);
-      pass(other, work)
-        .expect(more)
-        .toBeDisabled()
-        .props(pair(4, 2).months)
-        .expect(more)
-        .toBeDisabled(false);
+      press();
+      assert.deepStrictEqual(writes(), []);
+      other.props(pair(4, 2).months);
+      press();
+      assert.deepStrictEqual(
+        writes().map(([code]) => code),
+        ["rate = 4\nmonths = 6"],
+      );
+      take(3);
       settle();
+      settle();
+    }),
+  );
+
+  it.effect("previews a held step button and writes once it is let go", () =>
+    Effect.gen(function* () {
+      const { s, go, writes, take, settle, work } = yield* control(year(2020, 1));
+      for (let step = 0; step < 5; step++) {
+        s.childEmit(Nudge, "up", NudgeEvents.Held());
+        go();
+      }
+      assert.deepStrictEqual(writes(), []);
+      s.childEmit(Nudge, "up", NudgeEvents.Released());
+      go();
+      assert.deepStrictEqual(writes(), [
+        ["%%sql\nyear = 2025", "etag-%%sql\nyear = 2020"],
+      ]);
+      take(2);
+      settle();
+      work.expectNone();
     }),
   );
 
@@ -288,7 +313,7 @@ describe("SourceParameter", () => {
       };
       const { s, go, writes, take, work } = yield* control(input);
 
-      s.click(HtmlLocator.role("checkbox", { name: "enabled" }));
+      s.click(HtmlLocator.role("switch", { name: "enabled" }));
       go();
       assert.deepStrictEqual(writes(), [["%%sql\nenabled = False", input.cell.etag]]);
       take(2);
@@ -304,7 +329,7 @@ describe("SourceParameter", () => {
         cell: { ...input.cell, manual: true },
       });
 
-      s.click(HtmlLocator.role("button", { name: "Increase quantity" }));
+      s.childEmit(Nudge, "up", NudgeEvents.Pressed());
       go();
       take(2);
       assert.deepStrictEqual(follows(), [{ cells: [], document: "doc-2" }]);

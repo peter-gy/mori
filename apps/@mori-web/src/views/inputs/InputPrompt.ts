@@ -105,7 +105,10 @@ export const InputPrompt = Html.component({
               name: "answer",
               type: input.password ? "password" : "text",
               autocomplete: "off",
+              autocapitalize: "off",
+              autocorrect: "off",
               spellcheck: "false",
+              enterkeyhint: "send",
               "aria-label": input.prompt.trim() || "Input",
             })
             .disabled(model.sending)

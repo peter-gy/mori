@@ -56,6 +56,7 @@ export const InputsView = Html.component({
         h.p.class("view-empty").children(Notebook.stopped(failure).message),
       onSuccess: ({ value: snapshot }) => {
         const ready = Notebook.ready(h.queries.notebook) !== undefined;
+        const busy = Snapshot.active(snapshot);
         const { bindings, prompts } = snapshot;
         const sources = snapshot.cells.filter(
           (cell) => cell.code !== null && cell.parameters.length > 0,
@@ -113,7 +114,7 @@ export const InputsView = Html.component({
                 bindings.map((binding) =>
                   BindingEditor(h, {
                     key: JSON.stringify([binding.runtime_id, binding.id]),
-                    props: { target, binding, writable: commit, ready },
+                    props: { target, binding, writable: commit, ready, busy },
                   }),
                 ),
               ),
@@ -130,7 +131,7 @@ export const InputsView = Html.component({
                     .class("input-request")
                     .children(
                       h.span
-                        .class("binding-range")
+                        .class("input-request-cell")
                         .children(
                           cell === null
                             ? "Scratch execution"

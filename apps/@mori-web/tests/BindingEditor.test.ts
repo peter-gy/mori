@@ -4,6 +4,7 @@ import * as Notebook from "@mori/view/Notebook";
 import type * as Snapshot from "@mori/view/Snapshot";
 import { Effect, Schema } from "effect";
 import { NumberControl, NumberControlEvents } from "../src/components/NumberControl.ts";
+import { Slider, SliderEvents, valueAt } from "../src/components/Slider.ts";
 import { BindingEditor } from "../src/views/inputs/BindingEditor.ts";
 import { pass, working } from "./scenes.ts";
 
@@ -30,6 +31,7 @@ const editor = Effect.fnUntraced(function* (
     binding,
     writable,
     ready: true,
+    busy: false,
   });
   const work = yield* working;
   const scene = yield* HtmlScene.make(BindingEditor, props(at(3, value)));
@@ -129,7 +131,7 @@ describe("Runtime inputs", () => {
       const settle = (value: number, version: number) => {
         s.childEmit(
           NumberControl,
-          "level",
+          "value",
           NumberControlEvents.Committed({
             value,
             seen: { name: String(version), version },
@@ -156,14 +158,94 @@ describe("Runtime inputs", () => {
 
   it.effect("commits a boolean directly and keeps read-only inputs visible", () =>
     Effect.gen(function* () {
-      const checkbox = HtmlLocator.role("checkbox", { name: "level" });
+      const toggle = HtmlLocator.role("switch", { name: "level" });
       const reader = yield* editor({ kind: "boolean" }, true, false);
-      reader.s.expect(checkbox).toBeDisabled();
+      reader.s.expect(toggle).toBeDisabled();
       const { s, go, out, take } = yield* editor({ kind: "boolean" }, false);
-      s.click(checkbox);
+      s.click(toggle);
       go();
       assert.deepStrictEqual(out(), [commit(3, true)]);
-      take(4, true).expect(checkbox).toBeChecked();
+      take(4, true).expect(toggle).toBeChecked();
     }),
   );
+
+  it.effect("sends one value of a drag at a time, and the last one at the end", () =>
+    Effect.gen(function* () {
+      const { s, go, out, take, work, props } = yield* editor(
+        { kind: "number", min: 0, max: 10, step: 1 },
+        5,
+      );
+      const seen = { name: "3", version: 3 };
+      const move = (value: number) => {
+        s.childEmit(Slider, SliderEvents.Moved({ value, seen }));
+        go();
+      };
+
+      move(6);
+      move(7);
+      move(8);
+      assert.deepStrictEqual(out(), [commit(3, 6)]);
+      // The host has the first value, and its run is not over.
+      take(4, 6);
+      s.props({ ...props(4, 6), busy: true });
+      go();
+      assert.deepStrictEqual(out(), []);
+      move(9);
+      assert.deepStrictEqual(out(), []);
+      // The run ended, so the value under the finger follows.
+      s.props(props(4, 6));
+      go();
+      assert.deepStrictEqual(out(), [commit(4, 9)]);
+      take(5, 9);
+      s.props({ ...props(5, 9), busy: true });
+      go();
+      // Letting go waits for nothing.
+      s.childEmit(Slider, SliderEvents.Committed({ value: 10, seen }));
+      go();
+      assert.deepStrictEqual(out(), [commit(5, 10)]);
+      take(6, 10);
+      work.expectNone();
+    }),
+  );
+
+  it.effect("sends no more of a drag once someone else changed the value", () =>
+    Effect.gen(function* () {
+      const { s, go, out, props, refuse, take, work } = yield* editor(
+        { kind: "number", min: 0, max: 10, step: 1 },
+        5,
+      );
+      const seen = { name: "3", version: 3 };
+      s.childEmit(Slider, SliderEvents.Moved({ value: 6, seen }));
+      go();
+      assert.deepStrictEqual(out(), [commit(3, 6)]);
+      s.props(props(4, 1));
+      refuse();
+      s.childEmit(Slider, SliderEvents.Moved({ value: 7, seen }));
+      go();
+      assert.deepStrictEqual(out(), []);
+      s.childEmit(Slider, SliderEvents.Committed({ value: 7, seen }));
+      go();
+      refuse();
+
+      // The next drag begins at their value and is followed again.
+      const theirs = { name: "4", version: 4 };
+      s.childEmit(Slider, SliderEvents.Moved({ value: 2, seen: theirs }));
+      go();
+      assert.deepStrictEqual(out(), [commit(4, 2)]);
+      take(5, 2);
+      s.childEmit(Slider, SliderEvents.Committed({ value: 2, seen: theirs }));
+      go();
+      work.expectNone();
+    }),
+  );
+});
+
+it("puts a point of the track on the value's grid", () => {
+  const grid = { min: 0.3, max: 1.6, step: 0.02 };
+  assert.deepStrictEqual(
+    [-1, 0, 0.5, 1, 2].map((at) => valueAt(grid, at)),
+    [0.3, 0.3, 0.96, 1.6, 1.6],
+  );
+  // The last step stays below a bound that is off the grid.
+  assert.strictEqual(valueAt({ min: 0, max: 10, step: 3 }, 1), 9);
 });

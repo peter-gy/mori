@@ -133,10 +133,20 @@ it("drags a cell with the mouse and keeps the order after a reload", async () =>
 }, 60_000);
 
 it("lifts a cell under a resting finger and drags it", async () => {
-  const context = await browser.newContext({ hasTouch: true });
+  // Every cell fits, so the finger never rests at an edge, where the notebook scrolls.
+  const context = await browser.newContext({
+    hasTouch: true,
+    viewport: { width: 1280, height: 1100 },
+  });
   const page = await context.newPage();
   try {
     const pane = await open(page, "touch");
+    expect(
+      await page
+        .locator(".pane-body")
+        .first()
+        .evaluate((body) => body.scrollHeight - body.clientHeight),
+    ).toBe(0);
     const cdp = await context.newCDPSession(page);
     const start = await centerOf(pane.getByRole("button", { name: "Move delta" }));
     const by = await distance(pane, "delta", "beta");
