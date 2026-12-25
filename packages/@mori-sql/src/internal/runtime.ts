@@ -246,10 +246,18 @@ export const makeRuntime = Effect.fnUntraced(function* (
     restored: Bindings.Published["restored"] = new Map(),
   ) => {
     const events: Array<Backend.Event> = [];
+    const touched = bindings.holding([
+      ...restored.keys(),
+      ...rewritten.map(({ name }) => name),
+    ]);
 
-    for (const [cell, table] of shownTables) {
+    for (const [cell, held] of touched) {
+      const table = shownTables.get(cell);
+
+      if (table === undefined) {
+        continue;
+      }
       const { executionId, output } = table;
-      const held = bindings.namesOf(cell);
       const aged = new Map(table.aged);
       // A rollback comes first, since the same cell can write again after it.
       for (const name of held) {
@@ -261,7 +269,7 @@ export const makeRuntime = Effect.fnUntraced(function* (
         }
       }
       for (const { name, since, transaction } of rewritten) {
-        if (held.includes(name) && aged.get(transaction) !== "changed") {
+        if (held.has(name) && aged.get(transaction) !== "changed") {
           aged.set(transaction, since);
         }
       }
@@ -921,7 +929,7 @@ export const makeRuntime = Effect.fnUntraced(function* (
                 ? Text.clip(literal.preview)
                 : type +
                   " (" +
-                  count.toLocaleString("en-US") +
+                  Render.grouped(count) +
                   (done.truncated === true ? "+" : "") +
                   " rows)",
           }),

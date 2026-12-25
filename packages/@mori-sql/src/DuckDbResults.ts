@@ -1,8 +1,8 @@
 /**
  * DuckDB query results as the relations and Arrow tables a host serves.
  *
- * {@link open} keeps each retained result in a private disk-backed database, the way
- * SQL cells retain theirs, so a host that evaluates another language over DuckDB
+ * {@link open} keeps a session's results in a private disk-backed database, the way SQL
+ * cells retain theirs, so a host that evaluates another language over DuckDB
  * serves pages, sorts, filters, profiles, and Parquet exports with the same rules.
  * {@link table} reads a result into an Arrow IPC stream for `mori.value.read` and
  * the composite spool.
@@ -24,6 +24,8 @@
  *
  * @module
  */
+import * as Fs from "node:fs/promises";
+import * as Path from "node:path";
 import * as Arrow from "apache-arrow";
 import { DuckDBTypeId } from "@duckdb/node-api";
 import type { DuckDBResult, DuckDBType, DuckDBValue } from "@duckdb/node-api";
@@ -75,7 +77,29 @@ export interface Store {
 export const open = Effect.fnUntraced(function* (
   retain: RelationFiles.Retention = RelationFiles.retention,
 ) {
-  const files = yield* RelationFiles.open();
+  const { root } = yield* RelationFiles.open();
+  let opened: Promise<Retained.Store> | undefined;
+  /** Opens the database once a first result needs it, and again after it could not open. */
+  const database = () => {
+    opened ??= (async () => {
+      const exports = Path.join(root, "exports");
+      await Fs.mkdir(exports, { recursive: true });
+
+      return Retained.openStore(Path.join(root, "results.db"), exports);
+    })().catch((error: unknown) => {
+      opened = undefined;
+      throw error;
+    });
+
+    return opened;
+  };
+
+  yield* Effect.addFinalizer(() =>
+    Effect.promise(async () => {
+      const store = await opened?.catch(() => undefined);
+      store?.close();
+    }),
+  );
   const reads = new Map<string, Set<Promise<unknown>>>();
   const reading = async <A>(revision: string, work: Promise<A>) => {
     const open = reads.get(revision) ?? new Set();
@@ -91,33 +115,31 @@ export const open = Effect.fnUntraced(function* (
   };
   const store: Store = {
     async capture(revision, result, signal) {
-      const path = await files.create(revision);
+      const store = await database();
       try {
-        return await Retained.capture(path, revision, result, signal, retain);
+        return await Retained.capture(store, revision, result, signal, retain);
       } catch (error) {
-        await files.release(revision);
+        await Retained.drop(store, revision);
         throw error;
       }
     },
     query: (relation, request, signal) =>
       reading(
         relation.revision,
-        Retained.read(files.path(relation.revision), relation, request, signal),
+        database().then((store) => Retained.read(store, relation, request, signal)),
       ),
     export: (relation, selection, destination, signal) =>
       reading(
         relation.revision,
-        Parquet.exportDuckDb(
-          files.path(relation.revision),
-          relation,
-          selection,
-          destination,
-          signal,
+        database().then((store) =>
+          Parquet.exportDuckDb(store, relation, selection, destination, signal),
         ),
       ),
     async release(revision) {
       await Promise.allSettled(reads.get(revision) ?? []);
-      await files.release(revision);
+      if (opened !== undefined) {
+        await Retained.drop(await opened, revision);
+      }
     },
   };
 

@@ -55,7 +55,7 @@ export async function exportSqlite(
   const kinds = columnKinds(sqlite, relation.columns, columns, where, values);
 
   const duckPath = Path.join(Path.dirname(destination), "staging.duckdb");
-  await withWriter(duckPath, destination, false, async (db) => {
+  await withWriter(duckPath, destination, async (db) => {
     const schema = fields.map((name, i) => `${name} ${types[kinds[i]]}`).join(", ");
     await db.run(`CREATE TABLE data(${schema})`);
     const appender = await db.createAppender("data");

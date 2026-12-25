@@ -44,7 +44,10 @@ export interface Calls {
   /** Reads the {@link DataVersion} of a session outside a transaction. */
   "data-version": { request: null; reply: DataVersion };
   read: { request: { name: string }; reply: { chunks: Array<string>; at: string } };
-  "selection-sources": { request: null; reply: ReadonlyArray<Definition> };
+  "selection-sources": {
+    request: { names: ReadonlyArray<string> };
+    reply: ReadonlyArray<Definition>;
+  };
   "stable-functions": {
     request: { names: ReadonlyArray<string> };
     reply: ReadonlyArray<string>;

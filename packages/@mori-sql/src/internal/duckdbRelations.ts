@@ -1,4 +1,11 @@
-/** Writes and reads DuckDB result vectors in an independent disk-backed database. @module */
+/**
+ * Writes and reads DuckDB result vectors in a disk-backed database apart from the notebook's.
+ *
+ * A session keeps all its results in one such database, each in a schema named by its
+ * revision, so keeping a small result or reading a page opens no database of its own.
+ *
+ * @module
+ */
 import * as Fs from "node:fs/promises";
 import { DuckDBInstance, DuckDBTypeId } from "@duckdb/node-api";
 import type {
@@ -17,11 +24,84 @@ import { field, query } from "./relationQuery.ts";
 import type { Read } from "./relationQuery.ts";
 import type { Retention } from "./relationFiles.ts";
 
-const options = {
-  enable_external_access: "false",
-  memory_limit: "128MB",
-  threads: "2",
-};
+/** The database a session keeps its results in. */
+export interface Store {
+  readonly connect: () => Promise<DuckDBConnection>;
+  /** The bytes the results take on disk, which grow by what a capture writes. */
+  readonly size: () => Promise<number>;
+  /** Where {@link exportDuckDb} may write, the one directory the database reaches. */
+  readonly exports: string;
+  readonly close: () => void;
+}
+
+/** Opens the database at `path`, which reaches no file but those in `exports`. */
+export async function openStore(path: string, exports: string): Promise<Store> {
+  const instance = await DuckDBInstance.create(path, {
+    autoload_known_extensions: "false",
+    autoinstall_known_extensions: "false",
+    memory_limit: "256MB",
+    threads: "2",
+  });
+  try {
+    const own = await instance.connect();
+    await own.run(
+      "SET allowed_directories = ['" + exports.replaceAll("'", "''") + "']",
+    );
+    await own.run("SET enable_external_access = false");
+    await own.run("SET GLOBAL TimeZone = 'UTC'");
+    // The files go with the session, so nothing has to be written back for a next one.
+    await own.run("PRAGMA disable_checkpoint_on_shutdown");
+
+    return {
+      connect: () => instance.connect(),
+      size: async () => {
+        const reader = await own.runAndReadAll(
+          "SELECT used_blocks * block_size FROM pragma_database_size()",
+        );
+        const log = await Fs.stat(path + ".wal").then(
+          (stat) => stat.size,
+          () => 0,
+        );
+
+        return Number(reader.getRows()[0]?.[0] ?? 0) + log;
+      },
+      exports,
+      close: () => {
+        own.closeSync();
+        instance.closeSync();
+      },
+    };
+  } catch (error) {
+    instance.closeSync();
+    throw error;
+  }
+}
+
+/** Runs `work` on a connection whose `data` is the table of `revision`. */
+export async function within<A>(
+  store: Store,
+  revision: string,
+  work: (db: DuckDBConnection) => Promise<A>,
+): Promise<A> {
+  const db = await store.connect();
+  try {
+    await db.run("USE " + quote(revision));
+
+    return await work(db);
+  } finally {
+    db.closeSync();
+  }
+}
+
+/** Deletes a result, if the store holds it. */
+export async function drop(store: Store, revision: string) {
+  const db = await store.connect();
+  try {
+    await db.run("DROP SCHEMA IF EXISTS " + quote(revision) + " CASCADE");
+  } finally {
+    db.closeSync();
+  }
+}
 
 function typeName(type: DuckDBType): string {
   if (type.alias === "JSON") {
@@ -110,123 +190,113 @@ export async function consume(
   return { columns, count, rows };
 }
 
-async function stored(path: string) {
-  const sizes = await Promise.all(
-    [path, path + ".wal"].map((file) =>
-      Fs.stat(file).then(
-        (stat) => stat.size,
-        () => 0,
-      ),
-    ),
-  );
-  return sizes[0] + sizes[1];
-}
-
 /**
- * Copies the leading rows of a result into a private database until the result ends
- * or passes the retention budget. Each flush commits the appended chunks, and the
- * flush interval keeps the file's growth between size checks near 1/64 of the budget.
+ * Copies the leading rows of a result into the store until the result ends or passes the
+ * retention budget.
+ *
+ * A result of one chunk is written in one transaction. A longer one commits the chunks
+ * appended so far before it reads on, at intervals that keep the store's growth between
+ * two size checks near 1/64 of the budget. A capture that fails leaves nothing.
  */
 export async function capture(
-  path: string,
+  store: Store,
   revision: string,
   result: DuckDBResult,
   signal: AbortSignal,
   retain: Retention,
 ): Promise<Result> {
-  const instance = await DuckDBInstance.create(path, options);
+  signal.throwIfAborted();
+  const db = await store.connect();
   try {
-    const db = await instance.connect();
+    const { types, columns } = describe(result);
+    const fields = types.map((type, i) => field(i) + " " + typeName(type));
+    let open = true;
+    await db.run("BEGIN TRANSACTION");
+    await db.run("CREATE SCHEMA " + quote(revision));
+    await db.run(
+      "CREATE TABLE " + quote(revision) + ".data(" + fields.join(", ") + ")",
+    );
+    const appender = await db.createAppender("data", revision);
+    const rows: Array<Array<string | null>> = [];
+    let count = 0;
+    let before = 0;
+    let size = 0;
+    let pending = 0;
+    let interval = 1;
+    let truncated = false;
     try {
-      signal.throwIfAborted();
-      const { types, columns } = describe(result);
-      const fields = types.map((type, i) => field(i) + " " + typeName(type));
-      await db.run("CREATE TABLE data(" + fields.join(", ") + ")");
-      const appender = await db.createAppender("data");
-      const rows: Array<Array<string | null>> = [];
-      let count = 0;
-      let size = 0;
-      let pending = 0;
-      let interval = 1;
-      let truncated = false;
-      try {
-        for await (const chunk of result) {
-          signal.throwIfAborted();
-          if (count >= retain.rows || size >= retain.bytes) {
-            truncated = true;
-            break;
+      for await (const chunk of result) {
+        signal.throwIfAborted();
+        if (pending >= interval) {
+          if (open) {
+            before = await store.size();
           }
-          if (count + chunk.rowCount > retain.rows) {
-            chunk.rowCount = retain.rows - count;
-            truncated = true;
+          appender.flushSync();
+          if (open) {
+            await db.run("COMMIT");
+            open = false;
           }
-          preview(chunk, types, rows);
-          appender.appendDataChunk(chunk);
-          count += chunk.rowCount;
-          if (truncated) {
-            break;
-          }
-          pending += 1;
-          if (pending >= interval) {
-            appender.flushSync();
-            size = await stored(path);
-            pending = 0;
-            const chunkBytes = (size / count) * chunk.rowCount;
-            interval = Math.max(
-              1,
-              Math.min(64, Math.floor(retain.bytes / 64 / Math.max(chunkBytes, 1))),
-            );
-          }
+          size = (await store.size()) - before;
+          pending = 0;
+          const chunkBytes = (size / count) * chunk.rowCount;
+          interval = Math.max(
+            1,
+            Math.min(64, Math.floor(retain.bytes / 64 / Math.max(chunkBytes, 1))),
+          );
         }
-      } finally {
-        appender.closeSync();
+        if (count >= retain.rows || size >= retain.bytes) {
+          truncated = true;
+          break;
+        }
+        if (count + chunk.rowCount > retain.rows) {
+          chunk.rowCount = retain.rows - count;
+          truncated = true;
+        }
+        preview(chunk, types, rows);
+        appender.appendDataChunk(chunk);
+        count += chunk.rowCount;
+        pending += 1;
+        if (truncated) {
+          break;
+        }
       }
-      signal.throwIfAborted();
-      return {
-        columns,
-        count,
-        rows,
-        ...(truncated && { truncated }),
-        relation: {
-          revision: Relations.Revision.make(revision),
-          columns,
-          rows: count,
-          ...(truncated && { truncated: true as const }),
-        },
-      };
     } finally {
-      db.closeSync();
+      appender.closeSync();
     }
+    signal.throwIfAborted();
+    if (open) {
+      await db.run("COMMIT");
+    }
+
+    return {
+      columns,
+      count,
+      rows,
+      ...(truncated && { truncated }),
+      relation: {
+        revision: Relations.Revision.make(revision),
+        columns,
+        rows: count,
+        ...(truncated && { truncated: true as const }),
+      },
+    };
   } finally {
-    instance.closeSync();
+    db.closeSync();
   }
 }
 
-export async function read(
-  path: string,
+export const read = (
+  store: Store,
   relation: Relations.Descriptor,
   request: Relations.Query,
   signal: AbortSignal,
-) {
+) => {
   signal.throwIfAborted();
-  const instance = await DuckDBInstance.create(path, {
-    ...options,
-    access_mode: "READ_ONLY",
-  });
-  try {
-    const db = await instance.connect();
-    try {
-      await db.run("SET TimeZone = 'UTC'");
-      return await withRead(db, signal, (read) =>
-        query("duckdb", relation, request, read),
-      );
-    } finally {
-      db.closeSync();
-    }
-  } finally {
-    instance.closeSync();
-  }
-}
+
+  return within(store, relation.revision, (db) =>
+    withRead(db, signal, (read) => query("duckdb", relation, request, read)),
+  );
+};
 
 function text(value: unknown) {
   if (value === null || typeof value === "string") {

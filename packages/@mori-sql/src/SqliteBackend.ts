@@ -231,7 +231,7 @@ export const open = Effect.fnUntraced(function* (
     inspectTemporary: Effect.suspend(() =>
       session.active() ? session.call("temporary-catalog", null) : Effect.succeed([]),
     ),
-    selectionSources: session.call("selection-sources", null),
+    selectionSources: (names) => session.call("selection-sources", { names }),
     stableFunctions: (names) => session.call("stable-functions", { names }),
     readTable: (name) =>
       session.call("read", { name }).pipe(

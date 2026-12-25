@@ -8,6 +8,7 @@ import {
 } from "@duckdb/node-api";
 import type { DuckDBConnection, DuckDBResult } from "@duckdb/node-api";
 import { Effect, Predicate, Schema } from "effect";
+import * as Memo from "@mori/core/Memo";
 import type { Query } from "@mori/protocol/Relations";
 import * as Results from "./DuckDbResults.ts";
 import type { CatalogRelation, Column, Result } from "./Render.ts";
@@ -22,7 +23,7 @@ import { keyword, qualified, quote } from "@mori/sql-language/Lexer";
 import { attachmentPath } from "./internal/attachment.ts";
 import type { Attachment } from "./internal/attachment.ts";
 import { attempt, settled } from "./internal/driver.ts";
-import type { Driver, SessionEvent } from "./internal/driver.ts";
+import type { Driver, Issue, SessionEvent } from "./internal/driver.ts";
 import type * as RelationFiles from "./internal/relationFiles.ts";
 import * as Relations from "./internal/duckdbRelations.ts";
 import type { Settled } from "./internal/transaction.ts";
@@ -35,6 +36,11 @@ function text(value: unknown): string {
   }
 
   return value;
+}
+
+/** A statement's parse, once somebody asked for it. */
+interface Checked {
+  found?: Promise<Issue | undefined>;
 }
 
 /** Whether a query pages rows as they lie, which takes DuckDB no pass over them all. */
@@ -63,9 +69,20 @@ const databaseFilter = (names: ReadonlyArray<string>, temporary = false) =>
   ].join(", ") +
   ")";
 
-function definitions(connection: DuckDBConnection, databases: string) {
+/** The tables and views of `databases`, or of those only the ones with a name in `wanted`. */
+function definitions(
+  connection: DuckDBConnection,
+  databases: string,
+  wanted?: ReadonlyArray<string>,
+) {
+  const named = (column: string) =>
+    wanted === undefined
+      ? ""
+      : ` AND lower(${column}) IN (SELECT lower(unnest(CAST($1 AS VARCHAR[]))))`;
+
   return connection.runAndReadAll(
-    `SELECT database_name, schema_name, table_name AS name, 'table' AS kind, sql FROM duckdb_tables() WHERE NOT internal AND ${databases} UNION ALL SELECT database_name,schema_name,view_name,'view',sql FROM duckdb_views() WHERE NOT internal AND ${databases} ORDER BY kind,schema_name,name`,
+    `SELECT database_name, schema_name, table_name AS name, 'table' AS kind, sql FROM duckdb_tables() WHERE NOT internal AND ${databases}${named("table_name")} UNION ALL SELECT database_name,schema_name,view_name,'view',sql FROM duckdb_views() WHERE NOT internal AND ${databases}${named("view_name")} ORDER BY kind,schema_name,name`,
+    wanted && [listValue(wanted)],
   );
 }
 
@@ -449,6 +466,46 @@ export const open = Effect.fnUntraced(function* (
     const kind = (await holdsTable(name)) ? "TABLE" : "VIEW";
     await stream("DROP " + kind + " IF EXISTS temp.main." + quote(name), signal);
   };
+  /** The issue DuckDB's parser finds in a statement, which no catalog and no setting changes. */
+  const issueOf = async (sql: string): Promise<Issue | undefined> => {
+    try {
+      await analysis.extractStatements(sql);
+
+      return;
+    } catch (error) {
+      const result = await analysis.runAndReadAll(
+        "SELECT json_serialize_sql(CAST(? AS VARCHAR))",
+        [sql],
+      );
+      const issue = decodeIssue(text(result.getRowsJson()[0][0]));
+
+      const offset =
+        issue.position === undefined
+          ? {}
+          : {
+              // DuckDB counts Unicode code points in parser diagnostics.
+              offset: Array.from(sql).slice(0, Number(issue.position)).join("").length,
+            };
+
+      return {
+        kind: "syntax",
+        message: issue.error_message ?? String(error),
+        ...offset,
+      };
+    }
+  };
+  const issues = Memo.byText((): Checked => ({}));
+  const validate = (sql: string) => {
+    const known = issues(sql);
+    known.found ??= issueOf(sql).catch((error: unknown) => {
+      // The next analysis asks again after a parser that could not answer.
+      delete known.found;
+      throw error;
+    });
+
+    return known.found;
+  };
+
   const driver: Driver = {
     catalog: { engine: "duckdb", path, ...meta },
     inspect: settled(async () => {
@@ -461,15 +518,18 @@ export const open = Effect.fnUntraced(function* (
       }
     }),
     inspectTemporary: reading(() => inspectRelations(execution, [], true)),
-    selectionSources: reading(async () =>
-      (await definitions(execution, databaseFilter(names, true)))
-        .getRowObjectsJson()
-        .map((object) => ({
-          reference: [object.database_name, object.schema_name, object.name].map(text),
-          kind: object.kind === "view" ? "view" : "table",
-          sql: text(object.sql),
-        })),
-    ),
+    selectionSources: (wanted) =>
+      reading(async () =>
+        (await definitions(execution, databaseFilter(names, true), wanted))
+          .getRowObjectsJson()
+          .map((object) => ({
+            reference: [object.database_name, object.schema_name, object.name].map(
+              text,
+            ),
+            kind: object.kind === "view" ? "view" : "table",
+            sql: text(object.sql),
+          })),
+      ),
     // DuckDB records each overload's stability. A name replays when every overload is
     // built in, none is volatile, and one is consistent. Names whose overloads only
     // hold within a query, such as now() and current_date, read the clock. A user's
@@ -582,35 +642,7 @@ export const open = Effect.fnUntraced(function* (
             listener = undefined;
           }),
       ),
-    validate: (sql) =>
-      settled(async () => {
-        try {
-          await analysis.extractStatements(sql);
-
-          return;
-        } catch (error) {
-          const result = await analysis.runAndReadAll(
-            "SELECT json_serialize_sql(CAST(? AS VARCHAR))",
-            [sql],
-          );
-          const issue = decodeIssue(text(result.getRowsJson()[0][0]));
-
-          const offset =
-            issue.position === undefined
-              ? {}
-              : {
-                  // DuckDB counts Unicode code points in parser diagnostics.
-                  offset: Array.from(sql).slice(0, Number(issue.position)).join("")
-                    .length,
-                };
-
-          return {
-            kind: "syntax",
-            message: issue.error_message ?? String(error),
-            ...offset,
-          };
-        }
-      }),
+    validate: (sql) => settled(() => validate(sql)),
     copy: (target) =>
       settled(async () => {
         if (path === ":memory:") {

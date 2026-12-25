@@ -221,3 +221,7 @@ export function readName(tokens: ReadonlyArray<Token>, i: number) {
 
   return { parts, name: qualified(parts), end: i };
 }
+
+/** A name as engines compare it, with its ASCII letters in lowercase. */
+export const fold = (name: string) =>
+  name.replaceAll(/[A-Z]/g, (letter) => letter.toLowerCase());
