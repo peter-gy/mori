@@ -128,6 +128,9 @@ interface Vertex {
   seed: number;
   order: number;
   center: number;
+  /** The vertices its edges reach in the layers before and after its own. */
+  readonly above: Array<Vertex>;
+  readonly below: Array<Vertex>;
 }
 
 /** A vertex that draws a node. */
@@ -238,41 +241,39 @@ function rank(
   const preds = new Map<string, Array<string>>();
   const succs = new Map<string, Array<string>>();
   for (const [from, to] of arcs) {
-    preds.set(to, [...(preds.get(to) ?? []), from]);
-    succs.set(from, [...(succs.get(from) ?? []), to]);
+    push(preds, to, from);
+    push(succs, from, to);
   }
   const ranks = new Map<string, number>();
   const pending = new Map(
     nodes.map((node) => [node.id, preds.get(node.id)?.length ?? 0]),
   );
-  const order: Array<string> = [];
-  const ready = nodes.flatMap((node) => (pending.get(node.id) === 0 ? [node.id] : []));
+  // Every node comes after all it reads, so its rank is one past the highest of theirs.
+  const order = nodes.flatMap((node) => (pending.get(node.id) === 0 ? [node.id] : []));
   const index = new Map(nodes.map((node, at) => [node.id, at]));
-  while (ready.length > 0) {
-    ready.sort((a, b) => (index.get(a) ?? 0) - (index.get(b) ?? 0));
-    const id = ready.shift() ?? "";
-    order.push(id);
-    const own =
-      Math.max(-1, ...(preds.get(id) ?? []).map((p) => ranks.get(p) ?? 0)) + 1;
+  for (const id of order) {
+    let own = 0;
+    for (const above of preds.get(id) ?? []) {
+      own = Math.max(own, (ranks.get(above) ?? 0) + 1);
+    }
     ranks.set(id, own);
     for (const next of succs.get(id) ?? []) {
       const left = (pending.get(next) ?? 1) - 1;
       pending.set(next, left);
       if (left === 0) {
-        ready.push(next);
+        order.push(next);
       }
     }
   }
-  for (const id of order.toReversed()) {
-    const below = succs.get(id) ?? [];
-    if ((preds.get(id) ?? []).length === 0 && below.length > 0) {
+  for (const [id, below] of succs) {
+    if (!preds.has(id)) {
       ranks.set(id, Math.min(...below.map((next) => ranks.get(next) ?? 0)) - 1);
     }
   }
-  const connected = nodes.filter((node) => preds.has(node.id) || succs.has(node.id));
+  const connects = (node: Node) => preds.has(node.id) || succs.has(node.id);
   const anchors = new Map<string, number>();
   const attached = new Map<string, string>();
-  if (connected.length === 0) {
+  if (arcs.length === 0) {
     // Without any edges, the nodes fill a square of layers in document order.
     const side = Math.max(1, Math.ceil(Math.sqrt(nodes.length)));
     nodes.forEach((node, at) => {
@@ -281,15 +282,19 @@ function rank(
     });
     return { ranks, anchors, attached };
   }
+  const following: Array<Node | undefined> = [];
+  let next: Node | undefined;
+  for (const node of nodes.toReversed()) {
+    following.push(next);
+    next = connects(node) ? node : next;
+  }
+  let last: Node | undefined;
   for (const [at, node] of nodes.entries()) {
-    if (preds.has(node.id) || succs.has(node.id)) {
+    if (connects(node)) {
+      last = node;
       continue;
     }
-    const anchor =
-      nodes.slice(at + 1).find((other) => preds.has(other.id) || succs.has(other.id)) ??
-      nodes
-        .slice(0, at)
-        .findLast((other) => preds.has(other.id) || succs.has(other.id));
+    const anchor = following[nodes.length - 1 - at] ?? last;
     ranks.set(node.id, anchor === undefined ? 0 : (ranks.get(anchor.id) ?? 0));
     anchors.set(
       node.id,
@@ -306,41 +311,54 @@ function rank(
   return { ranks, anchors, attached };
 }
 
+const push = <K, V>(lists: Map<K, Array<V>>, key: K, value: V) => {
+  const list = lists.get(key);
+  if (list === undefined) {
+    lists.set(key, [value]);
+  } else {
+    list.push(value);
+  }
+};
+
 /**
  * How many crossings swapping neighbours `a` and `b` removes: the crossings between
  * their own edges with `a` on the left, less those with `b` on the left.
  */
-function swapGain(
-  a: Vertex,
-  b: Vertex,
-  above: Map<Vertex, Array<Vertex>>,
-  below: Map<Vertex, Array<Vertex>>,
-) {
+function swapGain(a: Vertex, b: Vertex) {
   let gain = 0;
-  for (const near of [above, below]) {
-    for (const x of near.get(a) ?? []) {
-      for (const y of near.get(b) ?? []) {
-        gain += Math.sign(x.order - y.order);
-      }
+  for (const x of a.above) {
+    for (const y of b.above) {
+      gain += Math.sign(x.order - y.order);
+    }
+  }
+  for (const x of a.below) {
+    for (const y of b.below) {
+      gain += Math.sign(x.order - y.order);
     }
   }
   return gain;
 }
 
-/** How many pairs of segments between two adjacent layers cross. */
-function crossings(lower: ReadonlyArray<Vertex>, below: Map<Vertex, Array<Vertex>>) {
-  const pairs: Array<readonly [number, number]> = [];
-  for (const vertex of lower) {
-    for (const next of below.get(vertex) ?? []) {
-      pairs.push([vertex.order, next.order]);
-    }
-  }
-  pairs.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+/**
+ * How many pairs of segments cross between a layer, in its order, and the next one of
+ * `size` vertices. The segments are read from left to right at their upper ends, and each
+ * crosses the earlier ones that end further right, which a Fenwick tree counts.
+ */
+function crossings(layer: ReadonlyArray<Vertex>, size: number) {
+  const tree = new Uint32Array(size + 1);
   let count = 0;
-  for (let i = 0; i < pairs.length; i++) {
-    for (let j = i + 1; j < pairs.length; j++) {
-      if (pairs[i][0] < pairs[j][0] && pairs[i][1] > pairs[j][1]) {
-        count++;
+  let seen = 0;
+  for (const vertex of layer) {
+    for (const next of vertex.below) {
+      count += seen;
+      for (let at = next.order + 1; at > 0; at -= at & -at) {
+        count -= tree[at] ?? 0;
+      }
+    }
+    for (const next of vertex.below) {
+      seen++;
+      for (let at = next.order + 1; at <= size; at += at & -at) {
+        tree[at]++;
       }
     }
   }
@@ -383,22 +401,22 @@ function pool(
     .map((value, at) => value + offsets[at]);
 }
 
-/** Places nodes in layers. See the module description. */
-export function layered(
+/** The nodes in their layers before they are ordered, with the edges between them. */
+interface Strata {
+  readonly vertices: ReadonlyMap<string, Real>;
+  readonly chains: ReadonlyArray<Chain>;
+  readonly layers: Array<Array<Vertex>>;
+  /** The node each one without edges stays beside. */
+  readonly attached: ReadonlyMap<string, string>;
+}
+
+/** Ranks the nodes, wraps full layers, and leads long edges through the layers between. */
+function stratify(
   nodes: ReadonlyArray<Node>,
   edges: ReadonlyArray<Edge>,
-  options: Options = {},
-): Layout {
-  const direction = options.direction ?? "down";
-  const gap = options.gap ?? 24;
-  const layerGap = options.layerGap ?? 56;
-  const laneGap = options.laneGap ?? 48;
-  const padding = options.padding ?? 0;
+  options: Pick<Options, "lanes" | "perLayer">,
+): Strata {
   const lanes = options.lanes ?? 1;
-  const edgeGap = options.edgeGap ?? Math.min(16, gap);
-  const lanePad = options.lanes === undefined ? 0 : 20;
-  const cross = (node: Node) => (direction === "down" ? node.width : node.height);
-  const main = (node: Node) => (direction === "down" ? node.height : node.width);
   const index = new Map(nodes.map((node, at) => [node.id, at]));
   const kept = normalize(edges, index);
   const back = backEdges(nodes, kept);
@@ -426,6 +444,8 @@ export function layered(
       seed: anchors.get(node.id) ?? at,
       order: 0,
       center: 0,
+      above: [],
+      below: [],
     });
   }
 
@@ -437,16 +457,18 @@ export function layered(
     for (const vertex of vertices.values()) {
       (byRank[vertex.rank] ??= []).push(vertex);
     }
+    const reads = new Map<string, Array<string>>();
+    for (const [from, to] of forward) {
+      push(reads, to, from);
+    }
     const seen = new Map<string, number>();
     let next = 0;
     for (const layer of byRank) {
       const row = (layer ?? []).map((vertex) => {
-        const above = forward
-          .filter(([, to]) => to === vertex.node.id)
-          .flatMap(([from]) => {
-            const at = seen.get(from);
-            return at === undefined ? [] : [at];
-          });
+        const above = (reads.get(vertex.node.id) ?? []).flatMap((from) => {
+          const at = seen.get(from);
+          return at === undefined ? [] : [at];
+        });
         return { vertex, weight: above.length === 0 ? vertex.seed : median(above) };
       });
       row.sort((a, b) => a.weight - b.weight || a.vertex.seed - b.vertex.seed);
@@ -475,6 +497,8 @@ export function layered(
         seed: start.seed + 0.25 + (end.seed - start.seed) * 0.01,
         order: 0,
         center: 0,
+        above: [],
+        below: [],
       });
     }
     path.push(end);
@@ -493,16 +517,47 @@ export function layered(
       (a, b) => a.lane - b.lane || a.seed - b.seed || a.key - b.key,
     );
   }
-  const above = new Map<Vertex, Array<Vertex>>();
-  const below = new Map<Vertex, Array<Vertex>>();
   for (const chain of chains) {
     for (let at = 0; at + 1 < chain.path.length; at++) {
       const upper = chain.path[at];
       const lower = chain.path[at + 1];
-      below.set(upper, [...(below.get(upper) ?? []), lower]);
-      above.set(lower, [...(above.get(lower) ?? []), upper]);
+      upper.below.push(lower);
+      lower.above.push(upper);
     }
   }
+  return { vertices, chains, layers, attached };
+}
+
+/** The space two neighbours in a layer keep between them. */
+const between = (
+  a: Vertex,
+  b: Vertex,
+  { gap, edgeGap }: { readonly gap: number; readonly edgeGap: number },
+) =>
+  a.node !== null && b.node !== null
+    ? gap
+    : a.node === null && b.node === null
+      ? edgeGap
+      : (gap + edgeGap) / 2;
+
+/** Places nodes in layers. See the module description. */
+export function layered(
+  nodes: ReadonlyArray<Node>,
+  edges: ReadonlyArray<Edge>,
+  options: Options = {},
+): Layout {
+  const direction = options.direction ?? "down";
+  const gap = options.gap ?? 24;
+  const layerGap = options.layerGap ?? 56;
+  const laneGap = options.laneGap ?? 48;
+  const padding = options.padding ?? 0;
+  const lanes = options.lanes ?? 1;
+  const edgeGap = options.edgeGap ?? Math.min(16, gap);
+  const lanePad = options.lanes === undefined ? 0 : 20;
+  const cross = (node: Node) => (direction === "down" ? node.width : node.height);
+  const main = (node: Node) => (direction === "down" ? node.height : node.width);
+  const { vertices, chains, layers, attached } = stratify(nodes, edges, options);
+
   const number = () => {
     for (const layer of layers) {
       layer.forEach((vertex, at) => {
@@ -510,7 +565,11 @@ export function layered(
       });
     }
   };
-  const total = () => layers.reduce((sum, layer) => sum + crossings(layer, below), 0);
+  const total = () =>
+    layers.reduce(
+      (sum, layer, at) => sum + crossings(layer, layers[at + 1]?.length ?? 0),
+      0,
+    );
 
   // Order each layer by the median position of its neighbours, sweeping down and up,
   // then swap neighbours while that removes crossings. The best order found wins.
@@ -526,7 +585,7 @@ export function layered(
       const layer = layers[at];
       const weight = new Map(
         layer.map((vertex) => {
-          const near = (down ? above : below).get(vertex) ?? [];
+          const near = down ? vertex.above : vertex.below;
           return [
             vertex,
             near.length === 0 ? vertex.order : median(near.map((other) => other.order)),
@@ -550,7 +609,7 @@ export function layered(
         for (let i = 0; i + 1 < layer.length; i++) {
           const a = layer[i];
           const b = layer[i + 1];
-          if (a.lane === b.lane && swapGain(a, b, above, below) > 0) {
+          if (a.lane === b.lane && swapGain(a, b) > 0) {
             layer[i] = b;
             layer[i + 1] = a;
             a.order = i + 1;
@@ -574,12 +633,7 @@ export function layered(
   // Lanes are as wide as their widest layer needs, side by side.
   const size = (vertex: Vertex) => (vertex.node === null ? 0 : cross(vertex.node));
   const separation = (a: Vertex, b: Vertex) =>
-    (size(a) + size(b)) / 2 +
-    (a.node !== null && b.node !== null
-      ? gap
-      : a.node === null && b.node === null
-        ? edgeGap
-        : (gap + edgeGap) / 2);
+    (size(a) + size(b)) / 2 + between(a, b, { gap, edgeGap });
   const laneWidth = Array.from({ length: lanes }, () => 0);
   for (const layer of layers) {
     for (let lane = 0; lane < lanes; lane++) {
@@ -669,11 +723,11 @@ export function layered(
         const weights: Array<number> = [];
         for (const vertex of layer) {
           const near =
-            side === "above"
-              ? (above.get(vertex) ?? [])
-              : side === "below"
-                ? (below.get(vertex) ?? [])
-                : [...(above.get(vertex) ?? []), ...(below.get(vertex) ?? [])];
+            side === "both"
+              ? [...vertex.above, ...vertex.below]
+              : side === "above"
+                ? vertex.above
+                : vertex.below;
           const weight = near.reduce((sum, other) => sum + pull(vertex, other), 0);
           const anchor =
             vertex.node === null ? undefined : attached.get(vertex.node.id);
@@ -759,19 +813,17 @@ export function layered(
       );
     });
   };
-  for (const vertex of vertices.values()) {
-    const leaving: Array<{ chain: number; toward: number }> = [];
-    const entering: Array<{ chain: number; toward: number }> = [];
-    chains.forEach((chain, at) => {
-      if (chain.path[0] === vertex) {
-        leaving.push({ chain: at, toward: chain.path[1].center });
-      }
-      if (chain.path.at(-1) === vertex) {
-        entering.push({ chain: at, toward: nth(chain.path, -2).center });
-      }
-    });
-    spread(vertex, "out", leaving);
-    spread(vertex, "in", entering);
+  const leaving = new Map<Vertex, Array<{ chain: number; toward: number }>>();
+  const entering = new Map<Vertex, Array<{ chain: number; toward: number }>>();
+  for (const [chain, { path }] of chains.entries()) {
+    push(leaving, path[0], { chain, toward: path[1].center });
+    push(entering, nth(path, -1), { chain, toward: nth(path, -2).center });
+  }
+  for (const [vertex, ends] of leaving) {
+    spread(vertex, "out", ends);
+  }
+  for (const [vertex, ends] of entering) {
+    spread(vertex, "in", ends);
   }
 
   const placedLabels: Array<{ x: number; y: number; width: number; height: number }> =
@@ -1038,37 +1090,184 @@ export function connect(
   });
 }
 
-/** The Graph view's fixed node size. */
-export const nodeWidth = 200;
-export const nodeHeight = 44;
-const columnGap = 18;
-const rowGap = 44;
-const graphPadding = 12;
+/** The size of a node the Graph view draws, which a narrow drawing stretches. */
+const nodeWidth = 200;
+const nodeHeight = 44;
+const spacing = { gap: 18, layerGap: 44, edgeGap: 6, padding: 12 };
 
-/** How many nodes fit side by side in `width` pixels, between one and four. */
-export const fit = (width: number) =>
+/** A narrow drawing's rows, the gutter its edges run in, and the widest it grows. */
+const rowGap = 12;
+const gutterStep = 11;
+const narrowest = 560;
+
+/** How far a drawing in rows may shrink, so its text still reads and a finger still hits. */
+const smallest = 0.8;
+const widestRow = 520;
+
+/** How many nodes the widest rows hold. */
+const perRow = 4;
+
+/** The width the fullest layer takes at least, whatever the order of its nodes. */
+const leastWidth = ({ layers }: Strata) =>
   Math.max(
-    1,
-    Math.min(
-      4,
-      Math.floor((width - graphPadding * 2 + columnGap) / (nodeWidth + columnGap)),
-    ),
+    0,
+    ...layers.map((layer) => {
+      const drawn = layer.filter((vertex) => vertex.node !== null).length;
+      const passing = layer.length - drawn;
+      return (
+        drawn * nodeWidth +
+        Math.max(0, drawn - 1) * spacing.gap +
+        // Edges side by side take the least room.
+        Math.max(0, drawn === 0 ? passing - 1 : passing) * spacing.edgeGap
+      );
+    }),
+  ) +
+  spacing.padding * 2;
+
+/**
+ * The nodes in an order where each comes after all it reads, as near to document order as
+ * that allows. In a cycle, the edge that closes it runs against the order.
+ */
+function reading(nodes: ReadonlyArray<Node>, edges: ReadonlyArray<Edge>) {
+  const back = backEdges(nodes, edges);
+  const waiting = new Map(nodes.map((node) => [node.id, 0]));
+  const readers = new Map<string, Array<string>>();
+  for (const edge of edges) {
+    if (!back.has(edge)) {
+      push(readers, edge.from, edge.to);
+      waiting.set(edge.to, (waiting.get(edge.to) ?? 0) + 1);
+    }
+  }
+  const index = new Map(nodes.map((node, at) => [node.id, at]));
+  const order: Array<Node> = [];
+  const ready = nodes.flatMap((node, at) => (waiting.get(node.id) === 0 ? [at] : []));
+  for (let at = ready.shift(); at !== undefined; at = ready.shift()) {
+    const node = nodes[at];
+    order.push(node);
+    for (const reader of readers.get(node.id) ?? []) {
+      const left = (waiting.get(reader) ?? 1) - 1;
+      waiting.set(reader, left);
+      if (left === 0) {
+        const place = index.get(reader) ?? 0;
+        const before = ready.findIndex((other) => other > place);
+        ready.splice(before === -1 ? ready.length : before, 0, place);
+      }
+    }
+  }
+  return order;
+}
+
+/**
+ * Places nodes in one column as wide as `width`, each below all it reads, with the edges
+ * in a gutter on the left: one line for each node others read, with a branch to each
+ * reader. An edge to the next row runs straight down.
+ */
+export function column(
+  nodes: ReadonlyArray<Node>,
+  edges: ReadonlyArray<Edge>,
+  width: number,
+): Layout {
+  const { padding } = spacing;
+  const known = new Map(nodes.map((node) => [node.id, node]));
+  const kept = normalize(edges, known);
+  const order = reading(nodes, kept);
+  const row = new Map(order.map((node, at) => [node.id, at]));
+  const rowOf = (id: string) => row.get(id) ?? 0;
+  const next = (edge: Edge) => rowOf(edge.to) === rowOf(edge.from) + 1;
+
+  // Each line takes the free track closest to the nodes, for the rows it passes.
+  const spans = new Map<string, { from: number; to: number }>();
+  for (const edge of kept) {
+    if (!next(edge)) {
+      const start = rowOf(edge.from);
+      const span = spans.get(edge.from) ?? { from: start, to: start };
+      spans.set(edge.from, {
+        from: Math.min(span.from, rowOf(edge.to)),
+        to: Math.max(span.to, rowOf(edge.to)),
+      });
+    }
+  }
+  const tracks: Array<number> = [];
+  const track = new Map<string, number>();
+  for (const [id, span] of [...spans].toSorted(
+    ([, a], [, b]) => a.from - b.from || a.to - b.to,
+  )) {
+    const free = tracks.findIndex((until) => until < span.from);
+    const at = free === -1 ? tracks.length : free;
+    tracks[at] = span.to;
+    track.set(id, at);
+  }
+  const step = Math.min(gutterStep, (width * 0.3) / Math.max(1, tracks.length));
+  const gutter = tracks.length === 0 ? 0 : step * tracks.length + 14;
+  const left = padding + gutter;
+
+  const boxes = new Map(
+    order.map((node, at): [string, Box] => [
+      node.id,
+      {
+        id: node.id,
+        x: left,
+        y: padding + at * (nodeHeight + rowGap),
+        width: Math.max(80, width - left - padding),
+        height: nodeHeight,
+        layer: at,
+      },
+    ]),
   );
+  const routes = kept.map((edge): Route => {
+    const top = rowOf(edge.from) * (nodeHeight + rowGap) + padding;
+    const reader = rowOf(edge.to) * (nodeHeight + rowGap) + padding;
+    const base = {
+      from: edge.from,
+      to: edge.to,
+      names: edge.names,
+      label: null,
+      back: reader < top,
+    };
+    if (next(edge)) {
+      const x = left + 24;
+      return {
+        ...base,
+        d: `M${round(x)} ${top + nodeHeight} L${round(x)} ${reader}`,
+        tip: `M${round(x - 4)} ${reader - 5} L${round(x)} ${reader} L${round(x + 4)} ${reader - 5}`,
+      };
+    }
+    const x = round(left - 14 - (track.get(edge.from) ?? 0) * step);
+    const start = top + nodeHeight - 14;
+    const end = reader + 14;
+    const bend = end > start ? 6 : -6;
+    return {
+      ...base,
+      d: `M${round(left)} ${start} L${x + 6} ${start} Q${x} ${start} ${x} ${start + bend} L${x} ${end - bend} Q${x} ${end} ${x + 6} ${end} L${round(left)} ${end}`,
+      tip: `M${round(left - 6)} ${end - 4} L${round(left)} ${end} L${round(left - 6)} ${end + 4}`,
+    };
+  });
+  return {
+    boxes,
+    routes,
+    lanes: [],
+    width,
+    height: padding * 2 + order.length * (nodeHeight + rowGap) - rowGap,
+  };
+}
 
 const drawings = new WeakMap<
   ReadonlyArray<Snapshot.Edge>,
-  { cells: ReadonlyArray<Snapshot.Cell>; widths: Map<number, Layout> }
+  { cells: ReadonlyArray<Snapshot.Cell>; layouts: Map<string, Layout> }
 >();
 
 /**
- * The Graph view's drawing of a snapshot: fixed-size nodes, at most `perRow` side by
- * side. The drawing is kept for the snapshot's edges, so a render that changes only
- * results reuses it.
+ * The Graph view's drawing of a snapshot in `width` pixels.
+ *
+ * Rows hold up to four nodes side by side, as many as fit with the edges that pass
+ * between them when the drawing shrinks to 80%. In a narrow pane, or when not even two fit, one {@link column} does. The
+ * drawing is kept for the snapshot's edges, so a render that changes only results reuses
+ * it.
  */
 export function graphLayout(
   cells: ReadonlyArray<Snapshot.Cell>,
   edges: ReadonlyArray<Snapshot.Edge>,
-  perRow = 4,
+  width: number,
 ): Layout {
   let cached = drawings.get(edges);
   if (
@@ -1079,24 +1278,37 @@ export function graphLayout(
         cells[at]?.id === previous.id && cells[at].parents === previous.parents,
     )
   ) {
-    cached = { cells, widths: new Map() };
+    cached = { cells, layouts: new Map() };
     drawings.set(edges, cached);
   }
-  const found = cached.widths.get(perRow);
-  if (found !== undefined) {
+  const { layouts } = cached;
+  const nodes = cells.map((cell) => ({
+    id: cell.id,
+    width: nodeWidth,
+    height: nodeHeight,
+  }));
+  const keep = (key: string, draw: () => Layout) => {
+    const found = layouts.get(key) ?? draw();
+    layouts.set(key, found);
     return found;
+  };
+  if (width > narrowest) {
+    const room = width / smallest;
+    for (let count = perRow; count > 1; count--) {
+      const options = { ...spacing, perLayer: count };
+      if (leastWidth(stratify(nodes, edges, options)) <= room) {
+        const drawn = keep(`rows:${count}`, () => layered(nodes, edges, options));
+        if (drawn.width <= room) {
+          return drawn;
+        }
+        // Shorter rows make a graph narrower by about a third, since the edges that
+        // pass between them keep their room.
+        if (drawn.width * 0.6 > room) {
+          break;
+        }
+      }
+    }
   }
-  const drawn = layered(
-    cells.map((cell) => ({ id: cell.id, width: nodeWidth, height: nodeHeight })),
-    edges,
-    {
-      gap: columnGap,
-      layerGap: rowGap,
-      edgeGap: 6,
-      perLayer: perRow,
-      padding: graphPadding,
-    },
-  );
-  cached.widths.set(perRow, drawn);
-  return drawn;
+  const room = Math.min(width, widestRow);
+  return keep(`column:${room}`, () => column(nodes, edges, room));
 }

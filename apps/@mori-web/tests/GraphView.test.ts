@@ -3,7 +3,7 @@ import { Locator } from "effect/ui/testing";
 import * as View from "@mori/view/View";
 import { describe, it } from "@effect/vitest";
 import { Effect } from "effect";
-import { GraphView, TrackWidth } from "../src/views/graph/GraphView.ts";
+import { GraphView, RevealNode, TrackWidth } from "../src/views/graph/GraphView.ts";
 import { forecast, tier } from "./notebooks.ts";
 
 const props = { host: "py", notebook: "n1", selected: null };
@@ -27,6 +27,7 @@ describe("GraphView", () => {
       scene
         .loaded("notebook", tier("outdated", "outdated"))
         .expectMount(TrackWidth())
+        .expectMount(RevealNode({ cell: "tier" }))
         .expect(transferred)
         .toHaveAttribute("data-relation", "upstream")
         .expect(transferred)
@@ -109,6 +110,7 @@ describe("GraphView", () => {
         selected
           .loaded("notebook", forecast(["current", "current", "current"]))
           .expectMount(TrackWidth())
+          .expectMount(RevealNode({ cell: "forecast" }))
           .expect(node("forecast"))
           .toHaveAttribute("data-relation", "selected")
           .expect(node("growth"))
