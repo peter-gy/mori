@@ -46,11 +46,11 @@ import { AsyncResult } from "effect/reactivity";
 import * as Agent from "../../../agent/Agent.ts";
 import * as Bridge from "../../../agent/Bridge.ts";
 import { SlideBars } from "../../../components/Bars.ts";
-import { Frame, FrameMessage } from "../../../components/Frame.ts";
+import { Frame, FrameMessage, Shares } from "../../../components/Frame.ts";
 import { NotebookMenu } from "../../../components/NotebookMenu.ts";
 import { failure, notice } from "../../../components/Notice.ts";
 import * as Pane from "../../../components/Pane.ts";
-import { PaneDivider, Shares, columns } from "../../../components/PaneDivider.ts";
+import { PaneDivider, columns } from "../../../components/PaneDivider.ts";
 import {
   SaveDecisionProvider,
   decide,
@@ -162,6 +162,15 @@ const saveFailure = (failure: Bridge.Question & { readonly _tag: "Save" }) =>
   });
 
 const Popup = Schema.Literals(["host", "notebook", "runtime"]);
+
+/** Puts a document among the ones the launcher shows first. */
+const keepVisit = (host: Gateway.HostSummary, live: Snapshot.Snapshot) =>
+  Visits.KeepVisit.make({
+    visit: Visits.visitOf(host.name, {
+      name: live.name ?? "Untitled",
+      path: live.path,
+    }),
+  });
 
 /** The cells of an open notebook, as its unsent code finds them. */
 const seenOf = ({ cells }: Snapshot.Snapshot) =>
@@ -1117,17 +1126,22 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
       AgentAsked: ($, { asked: { id, question } }) => {
         const { route, target } = $.props;
         const live = Notebook.ready($.queries.notebook);
-        const { choices, panes } = layout(route, $.queries.notebook);
+        const { choices, panes, current } = layout(route, $.queries.notebook);
+        const { compact } = $.reads.frame;
         const report = (
           cell: string | null,
           shown: ReadonlyArray<string>,
           framed: ReadonlyArray<string>,
+          // The one view a compact window shows.
+          view: string,
         ) =>
           Bridge.ReportWorkspace.make({
             id,
-            workspace: { ...target, cell, panes: shown },
+            workspace: compact
+              ? { ...target, cell, panes: shown, view }
+              : { ...target, cell, panes: shown },
             route: question._tag === "Show" ? route : null,
-            canvas: shown.includes(Registry.canvas.id),
+            canvas: (compact ? [view] : shown).includes(Registry.canvas.id),
             framed,
             table:
               live?.cells.find((each) => each.id === cell)?.output?.relation ?? null,
@@ -1184,7 +1198,7 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
                 );
           }
           case "Read":
-            return $.run(report(route.search.cell ?? null, panes, []));
+            return $.run(report(route.search.cell ?? null, panes, [], current));
           case "Show": {
             const named = (reference: string) =>
               live === undefined ? undefined : Bridge.cellOf(live, reference)?.id;
@@ -1199,7 +1213,12 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
             const framed = (question.cells ?? []).flatMap((reference) =>
               Option.toArray(Option.fromNullishOr(named(reference))),
             );
-            return $.run(report(cell, shown, framed));
+            // An agent that asks for the canvas's cells means the canvas.
+            const view =
+              framed.length > 0 && shown.includes(Registry.canvas.id)
+                ? Registry.canvas.id
+                : (asked[0] ?? current);
+            return $.run(report(cell, shown, framed, view));
           }
           case "Withdrawn":
             return $.model.consent === id
@@ -1237,18 +1256,12 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
                   cells: seenOf(live),
                 }),
               );
-        const { host } = $.model;
+        // The host's name and the document arrive in either order.
+        const { host, visited } = $.model;
         const visiting =
-          live === undefined || host === null || $.model.visited
+          live === undefined || host === null || visited
             ? opening
-            : opening.evolve({ visited: true }).run(
-                Visits.KeepVisit.make({
-                  visit: Visits.visitOf(host.name, {
-                    name: live.name ?? $.props.target.notebook,
-                    path: live.path,
-                  }),
-                }),
-              );
+            : opening.evolve({ visited: true }).run(keepVisit(host, live));
         const lost =
           AsyncResult.isSuccess(result) && result.value.connection !== "connected";
         return lost === $.model.lost
@@ -1260,7 +1273,13 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
         const host = AsyncResult.isSuccess(hosts)
           ? hosts.value.find(({ id }) => id === $.props.target.host)
           : undefined;
-        return host === undefined ? $.model : $.evolve({ host });
+        if (host === undefined) {
+          return $.model;
+        }
+        const live = Notebook.ready($.queries.notebook);
+        return live === undefined || $.model.visited
+          ? $.evolve({ host })
+          : $.evolve({ host, visited: true }).run(keepVisit(host, live));
       },
       AgentDeletedNotebook: ($) =>
         $.run(Router.replace(AppRoute, AppRoute.Launcher()).pipe(Command.asNoop)),

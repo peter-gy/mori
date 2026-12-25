@@ -3,12 +3,8 @@ import * as TabStorage from "@mori/view/TabStorage";
 import { assert, it } from "@effect/vitest";
 import { Effect, Exit, Layer, Scope } from "effect";
 import { TestClock } from "effect/testing";
-import {
-  DraftTabs,
-  Locks,
-  SharedStorage,
-  stored,
-} from "../src/views/notebook/DraftTabs.ts";
+import { DraftTabs, Locks, stored } from "../src/views/notebook/DraftTabs.ts";
+import { SharedStorage } from "../src/components/SharedStorage.ts";
 import { lockManager, storage } from "./browser.ts";
 import type { Stored } from "../src/views/notebook/Draft.ts";
 

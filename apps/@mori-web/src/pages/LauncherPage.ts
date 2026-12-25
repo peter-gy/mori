@@ -235,7 +235,8 @@ const NotebookRow = LauncherPageDef.fragment(
             LogoStack(h, engines),
           ),
         NotebookMenu(h, {
-          key: JSON.stringify([host.id, notebook.id]),
+          // A document opened lately has a row of its own above its host's.
+          key: JSON.stringify([host.id, notebook.id, place]),
           props: {
             host: host.id,
             projects: Host.creatable(catalog),
@@ -629,7 +630,7 @@ export const LauncherPage = LauncherPageDef.make({
               view: (dialog) =>
                 h.div.children(
                   dialog
-                    .trigger(Button(h, { variant: "secondary" }))
+                    .trigger(Button(h, { variant: "secondary" }).class("add-host"))
                     .children(
                       Icon(h, "plus"),
                       h.span.class("add-host-text").children("Add host"),

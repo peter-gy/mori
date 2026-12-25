@@ -17,21 +17,8 @@
 import * as Gateway from "@mori/view/Gateway";
 import * as TabStorage from "@mori/view/TabStorage";
 import { Clock, Context, Effect, Fiber, Layer, Option, Schema } from "effect";
+import { SharedStorage } from "../../components/SharedStorage.ts";
 import { Offer, Stored, none } from "./Draft.ts";
-
-/** The storage every tab shares, or undefined where it is blocked. */
-export const SharedStorage = Context.Reference<Storage | undefined>(
-  "web/notebook/SharedStorage",
-  {
-    defaultValue: () => {
-      try {
-        return "document" in globalThis ? globalThis.localStorage : undefined;
-      } catch {
-        return undefined;
-      }
-    },
-  },
-);
 
 /** The browser's lock manager, or undefined where the page may not use it. */
 export const Locks = Context.Reference<Pick<LockManager, "request"> | undefined>(

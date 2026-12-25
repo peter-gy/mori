@@ -20,7 +20,7 @@
  *
  * @module
  */
-import { Effect, Layer, Predicate, Stream } from "effect";
+import { Effect, Layer, Stream } from "effect";
 import { Router } from "effect/ui";
 import * as BackStep from "./BackStep.ts";
 import { compact } from "./Compact.ts";
@@ -28,11 +28,6 @@ import { compact } from "./Compact.ts";
 /** A sheet that is open and not on its way out. */
 const opened =
   ":is(.md-positioner:not([data-anchored]):popover-open > .md-popup, :popover-open .md-dialog):not([data-ending-style])";
-
-/** Marks a history entry as the step of a sheet. */
-const mark = "mori/sheet";
-
-const isMarked = (state: unknown) => Predicate.hasProperty(state, mark);
 
 /** The sheet on top: the one opened last, since each opens over the one before it. */
 const top = () => [...document.querySelectorAll<HTMLElement>(opened)].at(-1);
@@ -67,6 +62,20 @@ const flick = 0.5;
 
 /** Lets a finger pull sheets down until `signal` aborts. */
 const followFingers = (signal: AbortSignal) => {
+  // A sheet that left where a finger dropped it opens at its place the next time.
+  document.addEventListener(
+    "toggle",
+    ({ newState }) => {
+      if (newState === "closed") {
+        for (const sheet of document.querySelectorAll<HTMLElement>(
+          `:is(.md-popup, .md-dialog)[style*="--sheet-drag"]`,
+        )) {
+          sheet.style.removeProperty("--sheet-drag");
+        }
+      }
+    },
+    { capture: true, signal },
+  );
   document.addEventListener(
     "touchstart",
     (start) => {
@@ -163,8 +172,7 @@ const followBack = (router: Router.Router, signal: AbortSignal) => {
     const [next, action] = BackStep.follow(state, { open, index: index() });
     state = next;
     if (action === "push") {
-      const entry = Predicate.isObject(history.state) ? history.state : {};
-      history.pushState({ ...entry, [mark]: true }, "");
+      history.pushState(history.state, "");
     }
     if (action === "back") {
       history.back();
@@ -176,7 +184,6 @@ const followBack = (router: Router.Router, signal: AbortSignal) => {
       const [next, arrival] = BackStep.arrive(state, {
         open: top() !== undefined,
         index: index(),
-        marked: isMarked(event.state),
       });
       state = next;
       if (arrival === "navigated") {
@@ -216,7 +223,8 @@ export const layer = Layer.effectDiscard(
     yield* Effect.addFinalizer(() => Effect.sync(() => controller.abort()));
     followFingers(controller.signal);
     const reconcile = followBack(router, controller.signal);
-    // A page that goes takes its sheets with it, which no event reports.
+    // A page that goes takes its sheets with it, which no event reports, and Back may
+    // have arrived on a step that a navigation left behind.
     yield* router.settled.pipe(
       Stream.runForEach(() => Effect.sync(reconcile)),
       Effect.forkScoped,

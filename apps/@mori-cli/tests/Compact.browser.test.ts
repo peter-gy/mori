@@ -1,0 +1,504 @@
+/**
+ * The frame around a document on phones and tablets, in the production web build with
+ * touch, in Chromium: one view at a time, sheets and the ways to close them, bars that
+ * slide away, panes sized by hand, and controls a finger can hit.
+ */
+import * as NodeFs from "node:fs/promises";
+import * as NodeOs from "node:os";
+import * as NodePath from "node:path";
+import { implementation as Js } from "@mori/js/host";
+import { Effect, Exit, Scope } from "effect";
+import * as Playwright from "playwright";
+import { afterAll, beforeAll, expect, inject, it } from "vite-plus/test";
+import { serveHost } from "../src/Serve.ts";
+import * as Web from "../src/Web.ts";
+
+const scope = Scope.makeUnsafe();
+const source = [
+  "// @cell rate\nconst rate = 2;\n",
+  ...Array.from(
+    { length: 24 },
+    (_, index) => `// @cell step${index}\nconst step${index} = rate * ${index};\n`,
+  ),
+].join("\n");
+let browser: Playwright.Browser;
+let directory: string;
+let launch: string;
+
+const phone = { width: 390, height: 844 };
+const side = { width: 844, height: 390 };
+const tablet = { width: 820, height: 1180 };
+
+beforeAll(async () => {
+  directory = await NodeFs.mkdtemp(NodePath.join(NodeOs.tmpdir(), "mori-compact-"));
+  const notebooks = NodePath.join(directory, "notebooks");
+  await NodeFs.mkdir(notebooks);
+  await Promise.all(
+    ["steps", "other"].map((name) =>
+      NodeFs.writeFile(NodePath.join(notebooks, `${name}.js`), source),
+    ),
+  );
+  const served = await Effect.runPromise(
+    Effect.gen(function* () {
+      const js = yield* serveHost({
+        host: Js.host({ root: notebooks }),
+        port: 0,
+        discovery: false,
+        name: "mori-js",
+      });
+      return yield* Web.serve({
+        port: 0,
+        web: inject("web"),
+        launchKey: "compact-test",
+        discover: false,
+        hosts: [{ id: "js", name: "Steps", url: js.api, token: js.token }],
+      });
+    }).pipe(Scope.provide(scope)),
+  );
+  launch = served.open;
+  browser = await Playwright.chromium.launch();
+}, 120_000);
+
+afterAll(async () => {
+  await browser?.close();
+  await Effect.runPromise(Scope.close(scope, Exit.void));
+  if (directory) {
+    await NodeFs.rm(directory, { recursive: true, force: true });
+  }
+});
+
+/** Runs `test` on a touch screen of a size, on the launcher. */
+const on = async (
+  viewport: Playwright.ViewportSize,
+  test: (page: Playwright.Page) => Promise<void>,
+) => {
+  const context = await browser.newContext({
+    viewport,
+    hasTouch: true,
+    isMobile: true,
+  });
+  try {
+    const page = await context.newPage();
+    await page.goto(launch);
+    await page.getByRole("link", { name: /^steps\.js/ }).waitFor();
+    await test(page);
+  } finally {
+    await context.close();
+  }
+};
+
+/** Opens the document, with `search` in its address. */
+const open = async (page: Playwright.Page, search = "") => {
+  const link = page.getByRole("link", { name: /^steps\.js/ });
+  if (search === "") {
+    await link.tap();
+  } else {
+    // The app follows the link itself, so its history starts at the launcher.
+    await link.evaluate((anchor, query) => {
+      anchor.setAttribute("href", (anchor.getAttribute("href") ?? "") + query);
+    }, search);
+    await link.tap();
+  }
+  await page.getByRole("navigation", { name: /^(Views|Document)$/ }).waitFor();
+  await page.locator(".pane").first().waitFor();
+};
+
+const views = (page: Playwright.Page) =>
+  page
+    .getByRole("region", { name: / view$/ })
+    .evaluateAll((panes) => panes.map((pane) => pane.getAttribute("aria-label")));
+
+const searchOf = (page: Playwright.Page) =>
+  Object.fromEntries(new URL(page.url()).searchParams);
+
+const tab = (page: Playwright.Page, name: string | RegExp) =>
+  page.getByRole("navigation", { name: "Views" }).getByRole("button", { name });
+
+/** Moves a finger from a point by `by` pixels in steps, then lifts it. */
+const swipe = async (
+  page: Playwright.Page,
+  from: { readonly x: number; readonly y: number },
+  by: { readonly x?: number; readonly y?: number },
+) => {
+  const touch = await page.context().newCDPSession(page);
+  const steps = 10;
+  await touch.send("Input.dispatchTouchEvent", {
+    type: "touchStart",
+    touchPoints: [from],
+  });
+  for (let step = 1; step <= steps; step += 1) {
+    await touch.send("Input.dispatchTouchEvent", {
+      type: "touchMove",
+      touchPoints: [
+        {
+          x: from.x + ((by.x ?? 0) * step) / steps,
+          y: from.y + ((by.y ?? 0) * step) / steps,
+        },
+      ],
+    });
+  }
+  await touch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+};
+
+const middle = async (locator: Playwright.Locator, down = 0.5) => {
+  const box = await locator.boundingBox();
+  if (box === null) {
+    throw new Error("Expected a visible element");
+  }
+  return { x: box.x + box.width / 2, y: box.y + box.height * down };
+};
+
+it("shows one view on a phone and keeps the document's panes", async () => {
+  await on(phone, async (page) => {
+    await open(page, "?panes=notebook,graph,runs");
+    await expect.poll(() => views(page)).toEqual(["Notebook view"]);
+
+    await tab(page, "Graph").tap();
+    await expect.poll(() => views(page)).toEqual(["Graph view"]);
+    expect(searchOf(page)).toEqual({ panes: "notebook,graph,runs", view: "graph" });
+
+    // The views of the panes come first, and More lists the ones without a tab.
+    await tab(page, "More views").tap();
+    await page.getByRole("menuitem", { name: /^Variables/ }).tap();
+    await expect.poll(() => views(page)).toEqual(["Variables view"]);
+    await tab(page, "Variables, more views").waitFor();
+    expect(searchOf(page).panes).toBe("notebook,graph,runs");
+
+    await page.goBack();
+    await expect.poll(() => views(page)).toEqual(["Graph view"]);
+    await page.goBack();
+    await expect.poll(() => views(page)).toEqual(["Notebook view"]);
+
+    // The same address in a wide window shows every pane.
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await expect
+      .poll(() => views(page))
+      .toEqual(["Notebook view", "Graph view", "Runs view"]);
+  });
+});
+
+it("opens Inputs over the view that shows its results", async () => {
+  await on(phone, async (page) => {
+    await open(page);
+    const inputs = page.getByRole("region", { name: "Inputs view" });
+    const notebook = page.getByRole("region", { name: "Notebook view" });
+
+    await tab(page, "Inputs").tap();
+    await inputs.waitFor();
+    expect(await views(page)).toEqual(["Notebook view", "Inputs view"]);
+    await page.getByRole("heading", { name: "Inputs", exact: true }).waitFor();
+
+    // The view above still scrolls, down to its last cell.
+    await notebook.getByRole("article").last().scrollIntoViewIfNeeded();
+    await expect
+      .poll(async () => {
+        const last = await notebook.getByRole("article").last().boundingBox();
+        const sheet = await page.locator(".view-sheet").boundingBox();
+        return last !== null && sheet !== null && last.y < sheet.y;
+      })
+      .toBe(true);
+
+    await page.goBack();
+    await inputs.waitFor({ state: "detached" });
+    expect(await views(page)).toEqual(["Notebook view"]);
+
+    // Closing it by hand leaves nothing for Back to open again.
+    await tab(page, "Inputs").tap();
+    await page.getByRole("button", { name: "Close", exact: true }).tap();
+    await inputs.waitFor({ state: "detached" });
+    await tab(page, "Inputs").tap();
+    await expect
+      .poll(async () => (await page.locator(".view-sheet").boundingBox())?.y ?? 0)
+      .toBeLessThan(phone.height * 0.6);
+    await page.waitForTimeout(300);
+    await swipe(page, await middle(page.locator(".view-sheet-head"), 0.2), { y: 320 });
+    await inputs.waitFor({ state: "detached" });
+    await page.goBack();
+    await page.getByRole("heading", { name: "Documents", exact: true }).waitFor();
+  });
+});
+
+it("closes a menu's sheet with a swipe, Escape and Back, and stays on the page", async () => {
+  await on(phone, async (page) => {
+    await open(page);
+    const url = page.url();
+    const menu = page.getByRole("menu");
+    const actions = page.getByRole("button", { name: "Document actions" });
+    const settled = async () => {
+      await expect
+        .poll(async () => {
+          const box = await menu.boundingBox();
+          return box === null ? 0 : Math.round(box.y + box.height);
+        })
+        .toBe(phone.height);
+    };
+
+    await actions.tap();
+    await settled();
+    expect((await menu.boundingBox())?.width).toBe(phone.width);
+    for (const item of await menu.getByRole("menuitem").all()) {
+      expect((await item.boundingBox())?.height).toBeGreaterThanOrEqual(48);
+    }
+    await page.goBack();
+    await menu.waitFor({ state: "hidden" });
+    expect(page.url()).toBe(url);
+
+    await actions.tap();
+    await settled();
+    // A short pull springs back, and a long one closes.
+    await swipe(page, await middle(menu, 0.03), { y: 60 });
+    await settled();
+    await swipe(page, await middle(menu, 0.03), { y: 320 });
+    await menu.waitFor({ state: "hidden" });
+
+    await actions.tap();
+    await settled();
+    await page.keyboard.press("Escape");
+    await menu.waitFor({ state: "hidden" });
+    expect(page.url()).toBe(url);
+
+    // Three sheets came and went, and one Back leads to the launcher.
+    await page.goBack();
+    await page.getByRole("heading", { name: "Documents", exact: true }).waitFor();
+  });
+});
+
+it("closes a dialog's sheet with Back, and one Back after it leaves the page", async () => {
+  await on(phone, async (page) => {
+    await open(page);
+    await page.getByRole("button", { name: "Document actions" }).tap();
+    await page.getByRole("menuitem", { name: "Rename document" }).tap();
+    const dialog = page.getByRole("dialog", { name: "Rename document" });
+    await dialog.waitFor();
+    await expect
+      .poll(async () => {
+        const box = await dialog.boundingBox();
+        return box === null ? 0 : Math.round(box.y + box.height);
+      })
+      .toBe(phone.height);
+    await page.goBack();
+    await dialog.waitFor({ state: "hidden" });
+    expect(await views(page)).toEqual(["Notebook view"]);
+    await page.goBack();
+    await page.getByRole("heading", { name: "Documents", exact: true }).waitFor();
+  });
+});
+
+it("slides the bars away while a view scrolls down, without moving its content", async () => {
+  await on(phone, async (page) => {
+    await open(page);
+    await page.getByRole("article").nth(8).waitFor({ state: "attached" });
+    const body = page.locator(".pane-body");
+    const bars = () =>
+      page.evaluate(() => {
+        const top = document.querySelector(".ws-bar")?.getBoundingClientRect();
+        const bottom = document.querySelector(".view-bar")?.getBoundingClientRect();
+        return [Math.round(top?.bottom ?? -1), Math.round(bottom?.top ?? -1)];
+      });
+    const scroll = (by: number) =>
+      body.evaluate(async (pane, distance) => {
+        for (let step = 0; step < 10; step += 1) {
+          pane.scrollTop += distance / 10;
+          await new Promise((resolve) => {
+            requestAnimationFrame(resolve);
+          });
+        }
+      }, by);
+    const shown = await bars();
+    expect(shown[0]).toBeLessThanOrEqual(48);
+
+    const shifts = await page.evaluateHandle(() => {
+      const seen = { total: 0 };
+      new PerformanceObserver((list) => {
+        for (const entry of list.getEntries()) {
+          if ("value" in entry && typeof entry.value === "number") {
+            seen.total += entry.value;
+          }
+        }
+      }).observe({ type: "layout-shift" });
+      return seen;
+    });
+    await scroll(400);
+    const height = await body.evaluate((pane) => pane.scrollHeight);
+    await expect.poll(bars).toEqual([0, phone.height]);
+    expect(await body.evaluate((pane) => pane.scrollHeight)).toBe(height);
+    expect(await shifts.evaluate(({ total }) => total)).toBeLessThan(0.01);
+
+    await scroll(-60);
+    await expect.poll(bars).toEqual(shown);
+    // The end of a document is never hidden under a bar that is on its way.
+    await scroll(20_000);
+    await expect.poll(bars).toEqual(shown);
+  });
+});
+
+it("puts the views in a rail beside a phone on its side", async () => {
+  await on(side, async (page) => {
+    await open(page);
+    const pane = await page.locator(".pane-body").boundingBox();
+    const bar = await page.locator(".ws-bar").boundingBox();
+    const rail = await page.getByRole("navigation", { name: "Views" }).boundingBox();
+    expect(bar?.height).toBeLessThanOrEqual(44);
+    expect(rail?.width).toBeLessThanOrEqual(72);
+    expect(pane?.height).toBe(side.height);
+    await page.getByRole("link", { name: "All hosts" }).tap();
+    await page.getByRole("heading", { name: "Documents", exact: true }).waitFor();
+  });
+});
+
+/** The controls a finger can't hit in 44 by 44 pixels around their center. */
+const smallTargets = (page: Playwright.Page, within: string) =>
+  page.evaluate((selector) => {
+    return [...document.querySelectorAll<HTMLElement>(selector)].flatMap((root) =>
+      [...root.querySelectorAll<HTMLElement>("a[href], button, input, select")].flatMap(
+        (control) => {
+          const box = control.getBoundingClientRect();
+          if (box.width === 0 || box.bottom <= 0 || box.top >= innerHeight) {
+            return [];
+          }
+          const x = box.left + box.width / 2;
+          const y = box.top + box.height / 2;
+          /** How far the control catches a finger from its center in one direction. */
+          const reach = (dx: number, dy: number) => {
+            let far = 0;
+            while (far < 44) {
+              const at = document.elementFromPoint(x + dx * far, y + dy * far);
+              if (at === null || !control.contains(at)) {
+                break;
+              }
+              far += 1;
+            }
+            return far;
+          };
+          const wide = reach(-1, 0) + reach(1, 0) >= 44;
+          const high = reach(0, -1) + reach(0, 1) >= 44;
+          return wide && high
+            ? []
+            : [
+                `${control.getAttribute("aria-label") ?? control.textContent} ${box.width}x${box.height}`,
+              ];
+        },
+      ),
+    );
+  }, within);
+
+it.each([
+  ["a phone", phone],
+  ["a phone on its side", side],
+  ["a tablet", tablet],
+] as const)(
+  "gives a finger 44 pixels for every control of the frame on %s",
+  async (_, size) => {
+    await on(size, async (page) => {
+      expect(await smallTargets(page, ".launcher")).toEqual([]);
+      expect(
+        await page
+          .getByRole("searchbox")
+          .evaluate((field) => Number.parseFloat(getComputedStyle(field).fontSize)),
+      ).toBeGreaterThanOrEqual(16);
+      await open(page);
+      expect(await smallTargets(page, ".ws-bar, .view-bar, .pane-head")).toEqual([]);
+      await page.getByRole("button", { name: "Document actions" }).tap();
+      await page.getByRole("menuitem", { name: "Rename document" }).tap();
+      await page.getByRole("dialog").waitFor();
+      await page.waitForTimeout(300);
+      expect(await smallTargets(page, ".md-dialog")).toEqual([]);
+    });
+  },
+);
+
+it("sizes and folds panes on a tablet with a finger and the keyboard", async () => {
+  await on(tablet, async (page) => {
+    await open(page, "?panes=notebook,graph");
+    const graph = page.getByRole("region", { name: "Graph view" });
+    const width = async () => Math.round((await graph.boundingBox())?.width ?? 0);
+    const line = page.getByRole("separator", { name: "Resize Notebook and Graph" });
+    await graph.waitFor();
+    // One header row holds the document and its controls.
+    expect((await page.locator(".ws-bar").boundingBox())?.height).toBeLessThanOrEqual(
+      53,
+    );
+    expect(await width()).toBe(410);
+
+    const grip = () => middle(page.locator(".pane-divider-grip"));
+    await swipe(page, await grip(), { x: 120 });
+    await expect.poll(width).toBe(290);
+    await swipe(page, await grip(), { x: 260 });
+    await page.locator(".pane-divider[data-folded]").waitFor({ state: "attached" });
+    expect(await graph.isVisible()).toBe(false);
+    expect(searchOf(page).panes).toBe("notebook,graph");
+
+    const { x, y } = await grip();
+    await page.touchscreen.tap(x, y);
+    await expect.poll(() => graph.isVisible()).toBe(true);
+    const opened = await width();
+    await line.focus();
+    await page.keyboard.press("ArrowLeft");
+    await expect.poll(width).toBeGreaterThan(opened);
+  });
+});
+
+it("puts the documents opened last at the top of a phone's launcher", async () => {
+  await on(phone, async (page) => {
+    const recent = page.getByRole("region", { name: "Recent" });
+    expect(await recent.count()).toBe(0);
+    await page.getByRole("link", { name: /^other\.js/ }).tap();
+    await page.getByRole("article").first().waitFor();
+    await page.getByRole("link", { name: "All hosts" }).tap();
+    await recent.getByRole("link", { name: /^other\.js/ }).waitFor();
+
+    const host = page.getByRole("region", { name: "Steps" });
+    await host.getByRole("button", { name: /^Steps/ }).tap();
+    await expect.poll(() => host.getByRole("link").count()).toBe(0);
+    await page.reload();
+    await recent.getByRole("link", { name: /^other\.js/ }).waitFor();
+    expect(await host.getByRole("link").count()).toBe(0);
+    // A search looks into folded hosts too.
+    await page.getByRole("searchbox").fill("steps.js");
+    await host.getByRole("link", { name: /^steps\.js/ }).waitFor();
+  });
+});
+
+it("offers itself to a home screen", async () => {
+  await on(phone, async (page) => {
+    const found = await page.evaluate(async () => {
+      const link = document.querySelector<HTMLLinkElement>('link[rel="manifest"]');
+      const manifest: {
+        readonly display: string;
+        readonly icons: ReadonlyArray<{
+          readonly src: string;
+          readonly purpose: string;
+        }>;
+      } = await (await fetch(link?.href ?? "")).json();
+      const icons = await Promise.all(
+        [
+          ...manifest.icons.map(({ src }) => src),
+          document.querySelector<HTMLLinkElement>('link[rel="apple-touch-icon"]')
+            ?.href ?? "",
+        ].map(async (src) => {
+          const picture = new Image();
+          picture.src = src;
+          await picture.decode();
+          return picture.naturalWidth;
+        }),
+      );
+      return {
+        display: manifest.display,
+        purposes: manifest.icons.map(({ purpose }) => purpose),
+        icons,
+        themes: [
+          ...document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]'),
+        ].map(({ content, media }) => [media, content]),
+      };
+    });
+    expect(found).toEqual({
+      display: "standalone",
+      purposes: ["any", "any", "maskable"],
+      icons: [192, 512, 512, 180],
+      themes: [
+        ["(prefers-color-scheme: light)", "#ffffff"],
+        ["(prefers-color-scheme: dark)", "#11201b"],
+      ],
+    });
+  });
+});

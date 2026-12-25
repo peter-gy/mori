@@ -10,7 +10,7 @@
 import * as TabStorage from "@mori/view/TabStorage";
 import { Effect, Schema } from "effect";
 import { Command, Component } from "effect/ui";
-import { SharedStorage } from "../views/notebook/DraftTabs.ts";
+import { SharedStorage } from "./SharedStorage.ts";
 
 /** A document by the names a person knows. */
 export const Visit = Schema.Struct({

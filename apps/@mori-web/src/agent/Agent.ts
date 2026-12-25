@@ -39,7 +39,7 @@ import type { Asked, Question } from "./Bridge.ts";
 /** Reads what the person sees of the workspace. */
 const WorkspaceRead = Tool.make("workspace_read", {
   description:
-    "Returns the host, notebook, selected cell, open panes and Canvas viewport. Each entry in `tables` describes a copy of the selected cell's table. `index` is the zero-based pane position and `node` identifies the Canvas cell or frame. Pass `execution_id`, `revision` and `query` to data_query (`table`) for its rows. Read again after a rerun.",
+    "Returns the host, notebook, selected cell, open panes and Canvas viewport. On a phone, `view` names the one view that shows. Each entry in `tables` describes a copy of the selected cell's table. `index` is the zero-based pane position and `node` identifies the Canvas cell or frame. Pass `execution_id`, `revision` and `query` to data_query (`table`) for its rows. Read again after a rerun.",
   parameters: Schema.Struct({}),
   success: Schema.Json,
   failure: Failure.Failure,
