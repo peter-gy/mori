@@ -100,7 +100,7 @@ function pages(bundle: Bundle) {
   return {
     launcher: beyond("/src/pages/LauncherPage.ts"),
     document: [
-      ...beyond("/src/pages/h/n/WorkspacePage.ts"),
+      ...beyond("/src/Documents.ts"),
       `/${font(bundle, "jetbrains-mono")}`,
       // Its code shows at once and takes its colors when the highlighter is here.
       ...beyond("/packages/@mori-design/src/highlighter.ts"),

@@ -4,6 +4,7 @@ import * as Relations from "@mori/protocol/Relations";
 import * as Sql from "@mori/protocol/Sql";
 import * as InlineRelation from "@mori/relations/Inline";
 import { Effect, Layer, Schema, Stream } from "effect";
+import * as Clients from "./Clients.ts";
 import * as Gateway from "./Gateway.ts";
 import { Target } from "./Notebook.ts";
 import type * as Snapshot from "./Snapshot.ts";
@@ -153,7 +154,7 @@ function read(
       catch: failure,
     });
   }
-  const notebook = gateway.client(target.host).notebook(target.notebook);
+  const notebook = Clients.of(gateway, target.host).notebook(target.notebook);
   return (
     address.kind === "catalog"
       ? notebook.querySqlCatalog({
@@ -393,8 +394,7 @@ const deliverParquet = Effect.fnUntraced(function* (
   }
 
   const sink = yield* outputSink(filename, Relations.parquetMediaType);
-  const response = yield* gateway
-    .client(target.host)
+  const response = yield* Clients.of(gateway, target.host)
     .notebook(target.notebook)
     .exportRelation(source.execution, source.revision, selection)
     .pipe(Effect.mapError(failure));
@@ -636,8 +636,7 @@ export class SelectionQuery extends Query.Service<SelectionQuery>()(
     Effect.gen(function* () {
       const gateway = yield* Gateway.Service;
       return ({ target, execution, revision, selection }) =>
-        gateway
-          .client(target.host)
+        Clients.of(gateway, target.host)
           .notebook(target.notebook)
           .sqlSelectionQuery(execution, revision, selection)
           .pipe(Effect.mapError(failure));

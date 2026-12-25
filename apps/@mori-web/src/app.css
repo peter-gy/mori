@@ -8,6 +8,11 @@
   min-height: 100dvh;
 }
 
+/* The app and the work around a document stand in one another without a box of their own. */
+.documents {
+  display: contents;
+}
+
 .view-empty {
   margin: 0;
   padding: 48px 24px;

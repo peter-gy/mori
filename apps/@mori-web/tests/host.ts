@@ -13,6 +13,7 @@ import * as Notebook from "@mori/view/Notebook";
 import type * as Snapshot from "@mori/view/Snapshot";
 import { Effect, Layer, Stream } from "effect";
 import * as Agent from "../src/agent/Agent.ts";
+import * as Report from "../src/agent/Report.ts";
 import * as App from "../src/App.ts";
 import { AppRoute } from "../src/routes.ts";
 import { tab } from "./browser.ts";
@@ -75,7 +76,6 @@ export const host = (
         : Effect.fail(new Gateway.Rejected({ message: "Notebook unavailable" })),
     ),
     Gateway.Identity.toLayer(() => Effect.succeed("tab")),
-    Gateway.AddHost.toLayer(() => Effect.die("This test adds no hosts")),
     Host.Notebooks.toLayer(({ host }) =>
       Effect.succeed({
         phase: "live" as const,
@@ -97,11 +97,6 @@ export const host = (
         ],
       }),
     ),
-    Host.ManageNotebook.toLayer(() => Effect.die("This test manages no notebooks")),
-    Host.ImportFile.toLayer(() => Effect.die("This test imports no notebooks")),
-    Host.JoinSources.toLayer(() => Effect.die("This test joins no sources")),
-    Host.FileFormats.toLayer(() => Effect.succeed({ formats: [], max_bytes: 0 })),
-    Host.SqlSources.toLayer(() => Effect.succeed([])),
     Notebook.Live.toLayer((target) =>
       Stream.suspend(() => {
         opened.push(target);
@@ -185,7 +180,10 @@ export const host = (
     NoopHtmlHost,
     tab(),
     // Node has no WebMCP, so the agent registers no tools and reaches no gateway.
-    Agent.layer.pipe(Layer.provide(Gateway.layer({ origin: "http://127.0.0.1:9" }))),
+    Report.ReportWorkspace.layer.pipe(
+      Layer.provideMerge(Agent.layer),
+      Layer.provideMerge(Gateway.layer({ origin: "http://127.0.0.1:9" })),
+    ),
   ).pipe(
     Layer.provideMerge(Router.memory({ routes: AppRoute, url })),
     Layer.provideMerge(TestHost.layer()),

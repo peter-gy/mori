@@ -20,7 +20,7 @@
  * @covers apps/@mori-web/src/views/notebook/NotebookView.ts#NotebookViewUpdate e7264071cb1649bb
  * @covers apps/@mori-web/src/views/notebook/Drafts.ts#StoreDrafts 2d965f9ea04e42b8
  * @covers apps/@mori-web/src/views/notebook/Drafts.ts#Drafts 0a55ba73f8744afb
- * @covers apps/@mori-web/src/views/notebook/DraftTabs.ts#session 94ace85270fe2189
+ * @covers apps/@mori-web/src/views/notebook/DraftTabs.ts#session 1df20a07151285d6
  * @covers apps/@mori-web/src/views/notebook/NotebookView.ts#NotebookViewUpdate.run 6af985bb458d8df8
  * @bounds one tab, one cell, two texts typed one after the other, one edit and one change of settings by a peer, one reload
  * @omits The drafts of closed tabs, which `DraftTabs.tla.ts` covers.

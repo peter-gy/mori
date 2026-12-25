@@ -6,11 +6,9 @@
  * of the page, its notebook streams included, sends the token as `Authorization:
  * Bearer <token>`, and {@link layerBrowser} keeps it in `sessionStorage`, so a reload
  * keeps the tab's session while other tabs and other local services never see it.
- * {@link Hosts} lists the hosts the gateway can reach, and {@link Interface.client}
- * returns a protocol client for one of them that goes through
- * `/api/hosts/<id>/marimo`, where the gateway adds the host's token. Notebook streams
- * announce this tab as a `browser` attachment named `mori-web` with a per-tab
- * identity, so other clients see who is watching.
+ * {@link Hosts} lists the hosts the gateway can reach. `Clients` speaks the host
+ * protocol with one of them, which takes the protocol's schemas, so a page that only
+ * lists hosts does without it.
  *
  * @example
  * ```ts
@@ -19,15 +17,14 @@
  *
  * const program = Effect.gen(function* () {
  *   const gateway = yield* Gateway.Service;
- *   const catalog = gateway.client("be8f345b00a0a8ef").events();
+ *   const hosts = yield* gateway.request("/api/hosts");
  * }).pipe(Effect.provide(Gateway.layerBrowser()));
  * ```
  *
  * @module
  */
-import type { Client } from "@mori/clients/Client";
+import type { Attachment } from "@mori/clients/Session";
 import { Query, Command } from "effect/ui";
-import * as Session from "@mori/clients/Session";
 import { Clock, Context, Effect, Layer, Schedule, Schema } from "effect";
 
 /** A host as the gateway lists it, without its token. */
@@ -76,16 +73,12 @@ export interface Interface {
   readonly origin: string;
   /** Groups the notebook streams of this page into one attachment. */
   readonly identity: string;
-  /**
-   * The page's protocol client for one host, through the gateway. Every caller shares
-   * it, so a request sent again after an uncertain outcome keeps its key.
-   */
-  readonly client: (host: string) => Client;
-  /**
-   * A client of its own for reading `host`, whose `observe` sees every response, such
-   * as a refused event stream.
-   */
-  readonly observed: (host: string, observe: (response: Response) => void) => Client;
+  /** Sends a request with the tab's session, wherever on the gateway it goes. */
+  readonly fetch: typeof globalThis.fetch;
+  /** Who this page's notebook streams say is attached. */
+  readonly attachment: Attachment;
+  /** Times the clients' deadlines, retries and reconnects, when not the system clock. */
+  readonly clock: Clock.Clock | undefined;
   /** Sends a request to the gateway's own API, such as `/api/hosts`. */
   readonly request: (
     path: string,
@@ -153,30 +146,12 @@ export function make(options: Options): Interface {
     return base(input, { ...init, headers });
   };
 
-  const connect = (host: string, fetch: typeof globalThis.fetch) =>
-    Session.connect({
-      url: new URL(`/api/hosts/${encodeURIComponent(host)}/marimo`, options.origin),
-      attachment: { kind: "browser", name, identity },
-      fetch,
-      clock: options.clock,
-    });
-  const clients = new Map<string, Client>();
-
   return {
     origin: options.origin,
     identity,
-    client: (host) => {
-      const client = clients.get(host) ?? connect(host, send);
-      clients.set(host, client);
-      return client;
-    },
-    observed: (host, observe) =>
-      connect(host, (input, init) =>
-        send(input, init).then((response) => {
-          observe(response);
-          return response;
-        }),
-      ),
+    fetch: send,
+    attachment: { kind: "browser", name, identity },
+    clock: options.clock,
     request: (path, init) =>
       Effect.tryPromise({
         try: (signal) => send(new URL(path, options.origin), { ...init, signal }),

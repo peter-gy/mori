@@ -14,11 +14,9 @@ import type * as View from "@mori/view/View";
 import { Effect, Layer } from "effect";
 import * as App from "./App.ts";
 import * as Frame from "./components/Frame.ts";
+import * as KeptWork from "./components/KeptWork.ts";
 import * as Early from "./Early.ts";
 import { AppRoute } from "./routes.ts";
-import * as Canvases from "./views/canvas/CanvasChanges.ts";
-import { stored } from "./views/notebook/DraftTabs.ts";
-import * as Sent from "./views/notebook/Sent.ts";
 import {
   notebook,
   inputs,
@@ -56,9 +54,7 @@ const Main = BrowserHost.mount(
     route: Router.currentRoute(AppRoute),
     initialLaunchKey: Effect.succeed(launchKey),
     initialRoom: Effect.sync(Frame.current),
-    initialDrafts: stored,
-    initialCanvases: Canvases.stored,
-    initialSent: Sent.stored,
+    hasWork: KeptWork.hasWork,
   }),
   root,
 ).pipe(

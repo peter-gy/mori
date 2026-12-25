@@ -23,13 +23,7 @@ import type * as Gateway from "@mori/view/Gateway";
 import type * as Notebook from "@mori/view/Notebook";
 import { Context, Effect, Fiber, Layer, Option, PubSub, Stream } from "effect";
 import { Subscription } from "effect/ui";
-import {
-  AnswerAgent,
-  Bridge,
-  FramedCanvas,
-  OfferTools,
-  ReportWorkspace,
-} from "./Bridge.ts";
+import { AnswerAgent, Bridge, FramedCanvas, OfferTools } from "./Bridge.ts";
 import type { Asked } from "./Bridge.ts";
 import type * as Toolkit from "./Toolkit.ts";
 
@@ -135,6 +129,5 @@ export const layer = Layer.mergeAll(
   AnswerAgent.layer,
   FramedCanvas.layer,
   OfferTools.layer,
-  ReportWorkspace.layer,
   Loading.layer,
 ).pipe(Layer.provideMerge(Layer.mergeAll(Bridge.layer, Calls.Calls.layer)));

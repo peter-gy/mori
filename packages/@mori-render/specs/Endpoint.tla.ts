@@ -8,7 +8,7 @@
  * is when `edit` and `create` run.
  *
  * @covers packages/@mori-render/src/Endpoint.ts#read e248b3b358f1c2a1
- * @covers packages/@mori-render/src/Endpoint.ts#make e52406ddae56ce25
+ * @covers packages/@mori-render/src/Endpoint.ts#make b134e037869c1084
  * @bounds two requests, two edits, one new notebook, one stop
  * @omits the catalog stream, which is read anew as the notebook is and only finds its id
  * @omits the drawing, whose sharing and leaving `Cache.tla.ts` models. Its key digests the state, so a shared picture shows the state each request read
