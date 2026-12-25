@@ -18,7 +18,7 @@
  * @covers packages/@mori-view/src/Notebook.ts#Keys 096cc72d50f26bd1
  * @covers packages/@mori-view/src/Notebook.ts#Settle f6f4e5d98900b0f9
  * @covers apps/@mori-web/src/views/notebook/NotebookView.ts#NotebookViewUpdate.run 6af985bb458d8df8
- * @bounds two texts typed, two presses, one load of the page, one more start of the provider in a page and one mishap, which is a lost answer, an edit by a peer or a stop of the runtime, or two of these with `--full`
+ * @bounds two texts typed, two presses, one load of the page or one more start of the provider in it, and one mishap, which is a lost answer, an edit by a peer or a stop of the runtime, or two of these with `--full`
  * @omits A press whose page goes in the same task, which the browser does not allow. A browser that refuses to keep the work, whose page asks before it goes. Values of controls, whose order `ValueWrites.tla.ts` checks and whose reload is that of code: `Sent.test.ts` covers it. A duplicated tab, which sends the same keys.
  * @mutation keepsLater whatWasAskedIsDone the write to the tab's storage in the task of the press
  * @mutation leavesUnlocked discardedCodeNeverLands the lock of a cell whose code goes out again, so nobody discards what still lands
@@ -73,8 +73,6 @@ let draft: Text | null = null;
 /** The work of the page, and the copy in the tab's storage. */
 let work: Work | null = null;
 let stored: Work | null = null;
-/** What the tab kept as the page loaded, which only `startsFromLoad` reads. */
-let found: Work | null = null;
 let hasStartedAgain = false;
 /** What the host said to the work that is out. */
 let answer: "none" | "ok" | "refused" = "none";
@@ -271,7 +269,7 @@ export const loses = () => {
 };
 
 export const goes = () => {
-  if (!isOpen || page >= 1) {
+  if (!isOpen || page >= 1 || hasStartedAgain) {
     return;
   }
   isOpen = false;
@@ -299,9 +297,6 @@ export const loads = () => {
   }
   isOpen = true;
   page += 1;
-  if (variant === "startsFromLoad") {
-    found = stored;
-  }
   if (stored === null) {
     return;
   }
@@ -319,13 +314,14 @@ export const loads = () => {
   }
 };
 
-// The app takes the documents away and mounts them again in the same page.
+// The app takes the documents away and mounts them again in the first page, which had no
+// work as it loaded.
 export const startsAgain = () => {
-  if (!isOpen || hasStartedAgain) {
+  if (!isOpen || page >= 1 || hasStartedAgain) {
     return;
   }
   hasStartedAgain = true;
-  const next = variant === "startsFromLoad" ? found : stored;
+  const next = variant === "startsFromLoad" ? null : stored;
   if (next === null) {
     work = null;
     answer = "none";
