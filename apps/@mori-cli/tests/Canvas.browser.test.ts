@@ -97,7 +97,8 @@ async function phone(file: string, view: "canvas" | "graph") {
     .getByRole("link", { name: new RegExp(`^${file}\\.js`) })
     .getAttribute("href");
   const address = new URL(path ?? "", launch);
-  address.searchParams.set("panes", view);
+  // Both views get a tab of their own.
+  address.searchParams.set("panes", view === "canvas" ? "canvas,graph" : "graph");
   await page.goto(address.toString());
   await page.getByRole("button", { name: /^Run (document|stale)/ }).click();
   await expect
@@ -151,17 +152,37 @@ async function phone(file: string, view: "canvas" | "graph") {
       }
     },
     lift: () => send("touchEnd", []),
+    /** The names of the selected cards. */
+    selected: () =>
+      page
+        .locator('[data-node][aria-current="true"] .canvas-node-label')
+        .allTextContents(),
     hold: async (at: Point, time: number) => {
       await send("touchStart", [at]);
       await page.waitForTimeout(time);
       await send("touchEnd", []);
     },
-    /** Waits until the camera rests and returns how the canvas is drawn. */
+    /**
+     * Waits until the camera holds still and returns how the canvas is drawn. A touch
+     * reaches the page with its next frame, so the first look can come too early.
+     */
     rested: async () => {
-      await page.waitForFunction(() => {
-        const canvas = document.querySelector<HTMLElement>(".canvas[data-ready]");
-        return canvas !== null && canvas.dataset.moving === undefined;
-      });
+      const first = page.locator("[data-node]").first();
+      let last = "";
+      await expect
+        .poll(
+          async () => {
+            const now = JSON.stringify(await first.boundingBox());
+            const still = now === last;
+            last = now;
+            return (
+              still &&
+              (await page.locator(".canvas[data-ready][data-moving]").count()) === 0
+            );
+          },
+          { interval: 120, timeout: 10_000 },
+        )
+        .toBe(true);
       const layer = await transformOf(page, "[data-canvas-layer]");
       const sheet = await transformOf(page, "[data-canvas-sheet]");
       return { x: layer.x, y: layer.y, layer: layer.scale, zoom: sheet.scale };
@@ -205,7 +226,7 @@ it("opens a phone on the first card and holds only the outputs near the camera",
     // Moving on brings the outputs of the cards the camera comes to.
     await page.getByRole("button", { name: "Next card" }).click();
     await expect.poll(async () => (await rested()).zoom).toBeGreaterThan(0.5);
-    await slide([{ x: 200, y: 600 }], [{ x: 200, y: 300 }]);
+    await slide([{ x: 20, y: 600 }], [{ x: 20, y: 300 }]);
     await rested();
 
     // Each control of the canvas takes a finger.
@@ -218,69 +239,78 @@ it("opens a phone on the first card and holds only the outputs near the camera",
   }
 }, 120_000);
 
-it("pans and pinches without changing the page, then draws itself sharp", async () => {
+it("pinches and pans without changing the page, then draws itself sharp", async () => {
   const { context, page, card, rested, slide, lift } = await phone(
     "gestures",
     "canvas",
   );
   try {
-    const before = await rested();
     // The outputs near the camera arrive before the gesture starts.
+    await rested();
     await expect.poll(() => page.locator(".relation-table").count()).toBeGreaterThan(0);
     await page.waitForTimeout(1500);
-    const arrangement = page.locator(".canvas");
+
+    // Two fingers zoom around the point between them, which stays on the same spot of
+    // the card under it.
+    const start = await rested();
+    const before = await boxOf(card(0));
+    const middle = {
+      x: before.x + before.width / 2,
+      y: before.y + before.height / 2,
+    };
+    await slide(
+      [
+        { x: middle.x - 40, y: middle.y },
+        { x: middle.x + 40, y: middle.y },
+      ],
+      [
+        { x: middle.x - 60, y: middle.y + 20 },
+        { x: middle.x + 60, y: middle.y + 20 },
+      ],
+    );
+    const zoomed = await rested();
+    const after = await boxOf(card(0));
+    expect(zoomed.zoom / start.zoom).toBeCloseTo(1.5, 1);
+    expect(zoomed.layer).toBe(1);
+    expect(Math.abs(after.x + after.width / 2 - middle.x)).toBeLessThan(3);
+    expect(Math.abs(after.y + after.height / 2 - middle.y - 20)).toBeLessThan(3);
+
+    // One finger that starts on a card pans, and changes nothing on the canvas. What an
+    // output loads as it comes into view is its own.
+    await page.waitForTimeout(1000);
     await page.evaluate(() => {
       document.body.dataset.changes = "0";
       new MutationObserver((records) => {
         const { dataset } = document.body;
-        dataset.changes = String(Number(dataset.changes) + records.length);
+        const ours = records.filter(
+          ({ target }) => target.parentElement?.closest(".canvas-node-output") === null,
+        );
+        dataset.changes = String(Number(dataset.changes) + ours.length);
       }).observe(document.querySelector("[data-canvas-viewport]") ?? document.body, {
         attributes: true,
         childList: true,
         subtree: true,
       });
     });
-    const changes = () => page.locator("body").getAttribute("data-changes");
-
-    // One finger that starts on a card pans, and the card keeps its place.
-    await slide([{ x: 200, y: 600 }], [{ x: 120, y: 420 }], { stay: true });
+    const from = await boxOf(card(0));
+    await slide([{ x: 200, y: 460 }], [{ x: 140, y: 360 }], { stay: true });
+    const changes = await page.locator("body").getAttribute("data-changes");
     const panned = await boxOf(card(0));
-    expect(await changes()).toBe("0");
     await lift();
-    const after = await rested();
-    expect(Math.round(after.x - before.x)).toBeLessThanOrEqual(-60);
-    expect(panned.width).toBeGreaterThan(300);
-    expect(await arrangement.getAttribute("data-arrangement")).toBe("down");
-
-    // Two fingers zoom around the point between them.
-    const viewport = await boxOf(page.locator("[data-canvas-viewport]"));
-    const start = await rested();
-    await slide(
-      [
-        { x: 160, y: 500 },
-        { x: 240, y: 500 },
-      ],
-      [
-        { x: 140, y: 500 },
-        { x: 260, y: 500 },
-      ],
-    );
-    const zoomed = await rested();
-    expect(zoomed.zoom / start.zoom).toBeCloseTo(1.5, 1);
-    expect(zoomed.layer).toBe(1);
-    const under = (camera: Point & { zoom: number }) => ({
-      x: (200 - viewport.x - camera.x) / camera.zoom,
-      y: (500 - viewport.y - camera.y) / camera.zoom,
-    });
-    expect(Math.abs(under(zoomed).x - under(start).x)).toBeLessThan(3);
-    expect(Math.abs(under(zoomed).y - under(start).y)).toBeLessThan(3);
+    expect(changes).toBe("0");
+    expect(panned.x - from.x).toBeLessThan(-40);
+    expect(panned.y - from.y).toBeLessThan(-80);
+    expect(await page.locator(".canvas").getAttribute("data-arrangement")).toBe("down");
   } finally {
     await context.close();
   }
 }, 120_000);
 
 it("selects with a tap, goes to a card and back with two, and moves only a selected card", async () => {
-  const { context, page, card, rested, slide, hold } = await phone("drag", "canvas");
+  const { context, page, card, rested, slide, hold, selected } = await phone(
+    "drag",
+    "canvas",
+  );
   try {
     await rested();
     const arrangement = () => page.locator(".canvas").getAttribute("data-arrangement");
@@ -296,7 +326,7 @@ it("selects with a tap, goes to a card and back with two, and moves only a selec
     const small = await boxOf(card(0));
     await page.touchscreen.tap(small.x + small.width / 2, small.y + small.height / 2);
     await expect.poll(async () => (await rested()).zoom).toBeGreaterThan(0.5);
-    expect(await card(0).getAttribute("aria-current")).toBe("true");
+    await expect.poll(selected).toEqual(["c0"]);
     // Two taps on the card it shows go back to where the camera was.
     const twice = await head();
     await page.touchscreen.tap(twice.x, twice.y);
@@ -307,7 +337,7 @@ it("selects with a tap, goes to a card and back with two, and moves only a selec
     await page.getByRole("button", { name: "Next card" }).click();
     await expect.poll(async () => (await rested()).zoom).toBeGreaterThan(0.5);
     await page.getByRole("button", { name: "Previous card" }).click();
-    await expect.poll(() => card(0).getAttribute("aria-current")).toBe("true");
+    await expect.poll(selected).toEqual(["c0"]);
     await rested();
     const held = await head();
     await hold(held, 800);
@@ -356,21 +386,26 @@ it("fits the graph to a phone, with nodes a finger hits and its legend folded", 
 }, 120_000);
 
 it("brings the canvas and the graph back to where the reader left them", async () => {
-  const { context, page, card, rested, slide } = await phone("return", "canvas");
+  const { context, page, card, rested, slide, selected } = await phone(
+    "return",
+    "canvas",
+  );
   try {
     await rested();
-    const show = async (from: string, to: string) => {
-      await page.getByRole("combobox", { name: `View: ${from}` }).click();
-      await page.getByRole("option", { name: new RegExp(`^${to}\\b`) }).click();
-    };
+    const show = (view: string) =>
+      page
+        .getByRole("navigation", { name: "Views" })
+        .getByRole("button", { name: view })
+        .tap();
     await page.getByRole("button", { name: "Next card" }).click();
-    await expect.poll(() => card(1).getAttribute("aria-current")).toBe("true");
+    await expect.poll(selected).toEqual(["c1"]);
     await rested();
-    await slide([{ x: 200, y: 500 }], [{ x: 150, y: 330 }]);
+    // The ground above the card, since a finger on the selected card moves it.
+    await slide([{ x: 200, y: 120 }], [{ x: 150, y: 220 }]);
     await rested();
     const left = await boxOf(card(1));
 
-    await show("Canvas", "Graph");
+    await show("Graph");
     const last = page.locator(".graph-node").nth(count - 1);
     await last.waitFor();
     await last.evaluate((node) => {
@@ -380,7 +415,7 @@ it("brings the canvas and the graph back to where the reader left them", async (
     // The browser reports the scroll with its next frame.
     await page.waitForTimeout(100);
 
-    await show("Graph", "Canvas");
+    await show("Canvas");
     await rested();
     await expect
       .poll(async () => {
@@ -389,7 +424,7 @@ it("brings the canvas and the graph back to where the reader left them", async (
       })
       .toBeLessThan(4);
 
-    await show("Canvas", "Graph");
+    await show("Graph");
     await expect
       .poll(async () => Math.abs((await boxOf(last)).y - scrolled.y))
       .toBeLessThan(4);

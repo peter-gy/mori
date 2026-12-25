@@ -40,9 +40,14 @@
   user-select: none;
   -webkit-user-select: none;
   -webkit-touch-callout: none;
-  /* What the controls cover. The camera keeps what it shows clear of it. */
-  scroll-padding: calc(var(--pane-top, 0px) + 60px) 12px
-    calc(var(--pane-bottom, 0px) + 60px);
+}
+
+/* What the controls, the bars and a sheet leave free, which the camera fits things to. */
+.canvas-room {
+  position: absolute;
+  inset: calc(var(--pane-top, 0px) + 60px) 12px calc(var(--pane-bottom, 0px) + 60px);
+  pointer-events: none;
+  visibility: hidden;
 }
 
 /* The dots repeat, so moving them by less than one step keeps them under the camera. */
@@ -154,7 +159,7 @@
   will-change: transform;
 }
 
-.canvas-node[data-relation="dim"] {
+.canvas[data-selecting] .canvas-node:not([data-relation]) {
   opacity: 0.42;
 }
 
@@ -535,8 +540,7 @@
   stroke-width: 1.75px;
 }
 
-.canvas-edge[data-relation="dim"],
-.canvas-edge-label[data-relation="dim"] {
+.canvas[data-selecting] :is(.canvas-edge, .canvas-edge-label):not([data-relation]) {
   opacity: 0.18;
 }
 
@@ -556,7 +560,8 @@
   fill: var(--ink);
 }
 
-.canvas[data-arrangement="document"] .canvas-edge:not([data-relation]) {
+.canvas[data-arrangement="document"]:not([data-selecting])
+  .canvas-edge:not([data-relation]) {
   opacity: 0.4;
 }
 
@@ -845,9 +850,8 @@
 
 /* Fingers get the same controls in their size. */
 @media (pointer: coarse) {
-  .canvas-viewport {
-    scroll-padding-block: calc(var(--pane-top, 0px) + 74px)
-      calc(var(--pane-bottom, 0px) + 74px);
+  .canvas-room {
+    inset-block: calc(var(--pane-top, 0px) + 74px) calc(var(--pane-bottom, 0px) + 74px);
   }
 
   .canvas-arrangement,
@@ -896,9 +900,8 @@
     display: flex;
   }
 
-  .canvas-viewport {
-    scroll-padding-block: calc(var(--pane-top, 0px) + 12px)
-      calc(var(--pane-bottom, 0px) + 74px);
+  .canvas-room {
+    inset-block: calc(var(--pane-top, 0px) + 12px) calc(var(--pane-bottom, 0px) + 74px);
   }
 
   .canvas-note {
@@ -1054,4 +1057,9 @@
 
 .render-canvas :is(.canvas-toolbar, .canvas-zoom, .canvas-minimap, .canvas-pill) {
   display: none;
+}
+
+/* The renderer sizes its board for this margin: the room's and what a fit leaves in it. */
+.render-canvas .canvas-room {
+  inset: 48px;
 }

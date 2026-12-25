@@ -113,7 +113,8 @@ export const holding = (anchor: Point, at: Point, zoom: number): Camera => ({
   y: at.y - anchor.y * zoom,
 });
 
-const middle = (box: Box): Point => ({
+/** The point in the middle of a box. */
+export const middle = (box: Box): Point => ({
   x: box.x + box.width / 2,
   y: box.y + box.height / 2,
 });

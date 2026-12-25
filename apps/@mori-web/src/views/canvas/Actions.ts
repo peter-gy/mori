@@ -11,7 +11,7 @@ import type { IconName } from "@mori/design";
 import * as Canvas from "@mori/protocol/Canvas";
 
 /** One action, as a menu draws it. */
-export interface Action {
+interface Action {
   readonly value: string;
   readonly label: string;
   readonly icon: IconName;

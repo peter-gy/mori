@@ -211,8 +211,11 @@ const GraphViewDef = Html.component({
   },
 });
 
-/** How a node or an edge relates to the selected cell. */
-type Relation = "selected" | "upstream" | "downstream" | "dim" | undefined;
+/**
+ * How a node or an edge relates to the selected cell. The graph dims those that don't, so
+ * a selection draws only the ones that do again.
+ */
+type Relation = "selected" | "upstream" | "downstream" | undefined;
 
 const Link = GraphViewDef.fragment(
   (
@@ -362,7 +365,7 @@ const Canvas = GraphViewDef.fragment(
             ? "upstream"
             : down.has(id)
               ? "downstream"
-              : "dim";
+              : undefined;
 
     const linkRelation = ({ from, to }: Route): Relation =>
       selected === null
@@ -371,7 +374,7 @@ const Canvas = GraphViewDef.fragment(
           ? "upstream"
           : (from === selected || down.has(from)) && down.has(to)
             ? "downstream"
-            : "dim";
+            : undefined;
 
     const linkState = (to: string) => {
       const status = byId.get(to)?.status;
@@ -390,6 +393,7 @@ const Canvas = GraphViewDef.fragment(
         role: "group",
         "aria-label": "Computation graph",
         "data-measured": width === null ? undefined : "",
+        "data-selecting": selected === null ? undefined : "",
       })
       .style({ "--graph-width": `${placed.width}px` })
       .children(

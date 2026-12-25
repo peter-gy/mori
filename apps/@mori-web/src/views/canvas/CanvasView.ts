@@ -71,6 +71,7 @@ import {
   engines,
   frameSize,
   shownOf,
+  sizeOf,
 } from "./arrange.ts";
 import { storeOf } from "./store.ts";
 import type { Store } from "./store.ts";
@@ -367,8 +368,7 @@ const arrangedFor = (
   const key = JSON.stringify([
     canvas.arrangement,
     snapshot.cells.map((cell) => {
-      const { width, height } =
-        model.sizes.get(cell.id) ?? shownOf(cell, snapshot.operations).size;
+      const { width, height } = sizeOf(cell, snapshot.operations, model.sizes);
       return [cell.id, cell.name, cell.engine, width, height];
     }),
     snapshot.edges.map((edge) => [edge.from, edge.to, edge.names]),
@@ -485,8 +485,11 @@ const summaryOf = (cell: Snapshot.Cell, operations: ReadonlyArray<string>) => {
   }
 };
 
-/** How a node or an edge relates to the selected cell. */
-type Relation = "selected" | "upstream" | "downstream" | "dim" | undefined;
+/**
+ * How a node or an edge relates to the selected cell. The canvas dims those that don't,
+ * so a selection draws only the ones that do again.
+ */
+type Relation = "selected" | "upstream" | "downstream" | undefined;
 
 /** What changes how a card is drawn, compared one by one, so only changed cards draw. */
 const Node = CanvasViewDef.fragment(
@@ -982,7 +985,7 @@ const around = (snapshot: Snapshot.Snapshot, selected: string | null) => {
             ? "upstream"
             : down.has(id)
               ? "downstream"
-              : "dim",
+              : undefined,
     link: ({ from, to }: Link): Relation =>
       selected === null
         ? undefined
@@ -990,7 +993,7 @@ const around = (snapshot: Snapshot.Snapshot, selected: string | null) => {
           ? "upstream"
           : (from === selected || down.has(from)) && down.has(to)
             ? "downstream"
-            : "dim",
+            : undefined,
   };
 };
 
@@ -1043,7 +1046,10 @@ const Board = CanvasViewDef.fragment((h, store: Store, model: Model) => {
 
   return h.div
     .class("canvas")
-    .attrs({ "data-arrangement": canvas.arrangement })
+    .attrs({
+      "data-arrangement": canvas.arrangement,
+      "data-selecting": selected === null ? undefined : "",
+    })
     .onMount(
       Stage({
         places,
@@ -1142,7 +1148,7 @@ const Board = CanvasViewDef.fragment((h, store: Store, model: Model) => {
                             ),
                           ),
                         snapshot.cells.map((cell) => {
-                          const { heavy, size } = shownOf(cell, operations);
+                          const { heavy } = shownOf(cell, operations);
                           return h.lazy(
                             Node,
                             cell,
@@ -1153,7 +1159,7 @@ const Board = CanvasViewDef.fragment((h, store: Store, model: Model) => {
                             glowOf(model.glowing, cell),
                             reads.get(cell.id)?.join("; ") ?? "",
                             heavy && !near.has(cell.id)
-                              ? (model.sizes.get(cell.id)?.height ?? size.height)
+                              ? sizeOf(cell, operations, model.sizes).height
                               : null,
                           );
                         }),
@@ -1204,6 +1210,9 @@ const Board = CanvasViewDef.fragment((h, store: Store, model: Model) => {
               ),
           ),
       }),
+      h.div
+        .class("canvas-room")
+        .attrs({ "data-canvas-room": "", "aria-hidden": "true" }),
       Toolbar(h, model, facts),
       Zoom(h),
       Pill(h, store, model, own),

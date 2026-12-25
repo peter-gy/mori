@@ -12,7 +12,9 @@ import { RenderFrame } from "@mori/render/Frame";
 import { assert, describe, it } from "@effect/vitest";
 import * as CanvasChanges from "../src/views/canvas/CanvasChanges.ts";
 import { CanvasView, Stage } from "../src/views/canvas/CanvasView.ts";
+import type * as Snapshot from "@mori/view/Snapshot";
 import * as View from "@mori/view/View";
+import { sizeOf } from "../src/views/canvas/arrange.ts";
 import { forecast } from "./notebooks.ts";
 
 const props = { host: "python", notebook: "n1", selected: null };
@@ -142,6 +144,14 @@ const drawn = RenderFrame({ html: "<p>forecast</p>" });
 const card = (name: string) =>
   HtmlLocator.role("article", { name: new RegExp(`^${name},`) });
 
+const forecastOf = ({ cells }: Pick<Snapshot.Snapshot, "cells">) => {
+  const found = cells.find(({ id }) => id === "forecast");
+  if (found === undefined) {
+    throw new Error("The notebook has no forecast");
+  }
+  return found;
+};
+
 describe("CanvasView's cards", () => {
   it("draws an output that costs much only once the camera comes near", () => {
     open()
@@ -172,6 +182,14 @@ describe("CanvasView's cards", () => {
       .mounted(Stage, { _tag: "Neared", ids: [] })
       .expect(card("forecast"))
       .toHaveStyle({ height: "417px" });
+  });
+
+  it("expects another height once a card shows another kind of output", () => {
+    const empty = { width: 260, height: 74 };
+    const sizes = new Map([["forecast", empty]]);
+
+    assert.deepStrictEqual(sizeOf(forecastOf(notebook), [], sizes), empty);
+    assert.isAbove(sizeOf(forecastOf(pages), [], sizes).height, 200);
   });
 
   it("opens the cell whose card a menu was opened over", () => {
