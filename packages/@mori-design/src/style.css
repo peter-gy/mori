@@ -665,42 +665,6 @@ samp {
   position: relative;
 }
 
-@media (pointer: coarse) {
-  .md-hit::after {
-    position: absolute;
-    top: 50%;
-    left: 50%;
-    width: max(100%, 44px);
-    height: max(100%, 44px);
-    content: "";
-    transform: translate(-50%, -50%);
-  }
-
-  /* A finger needs a larger target than a pointer. */
-  .md-icon-button {
-    width: 44px;
-    height: 44px;
-  }
-
-  .md-button,
-  .md-button[data-size="sm"] {
-    height: 44px;
-    padding: 0 14px;
-  }
-
-  .md-input {
-    height: 44px;
-  }
-
-  /* iOS zooms the page into a field whose text is smaller. The code editor keeps the
-     size of the tokens it lies on. */
-  input:not([type="checkbox"], [type="radio"], [type="range"]),
-  textarea:not(.md-code-input),
-  select {
-    font-size: 16px !important;
-  }
-}
-
 .md-icon {
   display: block;
   flex: none;
@@ -1153,6 +1117,44 @@ samp {
 .md-dialog[data-ending-style] {
   opacity: 0;
   transform: translate(-50%, calc(-50% + 6px));
+}
+
+/* Fingers: this follows the controls it enlarges. */
+
+@media (pointer: coarse) {
+  .md-hit::after {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: max(100%, 44px);
+    height: max(100%, 44px);
+    content: "";
+    transform: translate(-50%, -50%);
+  }
+
+  /* A finger needs a larger target than a pointer. */
+  .md-icon-button {
+    width: 44px;
+    height: 44px;
+  }
+
+  .md-button,
+  .md-button[data-size="sm"] {
+    height: 44px;
+    padding: 0 14px;
+  }
+
+  .md-input {
+    height: 44px;
+  }
+
+  /* iOS zooms the page into a field whose text is smaller. The code editor keeps the
+     size of the tokens it lies on. */
+  input:not([type="checkbox"], [type="radio"], [type="range"]),
+  textarea:not(.md-code-input),
+  select {
+    font-size: 16px !important;
+  }
 }
 
 /* Sheets: in a compact window, popups and dialogs rise from the bottom edge. The

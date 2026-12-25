@@ -10,10 +10,7 @@
 import { Effect, Queue, Schema, Stream } from "effect";
 import { Mount, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
-
-/** The share of the row each pane has. They add up to 1, and a folded pane has 0. */
-export const Shares = Schema.Array(Schema.Number);
-export type Shares = typeof Shares.Type;
+import { Shares } from "./Frame.ts";
 
 /** The narrowest pane a drag leaves open, and the width under which it folds. */
 const narrowest = 240;

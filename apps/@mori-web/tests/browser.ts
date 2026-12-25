@@ -5,7 +5,8 @@
  */
 import * as TabStorage from "@mori/view/TabStorage";
 import { Layer } from "effect";
-import { Locks, SharedStorage } from "../src/views/notebook/DraftTabs.ts";
+import { SharedStorage } from "../src/components/SharedStorage.ts";
+import { Locks } from "../src/views/notebook/DraftTabs.ts";
 
 /** A browser's storage in memory, which takes `limit` characters a value. */
 export const storage = (limit = Number.POSITIVE_INFINITY): Storage => {

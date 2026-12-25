@@ -12,7 +12,10 @@ import * as Compact from "@mori/design/Compact";
 import { Schema } from "effect";
 import { Component, UiSchema } from "effect/ui";
 import { HtmlSubscription } from "effect/ui/html";
-import { Shares } from "./PaneDivider.ts";
+
+/** The share of the row each pane has. They add up to 1, and a folded pane has 0. */
+export const Shares = Schema.Array(Schema.Number);
+export type Shares = typeof Shares.Type;
 
 /** The room a window has. */
 export const Room = Schema.Struct({

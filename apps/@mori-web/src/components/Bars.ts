@@ -56,14 +56,13 @@ export const scrolled = (last: Reading, { top, height, visible }: Extent): Readi
 /** Slides the bars of the workspace it is mounted on. */
 export const SlideBars = Mount.make("SlideBars", {}, (node: HTMLElement) =>
   Effect.gen(function* () {
-    const readings = new WeakMap<Element, Reading>();
+    /** The view scrolled last, and how far a person has read it. */
+    let last: { readonly pane: Element; readonly reading: Reading } | null = null;
     const show = (away: boolean) => {
-      if (away !== (node.dataset.bars === "away")) {
-        if (away) {
-          node.dataset.bars = "away";
-        } else {
-          delete node.dataset.bars;
-        }
+      if (away) {
+        node.dataset.bars = "away";
+      } else {
+        delete node.dataset.bars;
       }
     };
     const onScroll = ({ target }: Event) => {
@@ -73,24 +72,35 @@ export const SlideBars = Mount.make("SlideBars", {}, (node: HTMLElement) =>
       if (pane === undefined) {
         return;
       }
-      const next = scrolled(readings.get(pane) ?? start, {
+      const before = last?.pane === pane ? last.reading : start;
+      const reading = scrolled(before, {
         top: pane.scrollTop,
         height: pane.scrollHeight,
         visible: pane.clientHeight,
       });
-      readings.set(pane, next);
-      show(next.away);
+      last = { pane, reading };
+      if (reading.away !== before.away) {
+        show(reading.away);
+      }
+    };
+    const bringBack = () => {
+      if (last !== null) {
+        last = { ...last, reading: { ...last.reading, run: 0, away: false } };
+      }
+      show(false);
     };
     // Someone who moves through the bars with a keyboard has to see them.
     const onFocus = () => {
       if (node.querySelector(":is(.ws-bar, .view-bar):focus-within") !== null) {
-        show(false);
+        bringBack();
       }
     };
     const controller = new AbortController();
     const options = { capture: true, passive: true, signal: controller.signal };
     node.addEventListener("scroll", onScroll, options);
     node.addEventListener("focusin", onFocus, options);
+    // Whoever stops typing goes on to the header or another view.
+    node.addEventListener("focusout", bringBack, options);
     yield* Effect.addFinalizer(() => Effect.sync(() => controller.abort()));
     return Component.noop;
   }),

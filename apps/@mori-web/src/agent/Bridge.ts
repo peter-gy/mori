@@ -203,6 +203,8 @@ const Workspace = Schema.Struct({
   notebook: Schema.String,
   cell: Schema.NullOr(Schema.String),
   panes: Schema.Array(Schema.String),
+  /** The one view of `panes` or beside them that a compact window shows. */
+  view: Schema.optionalKey(Schema.String),
 });
 
 /** The Canvas pane's arrangement and the cells in its viewport, or null without one. */
@@ -285,7 +287,12 @@ export class ReportWorkspace extends Command.Service<ReportWorkspace>()(
           if (route !== null) {
             const outcome = yield* router.patchSearch(
               route,
-              { cell: workspace.cell ?? undefined, panes: workspace.panes.join(",") },
+              {
+                cell: workspace.cell ?? undefined,
+                panes: workspace.panes.join(","),
+                view: workspace.view,
+                sheet: undefined,
+              },
               { history: "push" },
             );
             if (outcome !== "navigated") {
