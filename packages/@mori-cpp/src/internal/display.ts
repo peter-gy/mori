@@ -192,7 +192,8 @@ export function output(all: ReadonlyArray<Item>) {
         : {
             output: {
               mimetype: "text/plain",
-              data: Values.describe(only.value, 10_000),
+              // The core shows the start of a long text and keeps the rest to read.
+              data: Values.describe(only.value, 10_000_000),
             },
           };
     case "stat":
