@@ -35,3 +35,9 @@
   max-width: 640px;
   aspect-ratio: 640 / 300;
 }
+
+.chart-drawing {
+  display: block;
+  height: auto;
+  font-family: system-ui, -apple-system, sans-serif;
+}

@@ -5,6 +5,12 @@
   position: relative;
 }
 
+/* A drag over a chart is no selection of its labels. */
+.result-chart {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
 .result-number {
   display: inline-block;
   margin: -4px -8px;
@@ -104,13 +110,28 @@
   visibility: hidden;
 }
 
-.result-input select {
+/* The select covers its arrow, so a finger that hits either opens it. */
+.result-choice {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.result-choice > svg {
+  position: absolute;
+  right: 0;
+  color: var(--ink-muted);
+  pointer-events: none;
+}
+
+.result-choice > select {
+  appearance: none;
   max-width: 100%;
-  field-sizing: content;
-  padding: 0 2px;
+  padding: 0 16px 0 0;
   border: 0;
   background: transparent;
   color: var(--ink);
+  field-sizing: content;
   font: inherit;
   text-decoration: underline;
   text-decoration-color: var(--hairline-strong);
@@ -181,7 +202,7 @@
   }
 
   /* A line of text, around which a finger has room. */
-  .result-input select {
+  .result-choice > select {
     min-height: 44px;
     margin-block: -12px;
   }
