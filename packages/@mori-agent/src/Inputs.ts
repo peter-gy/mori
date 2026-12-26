@@ -51,7 +51,7 @@ const columns = {
 export const Selection = Schema.Struct({ ...columns, ...rows })
   .annotate({
     identifier: "selection",
-    description: "Zero-based ordinals. Empty takes everything.",
+    description: "Zero-based ordinals. Empty takes all.",
   })
   .pipe(
     Schema.decodeTo(
@@ -77,7 +77,7 @@ export const Query = Schema.Union([
 ])
   .annotate({
     identifier: "query",
-    description: "Defaults to the first 50 rows. Columns are zero-based ordinals.",
+    description: "Defaults to 50 rows. Columns are zero-based ordinals.",
   })
   .pipe(Schema.decodeTo(Relations.Query, SchemaTransformation.passthroughSupertype()));
 
