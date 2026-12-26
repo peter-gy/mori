@@ -56,8 +56,18 @@ const owners = (parts: ReadonlyArray<Part>) => {
   return found;
 };
 
-/** Orders cells so that each comes after the ones it mentions, and otherwise as they are. */
-export function order(parts: ReadonlyArray<Part>): Array<Part> {
+/** For a cell, the cells that the compiler found it needs, which the reader did not see. */
+type Needs = ReadonlyMap<string, ReadonlySet<string>>;
+
+/**
+ * Orders cells so that each comes after the ones it mentions, and otherwise as they are.
+ * What the compiler found counts more than a mention, which can be another thing of the
+ * same name.
+ */
+export function order(
+  parts: ReadonlyArray<Part>,
+  found: Needs = new Map(),
+): Array<Part> {
   const owner = owners(parts);
   const byId = new Map(parts.map((part) => [part.id, part]));
   const placed = new Set<string>();
@@ -68,10 +78,12 @@ export function order(parts: ReadonlyArray<Part>): Array<Part> {
       return;
     }
     placed.add(part.id);
-    for (const name of part.cell.reads) {
-      const needed = byId.get(owner.get(name) ?? "");
+    const mentioned = part.cell.reads.map((name) => owner.get(name) ?? "");
 
-      if (needed !== undefined) {
+    for (const id of [...(found.get(part.id) ?? []), ...mentioned]) {
+      const needed = byId.get(id);
+
+      if (needed !== undefined && found.get(id)?.has(part.id) !== true) {
         place(needed);
       }
     }
@@ -84,8 +96,10 @@ export function order(parts: ReadonlyArray<Part>): Array<Part> {
 }
 
 /** The cells that belong in a program, in order. An export is the host's own business. */
-export const membersOf = (parts: ReadonlyArray<Part>) =>
-  order(parts).filter((part) => part.cell.form?.kind !== "export" && !isWaiting(part));
+export const membersOf = (parts: ReadonlyArray<Part>, found?: Needs) =>
+  order(parts, found).filter(
+    (part) => part.cell.form?.kind !== "export" && !isWaiting(part),
+  );
 
 /** A column that counts bytes of UTF-8 as one that counts UTF-16 units, as editors do. */
 function character(line: string, column: number): number {
@@ -142,9 +156,9 @@ export async function assemble(
   const errors = new Map<string, ReadonlyArray<Graph.Diagnostic>>();
   const skipped = new Set<string>();
   const owner = owners(parts);
-  const members = membersOf(parts);
-  const asked = members.map(unitOf);
-  let rest = members.filter(({ cell }) => cell.error === null);
+  const asked = membersOf(parts).map(unitOf);
+  const found = new Map<string, Set<string>>();
+  let rest = membersOf(parts).filter(({ cell }) => cell.error === null);
 
   for (const { id, cell } of parts) {
     if (cell.error !== null) {
@@ -183,6 +197,34 @@ export async function assemble(
 
     if (outcome.kind === "built") {
       return { build: outcome, asked, units, errors, skipped };
+    }
+    // A name that is not there yet can belong to a cell further down.
+    let moved = false;
+
+    for (const { file, message } of outcome.diagnostics) {
+      const name = /undeclared identifier '(\w+)'|unknown type name '(\w+)'/i.exec(
+        message,
+      );
+      const from = owner.get(name?.[1] ?? name?.[2] ?? "");
+      const needs = found.get(file ?? "") ?? new Set();
+      const places = rest.map(({ id }) => id);
+
+      if (
+        file !== null &&
+        from !== undefined &&
+        places.indexOf(from) > places.indexOf(file) &&
+        !needs.has(from) &&
+        found.get(from)?.has(file) !== true
+      ) {
+        found.set(file, needs.add(from));
+        moved = true;
+      }
+    }
+    if (moved) {
+      const left = new Set(rest.map(({ id }) => id));
+
+      rest = membersOf(parts, found).filter(({ id }) => left.has(id));
+      continue;
     }
     const wrong = new Map<string, Array<Graph.Diagnostic>>();
 

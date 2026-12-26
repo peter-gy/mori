@@ -1,7 +1,7 @@
 Live: values the host holds and hands in
 
 diff --git a/src/front/cells.cpp b/src/front/cells.cpp
-index 64303196107a42c0a107acc8986a6b820f7e8793..4c2a74d64a9e820c84710239c876a756cd499845 100644
+index 16b20131e8d8551a9de218380da9c32e880a4f78..3f592513c4e7989f82ae598b66bfa682f4f7950f 100644
 --- a/src/front/cells.cpp
 +++ b/src/front/cells.cpp
 @@ -32,6 +32,7 @@ bool Parser::cell_marker() {
@@ -12,7 +12,7 @@ index 64303196107a42c0a107acc8986a6b820f7e8793..4c2a74d64a9e820c84710239c876a756
          Func* run = internal_func(interner().intern("cell " + cell.id), void_type, {});
          run->loc = run->def_loc = loc;
          run->body = mk_stmt(StmtKind::Block, loc);
-@@ -122,7 +123,7 @@ void Parser::note_cell_definition(u32 sym, EntryKind kind, void* p, SrcLoc loc)
+@@ -123,7 +124,7 @@ void Parser::note_cell_definition(u32 sym, EntryKind kind, void* p, SrcLoc loc)
      }
      if (kind == EntryKind::Type || kind == EntryKind::Template) Notebook::own_type(interner().name(sym), cell);
      if (!loc.line) loc = toks_[at].loc();
@@ -21,7 +21,7 @@ index 64303196107a42c0a107acc8986a6b820f7e8793..4c2a74d64a9e820c84710239c876a756
  }
  
  void Parser::name_cell_use(u32 sym) const {
-@@ -211,15 +212,22 @@ void Parser::define_cell_drops() {
+@@ -212,15 +213,22 @@ void Parser::define_cell_drops() {
          Var* v = static_cast<Var*>(d.variable);
          if (!v || !v->global || v->ty->kind == TypeKind::Void) continue;
          d.type = Types::display(v->ty);
