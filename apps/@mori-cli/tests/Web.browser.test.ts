@@ -2874,7 +2874,8 @@ it("manages a notebook from the launcher and workspace menus", async () => {
       has: page.getByRole("heading", { name: "JavaScript", exact: true }),
     });
     await host.getByRole("button", { name: "New document" }).click();
-    const dialog = page.getByRole("dialog");
+    // One row's dialog still leaves while the next one opens.
+    const dialog = page.getByRole("dialog").and(page.locator("[data-open]"));
     await dialog.getByLabel("Path").fill("named-source.js");
     await dialog.getByRole("button", { name: "New document" }).click();
     await dialog
