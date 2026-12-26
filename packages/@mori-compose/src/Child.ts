@@ -17,6 +17,7 @@
  * @module
  */
 import type { ReadResult } from "@mori/core/Value";
+import type * as Backend from "@mori/core/Backend";
 import type * as Host from "@mori/core/Host";
 import * as Protocol from "@mori/core/Protocol";
 import type * as Bindings from "@mori/protocol/Bindings";
@@ -144,6 +145,14 @@ export interface Child {
   readonly edit: (
     changes: ReadonlyArray<Protocol.Change>,
   ) => Effect.Effect<Protocol.EditResponse, ChildError>;
+  /**
+   * Tries a cell before the child's document has it. Undefined for a child whose engine
+   * cannot take a run back.
+   */
+  readonly rehearse?: (
+    cell: Protocol.CellInput,
+    admit: Effect.Effect<void>,
+  ) => Effect.Effect<Backend.Rehearsed, ChildError>;
   /** The child's runtime when one has not ended. */
   readonly live: Effect.Effect<Protocol.Runtime | null>;
   /**
@@ -674,6 +683,10 @@ const embedded = Effect.fnUntraced(function* (
         }),
         Effect.mapError(refused),
       ),
+    ...(operations.includes("mori.cell.try") && {
+      rehearse: (cell, admit) =>
+        handle.rehearse(cell, admit).pipe(Effect.mapError(refused)),
+    }),
     edit: (changes) =>
       host
         .edit({ key: null, notebookId, body: { changes } })
@@ -766,6 +779,7 @@ export const traced = (child: Child, engine: string): Child => {
     sqlSelectionQuery,
     readValue,
     commitBinding,
+    rehearse,
   } = child;
 
   return {
@@ -800,6 +814,10 @@ export const traced = (child: Child, engine: string): Child => {
     ...(commitBinding && {
       commitBinding: (id, commit) =>
         commitBinding(id, commit).pipe(span("commitBinding", { binding_id: id })),
+    }),
+    ...(rehearse && {
+      rehearse: (cell, admit) =>
+        rehearse(cell, admit).pipe(span("rehearse", { cell_id: cell.id })),
     }),
     edit: (changes) => child.edit(changes).pipe(span("edit")),
     start: child.start.pipe(span("start")),

@@ -171,10 +171,11 @@ const describe = (error: unknown) =>
 
 const now = () => Protocol.Schemas.Timestamp.make(new Date().toISOString());
 
-const infoOf = (run: RunState, cell: string) => run.analysis?.info.get(cell);
+const infoOf = (run: Pick<RunState, "analysis">, cell: string) =>
+  run.analysis?.info.get(cell);
 
 /** The foreign names a cell reads, with the cells that define them. */
-const foreignReads = (run: RunState, cell: string) => {
+const foreignReads = (run: Pick<RunState, "analysis">, cell: string) => {
   const engine = infoOf(run, cell)?.engine;
 
   return (run.analysis?.cells[cell]?.refs ?? []).filter((name) => {
@@ -1530,6 +1531,22 @@ export const make =
         yield* complete(run, record);
       });
 
+      /** What a plan needs to know of the values that `current` holds. */
+      const holding = (current: Runtime | null): Plan.Input["state"] => ({
+        latest: results.latest,
+        revision: (name) => results.binding(name)?.revision,
+        runtimeId: current?.id,
+        captured: (name, revision) => capturedAt(name, revision) !== undefined,
+        loaded: (engine, name, revision) => {
+          const held = current?.loaded.get(engine)?.get(name)?.revision;
+
+          return (
+            held?.execution_id === revision.execution_id &&
+            held.update === revision.update
+          );
+        },
+      });
+
       const orchestrate = Effect.fnUntraced(function* (run: RunState) {
         const analysis = yield* unlessFenced(run, analyzer.hold(run.document)).pipe(
           Effect.result,
@@ -1556,20 +1573,7 @@ export const make =
               requested: run.requested,
               mode: options.onCellChange,
               contained: (kind) => projections.get(kind)?.engine.contained === true,
-              state: {
-                latest: results.latest,
-                revision: (name) => results.binding(name)?.revision,
-                runtimeId: current?.id,
-                captured: (name, revision) => capturedAt(name, revision) !== undefined,
-                loaded: (engine, name, revision) => {
-                  const held = current?.loaded.get(engine)?.get(name)?.revision;
-
-                  return (
-                    held?.execution_id === revision.execution_id &&
-                    held.update === revision.update
-                  );
-                },
-              },
+              state: holding(current),
             });
 
             run.waiting = made.waiting;
@@ -1663,6 +1667,132 @@ export const make =
             : [];
         });
       };
+      /**
+       * Tries a cell in the child that runs it, which alone knows the types of the values
+       * that other engines handed over. The composite checks what no engine can see, such
+       * as a name that a cell of another engine reads.
+       */
+      const rehearse = Effect.fnUntraced(function* ({
+        document,
+        cellId,
+        admit,
+      }: Backend.Rehearsal) {
+        const untried = Effect.as(admit, Backend.Rehearsed.Fits({ drop: Effect.void }));
+        const analysis = yield* analyzer.hold(document);
+        const broken = [...document.cells.values()].flatMap(({ id }) => {
+          const error = Analysis.blocking(analysis.cells[id]);
+
+          return error === undefined ? [] : [{ cellId: id, error }];
+        });
+        const own = broken.find((cell) => cell.cellId === cellId);
+
+        if (own !== undefined) {
+          return Backend.Rehearsed.Refused(own);
+        }
+        if (broken.length > 0) {
+          const before = yield* analyzer.hold(
+            ctx.currentDocument?.() ?? statusDocument,
+          );
+          const found = broken.find(
+            ({ cellId: id }) => Analysis.blocking(before.cells[id]) === undefined,
+          );
+
+          if (found !== undefined) {
+            return Backend.Rehearsed.Refused(found);
+          }
+        }
+        const current = live();
+        const cell = document.cells.get(cellId);
+        const info = analysis.info.get(cellId);
+        const kind = info?.engine;
+        const projection = projections.get(kind ?? "");
+        const child = projection?.running();
+
+        if (
+          current === null ||
+          cell === undefined ||
+          info === undefined ||
+          projection === undefined ||
+          child?.rehearse === undefined ||
+          typeof kind !== "string" ||
+          !current.children.has(kind)
+        ) {
+          return yield* untried;
+        }
+        const state = holding(current);
+        const alone =
+          Plan.make({
+            document,
+            analysis,
+            requested: [cellId],
+            mode: "lazy",
+            contained: () => true,
+            state,
+          }).cells.length === 1;
+        const held = yield* child.document;
+        const others = [...document.cells.values()].filter(
+          ({ id }) => id !== cellId && analysis.info.get(id)?.engine === kind,
+        );
+        const bridges = new Set(
+          [...held.cells.keys()].flatMap((id) => {
+            const owner = projection.owner(id);
+
+            return owner?.kind === "bridge" ? [owner.name] : [];
+          }),
+        );
+        const reads = foreignReads({ analysis }, cellId).filter(
+          projection.engine.forms.accepts,
+        );
+
+        // The child has to hold the document as it is, and every value that the cell reads.
+        if (
+          !alone ||
+          reads.some((name) => {
+            const revision = state.revision(name);
+
+            return (
+              !bridges.has(name) ||
+              revision === undefined ||
+              !state.loaded(kind, name, revision)
+            );
+          }) ||
+          others.some(
+            ({ id }) =>
+              held.cells.get(projection.cell(id))?.code !==
+              analysis.info.get(id)?.parsed.body,
+          )
+        ) {
+          return yield* untried;
+        }
+        const tried = yield* child.rehearse(
+          {
+            id: Protocol.Schemas.CellId.make(projection.cell(cellId)),
+            code: info.parsed.body,
+            name: cell.name,
+            config: cell.config,
+          },
+          admit,
+        );
+
+        if (tried._tag !== "Refused") {
+          return tried;
+        }
+        const owner = projection.owner(tried.cellId);
+        const id = Protocol.Schemas.CellId.make(
+          owner?.kind === "cell" ? owner.id : cellId,
+        );
+        const parsed = analysis.info.get(id)?.parsed ?? info.parsed;
+
+        return Backend.Rehearsed.Refused({
+          cellId: id,
+          error: {
+            ...tried.error,
+            range: Grammar.shift(tried.error.range, parsed),
+            related: [],
+          },
+        });
+      });
+
       const backend: Backend.Backend<Prepared> = {
         queryRelation: (executionId, revision, query) =>
           Effect.suspend(() => {
@@ -1764,6 +1894,17 @@ export const make =
             current.changed.add(id);
             yield* rerun;
           }),
+        rehearse: options.engines.some(
+          ({ engine }) => engine.describe("").reversible === true,
+        )
+          ? (rehearsal) =>
+              rehearse(rehearsal).pipe(
+                Effect.scoped,
+                Effect.mapError(
+                  (error) => new Backend.BackendError({ message: error.message }),
+                ),
+              )
+          : undefined,
         syntax: Syntax.make(
           options.languages,
           new Map(options.engines.map(({ engine }) => [engine.kind, engine.describe])),

@@ -142,8 +142,21 @@ it.each(seeds)(
             break;
           default: {
             const [after, changed] = Programs.edited(slots, next);
+            const before = slots.find(({ id }) => id === changed.id)?.code;
 
             slots = after;
+            // Only code of C++ cells runs while it is typed.
+            if (before?.startsWith("%%cpp") && changed.code.startsWith("%%cpp")) {
+              for (const text of Programs.typed(before, changed.code, next)) {
+                const shows = await shown(played, ids);
+                const tried = await played.type(changed.id, text);
+
+                told.push(`type [${changed.id}] ${tried.kind}\n${text}`);
+                if (tried.kind !== "accepted") {
+                  expect(await shown(played, ids), told.join("\n\n")).toEqual(shows);
+                }
+              }
+            }
             told.push(`edit [${changed.id}]\n${changed.code}`);
             await Promise.all([
               played.replace(changed.id, changed.code),
