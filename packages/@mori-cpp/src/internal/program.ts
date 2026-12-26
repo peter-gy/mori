@@ -169,6 +169,12 @@ const mathematics = {
 
 const host = {
   ...mathematics,
+  /** A loop asks whether it may go on. Bun cannot end a thread that WebAssembly keeps. */
+  poll: () => {
+    if (current !== null && halted(current)) {
+      throw new Stopped();
+    }
+  },
   size: (at: number, size: number) => {
     if (size > 0) {
       offered = answers.get(text(at, size)) ?? new Uint8Array();

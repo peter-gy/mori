@@ -1,0 +1,255 @@
+Stop: loops ask whether to go on
+
+diff --git a/src/arch/wasm/codegen.cpp b/src/arch/wasm/codegen.cpp
+index c050ea230a1fbaafe2b4145d673ec73555a13af6..f2acab12cecc23b9d572e262355a8063c54452d0 100644
+--- a/src/arch/wasm/codegen.cpp
++++ b/src/arch/wasm/codegen.cpp
+@@ -1,6 +1,7 @@
+ // MIT License, see LICENSE
+ // Copyright (c) 2026 Rysana, Inc.
+ 
++#include "notebook.h"
+ #include "arch/wasm/wasm.h"
+ #include "arch/wasm/eh.h"
+ #include "arch/wasm/structure.h"
+@@ -589,6 +590,23 @@ class FuncGen {
+     }
+ 
+     void prologue() {
++        // A function that calls itself can go on for ages without a loop. Its calls count together.
++        if (f_.recursive && Notebook::on && mod_.poll) {
++            gget(global_calls);
++            i32c(1);
++            op(Opc::I32Add);
++            gset(global_calls);
++            gget(global_calls);
++            i32c(light_turns);
++            op(Opc::I32GtS);
++            op(Opc::If);
++            op(Opc::EmptyType);
++            i32c(0);
++            gset(global_calls);
++            op(Opc::Call);
++            fix(Fix::Func, mod_.poll);
++            op(Opc::End);
++        }
+         if (!frame_) return;
+         gget(global_stack_pointer);
+         ltee(saved_sp_);
+@@ -626,6 +644,37 @@ class FuncGen {
+         for (usize j = dst.size(); j-- > 0;) lset(dst[j]);
+     }
+ 
++    // A loop of a notebook asks the host now and then whether it may go on, since not every host can end a thread that is
++    // busy in WebAssembly. Counting takes a register and one step. A turn with calls or loops of its own counts for many.
++    static constexpr i32 light_turns = 1 << 20, heavy_turn = 1 << 14;
++    i32 turns_ = -1;
++    void ask_to_go_on(const Ftl::Wasm::Structured& s, usize at) {
++        using Ftl::Wasm::Ev;
++        bool heavy = false;
++        for (usize k = at + 1, open = 1; k < s.events.size() && open && !heavy; ++k) {
++            const Ftl::Wasm::Event& e = s.events[k];
++            if (e.ev == Ev::Block || e.ev == Ev::Loop || e.ev == Ev::If) ++open;
++            else if (e.ev == Ev::End) --open;
++            heavy |= e.ev == Ev::Loop;
++            if (e.ev == Ev::Code)
++                for (const Inst* i : f_.blocks[e.a]->insts) heavy |= i->op == Op::Call;
++        }
++        if (turns_ < 0) turns_ = new_local(ValType::I32);
++        lget(turns_);
++        i32c(heavy ? heavy_turn : 1);
++        op(Opc::I32Add);
++        ltee(turns_);
++        i32c(light_turns);
++        op(Opc::I32GtS);
++        op(Opc::If);
++        op(Opc::EmptyType);
++        i32c(0);
++        lset(turns_);
++        op(Opc::Call);
++        fix(Fix::Func, mod_.poll);
++        op(Opc::End);
++    }
++
+     void event(const Ftl::Wasm::Structured& s, usize at) {
+         using Ftl::Wasm::Ev;
+         const Ftl::Wasm::Event& e = s.events[at];
+@@ -637,6 +686,7 @@ class FuncGen {
+             case Ev::Loop:
+                 op(e.ev == Ev::Block ? Opc::Block : Opc::Loop);
+                 op(Opc::EmptyType);
++                if (e.ev == Ev::Loop && Notebook::on && mod_.poll && &f_ != mod_.poll) ask_to_go_on(s, at);
+                 return;
+             case Ev::If:
+             case Ev::BrIf:
+diff --git a/src/arch/wasm/wasm.h b/src/arch/wasm/wasm.h
+index 700e71d096158495632ac3b6960a0ffd05175318..b3d21219eff57d92c0caed05ec384956de0fa117 100644
+--- a/src/arch/wasm/wasm.h
++++ b/src/arch/wasm/wasm.h
+@@ -75,7 +75,7 @@ struct Image {
+     i32 tcb = -1;
+ };
+ 
+-constexpr u32 global_stack_pointer = 0, global_thread_pointer = 1, global_stack_limit = 2;
++constexpr u32 global_stack_pointer = 0, global_thread_pointer = 1, global_stack_limit = 2, global_calls = 3;
+ constexpr u64 stack_floor = 0x10000, stack_size = 8 << 20, stack_top = stack_floor + stack_size;
+ 
+ Sig sig_of(const IR::Function& f);
+diff --git a/src/front/cells.cpp b/src/front/cells.cpp
+index 8e1bd9737a6ae68bd50f0ac3e88ac81f01018279..0a7baa03c6dc90da7ccfa118c679ea76caa3cdc9 100644
+--- a/src/front/cells.cpp
++++ b/src/front/cells.cpp
+@@ -242,7 +242,7 @@ void Parser::define_cell_drops() {
+         if (Notebook::cells[usize(d.cell)].given.find(" " + String(interner().name(d.name)) + " ") != String::npos)
+             d.write = passes("write", "__mori_take");
+     }
+-    for (const char* name : {"__mori_call", "__mori_read", "__mori_write", "__mori_flush"})
++    for (const char* name : {"__mori_call", "__mori_read", "__mori_write", "__mori_flush", "__mori_poll"})
+         if (const Entry* e = lookup(interner().intern(name)); e && e->kind == EntryKind::Func) {
+             Func* f = static_cast<Func*>(e->p);
+             use(f);
+diff --git a/src/ir/cells.cpp b/src/ir/cells.cpp
+index 8106dd3c9672c75b782ffc3488fc28c56248b82f..4d7175f4494e90fc35e124ad87bc4f14fd6b3543 100644
+--- a/src/ir/cells.cpp
++++ b/src/ir/cells.cpp
+@@ -47,7 +47,54 @@ bool chooses(const Function& f) {
+ 
+ }
+ 
+-void note_cell_effects(const Module& m) {
++// Finds the functions that can call themselves, as the strongly connected parts of the call graph.
++static void mark_recursive(Module& m) {
++    struct Node { u32 index = 0, low = 0; bool active = false; Vec<Function*> next; };
++    UnorderedMap<Function*, Node> nodes;
++    for (Function* f : m.funcs) {
++        Node& n = nodes[f];
++        for (const Inst* i : insts_of(*f))
++            if (i->op == Op::Call && i->callee) {
++                if (i->callee == f) f->recursive = true;
++                n.next.push_back(i->callee);
++            }
++        for (Function* t : f->fnptr_table)
++            if (t) n.next.push_back(t);
++    }
++    u32 count = 0;
++    Vec<Function*> stack;
++    struct Frame { Function* f; usize at; };
++    for (Function* start : m.funcs) {
++        if (nodes[start].index) continue;
++        Vec<Frame> work{{start, 0}};
++        while (!work.empty()) {
++            auto [f, at] = work.back();
++            Node& n = nodes[f];
++            if (!at) n.index = n.low = ++count, n.active = true, stack.push_back(f);
++            if (at < n.next.size()) {
++                ++work.back().at;
++                Function* g = n.next[at];
++                auto to = nodes.find(g);
++                if (to == nodes.end()) continue;
++                if (!to->second.index) work.push_back({g, 0});
++                else if (to->second.active) n.low = min(n.low, to->second.index);
++                continue;
++            }
++            work.pop_back();
++            if (!work.empty()) nodes[work.back().f].low = min(nodes[work.back().f].low, n.low);
++            if (n.low != n.index) continue;
++            usize from = stack.size();
++            while (stack[--from] != f) {}
++            for (usize k = from; k < stack.size(); ++k) nodes[stack[k]].active = false, stack[k]->recursive |= stack.size() - from > 1;
++            stack.resize(from);
++        }
++    }
++}
++
++void note_cell_effects(Module& m) {
++    mark_recursive(m);
++    for (Function* f : m.funcs)
++        if (f->name == "__mori_ask") m.poll = f;
+     UnorderedMap<const Function*, Changes> all;
+     struct Pass { const Function* from; const Function* to; u32 arg; Root root; };
+     Vec<Pass> passes;
+diff --git a/src/ir/ir.h b/src/ir/ir.h
+index 6248845dd5d4915bc2d8ab3b392f88a2f9b38b26..83fb79517458f52f098b063aefcc8762b6c16092 100644
+--- a/src/ir/ir.h
++++ b/src/ir/ir.h
+@@ -507,6 +507,7 @@ struct Function {
+     Vec<Function*> fnptr_table;
+     i32 cell = -1;
+     bool once = false;  // runs once per cell, so a light pass is enough
++    bool recursive = false;  // can call itself, directly or through others
+     Vec<Vec<u8>> local_consts;
+     Vec<i32> local_const_globals;
+     Vec<u32> lines;
+@@ -792,6 +793,7 @@ struct Module {
+     bool coroutines = false;
+     bool gnu_vectors = false;
+     bool reactor = false;
++    Function* poll = nullptr;  // asks the host of a notebook whether to go on
+     u64 max_memory = 0;
+     UnorderedMap<const Function*, Pair<String, String>> host_imports;
+     Vec<Pair<Function*, String>> host_exports;
+diff --git a/src/ir/lower.h b/src/ir/lower.h
+index cea03a6ca0ae17d45fa83de59fa5b97a50bcf9d8..41a73d4ab7a7b976e4731c8295cc0e9fd5a037a6 100644
+--- a/src/ir/lower.h
++++ b/src/ir/lower.h
+@@ -30,7 +30,7 @@ struct LowerOptions {
+ [[nodiscard]] Module lower(Program& prog, const LowerOptions& opts);
+ 
+ // Notes which cells change a variable of another cell through the functions they call, before calls are inlined.
+-void note_cell_effects(const Module& m);
++void note_cell_effects(Module& m);
+ void report_cells(const Module& m);
+ 
+ }
+diff --git a/src/os/wasi/wasm.cpp b/src/os/wasi/wasm.cpp
+index b6e711d1679c9db1de92b4010177cf92bbee6e10..3a685f2206ea6990ff1a5e5254c7e3cab95ee1c6 100644
+--- a/src/os/wasi/wasm.cpp
++++ b/src/os/wasi/wasm.cpp
+@@ -356,12 +356,13 @@ void write_module(const char* path, Image& img, Module& m) {
+         put_section(out, Eh::TagSection, sec);
+         sec.clear();
+     }
+-    put_uleb(sec, 3);
++    put_uleb(sec, 3 + Notebook::on);
+     for (u64 init : {stack_top, tcb_addr, stack_floor}) {
+         sec.push_back(u8(addr_type));
+         sec.push_back(0x01);
+         put_addr_init(sec, init);
+     }
++    if (Notebook::on) sec.insert(sec.end(), {u8(ValType::I32), 0x01, Opc::I32Const, 0, Opc::End});
+     put_section(out, 6, sec);
+     sec.clear();
+     put_uleb(sec, 1 + !Notebook::on + m.host_exports.size());
+diff --git a/src/rt/os/wasi.c b/src/rt/os/wasi.c
+index efbf4e0c79998efe46c017feab07b459938f3c67..4fc7256acaa080d9130a7ca2a3685c776418d200 100644
+--- a/src/rt/os/wasi.c
++++ b/src/rt/os/wasi.c
+@@ -57,6 +57,7 @@ __MORI(failed) void __mori_host_failed(uint32_t type, uint32_t type_size, uint32
+ __MORI(shown) uint32_t __mori_host_shown(uint32_t bytes, uint32_t size);
+ __MORI(note) void __mori_host_note(uint32_t item, uint32_t bytes, uint32_t size);
+ __MORI(value) void __mori_host_value(uint32_t bytes, uint32_t size);
++__MORI(poll) void __mori_host_poll(void);
+ __MORI(size) uint32_t __mori_host_size(uint32_t name, uint32_t size);
+ __MORI(fetch) void __mori_host_fetch(uint32_t into);
+ __MORI(fault) void __mori_host_fault(uint32_t text, uint32_t size);
+@@ -108,6 +109,7 @@ long __mori_shown(const char* bytes, long size) { return __mori_host_shown((uint
+ void __mori_note(long item, const char* bytes, long size) { __mori_host_note((uint32_t)item, (uint32_t)(uintptr_t)bytes, (uint32_t)size); }
+ void __mori_value(const char* bytes, long size) { __mori_host_value((uint32_t)(uintptr_t)bytes, (uint32_t)size); }
+ long __mori_size(const char* name, long size) { return __mori_host_size((uint32_t)(uintptr_t)name, (uint32_t)size); }
++__attribute__((cold, noinline)) void __mori_ask(void) { __mori_host_poll(); }
+ void __mori_fetch(char* into) { __mori_host_fetch((uint32_t)(uintptr_t)into); }
+ void __mori_fault(const char* text, long size) { __mori_host_fault((uint32_t)(uintptr_t)text, (uint32_t)size); }
+ __attribute__((cold, noinline)) void __mori_no_function(long number) {
+diff --git a/src/rt/prelude/mori.hpp b/src/rt/prelude/mori.hpp
+index 34922b0dfc8a7f557b8149091fa9801e9a4cf31d..9246dd6205cdae80dd0cd4cf23910ecf420d3804 100644
+--- a/src/rt/prelude/mori.hpp
++++ b/src/rt/prelude/mori.hpp
+@@ -246,6 +246,8 @@ inline int __mori_call(void (*f)()) {
+   }
+   return 0;
+ }
++// Asks the host whether the cell may go on. When not, the host throws through the program.
++inline void __mori_poll() { __mori_ask(); }
+ // Sends what the program printed and still holds back, also after a crash.
+ inline void __mori_flush() {
+   if (__ftl_osb_hook) __ftl_osb_hook(0);

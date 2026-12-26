@@ -383,6 +383,68 @@ describe("mori serve", () => {
     }
   }, 30_000);
 
+  it("stops an endless C++ loop and keeps the values of the other cells", async () => {
+    const directory = await temporary("mori-cpp-serve-");
+    await NodeFs.writeFile(
+      NodePath.join(directory, "loop.cpp"),
+      "// @cell base\nint base = 5;\n\n// @cell loop\nfor (;;) {}\n\n// @cell after\nbase + 1\n",
+    );
+    const token = "cpp-serve-test";
+    const tokenFile = await credential("cpp-serve", token);
+    const served = await launch(
+      [
+        "serve",
+        "cpp",
+        directory,
+        "--port",
+        "0",
+        "--no-discovery",
+        "--token-file",
+        tokenFile,
+      ],
+      /api +(http:\S+)/,
+    );
+    const client = Session.connect({ url: served.match[1] ?? "", token });
+    const catalog = new Session.HostSession(client);
+
+    try {
+      const notebook = await notebookAt(catalog, "loop.cpp");
+
+      try {
+        await notebook.ready;
+        const runtime = await notebook.client.start();
+
+        if (!runtime.ok) {
+          throw new Error(runtime.problem.title);
+        }
+        const base = await runCell(notebook, "base");
+        const looping = runCell(notebook, "loop");
+        await notebook.waitFor((state) =>
+          [...state.executions.values()].some(
+            (execution) =>
+              execution.cell_id === "loop" && execution.state.status === "running",
+          ),
+        );
+        expect((await notebook.client.interrupt()).ok).toBe(true);
+        expect((await looping).state).toMatchObject({ outcome: { kind: "cancelled" } });
+        expect((await runCell(notebook, "after")).state).toMatchObject({
+          outcome: { kind: "succeeded" },
+        });
+        // The value of `base` was still there, so its cell did not run again.
+        expect(
+          [...notebook.state.executions.values()].filter(
+            (execution) => execution.cell_id === "base",
+          ),
+        ).toHaveLength(1);
+        expect(base.state).toMatchObject({ outcome: { kind: "succeeded" } });
+      } finally {
+        notebook.close();
+      }
+    } finally {
+      catalog.close();
+    }
+  }, 30_000);
+
   it("serves a directory of R notebooks whose live input reruns its ggplot2 charts", async () => {
     const directory = await FileHost.examples(
       await temporary("mori-r-serve-"),

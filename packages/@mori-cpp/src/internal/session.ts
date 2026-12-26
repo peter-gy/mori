@@ -55,6 +55,8 @@ const refusal = (message: string): Cells.Done => ({
   },
 });
 
+const cancelled: Cells.Done = { updated: [], result: { status: "cancelled" } };
+
 const definitionOf = (of: Compiler.Build, name: string) =>
   of.facts.definitions.find((definition) => definition.name === name);
 
@@ -145,6 +147,18 @@ const start = (context: Cells.Launch<Reader.Cell>) =>
         ]);
       };
 
+      /** How often the session was interrupted. */
+      let interrupts = 0;
+      /** Plans within an execution, and tells whether it was interrupted meanwhile. */
+      const planWithin = (extra?: ReadonlyArray<Program.Part>) =>
+        Effect.promise(async () => {
+          const before = interrupts;
+
+          await plan(extra);
+
+          return interrupts !== before;
+        });
+
       /** Runs the part `id` of the planned program. */
       const evaluate = Effect.fnUntraced(function* (
         part: Program.Part,
@@ -227,7 +241,10 @@ const start = (context: Cells.Launch<Reader.Cell>) =>
 
         if (execution.id === null) {
           running = new Set();
-          yield* Effect.promise(() => plan([part]));
+          // The worker knows nothing of the execution yet, so it cannot be interrupted.
+          if (yield* planWithin([part])) {
+            return cancelled;
+          }
         }
 
         return yield* evaluate(part, execution);
@@ -254,8 +271,8 @@ const start = (context: Cells.Launch<Reader.Cell>) =>
         }
         imports.set(name, incoming);
         // Cells that use the value compile once its type is known, and again if it changes.
-        if (known?.code !== incoming.code) {
-          yield* Effect.promise(() => plan());
+        if (known?.code !== incoming.code && (yield* planWithin())) {
+          return cancelled;
         }
 
         return yield* evaluate(
@@ -277,6 +294,11 @@ const start = (context: Cells.Launch<Reader.Cell>) =>
         ...worker,
         run,
         load,
+        interrupt: Effect.suspend(() => {
+          interrupts += 1;
+
+          return worker.interrupt ?? Effect.void;
+        }),
         refine: (parts) =>
           Effect.promise(async () =>
             Program.readings(parts, await assemble(resolved(parts))),
