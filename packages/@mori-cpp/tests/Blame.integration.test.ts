@@ -60,6 +60,23 @@ Vitest.describe("an error in a C++ program", () => {
     Vitest.expect(await stopped([code, ...others])).toEqual([0]);
   });
 
+  Vitest.it.each([
+    "template <class T> constexpr int many = 1",
+    "template <class T> using Same = T",
+    "namespace short_name = std",
+  ])("stops %s, which has no semicolon, and not the cell below", async (code) => {
+    const assembly = await Program.assemble(
+      partsOf([code, "int y = 7;", "enum { z = 7 };\nz"]),
+      Compiler.nowhere,
+    );
+    const place = { line: 0, character: code.length };
+
+    Vitest.expect([...assembly.errors]).toMatchObject([
+      ["0", [{ message: "Expected ';'", range: { start: place } }]],
+    ]);
+    Vitest.expect(assembly.skipped.size).toBe(0);
+  });
+
   Vitest.it("stops the macro that breaks another cell, and not that cell", async () => {
     const macro = "#define T 5\nint y = T;";
 

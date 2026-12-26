@@ -322,6 +322,31 @@ export async function assemble(
     const outcome = await Compiler.compile(units, state);
 
     if (outcome.kind === "built") {
+      const read = new Set(outcome.facts.cells.map(({ id }) => id));
+      const lost = rest.findIndex(({ id }) => !read.has(id));
+      const open = rest[lost - 1];
+
+      // The compiler skips the body of a template to its semicolon, also into the next cell.
+      if (open !== undefined) {
+        const lines = open.code.trimEnd().split("\n");
+
+        errors.set(open.id, [
+          diagnostic(
+            {
+              file: open.id,
+              line: lines.length,
+              col: Buffer.byteLength(lines.at(-1) ?? "") + 1,
+              severity: "error",
+              message: "expected ';'",
+              notes: [],
+            },
+            open.code,
+            null,
+          ),
+        ]);
+        rest = rest.filter(({ id }) => id !== open.id);
+        continue;
+      }
       if (proven.size > enough) {
         proven.clear();
       }
