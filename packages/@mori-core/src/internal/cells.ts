@@ -63,6 +63,7 @@ export interface Options<C extends Cells.Cell> {
   };
   readonly parse: (code: string) => C;
   readonly graph: Omit<Graph.Options, "spool">;
+  readonly refine?: Cells.Spec<C>["refine"];
   readonly launch: Cells.Spec<C>["launch"];
   readonly fingerprint: (code: string) => string;
   readonly onCellChange: "autorun" | "lazy";
@@ -90,10 +91,44 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
   Effect.fnUntraced(function* (ctx) {
     const scope = yield* Scope.Scope;
     const report = (event: Backend.Event) => Effect.runSync(ctx.report(event));
+    /** The last readings that `refine` gave, each with the code it is of. */
+    let refined: ReadonlyMap<string, { readonly code: string; readonly cell: C }> =
+      new Map();
+    /** A cell's reading: the refined one while its code is the same, or else its own. */
+    const readingOf = ({ id, code }: Document.Cell): C | undefined => {
+      const known = refined.get(id);
+
+      if (known?.code === code) {
+        return known.cell;
+      }
+      try {
+        return options.parse(code);
+      } catch {
+        return undefined;
+      }
+    };
     const analyze = (document: Document.State) =>
-      Graph.analyze(document, options.parse, {
-        ...options.graph,
-        spool: options.spool !== undefined,
+      Graph.analyze(
+        document,
+        options.refine === undefined
+          ? options.parse
+          : new Map(
+              [...document.cells.values()].flatMap((cell) => {
+                const reading = readingOf(cell);
+
+                return reading === undefined ? [] : [[cell.id, reading] as const];
+              }),
+            ),
+        { ...options.graph, spool: options.spool !== undefined },
+      );
+    /** The cells of a document as an engine takes them when it reads them together. */
+    const partsOf = (document: Document.State): ReadonlyArray<Cells.Part<C>> =>
+      [...document.cells.values()].flatMap(({ id, code }) => {
+        try {
+          return [{ id, code, cell: options.parse(code) }];
+        } catch {
+          return [];
+        }
       });
     /** A failed outcome for an error the session reported, or a refused transfer. */
     const thrown = (
@@ -145,6 +180,31 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
         committed = document;
       }
     };
+
+    /** Reads the cells of `document` together, for an engine whose cells need it. */
+    const refine = (document: Document.State): Effect.Effect<void> =>
+      Effect.suspend(() => {
+        const read = current?.session?.refine ?? options.refine;
+
+        if (read === undefined) {
+          return Effect.void;
+        }
+
+        return Effect.flatMap(read(partsOf(document)), (readings) =>
+          Effect.sync(() => {
+            // A reading that took long gives way to the one of a later revision.
+            if (document.version >= committed.version) {
+              refined = new Map(
+                [...document.cells.values()].flatMap(({ id, code }) => {
+                  const cell = readings.get(id);
+
+                  return cell === undefined ? [] : [[id, { code, cell }] as const];
+                }),
+              );
+            }
+          }),
+        );
+      });
 
     /** Removes `names` from the namespace of a runtime's session, if one runs. */
     const forget = ({ session }: Runtime<C>, names: ReadonlyArray<string>) =>
@@ -393,6 +453,7 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
       } else if (form === null) {
         ({ result } = yield* running.run({
           executionId,
+          id: cell.id,
           token,
           code: cell.code,
           cell: parsed,
@@ -453,9 +514,11 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
     const runCells = Effect.fnUntraced(function* (run: Backend.CellRun, work: Work<C>) {
       const { runtime } = work;
       const { results } = runtime;
-      const graph = analyze(run.document);
 
       seen(run.document);
+      yield* refine(run.document);
+      const graph = analyze(run.document);
+
       yield* prune(runtime, run.document, graph);
       const cells = Graph.plan(run, graph, results, options.onCellChange);
       const executions = cells.map((cell) => ({
@@ -480,6 +543,12 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
       yield* forget(runtime, results.release(new Set(cells.map((cell) => cell.id))));
       retire(runtime, (_value, name) => rebound.has(name));
       report(Backend.Event.Planned({ runId: run.runId, executions }));
+      yield* (
+        runtime.session?.plan?.(
+          partsOf(run.document),
+          cells.map(({ id }) => id),
+        ) ?? Effect.void
+      );
       const ended = new Map<string, Graph.Skip>();
       let outcome: Runner.Outcome = "succeeded";
 
@@ -581,6 +650,7 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
       const { result, updated } = running
         ? yield* running.run({
             executionId,
+            id: null,
             token: work.token,
             code: run.code,
             cell: parsed,
@@ -842,11 +912,17 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
       forget: tables.forget,
       analyze: (document) =>
         Effect.suspend(() => {
-          const graph = analyze(document);
-
           seen(document);
 
-          return pruneDeleted.pipe(Effect.as(graph.cells));
+          return refine(document).pipe(
+            Effect.andThen(
+              Effect.suspend(() => {
+                const graph = analyze(document);
+
+                return pruneDeleted.pipe(Effect.as(graph.cells));
+              }),
+            ),
+          );
         }),
       save: options.save,
     };

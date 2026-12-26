@@ -89,6 +89,8 @@ export interface Cell {
   readonly sites?: ReadonlyMap<string, Range> | undefined;
   /** The error that keeps the cell from running, whether or not it parsed. */
   readonly error: Diagnostic | null;
+  /** Findings that a reader should see and that keep nothing from running. */
+  readonly findings?: ReadonlyArray<Diagnostic> | undefined;
   /** The transfer or live form the cell is, or null for ordinary code. */
   readonly form: Form | null;
 }
@@ -185,6 +187,7 @@ export function analyze<C extends Cell>(
     parents.set(id, [...from]);
     diagnostics.set(id, [
       ...(parsed?.error ? [parsed.error] : []),
+      ...(parsed?.findings ?? []),
       ...(parsed?.form?.kind === "live" && parsed.form.problem !== null
         ? [error(options.source, "invalid-live-value", parsed.form.problem, null)]
         : []),
