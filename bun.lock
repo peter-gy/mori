@@ -145,6 +145,16 @@
         "@marimo-team/client": "file:../../vendor/client",
       },
     },
+    "packages/@mori-cpp": {
+      "name": "@mori/cpp",
+      "dependencies": {
+        "@mori/core": "workspace:*",
+        "@mori/design": "workspace:*",
+        "@mori/protocol": "workspace:*",
+        "@mori/relations": "workspace:*",
+        "effect": "4.2.1",
+      },
+    },
     "packages/@mori-design": {
       "name": "@mori/design",
       "dependencies": {
@@ -484,6 +494,8 @@
     "@mori/compose": ["@mori/compose@workspace:packages/@mori-compose"],
 
     "@mori/core": ["@mori/core@workspace:packages/@mori-core"],
+
+    "@mori/cpp": ["@mori/cpp@workspace:packages/@mori-cpp"],
 
     "@mori/design": ["@mori/design@workspace:packages/@mori-design"],
 
