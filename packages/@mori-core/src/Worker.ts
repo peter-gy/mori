@@ -159,8 +159,9 @@ async function spawn(url: URL, grace: number, handlers: Handlers): Promise<Super
   let timer: NodeJS.Timeout | undefined;
   let current: Launched | null = null;
   let saved: Saved | null = null;
-  /** What the worker was sent while it is busy, which it reads once its execution ends. */
-  let unread: Array<Request> = [];
+  /** What the worker was told that no saved namespace has yet, by its number. */
+  let told: Array<{ readonly number: number; readonly request: Request }> = [];
+  let tellings = 0;
   /** The last worker's replacement, which a stop waits for. */
   let replacing: Promise<void> = Promise.resolve();
 
@@ -168,7 +169,10 @@ async function spawn(url: URL, grace: number, handlers: Handlers): Promise<Super
     const waiting = pending;
 
     pending = null;
-    unread = [];
+    if (saved === null) {
+      // A worker that saves nothing has no successor to tell again.
+      told = [];
+    }
     clearTimeout(timer);
     timer = undefined;
     waiting?.resolve(done);
@@ -227,6 +231,7 @@ async function spawn(url: URL, grace: number, handlers: Handlers): Promise<Super
             break;
           case "saved":
             saved = { state: reply.state, lock: new Int32Array(reply.lock) };
+            told = told.filter(({ number }) => number > reply.seen);
             break;
           case "done":
             if (
@@ -263,47 +268,38 @@ async function spawn(url: URL, grace: number, handlers: Handlers): Promise<Super
 
   current = first;
 
-  /** What to send the next worker, while one takes over from a worker that ended. */
-  let successor: { readonly requests: Array<Request> } | null = null;
-
   /**
    * Sends a request that no reply answers, once there is a worker to take it.
    *
-   * A busy worker reads it after its execution. If that never ends, the next worker gets
-   * it instead.
+   * A worker can end before it reads the request, or before it saves what came of it. The
+   * next one is then told again.
    */
   const tell = (request: Request) => {
-    if (successor === null) {
-      current?.worker.postMessage(request);
-      if (pending !== null) {
-        unread.push(request);
-      }
-    } else {
-      successor.requests.push(request);
-    }
+    told.push({ number: ++tellings, request });
+    current?.worker.postMessage(request);
   };
 
   /** Starts a worker from what the one before it saved, and then ends its execution. */
   const succeed = async (ended: Promise<number>, kept: Saved) => {
-    const { requests } = (successor = { requests: unread });
-
     try {
       await ended;
       Atomics.store(kept.lock, 0, lock.free);
       const next = await launch();
 
-      successor = null;
       if (stopping) {
         await next.worker.terminate();
         return;
       }
       current = next;
-      for (const request of requests) {
-        next.worker.postMessage(request);
+      const again = told;
+
+      told = [];
+      tellings = 0;
+      for (const { request } of again) {
+        tell(request);
       }
       settle(cancelled);
     } catch (error) {
-      successor = null;
       settle(cancelled);
       if (!stopping) {
         handlers.exit(message(error));

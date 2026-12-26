@@ -14,13 +14,14 @@
  * it deleted the reader, the reader that came back is another cell, which shows no result
  * of a run that was accepted before.
  *
- * @covers packages/@mori-core/src/internal/cells.ts#backend.commitBinding 0a3f7db56484e511
+ * @covers packages/@mori-core/src/internal/cells.ts#backend.commitBinding cbf0fae13b682a96
+ * @covers packages/@mori-core/src/internal/cells.ts#assign bdda8c631366997f
  * @covers packages/@mori-core/src/internal/cells.ts#rerun b083d6fc8799b109
- * @covers packages/@mori-core/src/internal/cells.ts#evaluate 37277ccab6b88c5a
+ * @covers packages/@mori-core/src/internal/cells.ts#evaluate 03852856b0df849c
  * @covers packages/@mori-core/src/Notebook.ts#reserve 37c568c37ba661b3
  * @covers packages/@mori-core/src/Notebook.ts#schedule 31ec4fc05f0ff39a
  * @bounds one live value with one reader, two commits, one edit that changes another cell or deletes the reader, its undo, one rerun of the live cell
- * @omits cancelled and failed runs, which leave the reader without a current result, and the binding's own revision, which `BindingCommit` checks, and a cell that reads a value it declares itself, which stands for one more reader and compares what it ran with before it binds, as `State.integration.test.ts` of @mori/cpp checks
+ * @omits cancelled and failed runs, which leave the reader without a current result, and the binding's own revision, which `BindingCommit` checks, and a cell that declares the value among other code. It compares what it ran with once it ended, and then is one more reader or assigns the new value in the step that binds the name, as `State.integration.test.ts` of @mori/cpp checks
  * @mutation updatesFirst currentReaderReadTheValue the revision advances before the namespace holds the value
  * @mutation asksOnce lastValueReachesItsReader a run the notebook declined is not asked for again
  * @mutation sharesBegunRun lastValueReachesItsReader a request is answered with a run that already began

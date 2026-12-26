@@ -186,13 +186,17 @@ export const Reply = Schema.Union([
   }),
   /**
    * Another worker can continue from `state`, which holds the namespace as it was before
-   * the execution in progress. The worker changes what `state` refers to only through
-   * {@link save}, which holds `lock`.
+   * the execution in progress. The worker sends it before it starts anything that can take
+   * long and before it reports a cell that succeeded, unless nothing changed since the
+   * last one. It changes what `state` refers to only through {@link save}, which holds
+   * `lock`.
    */
   Schema.Struct({
     kind: Schema.Literal("saved"),
     state: Schema.Unknown,
     lock: Schema.instanceOf(SharedArrayBuffer),
+    /** How many `assign` and `forget` requests this worker had received by then. */
+    seen: Schema.Number,
   }),
   /** The shared console memory holds text the host has not read, or is full. */
   Schema.Struct({ kind: Schema.Literal("console") }),
