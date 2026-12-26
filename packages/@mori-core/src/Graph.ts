@@ -468,6 +468,15 @@ export class Results {
       readonly inputs: Inputs;
     }
   >();
+  /** What each skipped cell read when the last run that planned it skipped it. */
+  readonly #skipped = new Map<
+    string,
+    {
+      readonly fingerprint: string;
+      readonly created: number;
+      readonly names: ReadonlySet<string>;
+    }
+  >();
 
   /** The revision `name` holds, or undefined while it is unbound. */
   revision(name: string): Protocol.Revision | undefined {
@@ -513,10 +522,40 @@ export class Results {
     });
   }
 
+  /** Records that a run skipped `cell`, which read `names` then. */
+  skip(cell: Document.Cell, names: Iterable<string>): void {
+    this.#skipped.set(cell.id, {
+      fingerprint: cell.code_fingerprint,
+      created: cell.created,
+      names: new Set(names),
+    });
+  }
+
+  /**
+   * The cells of `document` that a run skipped with the code they have, each with what it
+   * read then.
+   *
+   * An engine may read more into a cell while another one is broken, such as a name that
+   * only its text mentions. It no longer refers to that name once the other cell is
+   * mended, but still waits for it.
+   */
+  waiting(document: Document.State): Map<string, ReadonlySet<string>> {
+    return new Map(
+      [...this.#skipped].flatMap(([id, { fingerprint, created, names }]) => {
+        const cell = document.cells.get(id);
+
+        return cell?.code_fingerprint === fingerprint && cell.created === created
+          ? [[id, names] as const]
+          : [];
+      }),
+    );
+  }
+
   /** Drops the results of cells a run plans, whose executions retire, with their names. */
   release(cellIds: ReadonlySet<string>): Array<string> {
     for (const id of cellIds) {
       this.#read.delete(id);
+      this.#skipped.delete(id);
     }
 
     return this.#unbind((_name, owner) => cellIds.has(owner.id));
@@ -536,6 +575,11 @@ export class Results {
         this.#read.delete(id);
       }
     }
+    for (const [id, { created }] of this.#skipped) {
+      if (!holds(id, created)) {
+        this.#skipped.delete(id);
+      }
+    }
 
     return this.#unbind(
       (name, owner) =>
@@ -549,6 +593,7 @@ export class Results {
     this.#owners.clear();
     this.#revisions.clear();
     this.#read.clear();
+    this.#skipped.clear();
   }
 
   /**
@@ -626,7 +671,7 @@ export class Results {
 
 /**
  * The cells a run evaluates, in order: the requested ones, with `autorun` the cells that
- * read from them, and every ancestor whose result is not current or that reads from a
+ * read from them or were skipped while they did, and every ancestor whose result is not current or that reads from a
  * cell the run evaluates.
  */
 export function plan(
@@ -635,10 +680,21 @@ export function plan(
   results: Results,
   onCellChange: "autorun" | "lazy",
 ): Array<Document.Cell> {
-  const selected = new Set<string>([
-    ...run.cellIds,
-    ...(onCellChange === "autorun" ? descendants(graph, run.cellIds) : []),
-  ]);
+  const selected = new Set<string>(run.cellIds);
+
+  if (onCellChange === "autorun") {
+    const waiting = results.waiting(run.document);
+
+    for (let next = [...selected]; next.length > 0;) {
+      const reached = [...next, ...descendants(graph, next)];
+      const defs = reached.flatMap((id) => graph.cells[id]?.defs ?? []);
+
+      reached.forEach((id) => selected.add(id));
+      next = [...waiting].flatMap(([id, names]) =>
+        !selected.has(id) && defs.some((name) => names.has(name)) ? [id] : [],
+      );
+    }
+  }
   const isCurrent = results.currency(run.document, graph, selected);
 
   // Only outdated ancestors join, so what the rule answered so far stays right.

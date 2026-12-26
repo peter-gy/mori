@@ -810,6 +810,7 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
 
         if (skip !== undefined) {
           ended.set(cell.id, skip);
+          results.skip(cell, analysis?.refs ?? []);
           complete(
             cell,
             executionId,

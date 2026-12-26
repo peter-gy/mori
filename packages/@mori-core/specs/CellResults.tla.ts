@@ -16,13 +16,13 @@
  * @covers packages/@mori-core/src/internal/executions.ts#removeCell 1cf3d281529a98cc
  * @covers packages/@mori-core/src/internal/executions.ts#bind cfc7f1e0c38493eb
  * @covers packages/@mori-core/src/internal/executions.ts##settle bdfe9d2963c2c48e
- * @covers packages/@mori-core/src/internal/cells.ts#runCells ca2dcba3c27d9321
+ * @covers packages/@mori-core/src/internal/cells.ts#runCells 35ae089045f9f75d
  * @covers packages/@mori-core/src/internal/cells.ts#prune 34d3440625699c41
- * @covers packages/@mori-core/src/Graph.ts#Results 1f5290a607cafb8c
- * @covers packages/@mori-core/src/Graph.ts#plan 3c0070f3ec9828c6
+ * @covers packages/@mori-core/src/Graph.ts#Results 6419905f9404e876
+ * @covers packages/@mori-core/src/Graph.ts#plan a45e1d8e535211f0
  * @covers packages/@mori-core/src/Document.ts#commit 65f95975de539705
  * @bounds two cells, two runs, one deletion of `a` and one undo of it
- * @omits failed cells and `lazy` runs, which release results the same way, and the result a rerun replaces, which stays only until the rerun completes
+ * @omits failed and skipped cells and `lazy` runs, which release results the same way, and the result a rerun replaces, which stays only until the rerun completes
  * @omits a run that takes over a trial, whose names `CellTrial` follows
  * @mutation forgetsDeletions noResultOutlivesItsCell plan() retains a result for a cell deleted since the run was accepted
  * @mutation sameCellAgain engineReusesOnlyWhatTheStreamShows an undo brings a cell back with the `created` it had

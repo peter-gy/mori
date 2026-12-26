@@ -73,3 +73,44 @@ Vitest.it.each([1, 2, 3])("survives edits around it, seed %i", async (seed) => {
     await served.close();
   }
 });
+
+/** Cells that mention `side` where the compiler sees no use of it. */
+const mentions = {
+  macro: "#define wider(x) ((x) + side)",
+  template: "template <class T> T longer(T x) { return x + side; }",
+  excluded: "#if 0\nint never = side;\n#endif\nint always = 1;",
+  namesake: "enum class Part { top, side };",
+};
+
+Vitest.it("runs again once a cell that only its text mentions is mended", async () => {
+  const served = await open(implementation, {
+    "mended.cpp": cellFile("//")({
+      size: "int size = 2;",
+      side: "int side = size;",
+      ...mentions,
+    }),
+  });
+
+  try {
+    const notebook = await served.notebook("mended.cpp");
+    const ids = Object.keys(mentions);
+    const outcomes = async () => {
+      const state = await notebook.state();
+
+      return Object.fromEntries(ids.map((id) => [id, result(state, id).outcome?.kind]));
+    };
+    const all = (kind: string) => Object.fromEntries(ids.map((id) => [id, kind]));
+
+    await notebook.start();
+    await notebook.run("size", "side", ...ids);
+    Vitest.expect(await outcomes()).toEqual(all("succeeded"));
+    await notebook.replace("size", "int size = ;");
+    await notebook.run("size", "side", ...ids);
+    Vitest.expect(await outcomes()).toEqual(all("skipped"));
+    await notebook.replace("size", "int size = 3;");
+    await notebook.run("size");
+    Vitest.expect(await outcomes()).toEqual(all("succeeded"));
+  } finally {
+    await served.close();
+  }
+});

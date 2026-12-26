@@ -983,24 +983,33 @@ export const make =
                 : { reason: "disabled", cause: disabled };
 
             if (cause !== undefined) {
-              yield* results.complete(exec, {
-                kind: "skipped",
-                reason: cause.reason,
-                message:
-                  cause.reason === "disabled"
-                    ? "A cell this one reads from is disabled."
-                    : cause.reason === "manual"
-                      ? "A cell this one reads from waits for a cell that runs only when you run it."
-                      : "A cell this one reads from did not complete.",
-                related: [
-                  {
-                    cell_id: Protocol.Schemas.CellId.make(cause.cause),
-                    range: null,
-                    message: "Did not complete",
-                  },
-                  { cell_id: source.id, range: null, message: "Reads from it" },
-                ],
-              });
+              yield* results.complete(
+                exec,
+                {
+                  kind: "skipped",
+                  reason: cause.reason,
+                  message:
+                    cause.reason === "disabled"
+                      ? "A cell this one reads from is disabled."
+                      : cause.reason === "manual"
+                        ? "A cell this one reads from waits for a cell that runs only when you run it."
+                        : "A cell this one reads from did not complete.",
+                  related: [
+                    {
+                      cell_id: Protocol.Schemas.CellId.make(cause.cause),
+                      range: null,
+                      message: "Did not complete",
+                    },
+                    { cell_id: source.id, range: null, message: "Reads from it" },
+                  ],
+                },
+                Object.fromEntries(
+                  (run.analysis?.cells[cell]?.refs ?? []).map((name) => [
+                    name,
+                    results.binding(name)?.revision ?? null,
+                  ]),
+                ),
+              );
               continue;
             }
 

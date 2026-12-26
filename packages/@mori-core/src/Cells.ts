@@ -18,7 +18,9 @@
  * the previous executions of its cells, so their names leave the namespace then, and a
  * cell the run does not reach has no current result. A cell whose own diagnostic
  * blocks it fails, a cell whose parent failed or was skipped is skipped as
- * `upstream-failed`, and a disabled cell and the cells below it as `disabled`.
+ * `upstream-failed`, and a disabled cell and the cells below it as `disabled`. When
+ * dependents run automatically, a skipped cell also runs again with a cell that defines a
+ * name it read when it was skipped, though its code may be read differently by now.
  *
  * A result is current while its code is unchanged, every name it refers to holds the
  * revision it read, including names that were unbound, and it refers to the same
