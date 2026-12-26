@@ -57,8 +57,14 @@ const Lane = Schema.Struct({
     conflict: Schema.Boolean,
   }),
   out: Schema.Array(
-    Schema.Struct({ key: Schema.String, code: Schema.String, since: Schema.Number }),
+    Schema.Struct({
+      key: Schema.String,
+      code: Schema.String,
+      base: Schema.String,
+      since: Schema.Number,
+    }),
   ),
+  last: Schema.NullOr(Schema.String),
   refusal: Schema.NullOr(Schema.Struct({ code: Schema.String, error: Mistake })),
   after: Schema.Number,
   lost: Schema.NullOr(Schema.String),
