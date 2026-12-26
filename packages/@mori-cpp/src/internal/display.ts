@@ -10,6 +10,7 @@
 import * as Png from "@mori/core/Png";
 import * as Chart from "@mori/design/Chart";
 import * as Plot from "@mori/design/Plot";
+import type * as Results from "@mori/protocol/Results";
 import { present, renderColumns } from "@mori/relations/Html";
 import { marked } from "marked";
 import * as Values from "./values.ts";
@@ -100,38 +101,57 @@ const items = (value: Values.Value): ReadonlyArray<unknown> =>
       ? value.items.map((item) => (item.kind === "plain" ? item.value : null))
       : [];
 
-const draws = { bar: Plot.bar, line: Plot.line, scatter: Plot.scatter } as const;
+/** The number of one point of a chart, or null when it has none there. */
+export function numberOf(
+  { series }: Drawing,
+  at: number,
+  point: number,
+): number | null {
+  const values = series[at]?.values;
+  const value = values === undefined ? undefined : items(values)[point];
 
-function drawing({ series, x, options }: Drawing): string {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+/** A chart as data, which {@link Plot.chart} draws. */
+function chartOf({ series, x, options }: Drawing): Results.Chart {
   const columns = series.map(({ values }) => items(values));
   const across = items(x);
-  const length = Math.max(...columns.map((column) => column.length));
-  const rows = Array.from({ length }, (_, row) => ({
-    // Without x values a point goes by its number, from one as people count.
-    x: across.length === 0 ? row + 1 : across[row],
-    ...Object.fromEntries(columns.map((column, at) => [`y${at}`, column[row] ?? null])),
-  }));
+  const length = Math.max(0, ...columns.map((column) => column.length));
   const mark = options.get("mark");
-  const draw = mark === "bar" || mark === "scatter" ? draws[mark] : draws.line;
   const [first] = series;
   // One series names the chart, and several need a legend.
   const title = options.get("title") ?? (series.length === 1 ? first?.name : undefined);
-  const text = (name: string) => options.get(name) || undefined;
+  const texts = Object.entries({
+    title,
+    xlabel: options.get("xlabel"),
+    ylabel: options.get("ylabel"),
+  }).filter((entry): entry is [string, string] => Boolean(entry[1]));
 
-  return draw(rows, {
-    x: "x",
-    y: series.map((_, at) => `y${at}`),
-    labels: Object.fromEntries(series.map(({ name }, at) => [`y${at}`, name])),
-    ...definedOnly({
-      title: title || undefined,
-      xlabel: text("xlabel"),
-      ylabel: text("ylabel"),
+  return {
+    kind: "chart",
+    mark: mark === "bar" || mark === "scatter" ? mark : "line",
+    x: Array.from({ length }, (_, row) => {
+      const at = across[row];
+
+      // Without x values a point goes by its number, from one as people count.
+      return across.length === 0
+        ? row + 1
+        : typeof at === "string" || (typeof at === "number" && Number.isFinite(at))
+          ? at
+          : "";
     }),
-  });
-}
+    series: series.map(({ name }, at) => ({
+      name,
+      values: Array.from({ length }, (_, row) => {
+        const value = columns[at]?.[row];
 
-const definedOnly = (options: Readonly<Record<string, string | undefined>>) =>
-  Object.fromEntries(Object.entries(options).filter((entry) => entry[1] !== undefined));
+        return typeof value === "number" && Number.isFinite(value) ? value : null;
+      }),
+    })),
+    ...Object.fromEntries(texts),
+  };
+}
 
 /** A result in large type under its name. */
 const stat = (label: string, text: string) =>
@@ -167,16 +187,52 @@ function part(item: Item): string {
     case "image":
       return `<div><img alt="Drawing" src="data:image/png;base64,${png(item)}" style="display:block;max-width:100%;height:auto"></div>`;
     case "plot":
-      return `<div>${drawing(item)}</div>`;
+      return `<div>${Plot.chart(chartOf(item)).svg}</div>`;
   }
 }
 
-/** The output of a cell that showed `shown`. */
-export function output(all: ReadonlyArray<Item>) {
+/** The things among `all` that say something, which clients count as its parts. */
+export const visible = (all: ReadonlyArray<Item>) =>
   // The iterator that `v.erase(…)` returns is a value like any other, and says nothing.
-  const shown = all.filter(
-    (item) => item.kind !== "value" || item.value.kind !== "refused",
-  );
+  all.filter((item) => item.kind !== "value" || item.value.kind !== "refused");
+
+/** An item as data that a client draws. */
+function partOf(item: Item): Results.Part {
+  switch (item.kind) {
+    case "stat":
+      return { kind: "number", label: item.label, text: item.text };
+    case "plot":
+      return chartOf(item);
+    case "md":
+      return { kind: "media", mimetype: "text/markdown", data: item.text };
+    case "svg":
+      return { kind: "media", mimetype: "image/svg+xml", data: item.text };
+    case "html":
+      return { kind: "media", mimetype: "text/html", data: item.text };
+    case "image":
+      return { kind: "media", mimetype: "image/png", data: png(item) };
+    case "value":
+      return item.value.kind === "table"
+        ? { kind: "media", mimetype: "text/html", data: part(item) }
+        : {
+            kind: "media",
+            mimetype: "text/plain",
+            data: Values.describe(item.value, 10_000),
+          };
+  }
+}
+
+/** The output of a cell that showed `all`, with its numbers and charts as data. */
+export function output(all: ReadonlyArray<Item>) {
+  const shown = visible(all);
+
+  return shown.some(({ kind }) => kind === "stat" || kind === "plot")
+    ? { ...media(shown), parts: shown.map(partOf) }
+    : media(shown);
+}
+
+/** The media that shows `shown` in any client. */
+function media(shown: ReadonlyArray<Item>) {
   const [only, ...more] = shown;
 
   if (only === undefined) {
@@ -207,6 +263,8 @@ export function output(all: ReadonlyArray<Item>) {
     case "image":
       return { output: { mimetype: "image/png", data: png(only) } };
     case "plot":
-      return { output: { mimetype: "image/svg+xml", data: drawing(only) } };
+      return {
+        output: { mimetype: "image/svg+xml", data: Plot.chart(chartOf(only)).svg },
+      };
   }
 }

@@ -61,6 +61,7 @@ import type {
   Result,
   Run,
   Sample,
+  Solve,
   Variable,
   WorkerData,
 } from "./WorkerMessages.ts";
@@ -84,7 +85,8 @@ interface Handlers {
 type Execution =
   | Omit<typeof Run.Type, "epoch">
   | Omit<typeof Load.Type, "epoch">
-  | Omit<typeof Export.Type, "epoch">;
+  | Omit<typeof Export.Type, "epoch">
+  | Omit<typeof Solve.Type, "epoch">;
 
 /** How an execution ended, and the tracked values it changed. */
 interface Done {
@@ -547,6 +549,12 @@ export interface Session<C extends Cells.Cell> extends Cells.Session<C> {
   /** Keeps what the last trial did, or answers false when there is nothing to keep. */
   readonly keep: Effect.Effect<boolean>;
   readonly undo: Effect.Effect<void>;
+  /** Hands the worker a question whose answer arrives as the result's `json`. */
+  readonly ask: (question: {
+    readonly executionId: string;
+    readonly token: number;
+    readonly source: string;
+  }) => Effect.Effect<Cells.Result>;
 }
 
 /** Starts the worker of one runtime as its session, which closing the scope stops. */
@@ -607,6 +615,10 @@ export const session = <C extends Cells.Cell>(
         attempt: (execution) => run(execution, { trial: true }),
         keep: Effect.sync(() => worker.keep()),
         undo: Effect.sync(() => worker.undo()),
+        ask: ({ executionId, token, source }) =>
+          Effect.promise(() =>
+            worker.run({ kind: "solve", executionId, run: token, source }),
+          ).pipe(Effect.map((answer) => done("")(answer).result)),
         load: ({ executionId, token, name, cell, text }) =>
           Effect.promise(() =>
             worker.run({

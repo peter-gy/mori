@@ -526,9 +526,16 @@ function control(
   if (!(first < second) || !(step > 0)) {
     return "slider needs a min below its max and a step above zero";
   }
-  const range = { kind: "number", min: first, max: second, step } as const;
+  const range = {
+    kind: "number",
+    min: first,
+    max: second,
+    step,
+    // A step that the author did not ask for only paces the slider.
+    ...(fourth === undefined && { continuous: true as const }),
+  } as const;
   const start = typeof third === "number" ? third : (first + second) / 2;
-  const value = onGrid(start, first, second, step);
+  const value = fourth === undefined ? start : onGrid(start, first, second, step);
 
   return start < first || start > second || !Bindings.accepts(range, value)
     ? `slider cannot start at ${start}, which is outside ${first} to ${second}`

@@ -58,6 +58,7 @@
 import * as NodeCrypto from "node:crypto";
 import * as NodeFs from "node:fs/promises";
 import type * as Rows from "@mori/relations";
+import type * as Results from "@mori/protocol/Results";
 import type * as Syntax from "@mori/protocol/Syntax";
 import { Effect, Layer } from "effect";
 import type { Scope } from "effect";
@@ -71,6 +72,7 @@ import * as Host from "./Host.ts";
 import * as Memo from "./Memo.ts";
 import * as Protocol from "./Protocol.ts";
 import * as Runtime from "./internal/cells.ts";
+import type * as Search from "./Search.ts";
 import type * as Transfer from "./Transfer.ts";
 import type { ReadResult } from "./Value.ts";
 
@@ -96,6 +98,8 @@ export type Result =
       readonly status: "succeeded";
       /** The execution's output, or null when it shows nothing. */
       readonly output: Protocol.Media | null;
+      /** What the output shows as data, for an engine with {@link Session.solve}. */
+      readonly parts?: ReadonlyArray<Results.Part> | undefined;
       /** The rows of a table the output shows, which clients query. */
       readonly rows?: Rows.Snapshot | undefined;
       /** The names the execution bound, among the ones it was asked to bind. */
@@ -209,6 +213,36 @@ export interface Trials<C extends Cell> {
   readonly undo: Effect.Effect<void>;
 }
 
+/** What a {@link Session.solve} is asked, whose place only the engine reads. */
+export interface Question {
+  readonly executionId: Protocol.ExecutionId;
+  readonly token: number;
+  /** The cells between the input and the result, in order. The last one shows it. */
+  readonly cells: ReadonlyArray<{
+    readonly id: string;
+    /** The JSON of the live values the cell declares, by name. */
+    readonly live: ReadonlyMap<string, string>;
+  }>;
+  /** The number among the ones the last cell shows. */
+  readonly place: Results.Place;
+  readonly target: number;
+  /** How far from the target a result may lie, or null for what the result shows. */
+  readonly within: number | null;
+  readonly input: Search.Range & { readonly name: string; readonly value: number };
+}
+
+/** The value of an input that gives a wanted result, or why there is none. */
+export type Solved =
+  /** The answer, with the text that the cell shows for it. */
+  | (Extract<Search.Answer, Search.Point> & { readonly text: string })
+  | { readonly kind: "unrelated" }
+  | {
+      readonly kind: "refused";
+      readonly reason: Results.Reason;
+      /** What the program said. */
+      readonly detail?: string;
+    };
+
 /**
  * One runtime's evaluator, which holds the runtime's namespace.
  *
@@ -261,6 +295,12 @@ export interface Session<C extends Cell> {
   readonly interrupt?: Effect.Effect<void> | undefined;
   /** Stops the executions of the run `token` names. */
   readonly cancel?: ((token: number) => Effect.Effect<void>) | undefined;
+  /**
+   * Finds the value of an input that makes a cell show a number. It leaves nothing of the
+   * runs that takes, and answers null when it was stopped. Undefined for an engine that
+   * cannot.
+   */
+  readonly solve?: ((question: Question) => Effect.Effect<Solved | null>) | undefined;
   /** How an engine that is `reversible` tries a cell. */
   readonly trials?: Trials<C> | undefined;
 }
@@ -405,6 +445,7 @@ function backendOf<C extends Cell>(
     launch: spec.launch,
     fingerprint,
     reversible: engine.reversible === true,
+    solves: engine.solves === true,
     onCellChange: run.onCellChange,
     spool: run.spool,
     save: run.save,

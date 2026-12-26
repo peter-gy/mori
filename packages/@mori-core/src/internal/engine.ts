@@ -12,6 +12,7 @@
  *
  * @module
  */
+import type * as Results from "@mori/protocol/Results";
 import type * as Relations from "@mori/protocol/Relations";
 import type { ReadResult } from "../Value.ts";
 import {
@@ -114,6 +115,9 @@ export interface Engine {
   readonly execute: ((run: Backend.CodeRun) => Effect.Effect<void, Fault>) | undefined;
   readonly rehearse:
     | ((rehearsal: Backend.Rehearsal) => Effect.Effect<Backend.Rehearsed, Fault>)
+    | undefined;
+  readonly solve:
+    | ((question: Backend.Question) => Effect.Effect<Results.Solved, Fault>)
     | undefined;
   readonly interrupt: Effect.Effect<void, Fault>;
   readonly cancel: (runId: Protocol.RunId) => Effect.Effect<void, Fault>;
@@ -277,6 +281,7 @@ export const make = (
     const readValue = backend.readValue;
     const execute = backend.execute;
     const rehearse = backend.rehearse;
+    const solve = backend.solve;
     const analyze = backend.analyze;
     const save = backend.save;
 
@@ -287,6 +292,7 @@ export const make = (
         "runtime.execute": execute !== undefined,
         "mori.binding.commit": commitBinding !== undefined,
         "mori.cell.try": rehearse !== undefined,
+        "mori.result.solve": solve !== undefined,
         "mori.relation.export": exportRelation !== undefined,
         "mori.relation.query": queryRelation !== undefined,
         "mori.value.read": readValue !== undefined,
@@ -372,6 +378,11 @@ export const make = (
               call("rehearse", { cell_id: rehearsal.cellId }, () =>
                 rehearse(rehearsal),
               ),
+      solve:
+        solve === undefined
+          ? undefined
+          : (question) =>
+              call("solve", { cell_id: question.cellId }, () => solve(question)),
       interrupt: call("interrupt", {}, () => backend.interrupt),
       cancel: (runId) => call("cancel", { run_id: runId }, () => backend.cancel(runId)),
       replyInput: (inputId, value) =>

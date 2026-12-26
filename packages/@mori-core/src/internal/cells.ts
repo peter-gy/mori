@@ -6,6 +6,7 @@
  *
  * @module
  */
+import * as Results from "@mori/protocol/Results";
 import * as Bindings from "@mori/protocol/Bindings";
 import type * as Syntax from "@mori/protocol/Syntax";
 import {
@@ -107,6 +108,8 @@ export interface Options<C extends Cells.Cell> {
   readonly fingerprint: (code: string) => string;
   /** Whether sessions try cells, as `Engine.reversible` says. */
   readonly reversible: boolean;
+  /** Whether sessions find inputs, as `Engine.solves` says. */
+  readonly solves: boolean;
   readonly onCellChange: "autorun" | "lazy";
   readonly save?: Backend.Backend["save"];
   /** Where import and export forms reach values another engine owns. */
@@ -644,7 +647,23 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
 
       switch (result.status) {
         case "succeeded": {
-          display(work.runId, cell.id, executionId, result);
+          display(
+            work.runId,
+            cell.id,
+            executionId,
+            result.parts === undefined || result.output === null
+              ? result
+              : {
+                  ...result,
+                  output: Results.attach(result.output, {
+                    parts: result.parts,
+                    inputs:
+                      running?.solve === undefined
+                        ? []
+                        : leading(runtime, graph, cell.id),
+                  }),
+                },
+          );
 
           for (const variable of result.variables) {
             results.bind(variable.name, cell, executionId);
@@ -677,6 +696,49 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
 
       return result.status;
     });
+
+    /**
+     * The cells that turn the live value `name` into what `cellId` shows, in order, or
+     * null when it does not lead there or passes through another engine.
+     */
+    const between = (
+      { live }: Runtime<C>,
+      graph: Graph.Graph<C>,
+      name: string,
+      cellId: string,
+    ): ReadonlyArray<string> | null => {
+      const declared = live.get(name);
+      const readers = Object.keys(graph.cells).filter((id) =>
+        declared?.cellId === id
+          ? declared.read
+          : graph.cells[id]?.refs.includes(name) === true,
+      );
+      const below = new Set([...readers, ...Graph.descendants(graph, readers)]);
+      const slice = new Set([cellId]);
+
+      for (const id of slice) {
+        for (const parent of graph.cells[id]?.parents ?? []) {
+          if (below.has(parent)) {
+            slice.add(parent);
+          }
+        }
+      }
+
+      return declared === undefined ||
+        !below.has(cellId) ||
+        [...slice].some((id) => graph.sources.get(id)?.form !== null)
+        ? null
+        : Graph.topological(graph, slice, Object.keys(graph.cells));
+    };
+
+    /** The live numbers that lead to what `cellId` shows. */
+    const leading = (runtime: Runtime<C>, graph: Graph.Graph<C>, cellId: string) =>
+      [...runtime.live].flatMap(([name, { binding }]) =>
+        binding.control.kind === "number" &&
+        between(runtime, graph, name, cellId) !== null
+          ? [name]
+          : [],
+      );
 
     /** The JSON of the live values that the code of a cell declares. */
     const livesOf = (runtime: Runtime<C>, { lives = [] }: C) =>
@@ -1024,6 +1086,116 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
           );
     });
 
+    /** Finds the value of a live number that gives a result. */
+    const solve = Effect.fnUntraced(function* (question: Backend.Question) {
+      const { document, cellId, place, target, within } = question;
+      const graph = analyze(document);
+      const runtime = current;
+      const session = runtime?.session;
+      const inputs = runtime === null ? [] : leading(runtime, graph, cellId);
+      const refuse = (
+        reason: Results.Reason,
+        message: string,
+      ): typeof Results.Solved.Type => ({ kind: "refused", reason, message, inputs });
+      const [only, ...more] = question.input === null ? inputs : [question.input];
+      const held = only === undefined ? undefined : runtime?.live.get(only);
+
+      if (only !== undefined && more.length > 0) {
+        return refuse(
+          "several-inputs",
+          `Several inputs lead to this result. Name one of ${inputs.join(", ")}`,
+        );
+      }
+      if (
+        runtime === null ||
+        !session?.solve ||
+        only === undefined ||
+        held === undefined ||
+        !inputs.includes(only) ||
+        held.binding.control.kind !== "number" ||
+        typeof held.binding.value !== "number"
+      ) {
+        return refuse(
+          "no-input",
+          only === undefined
+            ? "No input leads to this result"
+            : `${held?.binding.label ?? only} does not lead to this result`,
+        );
+      }
+      const { control, value } = held.binding;
+      const name = held.binding.label ?? only;
+      const cells = between(runtime, graph, only, cellId) ?? [];
+      const isCurrent = runtime.results.currency(document, graph);
+
+      yield* free(runtime);
+      if (!cells.every(isCurrent) || current !== runtime) {
+        return refuse("outdated", "This result is out of date. Run its cell again");
+      }
+      const solved = yield* session.solve({
+        executionId: Ids.execution(),
+        token: ++token,
+        cells: cells.map((id) => {
+          const source = graph.sources.get(id);
+
+          return {
+            id,
+            live: source === undefined ? new Map() : livesOf(runtime, source),
+          };
+        }),
+        place,
+        target,
+        within,
+        input: {
+          name: only,
+          value,
+          min: control.min,
+          max: control.max,
+          step: control.step,
+          continuous: control.continuous === true,
+        },
+      });
+
+      if (solved === null) {
+        return { kind: "stopped" } as const;
+      }
+      switch (solved.kind) {
+        case "unrelated":
+          return {
+            kind: "unrelated",
+            input: only,
+            message: `${name} does not change this result`,
+          } as const;
+        case "refused":
+          return refuse(
+            solved.reason,
+            {
+              outdated: "This result is out of date. Run its cell again",
+              "no-number": "This result has no number to move",
+              "no-input": `${name} does not lead to this result`,
+              "several-inputs": "Several inputs lead to this result",
+              fails: `A cell fails on the way: ${solved.detail ?? ""}`,
+              "too-long": "The cells take too long to look for an input",
+              varies: "This result differs each time it runs, so no input gives it",
+            }[solved.reason],
+          );
+        default: {
+          const { kind, input, result, text } = solved;
+          const found = { input: only, value: input, result, text };
+
+          return kind === "found"
+            ? { kind, ...found }
+            : {
+                kind,
+                ...found,
+                message:
+                  kind === "closest"
+                    ? `${text} is the closest ${name} can reach`
+                    : `The ${kind} ${name} can reach is ${text}`,
+              };
+        }
+      }
+    });
+
     const execute = Effect.fnUntraced(function* (run: Backend.CodeRun, work: Work<C>) {
       const { runtime } = work;
       const { results } = runtime;
@@ -1338,6 +1510,9 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
         ),
       runCells: (run) => accept(run.runId, (work) => runCells(run, work)),
       rehearse: options.reversible ? rehearse : undefined,
+      solve: options.solves
+        ? (question) => runner.whenIdle(solve(question))
+        : undefined,
       execute: (run) => accept(run.runId, (work) => execute(run, work)),
       cancel,
       interrupt,

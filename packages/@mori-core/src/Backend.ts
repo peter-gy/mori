@@ -44,6 +44,7 @@
  * @module
  */
 import type { Declaration } from "@mori/protocol/Bindings";
+import type * as Results from "@mori/protocol/Results";
 import type * as Relations from "@mori/protocol/Relations";
 import type * as Syntax from "@mori/protocol/Syntax";
 import type { ReadResult } from "./Value.ts";
@@ -336,6 +337,18 @@ export type Rehearsed = Data.TaggedEnum<{
 /** Constructors and matchers for {@link Rehearsed}. */
 export const Rehearsed = Data.taggedEnum<Rehearsed>();
 
+/** A result to find the input for. */
+export interface Question {
+  readonly document: Document.State;
+  readonly cellId: Protocol.CellId;
+  readonly place: Results.Place;
+  readonly target: number;
+  /** How far from the target will do, or null for what the result shows. */
+  readonly within: number | null;
+  /** The binding to move, or null when just one leads to the result. */
+  readonly input: string | null;
+}
+
 /** Content a save hands back for the notebook to adopt. */
 export type Saved =
   | {
@@ -505,6 +518,13 @@ export interface Backend<Prepared = void> {
    */
   readonly rehearse?:
     | ((rehearsal: Rehearsal) => Effect.Effect<Rehearsed, BackendError>)
+    | undefined;
+  /**
+   * Finds the value of a binding that gives a result, without a trace. The notebook asks
+   * one question at a time, once its runs are done.
+   */
+  readonly solve?:
+    | ((question: Question) => Effect.Effect<Results.Solved, BackendError>)
     | undefined;
   /**
    * Evaluates scratch code against the runtime's values, ending with `RunDone`.

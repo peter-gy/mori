@@ -3,6 +3,7 @@
  *
  * @module
  */
+import * as Results from "@mori/protocol/Results";
 import { Schema } from "effect";
 
 /** One cell's code in a program. Its version changes with the code. */
@@ -150,3 +151,39 @@ export const Program = Schema.Struct({
   /** The value of the variable that {@link Task} fills. */
   incoming: Schema.optionalKey(Schema.Uint8Array),
 });
+
+/** Which value of an input makes a cell show a number. */
+export const Question = Schema.Struct({
+  /** The cells between the input and the result, in order. The last one shows it. */
+  cells: Schema.Array(Schema.Struct({ cell: Schema.String, lives: Task.fields.lives })),
+  place: Results.Place,
+  target: Schema.Number,
+  /** How far from the target will do, or null for what the result shows. */
+  within: Schema.NullOr(Schema.Number),
+  input: Schema.Struct({
+    name: Schema.String,
+    value: Schema.Number,
+    min: Schema.Number,
+    max: Schema.Number,
+    step: Schema.Number,
+    continuous: Schema.Boolean,
+  }),
+});
+
+export type Question = typeof Question.Type;
+
+/** The answer to a {@link Question}. */
+export const Solved = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literals(["found", "closest", "most", "least"]),
+    input: Schema.Number,
+    result: Schema.Number,
+    text: Schema.String,
+  }),
+  Schema.Struct({ kind: Schema.Literal("unrelated") }),
+  Schema.Struct({
+    kind: Schema.Literal("refused"),
+    reason: Results.Reason,
+    detail: Schema.optionalKey(Schema.String),
+  }),
+]);

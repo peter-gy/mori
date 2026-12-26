@@ -50,6 +50,7 @@ import type * as Bindings from "@mori/protocol/Bindings";
 import type * as Config from "@mori/protocol/Config";
 import type * as Guide from "@mori/protocol/Guide";
 import type * as Relations from "@mori/protocol/Relations";
+import type * as Results from "@mori/protocol/Results";
 import type * as Trials from "@mori/protocol/Trials";
 import type * as Backend from "./Backend.ts";
 import type * as Feature from "./Feature.ts";
@@ -92,6 +93,7 @@ export const operations = [
   "mori.notebook.configure",
   "mori.binding.commit",
   "mori.cell.try",
+  "mori.result.solve",
   "mori.value.read",
 ] as const;
 
@@ -442,6 +444,17 @@ export interface Interface {
   readonly tryCell: (
     call: Call<Trials.Try & { readonly id: Protocol.CellId }>,
   ) => Effect.Effect<Trials.Tried, Failure<"tryCell">>;
+  /** Finds the input that gives a result, and changes nothing. */
+  readonly solve: (
+    notebookId: Protocol.NotebookId,
+    question: Results.Solve,
+  ) => Effect.Effect<
+    Results.Solved,
+    | Protocol.Problems.NotFoundProblem
+    | Protocol.Problems.InternalProblem
+    | Protocol.Problems.ForbiddenProblem
+    | Effect.Error<ReturnType<Notebook.Interface["solve"]>>
+  >;
   readonly reply: (
     call: Call<{ readonly inputId: string; readonly value: string }>,
   ) => Effect.Effect<Protocol.Input, Failure<"replyInput">>;
@@ -1150,6 +1163,14 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
       }),
     mutate: ({ operation, notebookId, key, payload }, work, hooks) =>
       mutate(operation, notebookId, key, payload, work, hooks),
+    solve: (notebookId, question) =>
+      Effect.andThen(
+        Idempotency.check(capabilities, {
+          operation: "mori.result.solve",
+          notebookId,
+        }),
+        withNotebook(notebookId, (handle) => handle.solve(question)),
+      ),
     queryRelation: (notebookId, executionId, revision, query) =>
       Effect.andThen(
         Idempotency.check(capabilities, {

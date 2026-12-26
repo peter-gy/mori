@@ -42,11 +42,13 @@ export interface Options {
   readonly files: Map<string, Uint8Array>;
   /** Takes what the program writes to standard output (1) and standard error (2). */
   readonly write: (stream: 1 | 2, bytes: Uint8Array) => void;
+  /** Hears that the program asks for something that differs from run to run. */
+  readonly varies?: (what: "clock" | "random numbers" | "files") => void;
 }
 
 /** Builds the functions a module imports from `wasi_snapshot_preview1`, for a program whose memory `memory` gives, once it has one. */
 export function make(options: Options, memory: () => WebAssembly.Memory) {
-  const { args, files, write } = options;
+  const { args, files, write, varies = () => {} } = options;
   const open = new Map<number, File>();
   let next = 4;
 
@@ -140,14 +142,18 @@ export function make(options: Options, memory: () => WebAssembly.Memory) {
     },
     environ_get: () => errno.success,
     clock_res_get: (_clock: number, at: number) => wide(at, 1000n),
-    clock_time_get: (clock: number, _precision: bigint, at: number) =>
-      wide(
+    clock_time_get: (clock: number, _precision: bigint, at: number) => {
+      varies("clock");
+
+      return wide(
         at,
         clock === 0
           ? BigInt(Date.now()) * 1_000_000n
           : BigInt(Math.round(performance.now() * 1_000_000)),
-      ),
+      );
+    },
     random_get: (at: number, size: number) => {
+      varies("random numbers");
       bytes(at, size).set(NodeCrypto.randomBytes(size >>> 0));
 
       return errno.success;

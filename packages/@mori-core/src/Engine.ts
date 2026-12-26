@@ -83,6 +83,12 @@ export interface Engine {
    * behind. Its sessions have `Cells.Trials`. Defaults to false.
    */
   readonly reversible?: boolean | undefined;
+  /**
+   * Whether the engine finds the input that gives a result, by running the cells between
+   * the two many times where nobody sees it. Its sessions have `Cells.Session.solve`.
+   * Defaults to false.
+   */
+  readonly solves?: boolean | undefined;
   /** What an agent needs to know about the engine's documents, as Markdown. */
   readonly guides: {
     /**

@@ -20,10 +20,15 @@ const NumberControl = Schema.Struct({
   }),
   max: Schema.Finite.annotateKey({ description: "The greatest value, inclusive." }),
   step: Schema.Finite.check(Schema.isGreaterThan(0)).annotateKey({
-    description: "The distance between two values. Every value is `min + k × step`.",
+    description:
+      "The distance between two values. Every value is `min + k × step`, unless the control is `continuous`.",
+  }),
+  continuous: Schema.optionalKey(Schema.Literal(true)).annotateKey({
+    description:
+      "Present when any value between the bounds will do, and `step` only paces a control that moves in steps.",
   }),
 })
-  .annotate({ description: "A finite number on a grid between two bounds." })
+  .annotate({ description: "A finite number between two bounds, on a grid or not." })
   .check(Schema.makeFilter((range) => range.min <= range.max))
   .annotate({ identifier: "MoriNumberControl" });
 
@@ -63,7 +68,8 @@ export function accepts(control: Control, value: Schema.Json): boolean {
         Number.isFinite(value) &&
         value >= control.min &&
         value <= control.max &&
-        NumberGrid.contains(value, control.min, control.step)
+        (control.continuous === true ||
+          NumberGrid.contains(value, control.min, control.step))
       );
     case "text":
       return typeof value === "string";

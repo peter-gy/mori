@@ -30,6 +30,7 @@ import files from "./extensions/files.ts";
 import guide from "./extensions/guide.ts";
 import output from "./extensions/output.ts";
 import relations from "./extensions/relations.ts";
+import results from "./extensions/results.ts";
 import sql from "./extensions/sql.ts";
 import syntax from "./extensions/syntax.ts";
 import values from "./extensions/values.ts";
@@ -43,6 +44,7 @@ const core = [
   output,
   bindings,
   cells,
+  results,
   config,
   guide,
   syntax,
