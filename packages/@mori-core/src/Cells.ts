@@ -64,7 +64,7 @@ import * as CellFile from "./CellFile.ts";
 import type * as Console from "./Console.ts";
 import * as Engine from "./Engine.ts";
 import * as FileHost from "./FileHost.ts";
-import type * as Graph from "./Graph.ts";
+import * as Graph from "./Graph.ts";
 import * as Host from "./Host.ts";
 import * as Memo from "./Memo.ts";
 import * as Protocol from "./Protocol.ts";
@@ -384,12 +384,12 @@ export function implement<C extends Cell>(
   const settled = settle(engine, spec);
   const { parse, fingerprint, describe } = settled;
   const format = CellFile.make(spec.comment);
-  /** The form of a cell, or null for one that does not parse, which its analysis reports. */
-  const formOf = (code: string) => {
+  /** A cell's reading, or undefined for one that does not parse, which its analysis reports. */
+  const readingOf = (code: string) => {
     try {
-      return parse(code).form;
+      return parse(code);
     } catch {
-      return null;
+      return undefined;
     }
   };
 
@@ -426,11 +426,15 @@ export function implement<C extends Cell>(
     forms: {
       ...spec.forms,
       isForm: (code) => {
-        const kind = formOf(code)?.kind;
+        const kind = readingOf(code)?.form?.kind;
 
         return kind === "load" || kind === "export";
       },
-      declares: (code) => formOf(code)?.kind === "live",
+      declares: (code) => {
+        const reading = readingOf(code);
+
+        return reading === undefined ? [] : Graph.livesOf(reading);
+      },
     },
     examples: spec.examples && FileHost.copy(spec.examples),
     requires: spec.requires,

@@ -313,7 +313,7 @@ export const forms: Engines.Forms = {
       : failing("load", name, noSpool),
   export: (name) => failing("export", name, noSpool),
   isForm: (body) => /^# mori\.(?:load|export)\("/.test(body),
-  declares: () => false,
+  declares: () => [],
 };
 
 /** The forms of one child, which read and write the blobs `files` places. */
