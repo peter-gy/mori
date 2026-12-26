@@ -10,6 +10,36 @@ export const random = (seed: number) => {
 };
 
 /** Cells that define and use much of what C++ has, for tests that combine them. */
+/**
+ * What a cell holds on the way when someone changes `from` into `to` with the keyboard:
+ * back to where the two part, and then on key by key. At most `most` steps of it, in
+ * order, of which the last is `to`.
+ */
+export function typed(
+  from: string,
+  to: string,
+  next: ReturnType<typeof random>,
+  most: number,
+): ReadonlyArray<string> {
+  let same = 0;
+
+  while (same < from.length && from[same] === to[same]) {
+    same += 1;
+  }
+  const steps = [
+    ...Array.from({ length: from.length - same }, (_, at) =>
+      from.slice(0, from.length - 1 - at),
+    ),
+    ...Array.from({ length: to.length - same }, (_, at) => to.slice(0, same + 1 + at)),
+  ];
+
+  while (steps.length > most) {
+    steps.splice(next(steps.length - 1), 1);
+  }
+
+  return steps;
+}
+
 export const snippets = [
   "int plain = 1, *point = &plain, many[3] = {1, 2, 3};",
   "auto early = [](int x) { return x - 1; }; function<int(int)> held = early;",
