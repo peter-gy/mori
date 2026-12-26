@@ -1888,7 +1888,9 @@ export const make = Effect.fnUntraced(function* (options: Options) {
         Document.apply(previous, [
           {
             kind: "replace_cell",
-            base_etag: baseEtag,
+            // Code the cell has already takes nobody's place. It is often the client's
+            // own, when the answer to an earlier try was lost.
+            base_etag: cell.code === code ? "*" : baseEtag,
             cell: { ...Document.cellInput(cell), code },
           },
         ]);

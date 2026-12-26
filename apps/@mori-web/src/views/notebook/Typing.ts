@@ -28,6 +28,8 @@ export interface Try {
   /** Names the request. */
   readonly key: string;
   readonly code: string;
+  /** The etag it named, which the page may have moved past since. */
+  readonly base: string;
   /** When it went out, in milliseconds. */
   readonly since: number;
 }
@@ -49,14 +51,16 @@ export interface Lane<Error> {
   readonly text: Text;
   /** Tries without an answer, the newest last. */
   readonly out: ReadonlyArray<Try>;
+  /** Names the try that went out last, whose answer is the one that counts. */
+  readonly last: string | null;
   readonly refusal: Refusal<Error> | null;
   /** The earliest time of the next try. */
   readonly after: number;
   /** The code of a try whose answer never came, which the cell may have. */
   readonly lost: string | null;
   /**
-   * Whether the newest try named a revision that is gone while an earlier one was out,
-   * whose answer tells whose work that was.
+   * Whether the newest try named a revision that is gone, and whose work that was is not
+   * known yet. The answer to an earlier try tells, or what the page shows next.
    */
   readonly behind: boolean;
 }
@@ -65,6 +69,7 @@ export interface Lane<Error> {
 export const begun = <Error>(text: Text): Lane<Error> => ({
   text,
   out: [],
+  last: null,
   refusal: null,
   after: 0,
   lost: null,
@@ -112,7 +117,8 @@ export const sent = <Error>(
   now: number,
 ): Lane<Error> => ({
   ...lane,
-  out: [...lane.out, { key, code: lane.text.code, since: now }],
+  out: [...lane.out, { key, code: lane.text.code, base: lane.text.base, since: now }],
+  last: key,
 });
 
 /** Takes the try `key` out, and tells whether it was the newest. */
@@ -120,9 +126,13 @@ const answered = <Error>(lane: Lane<Error>, key: string) => {
   const out = lane.out.filter((each) => each.key !== key);
 
   return {
-    newest: lane.out.at(-1)?.key === key,
+    newest: lane.last === key,
     code: lane.out.find((each) => each.key === key)?.code,
-    lane: { ...lane, out, behind: lane.behind && out.length > 0 },
+    lane: {
+      ...lane,
+      out,
+      behind: lane.behind && (out.length > 0 || lane.lost !== null),
+    },
   };
 };
 
@@ -134,7 +144,8 @@ export const accepted = <Error>(
 ): Lane<Error> => {
   const { lane, code } = answered(before, key);
 
-  return code === undefined
+  // An answer can come after the one to a later try, whose revision is the newer one.
+  return code === undefined || version < lane.text.version
     ? lane
     : {
         ...lane,
@@ -185,12 +196,14 @@ export const stale = <Error>(
   current: string | null,
 ): Lane<Error> => {
   const { lane, newest } = answered(before, key);
+  const named = before.out.find((each) => each.key === key)?.base;
 
-  if (!newest) {
+  // The page has moved on from what the try named, so the next one names something else.
+  if (!newest || named !== lane.text.base) {
     return lane;
   }
 
-  return lane.out.length > 0
+  return lane.out.length > 0 || lane.lost !== null
     ? { ...lane, behind: true }
     : {
         ...lane,
@@ -203,7 +216,7 @@ export const stale = <Error>(
  *
  * An etag that moved while the code stayed is a new name or new settings, and code this
  * page sent is its own, whether or not the answer that says so came. Anything else is
- * someone else's work, which the host then refuses the next try for.
+ * someone else's work, which the host refuses the next try for if it has not already.
  */
 export const seen = <Error>(
   lane: Lane<Error>,
@@ -216,8 +229,20 @@ export const seen = <Error>(
     code === lane.lost ||
     out.some((each) => each.code === code);
 
-  return code !== null && own && version > text.version
-    ? { ...lane, text: { ...text, from: code, base, version, conflict: false } }
+  if (code === null || version <= text.version) {
+    return lane;
+  }
+  if (own) {
+    return {
+      ...lane,
+      lost: null,
+      behind: false,
+      text: { ...text, from: code, base, version, conflict: false },
+    };
+  }
+
+  return lane.behind && out.length === 0
+    ? { ...lane, lost: null, behind: false, text: { ...text, base, conflict: true } }
     : lane;
 };
 
