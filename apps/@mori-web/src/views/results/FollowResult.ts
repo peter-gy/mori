@@ -213,6 +213,11 @@ export const FollowNumber = Mount.makeStream(
           ) {
             return;
           }
+          if (event.pointerType === "mouse") {
+            // Or a second press in the same place selects the text, and WebKit drags that.
+            event.preventDefault();
+            element.focus({ preventScroll: true });
+          }
           const { value, unit } = current;
 
           from = {
