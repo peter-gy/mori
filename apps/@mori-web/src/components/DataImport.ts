@@ -2,6 +2,7 @@
 import { Command, Component, Router, UiSchema } from "effect/ui";
 import { Dialog, FileDrop, FileDropRejectReason } from "effect/ui/kit";
 import { Html } from "effect/ui/html";
+import * as Popup from "@mori/design/Popup";
 import { Button, Icon } from "@mori/design";
 import * as Host from "@mori/view/Host";
 import * as Manage from "@mori/view/Manage";
@@ -144,6 +145,7 @@ const DataImportNoDeps = Html.component({
     const formats = AsyncResult.isSuccess(h.queries.formats)
       ? h.queries.formats.value
       : undefined;
+    const keep = Popup.keeper(h);
 
     return Dialog(h, {
       props: { open },
@@ -160,157 +162,167 @@ const DataImportNoDeps = Html.component({
           dialog.portal(h.div)?.children(
             dialog.backdrop(h.div.class("md-dialog-backdrop")),
             dialog.popup(h.div.class("md-dialog")).children(
-              dialog.title(h.h2.class("md-heading")).children("Import data"),
-              dialog
-                .description(h.p.class("md-caption"))
-                .children(
-                  formats === undefined
-                    ? "Reading the file types this project imports…"
-                    : accepted(formats),
-                ),
-              h.form
-                .class("data-import-form")
-                .on("submit", ({ fields }) =>
-                  Message.Submitted({
-                    project: fields.project ?? h.props.projects[0]?.id ?? "",
-                    url: fields.url?.trim() ?? "",
-                    filename: fields.filename?.trim() ?? "",
-                  }),
-                )
-                .children(
-                  h.props.projects.length > 1 &&
-                    h.label.class("md-field").children(
-                      h.span.class("md-field-label").children("Project"),
-                      h.select
-                        .class("md-input")
-                        .attr("name", "project")
-                        .disabled(pending)
-                        .on("change", ({ value }) =>
-                          Message.ChangedProject({ project: value }),
-                        )
-                        .children(
-                          h.props.projects.map((project) =>
-                            h.option
-                              .key(project.id)
-                              .attr("value", project.id)
-                              .children(project.name),
-                          ),
-                        ),
-                    ),
-                  h.div
-                    .class("data-import-sources")
-                    .attr("role", "group")
-                    .attr("aria-label", "Data source")
-                    .children(
-                      Button(h, { variant: mode === "file" ? "secondary" : "quiet" })
-                        .attr("type", "button")
-                        .attr("aria-pressed", mode === "file" ? "true" : "false")
-                        .disabled(pending)
-                        .on("click", Message.ChangedMode({ mode: "file" }))
-                        .children("File"),
-                      Button(h, { variant: mode === "url" ? "secondary" : "quiet" })
-                        .attr("type", "button")
-                        .attr("aria-pressed", mode === "url" ? "true" : "false")
-                        .disabled(pending)
-                        .on("click", Message.ChangedMode({ mode: "url" }))
-                        .children("URL"),
-                    ),
-                  mode === "file"
-                    ? FileDrop(h, {
-                        props: {
-                          accept: (formats?.formats ?? []).map(
-                            ({ extension }) => extension,
-                          ),
-                          ...(formats !== undefined && {
-                            maxSize: ByteSize.bytes(formats.max_bytes),
-                          }),
-                          disabled: pending || formats === undefined,
-                        },
-                        onEmit: {
-                          Picked: ({ files: [chosen] }) =>
-                            chosen && Message.ChoseFile({ file: chosen }),
-                          Rejected: ({ reason, files: [refused] }) =>
-                            Message.RefusedFile({ reason, name: refused?.name ?? "" }),
-                        },
-                        view: (drop) =>
-                          drop
-                            .root(
-                              drop.trigger(
-                                h.button
-                                  .class("data-import-file")
-                                  .attr("data-chosen", file === null ? undefined : ""),
-                              ),
-                            )
-                            .children(
-                              Icon(h, file === null ? "import" : "check", 18),
-                              file === null
-                                ? h.span.children("Choose a data file, or drop it here")
-                                : h.span.children(
-                                    h.span
-                                      .class("data-import-name")
-                                      .children(file.name),
-                                    h.small.children(`${sizeOf(file.size)} · change`),
-                                  ),
-                            ),
-                      })
-                    : [
-                        h.label.class("md-field").children(
-                          h.span.class("md-field-label").children("File URL"),
-                          h.input
-                            .class("md-input")
-                            .attrs({
-                              name: "url",
-                              type: "url",
-                              inputmode: "url",
-                              autocapitalize: "off",
-                              required: "",
-                              placeholder: "https://example.com/data.csv",
-                            })
-                            .disabled(pending),
-                        ),
-                        h.label
-                          .class("md-field")
+              ...keep("dialog", dialog, () => [
+                dialog.title(h.h2.class("md-heading")).children("Import data"),
+                dialog
+                  .description(h.p.class("md-caption"))
+                  .children(
+                    formats === undefined
+                      ? "Reading the file types this project imports…"
+                      : accepted(formats),
+                  ),
+                h.form
+                  .class("data-import-form")
+                  .on("submit", ({ fields }) =>
+                    Message.Submitted({
+                      project: fields.project ?? h.props.projects[0]?.id ?? "",
+                      url: fields.url?.trim() ?? "",
+                      filename: fields.filename?.trim() ?? "",
+                    }),
+                  )
+                  .children(
+                    h.props.projects.length > 1 &&
+                      h.label.class("md-field").children(
+                        h.span.class("md-field-label").children("Project"),
+                        h.select
+                          .class("md-input")
+                          .attr("name", "project")
+                          .disabled(pending)
+                          .on("change", ({ value }) =>
+                            Message.ChangedProject({ project: value }),
+                          )
                           .children(
-                            h.span
-                              .class("md-field-label")
-                              .children("Filename (optional)"),
+                            h.props.projects.map((project) =>
+                              h.option
+                                .key(project.id)
+                                .attr("value", project.id)
+                                .children(project.name),
+                            ),
+                          ),
+                      ),
+                    h.div
+                      .class("data-import-sources")
+                      .attr("role", "group")
+                      .attr("aria-label", "Data source")
+                      .children(
+                        Button(h, { variant: mode === "file" ? "secondary" : "quiet" })
+                          .attr("type", "button")
+                          .attr("aria-pressed", mode === "file" ? "true" : "false")
+                          .disabled(pending)
+                          .on("click", Message.ChangedMode({ mode: "file" }))
+                          .children("File"),
+                        Button(h, { variant: mode === "url" ? "secondary" : "quiet" })
+                          .attr("type", "button")
+                          .attr("aria-pressed", mode === "url" ? "true" : "false")
+                          .disabled(pending)
+                          .on("click", Message.ChangedMode({ mode: "url" }))
+                          .children("URL"),
+                      ),
+                    mode === "file"
+                      ? FileDrop(h, {
+                          props: {
+                            accept: (formats?.formats ?? []).map(
+                              ({ extension }) => extension,
+                            ),
+                            ...(formats !== undefined && {
+                              maxSize: ByteSize.bytes(formats.max_bytes),
+                            }),
+                            disabled: pending || formats === undefined,
+                          },
+                          onEmit: {
+                            Picked: ({ files: [chosen] }) =>
+                              chosen && Message.ChoseFile({ file: chosen }),
+                            Rejected: ({ reason, files: [refused] }) =>
+                              Message.RefusedFile({
+                                reason,
+                                name: refused?.name ?? "",
+                              }),
+                          },
+                          view: (drop) =>
+                            drop
+                              .root(
+                                drop.trigger(
+                                  h.button
+                                    .class("data-import-file")
+                                    .attr(
+                                      "data-chosen",
+                                      file === null ? undefined : "",
+                                    ),
+                                ),
+                              )
+                              .children(
+                                Icon(h, file === null ? "import" : "check", 18),
+                                file === null
+                                  ? h.span.children(
+                                      "Choose a data file, or drop it here",
+                                    )
+                                  : h.span.children(
+                                      h.span
+                                        .class("data-import-name")
+                                        .children(file.name),
+                                      h.small.children(`${sizeOf(file.size)} · change`),
+                                    ),
+                              ),
+                        })
+                      : [
+                          h.label.class("md-field").children(
+                            h.span.class("md-field-label").children("File URL"),
                             h.input
                               .class("md-input")
-                              .attr("name", "filename")
+                              .attrs({
+                                name: "url",
+                                type: "url",
+                                inputmode: "url",
+                                autocapitalize: "off",
+                                required: "",
+                                placeholder: "https://example.com/data.csv",
+                              })
                               .disabled(pending),
                           ),
-                        h.p
-                          .class("md-caption")
-                          .children(
-                            "The URL must allow cross-origin reads from this page.",
+                          h.label
+                            .class("md-field")
+                            .children(
+                              h.span
+                                .class("md-field-label")
+                                .children("Filename (optional)"),
+                              h.input
+                                .class("md-input")
+                                .attr("name", "filename")
+                                .disabled(pending),
+                            ),
+                          h.p
+                            .class("md-caption")
+                            .children(
+                              "The URL must allow cross-origin reads from this page.",
+                            ),
+                        ],
+                    error !== "" &&
+                      h.p.class("form-error").attr("role", "alert").children(error),
+                    // The browser doesn't tell how much of an upload has arrived.
+                    pending &&
+                      h.div
+                        .class("data-import-progress")
+                        .attr("role", "status")
+                        .children(
+                          h.progress.attr("aria-hidden", "true"),
+                          h.span.children(
+                            file === null
+                              ? "Fetching the file and sending it to the host…"
+                              : `Sending ${file.name}, ${sizeOf(file.size)}, to the host…`,
                           ),
-                      ],
-                  error !== "" &&
-                    h.p.class("form-error").attr("role", "alert").children(error),
-                  // The browser doesn't tell how much of an upload has arrived.
-                  pending &&
-                    h.div
-                      .class("data-import-progress")
-                      .attr("role", "status")
-                      .children(
-                        h.progress.attr("aria-hidden", "true"),
-                        h.span.children(
-                          file === null
-                            ? "Fetching the file and sending it to the host…"
-                            : `Sending ${file.name}, ${sizeOf(file.size)}, to the host…`,
                         ),
-                      ),
-                  h.div.class("dialog-actions").children(
-                    dialog
-                      .close(Button(h, { variant: "quiet" }))
-                      .disabled(pending)
-                      .children("Cancel"),
-                    Button(h, { variant: "primary" })
-                      .attr("type", "submit")
-                      .disabled(pending)
-                      .children(pending ? "Importing…" : "Import"),
+                    h.div.class("dialog-actions").children(
+                      dialog
+                        .close(Button(h, { variant: "quiet" }))
+                        .disabled(pending)
+                        .children("Cancel"),
+                      Button(h, { variant: "primary" })
+                        .attr("type", "submit")
+                        .disabled(pending)
+                        .children(pending ? "Importing…" : "Import"),
+                    ),
                   ),
-                ),
+              ]),
             ),
           ),
         ),

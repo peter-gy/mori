@@ -2,6 +2,7 @@
 import { Command, Component, UiSchema } from "effect/ui";
 import { Dialog, ToastProvider } from "effect/ui/kit";
 import { Html } from "effect/ui/html";
+import * as Popup from "@mori/design/Popup";
 import { Button, Icon } from "@mori/design";
 import * as Gateway from "@mori/view/Gateway";
 import { Schema } from "effect";
@@ -45,8 +46,10 @@ const AddHostNoDeps = Html.component({
       ),
     Failed: ($, { reason }) => $.evolve({ error: reason }),
   },
-  view: (h, { open, error }) =>
-    Dialog(h, {
+  view: (h, { open, error }) => {
+    const keep = Popup.keeper(h);
+
+    return Dialog(h, {
       props: { open },
       onEmit: {
         RequestedOpen: () => AddHostMessage.Opened(),
@@ -64,68 +67,73 @@ const AddHostNoDeps = Html.component({
           dialog.portal(h.div)?.children(
             dialog.backdrop(h.div.class("md-dialog-backdrop")),
             dialog.popup(h.div.class("md-dialog")).children(
-              dialog.title(h.h2.class("md-heading")).children("Add a host"),
-              dialog
-                .description(h.p.class("md-caption"))
-                .children(
-                  "Any program that serves the marimo host protocol. The token stays in the gateway.",
-                ),
-              h.form
-                .class("add-host-form")
-                .on("submit", ({ entries }) => {
-                  const field = (name: string) => {
-                    const value = entries.find(([key]) => key === name)?.[1];
+              ...keep("dialog", dialog, () => [
+                dialog.title(h.h2.class("md-heading")).children("Add a host"),
+                dialog
+                  .description(h.p.class("md-caption"))
+                  .children(
+                    "Any program that serves the marimo host protocol. The token stays in the gateway.",
+                  ),
+                h.form
+                  .class("add-host-form")
+                  .on("submit", ({ entries }) => {
+                    const field = (name: string) => {
+                      const value = entries.find(([key]) => key === name)?.[1];
 
-                    return typeof value === "string" ? value.trim() : "";
-                  };
+                      return typeof value === "string" ? value.trim() : "";
+                    };
 
-                  return AddHostMessage.Submitted({
-                    url: field("url"),
-                    token: field("token"),
-                    name: field("name"),
-                  });
-                })
-                .children(
-                  h.label.class("md-field").children(
-                    h.span.class("md-field-label").children("API URL"),
-                    h.input.class("md-input").attrs({
-                      name: "url",
-                      required: "",
-                      placeholder: "http://127.0.0.1:2718/api/marimo/v1",
-                      autocomplete: "off",
-                    }),
+                    return AddHostMessage.Submitted({
+                      url: field("url"),
+                      token: field("token"),
+                      name: field("name"),
+                    });
+                  })
+                  .children(
+                    h.label.class("md-field").children(
+                      h.span.class("md-field-label").children("API URL"),
+                      h.input.class("md-input").attrs({
+                        name: "url",
+                        required: "",
+                        placeholder: "http://127.0.0.1:2718/api/marimo/v1",
+                        autocomplete: "off",
+                      }),
+                    ),
+                    h.label.class("md-field").children(
+                      h.span.class("md-field-label").children("Token"),
+                      h.input.class("md-input").attrs({
+                        name: "token",
+                        type: "password",
+                        required: "",
+                        autocomplete: "off",
+                      }),
+                    ),
+                    h.label.class("md-field").children(
+                      h.span.class("md-field-label").children("Name"),
+                      h.input.class("md-input").attrs({
+                        name: "name",
+                        placeholder: "Optional",
+                        autocomplete: "off",
+                      }),
+                    ),
+                    error !== "" &&
+                      h.p.class("form-error").attr("role", "alert").children(error),
+                    h.div.class("dialog-actions").children(
+                      dialog.close(Button(h, { variant: "quiet" })).children("Cancel"),
+                      Button(h, { variant: "primary" })
+                        .attr("type", "submit")
+                        .disabled(h.isRunning(Gateway.AddHost))
+                        .children(
+                          h.isRunning(Gateway.AddHost) ? "Adding…" : "Add host",
+                        ),
+                    ),
                   ),
-                  h.label.class("md-field").children(
-                    h.span.class("md-field-label").children("Token"),
-                    h.input.class("md-input").attrs({
-                      name: "token",
-                      type: "password",
-                      required: "",
-                      autocomplete: "off",
-                    }),
-                  ),
-                  h.label.class("md-field").children(
-                    h.span.class("md-field-label").children("Name"),
-                    h.input.class("md-input").attrs({
-                      name: "name",
-                      placeholder: "Optional",
-                      autocomplete: "off",
-                    }),
-                  ),
-                  error !== "" &&
-                    h.p.class("form-error").attr("role", "alert").children(error),
-                  h.div.class("dialog-actions").children(
-                    dialog.close(Button(h, { variant: "quiet" })).children("Cancel"),
-                    Button(h, { variant: "primary" })
-                      .attr("type", "submit")
-                      .disabled(h.isRunning(Gateway.AddHost))
-                      .children(h.isRunning(Gateway.AddHost) ? "Adding…" : "Add host"),
-                  ),
-                ),
+              ]),
             ),
           ),
         ),
-    }),
+    });
+  },
 });
 
 /** The launcher's button and dialog for a host the gateway cannot find by itself. */

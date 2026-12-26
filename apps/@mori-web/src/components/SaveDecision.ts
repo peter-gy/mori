@@ -28,6 +28,7 @@
 import { Command, UiSchema } from "effect/ui";
 import { Dialog, ToastProvider } from "effect/ui/kit";
 import { Html } from "effect/ui/html";
+import * as Popup from "@mori/design/Popup";
 import { Button } from "@mori/design";
 import { kitStyles } from "@mori/design/Kit";
 import { sx } from "@mori/design/sx";
@@ -283,6 +284,7 @@ export const SaveDecisionDialog = Html.component({
   view: (h) => {
     const pending = h.reads.provider.pending;
     const saving = h.isRunning(Notebook.Save);
+    const keep = Popup.keeper(h);
 
     return Dialog(h, {
       props: { open: pending !== null },
@@ -296,56 +298,58 @@ export const SaveDecisionDialog = Html.component({
           dialog.portal(h.div)?.children(
             dialog.backdrop(sx(h.div, stylex.attrs(kitStyles.dialogBackdrop))),
             dialog.popup(sx(h.div, stylex.attrs(kitStyles.dialogPopup))).children(
-              dialog
-                .title(sx(h.h2, stylex.attrs(kitStyles.dialogTitle)))
-                .children("Save this document?"),
-              dialog
-                .description(sx(h.p, stylex.attrs(kitStyles.dialogDescription)))
-                .children(
-                  pending?.detail ??
-                    "The host needs a choice before it saves this document.",
-                ),
-              (pending?.decisions ?? []).map((decision) =>
-                h.fieldset
-                  .key(decision.id)
-                  .class("save-decision-choice")
+              ...keep("dialog", dialog, () => [
+                dialog
+                  .title(sx(h.h2, stylex.attrs(kitStyles.dialogTitle)))
+                  .children("Save this document?"),
+                dialog
+                  .description(sx(h.p, stylex.attrs(kitStyles.dialogDescription)))
                   .children(
-                    sx(h.legend, stylex.attrs(kitStyles.fieldLabel)).children(
-                      decision.prompt,
-                    ),
-                    sx(h.div, stylex.attrs(kitStyles.dialogActions)).children(
-                      decision.options.map((option, index) =>
-                        Button(h, {
-                          variant:
-                            index === decision.options.length - 1
-                              ? "primary"
-                              : "secondary",
-                        })
-                          .key(option.id)
-                          .attr(
-                            "aria-pressed",
-                            pending?.picked[decision.id] === option.id
-                              ? "true"
-                              : "false",
-                          )
-                          .disabled(saving)
-                          .on(
-                            "click",
-                            SaveDecisionDialogMessage.PickedSaveOption({
-                              decision: decision.id,
-                              option: option.id,
-                            }),
-                          )
-                          .children(option.label),
+                    pending?.detail ??
+                      "The host needs a choice before it saves this document.",
+                  ),
+                (pending?.decisions ?? []).map((decision) =>
+                  h.fieldset
+                    .key(decision.id)
+                    .class("save-decision-choice")
+                    .children(
+                      sx(h.legend, stylex.attrs(kitStyles.fieldLabel)).children(
+                        decision.prompt,
+                      ),
+                      sx(h.div, stylex.attrs(kitStyles.dialogActions)).children(
+                        decision.options.map((option, index) =>
+                          Button(h, {
+                            variant:
+                              index === decision.options.length - 1
+                                ? "primary"
+                                : "secondary",
+                          })
+                            .key(option.id)
+                            .attr(
+                              "aria-pressed",
+                              pending?.picked[decision.id] === option.id
+                                ? "true"
+                                : "false",
+                            )
+                            .disabled(saving)
+                            .on(
+                              "click",
+                              SaveDecisionDialogMessage.PickedSaveOption({
+                                decision: decision.id,
+                                option: option.id,
+                              }),
+                            )
+                            .children(option.label),
+                        ),
                       ),
                     ),
-                  ),
-              ),
-              sx(h.div, stylex.attrs(kitStyles.dialogActions)).children(
-                dialog
-                  .close(Button(h, { variant: "quiet" }))
-                  .children(saving ? "Saving…" : "Keep editing"),
-              ),
+                ),
+                sx(h.div, stylex.attrs(kitStyles.dialogActions)).children(
+                  dialog
+                    .close(Button(h, { variant: "quiet" }))
+                    .children(saving ? "Saving…" : "Keep editing"),
+                ),
+              ]),
             ),
           ),
         ),

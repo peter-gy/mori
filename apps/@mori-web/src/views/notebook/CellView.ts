@@ -17,6 +17,7 @@ import { View as UiView } from "effect/ui";
 import type { Component } from "effect/ui";
 import { Menu } from "effect/ui/kit";
 import type { ContextMenuParts } from "effect/ui/kit";
+import * as Popup from "@mori/design/Popup";
 import { Button, Icon, Kbd, Logo, TipButton } from "@mori/design";
 import type { IconName } from "@mori/design";
 import { cellEngineLabel, cellLogo } from "../../engines.ts";
@@ -121,8 +122,10 @@ const EngineBadge = NotebookViewDef.fragment(
 
 /** A cell's action menu, opened from its toolbar. */
 const CellMenu = NotebookViewDef.fragment(
-  (h, cell: Snapshot.Cell, open: boolean, groups: ReadonlyArray<CellActionGroup>) =>
-    Menu(h, {
+  (h, cell: Snapshot.Cell, open: boolean, groups: ReadonlyArray<CellActionGroup>) => {
+    const keep = Popup.keeper(h);
+
+    return Menu(h, {
       key: `menu-${cell.id}`,
       props: {
         open,
@@ -156,10 +159,13 @@ const CellMenu = NotebookViewDef.fragment(
             .children(
               menu
                 .popup(h.div.class("md-popup nb-menu-popup"))
-                .children(open && MenuEntries(h, menu, groups)),
+                .children(
+                  ...keep(`menu-${cell.id}`, menu, () => MenuEntries(h, menu, groups)),
+                ),
             ),
         ),
-    }),
+    });
+  },
 );
 
 /**

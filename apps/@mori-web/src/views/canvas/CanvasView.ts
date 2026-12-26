@@ -35,6 +35,7 @@ import { Command, Mount, UiSchema } from "effect/ui";
 import { ContextMenu, Menu } from "effect/ui/kit";
 import type { ContextMenuParts } from "effect/ui/kit";
 import { Html } from "effect/ui/html";
+import * as Popup from "@mori/design/Popup";
 import { Dot, Icon, Logo } from "@mori/design";
 import { cellEngineLabel, cellLogo } from "../../engines.ts";
 import * as Composite from "@mori/view/Composite";
@@ -812,6 +813,7 @@ const Pill = CanvasViewDef.fragment(
     const cells = store.snapshot.cells;
     const at = cells.findIndex((cell) => cell.id === h.props.selected);
     const count = `${cells.length} ${cells.length === 1 ? "cell" : "cells"}`;
+    const keep = Popup.keeper(h);
     const step = (camera: "previous" | "next", label: string) =>
       h.button
         .class("canvas-pill-button")
@@ -880,7 +882,9 @@ const Pill = CanvasViewDef.fragment(
                 .children(
                   menu
                     .popup(h.div.class("md-popup canvas-menu"))
-                    .children(model.menu === "controls" && Entries(h, menu, groups)),
+                    .children(
+                      ...keep("controls", menu, () => Entries(h, menu, groups)),
+                    ),
                 ),
             ),
         }),
@@ -1028,6 +1032,7 @@ const readings = (
 };
 
 const Board = CanvasViewDef.fragment((h, store: Store, model: Model) => {
+  const keep = Popup.keeper(h);
   const { snapshot } = store;
   const { host, notebook, selected } = h.props;
   const { operations } = snapshot;
@@ -1219,7 +1224,7 @@ const Board = CanvasViewDef.fragment((h, store: Store, model: Model) => {
                 menu
                   .popup(h.div.class("md-popup canvas-menu"))
                   .children(
-                    model.menu === "pointer" &&
+                    ...keep("pointer", menu, () => [
                       h.div
                         .class("md-sheet-title")
                         .children(
@@ -1227,7 +1232,8 @@ const Board = CanvasViewDef.fragment((h, store: Store, model: Model) => {
                             frames.find(({ id }) => id === aimedNode)?.frame.title ??
                             "Canvas",
                         ),
-                    model.menu === "pointer" && Entries(h, menu, aimed),
+                      Entries(h, menu, aimed),
+                    ]),
                   ),
               ),
           ),

@@ -2,6 +2,7 @@
 import { Command, Component, Router, UiSchema } from "effect/ui";
 import { Dialog } from "effect/ui/kit";
 import { Html } from "effect/ui/html";
+import * as Popup from "@mori/design/Popup";
 import { Button, Icon } from "@mori/design";
 import type * as Sql from "@mori/protocol/Sql";
 import * as Host from "@mori/view/Host";
@@ -133,6 +134,7 @@ export const JoinData = Def.make({
         )
       : [];
     const busy = h.isRunning(Manage.JoinSources);
+    const keep = Popup.keeper(h);
     return Dialog(h, {
       props: { open },
       onEmit: {
@@ -148,107 +150,109 @@ export const JoinData = Def.make({
           dialog.portal(h.div)?.children(
             dialog.backdrop(h.div.class("md-dialog-backdrop")),
             dialog.popup(h.div.class("md-dialog")).children(
-              dialog.title(h.h2.class("md-heading")).children("Join data"),
-              dialog
-                .description(h.p.class("md-caption"))
-                .children(
-                  "Choose two project sources served by the same engine. The new document opens both read-only.",
-                ),
-              h.form
-                .class("data-import-form")
-                .on("submit", ({ fields }) =>
-                  Message.Submitted({
-                    right: fields.right ?? "",
-                  }),
-                )
-                .children(
-                  h.props.projects.length > 1 &&
-                    h.label.class("md-field").children(
-                      h.span.class("md-field-label").children("Project"),
-                      h.select
-                        .class("md-input")
-                        .value(project)
-                        .disabled(busy)
-                        .on("change", ({ value }) =>
-                          Message.ChangedProject({ project: value }),
-                        )
-                        .children(
-                          h.props.projects.map((item) =>
-                            h.option
-                              .key(item.id)
-                              .attr("value", item.id)
-                              .children(item.name),
-                          ),
-                        ),
-                    ),
-                  eligible.length === 0
-                    ? h.p
-                        .class("md-caption")
-                        .children(
-                          loading
-                            ? "Reading project sources…"
-                            : AsyncResult.isSuccess(h.queries.sources)
-                              ? "This project needs two data documents served by the same engine."
-                              : "Could not read the project sources.",
-                        )
-                    : [
-                        h.label.class("md-field").children(
-                          h.span.class("md-field-label").children("Source 1"),
-                          h.select
-                            .class("md-input")
-                            .attr("required", "")
-                            .value(left)
-                            .disabled(busy)
-                            .on("change", ({ value }) =>
-                              Message.ChoseLeft({ left: value }),
-                            )
-                            .children(
-                              h.option.attr("value", "").children("Choose a source"),
-                              eligible.map((item) =>
-                                h.option
-                                  .key(item.id)
-                                  .attr("value", item.id)
-                                  .children(sourceLabel(item)),
-                              ),
-                            ),
-                        ),
-                        h.label.class("md-field").children(
-                          h.span.class("md-field-label").children("Source 2"),
-                          h.select
-                            .key(left)
-                            .class("md-input")
-                            .attrs({ name: "right", required: "" })
-                            .disabled(!first || busy)
-                            .children(
-                              h.option.attr("value", "").children("Choose a source"),
-                              second.map((item) =>
-                                h.option
-                                  .key(item.id)
-                                  .attr("value", item.id)
-                                  .children(sourceLabel(item)),
-                              ),
-                            ),
-                        ),
-                      ],
-                  // The field cuts off a long path, so the whole of it stands here.
-                  first !== undefined &&
-                    sourceLabel(first).length > 32 &&
-                    h.p
-                      .class("data-import-choice")
-                      .children(`Source 1 is ${first.path ?? first.name}.`),
-                  error !== "" &&
-                    h.p.class("form-error").attr("role", "alert").children(error),
-                  h.div.class("dialog-actions").children(
-                    dialog
-                      .close(Button(h, { variant: "quiet" }))
-                      .disabled(busy)
-                      .children("Cancel"),
-                    Button(h, { variant: "primary" })
-                      .attr("type", "submit")
-                      .disabled(!first || busy)
-                      .children(busy ? "Opening…" : "Open join document"),
+              ...keep("dialog", dialog, () => [
+                dialog.title(h.h2.class("md-heading")).children("Join data"),
+                dialog
+                  .description(h.p.class("md-caption"))
+                  .children(
+                    "Choose two project sources served by the same engine. The new document opens both read-only.",
                   ),
-                ),
+                h.form
+                  .class("data-import-form")
+                  .on("submit", ({ fields }) =>
+                    Message.Submitted({
+                      right: fields.right ?? "",
+                    }),
+                  )
+                  .children(
+                    h.props.projects.length > 1 &&
+                      h.label.class("md-field").children(
+                        h.span.class("md-field-label").children("Project"),
+                        h.select
+                          .class("md-input")
+                          .value(project)
+                          .disabled(busy)
+                          .on("change", ({ value }) =>
+                            Message.ChangedProject({ project: value }),
+                          )
+                          .children(
+                            h.props.projects.map((item) =>
+                              h.option
+                                .key(item.id)
+                                .attr("value", item.id)
+                                .children(item.name),
+                            ),
+                          ),
+                      ),
+                    eligible.length === 0
+                      ? h.p
+                          .class("md-caption")
+                          .children(
+                            loading
+                              ? "Reading project sources…"
+                              : AsyncResult.isSuccess(h.queries.sources)
+                                ? "This project needs two data documents served by the same engine."
+                                : "Could not read the project sources.",
+                          )
+                      : [
+                          h.label.class("md-field").children(
+                            h.span.class("md-field-label").children("Source 1"),
+                            h.select
+                              .class("md-input")
+                              .attr("required", "")
+                              .value(left)
+                              .disabled(busy)
+                              .on("change", ({ value }) =>
+                                Message.ChoseLeft({ left: value }),
+                              )
+                              .children(
+                                h.option.attr("value", "").children("Choose a source"),
+                                eligible.map((item) =>
+                                  h.option
+                                    .key(item.id)
+                                    .attr("value", item.id)
+                                    .children(sourceLabel(item)),
+                                ),
+                              ),
+                          ),
+                          h.label.class("md-field").children(
+                            h.span.class("md-field-label").children("Source 2"),
+                            h.select
+                              .key(left)
+                              .class("md-input")
+                              .attrs({ name: "right", required: "" })
+                              .disabled(!first || busy)
+                              .children(
+                                h.option.attr("value", "").children("Choose a source"),
+                                second.map((item) =>
+                                  h.option
+                                    .key(item.id)
+                                    .attr("value", item.id)
+                                    .children(sourceLabel(item)),
+                                ),
+                              ),
+                          ),
+                        ],
+                    // The field cuts off a long path, so the whole of it stands here.
+                    first !== undefined &&
+                      sourceLabel(first).length > 32 &&
+                      h.p
+                        .class("data-import-choice")
+                        .children(`Source 1 is ${first.path ?? first.name}.`),
+                    error !== "" &&
+                      h.p.class("form-error").attr("role", "alert").children(error),
+                    h.div.class("dialog-actions").children(
+                      dialog
+                        .close(Button(h, { variant: "quiet" }))
+                        .disabled(busy)
+                        .children("Cancel"),
+                      Button(h, { variant: "primary" })
+                        .attr("type", "submit")
+                        .disabled(!first || busy)
+                        .children(busy ? "Opening…" : "Open join document"),
+                    ),
+                  ),
+              ]),
             ),
           ),
         ),

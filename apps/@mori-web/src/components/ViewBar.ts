@@ -9,6 +9,7 @@
 import { UiSchema } from "effect/ui";
 import { Menu } from "effect/ui/kit";
 import { Html } from "effect/ui/html";
+import * as Popup from "@mori/design/Popup";
 import { Icon, isIconName } from "@mori/design";
 import { SrOnly } from "@mori/design/Kit";
 import * as View from "@mori/view/View";
@@ -76,6 +77,7 @@ export const ViewBar = Html.component({
   },
   view: (h, model) => {
     const { asking, current, open, sheet, views } = h.props;
+    const keep = Popup.keeper(h);
     const { tabs, more } = arrange(views, open);
     // A view without a tab of its own lends More its name while it shows.
     const hidden = more.find((view) => view.id === current);
@@ -147,7 +149,7 @@ export const ViewBar = Html.component({
                   ),
                 menu.positioner(h.div.class("md-positioner")).children(
                   menu.popup(h.div.class("md-popup view-menu")).children(
-                    model.listing &&
+                    ...keep("more", menu, () =>
                       more.map((view) =>
                         menu
                           .item({ element: h.div.class("md-option"), value: view.id })
@@ -164,6 +166,7 @@ export const ViewBar = Html.component({
                               ),
                           ),
                       ),
+                    ),
                   ),
                 ),
               ),
