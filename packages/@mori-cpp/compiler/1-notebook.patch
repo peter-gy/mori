@@ -437,6 +437,20 @@ index f7b3c81bca52d9dd8c4f2e148b75f2de23f2727e..06116516cfdb9ef305f63490becde50b
                                          "experimental/iterator", "experimental/propagate_const",
                                          "experimental/type_traits", "experimental/utility"};
      return any_of(names, [&](StringView h) { return name == h; });
+diff --git a/src/front/recover.cpp b/src/front/recover.cpp
+index a886d9f125d77ab547caf3498ab21f50a13c0747..3b483208c1df893d91d5d4bee546082cf1c7b93a 100644
+--- a/src/front/recover.cpp
++++ b/src/front/recover.cpp
+@@ -198,7 +198,8 @@ void Parser::guarded_top_level() {
+     recover_jmp = outer;
+     recover_starts_.pop_back();
+     if (poison_.size() > n_poison) poison_.resize(n_poison);
+-    bool nested = fn_ != st.fn;
++    // A statement of a cell is at the top level too, though it parses inside the cell's function.
++    bool nested = fn_ != st.fn && !(!cell_code_.empty() && fn_ == global_init_);
+     undo_log.replay(n_undo);
+     unhide_entries(n_hidden);
+     while (scopes_.size() > n_scopes) pop_scope();
 diff --git a/src/front/sema_classes.cpp b/src/front/sema_classes.cpp
 index 6cebc9268a0a2504e66837c78838af4a905a4ffe..1d0b8043d95fb40c21d00f0a38a9f1e818e9722f 100644
 --- a/src/front/sema_classes.cpp
@@ -633,10 +647,10 @@ index da0e1bce3bd19ed3955c48993dcc062549d67b3d..73980480c6822077616084e6c4208ffc
          g->has_init = true, g->data.assign(target_ptr_size, 0), g->relocs.push_back({0, -1, to, off});
 diff --git a/src/ir/cells.cpp b/src/ir/cells.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..809be0f55792af1e7a5ed1050356ca24db8a8efd
+index 0000000000000000000000000000000000000000..04dfeba55a8018b27b938cab5eb0b33c67e84492
 --- /dev/null
 +++ b/src/ir/cells.cpp
-@@ -0,0 +1,142 @@
+@@ -0,0 +1,149 @@
 +// MIT License, see LICENSE
 +// Changes for mori, not part of the original compiler.
 +
@@ -675,6 +689,13 @@ index 0000000000000000000000000000000000000000..809be0f55792af1e7a5ed1050356ca24
 +            return {};
 +        default: return {};
 +    }
++}
++
++// A call through a pointer, a callable or a virtual function goes through code that knows every target in the program.
++// Which one it takes is not known here, so what such code reaches says nothing about the caller.
++bool chooses(const Function& f) {
++    return f.dispatch_arg >= 0 || f.name.ends_with(".dispatch") || f.name.starts_with("__ftl_fn") || f.name.starts_with("__ftl_function")
++        || f.name.starts_with("__ftl_callable") || f.name.starts_with("__ftl_exc");
 +}
 +
 +}
@@ -723,11 +744,11 @@ index 0000000000000000000000000000000000000000..809be0f55792af1e7a5ed1050356ca24
 +        UnorderedSet<i32> changed, called;
 +        while (!work.empty()) {
 +            const Function* x = take_back(work);
-+            if (x->cell >= 0 && x->cell != cell && called.insert(x->cell).second) cell_calls.push_back({cell, x->cell});
++            if (x->cell >= 0 && x->cell < cell && called.insert(x->cell).second) cell_calls.push_back({cell, x->cell});
 +            auto c = all.find(x);
-+            if (c == all.end()) continue;
++            if (c == all.end() || chooses(*x)) continue;
 +            for (i32 g : c->second.globals)
-+                if (m.globals[usize(g)].cell != cell && changed.insert(g).second) cell_effects.push_back({cell, g, x});
++                if (m.globals[usize(g)].cell < cell && changed.insert(g).second) cell_effects.push_back({cell, g, x});
 +            for (const Function* next : c->second.callees)
 +                if (seen.insert(next).second) work.push_back(next);
 +        }

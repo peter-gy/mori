@@ -1,0 +1,283 @@
+Values: read any variable from outside the program
+
+diff --git a/src/front/cells.cpp b/src/front/cells.cpp
+index 016a19615d9472e16685d3c5d36fb4e379c48388..d8267d42eb18e7c640bbcf5498f28b12d96db21e 100644
+--- a/src/front/cells.cpp
++++ b/src/front/cells.cpp
+@@ -115,7 +115,7 @@ void Parser::note_cell_definition(u32 sym, EntryKind kind, void* p, SrcLoc loc)
+     }
+     if (kind == EntryKind::Type || kind == EntryKind::Template) Notebook::own_type(interner().name(sym), cell);
+     if (!loc.line) loc = toks_[at].loc();
+-    Notebook::definitions.push_back({cell, sym, what, loc.line, loc.col, kind == EntryKind::Var ? p : nullptr});
++    Notebook::definitions.push_back({cell, sym, what, loc.line, loc.col, kind == EntryKind::Var ? p : nullptr, String(), -1});
+ }
+ 
+ void Parser::name_cell_use(u32 sym) const {
+@@ -200,7 +200,19 @@ void Parser::define_cell_drops() {
+         Notebook::cells[c].drop = func_id(drop, drop->ty);
+     }
+     static_objs_.clear();
+-    for (const char* name : {"__mori_call"})
++    for (Notebook::Definition& d : Notebook::definitions) {
++        Var* v = static_cast<Var*>(d.variable);
++        if (!v || !v->global || v->ty->kind == TypeKind::Void) continue;
++        d.type = Types::display(v->ty);
++        Func* read = internal_func(interner().intern("read " + String(interner().name(d.name))), void_type, {});
++        read->loc = cell_code_[usize(d.cell)].run->loc;
++        Override in_read(fn_, read);
++        read->body = block_of({expr_stmt(lib_call("__mori_put", {var_ref(v, read->loc)}, read->loc), read->loc)}, read->loc);
++        use(read);
++        prog_.roots.push_back(read);
++        d.read = func_id(read, read->ty);
++    }
++    for (const char* name : {"__mori_call", "__mori_read", "__mori_flush"})
+         if (const Entry* e = lookup(interner().intern(name)); e && e->kind == EntryKind::Func) {
+             Func* f = static_cast<Func*>(e->p);
+             use(f);
+diff --git a/src/ir/cells.cpp b/src/ir/cells.cpp
+index 04dfeba55a8018b27b938cab5eb0b33c67e84492..1866d20ff02984d877047e95d51c9e234cac4314 100644
+--- a/src/ir/cells.cpp
++++ b/src/ir/cells.cpp
+@@ -123,7 +123,9 @@ void report_cells(const Module& m) {
+         const char* file = nullptr;
+         u32 line = d.line;
+         diag_line_file(d.line, &file, &line, true);
+-        item(), out += "{\"cell\":" + std::to_string(d.cell) + ",\"name\":" + name(d.name) + ",\"kind\":\"" + d.kind + "\",\"line\":" + std::to_string(line) + ",\"column\":" + std::to_string(d.col) + "}";
++        item(), out += "{\"cell\":" + std::to_string(d.cell) + ",\"name\":" + name(d.name) + ",\"kind\":\"" + d.kind + "\",\"line\":" + std::to_string(line) + ",\"column\":" + std::to_string(d.col);
++        if (d.read >= 0) out += ",\"type\":" + json_string(d.type) + ",\"read\":" + std::to_string(d.read);
++        out += "}";
+     }
+     out += "]";
+     open("uses");
+diff --git a/src/notebook.h b/src/notebook.h
+index b298aa2e96b6b704347665915508684eb1056fab..824257f15c2c5479e6edc9cb03654da6181e054d 100644
+--- a/src/notebook.h
++++ b/src/notebook.h
+@@ -33,7 +33,9 @@ struct Definition {
+     u32 name;
+     const char* kind;     // "variable", "function", "type", "template", "constant" or "namespace"
+     u32 line, col;
+-    const void* variable; // the variable it names, or null
++    void* variable;       // the variable it names, or null
++    String type;          // the variable's type, as a person writes it
++    i64 read = -1;        // the number of the function that writes its value
+ };
+ 
+ struct Range {
+diff --git a/src/rt/os/wasi.c b/src/rt/os/wasi.c
+index 611bbbca2d16bdd284bfe89210e0feed721bd0d6..6995e25888f6e8313ff64b54336d750b46607675 100644
+--- a/src/rt/os/wasi.c
++++ b/src/rt/os/wasi.c
+@@ -54,12 +54,14 @@ __FTL_WASI(sched_yield) uint32_t __wasi_sched_yield(void);
+ 
+ #define __MORI(name) __attribute__((import_module("mori"), import_name(#name)))
+ __MORI(failed) void __mori_host_failed(uint32_t type, uint32_t type_size, uint32_t what, uint32_t what_size);
+-__MORI(show) void __mori_host_show(uint32_t text, uint32_t size);
++__MORI(shown) void __mori_host_shown(uint32_t bytes, uint32_t size);
++__MORI(value) void __mori_host_value(uint32_t bytes, uint32_t size);
+ __MORI(no_function) void __mori_host_no_function(uint32_t number);
+ void __mori_failed(const char* type, long type_size, const char* what, long what_size) {
+   __mori_host_failed((uint32_t)(uintptr_t)type, (uint32_t)type_size, (uint32_t)(uintptr_t)what, (uint32_t)what_size);
+ }
+-void __mori_text(const char* text, long size) { __mori_host_show((uint32_t)(uintptr_t)text, (uint32_t)size); }
++void __mori_shown(const char* bytes, long size) { __mori_host_shown((uint32_t)(uintptr_t)bytes, (uint32_t)size); }
++void __mori_value(const char* bytes, long size) { __mori_host_value((uint32_t)(uintptr_t)bytes, (uint32_t)size); }
+ __attribute__((cold, noinline)) void __mori_no_function(long number) {
+   __mori_host_no_function((uint32_t)number);
+   __builtin_trap();
+diff --git a/src/rt/prelude/mori.hpp b/src/rt/prelude/mori.hpp
+index 6ffc1cea9799a3ef74aad0f33da0f0584af0235b..9a814b7408a2f9fa478f99be4536d56ea3239713 100644
+--- a/src/rt/prelude/mori.hpp
++++ b/src/rt/prelude/mori.hpp
+@@ -2,6 +2,158 @@
+ // Changes for mori, not part of the original compiler.
+ 
+ //@section mori.h
++// A value on its way out of the program: a tag, then what the tag says. `internal/values.ts` reads it.
++struct __mori_out {
++  string bytes;
++  long limit = 0;  // the most elements of one list to write
++  int depth = 0;
++  void tag(char t) { bytes += t; }
++  template <class N> void raw(N n) { bytes.append((const char*)&n, sizeof(N)); }
++  void text(string_view s) { raw((unsigned)s.size()); bytes.append(s.data(), s.size()); }
++  // Something that has no meaning outside the program: what it is, and why it cannot leave.
++  void refuse(string_view what, string_view why) { tag('!'); text(what); text(why); }
++};
++inline __mori_out __mori_sink;
++template <class T> void __mori_write(__mori_out& o, const T& v);
++template <class T> constexpr char __mori_number() {
++  using U = remove_cv_t<T>;
++  if constexpr (is_same_v<U, bool> || is_same_v<U, char> || is_enum_v<U> || !is_arithmetic_v<U>) return 0;
++  else if constexpr (is_floating_point_v<U>) return sizeof(U) == 4 ? 'f' : 'd';
++  else if constexpr (is_signed_v<U>) return sizeof(U) == 1 ? 'b' : sizeof(U) == 2 ? 's' : sizeof(U) == 4 ? 'i' : 'l';
++  else return sizeof(U) == 1 ? 'B' : sizeof(U) == 2 ? 'S' : sizeof(U) == 4 ? 'I' : 'L';
++}
++template <class T> concept __mori_text_like = is_convertible_v<const T&, string_view> && !is_pointer_v<T>;
++template <class T> concept __mori_range = is_array_v<T> || requires(const T& v) { v.begin(); v.end(); };
++template <class T> concept __mori_mapped = requires { typename T::key_type; typename T::mapped_type; };
++template <class T> concept __mori_tupled = requires { tuple_size<T>::value; } && !__mori_range<T>;
++template <class T> concept __mori_smart = requires(const T& v) { v.get(); *v; static_cast<bool>(v); };
++template <class T> constexpr bool __mori_is_optional = false;
++template <class T> constexpr bool __mori_is_optional<optional<T>> = true;
++template <class T> constexpr bool __mori_is_variant = false;
++template <class... T> constexpr bool __mori_is_variant<variant<T...>> = true;
++template <class T> constexpr bool __mori_is_function = false;
++template <class T> constexpr bool __mori_is_function<function<T>> = true;
++template <class T> constexpr bool __mori_is_time = false;
++template <class C, class D> constexpr bool __mori_is_time<chrono::time_point<C, D>> = true;
++template <class T> constexpr bool __mori_is_span = false;
++template <class R, class P> constexpr bool __mori_is_span<chrono::duration<R, P>> = true;
++// A struct whose members are all visible, so that a list of them is a table.
++template <class T> concept __mori_record = is_class_v<T> && is_aggregate_v<T> && !__mori_range<T> && !__mori_tupled<T>
++    && !__mori_text_like<T> && !is_empty_v<T>;
++template <unsigned long I, class T> void __mori_field(__mori_out& o, const T& v) {
++  o.text(__builtin_ftl_field_name<I>(v));
++  __mori_write(o, __builtin_ftl_field<I>(v));
++}
++template <class T, unsigned long... I> void __mori_fields(__mori_out& o, const T& v, index_sequence<I...>) { (__mori_field<I>(o, v), ...); }
++template <class T, unsigned long... I> void __mori_items(__mori_out& o, const T& v, index_sequence<I...>) { (__mori_write(o, get<I>(v)), ...); }
++// One member of every element, side by side.
++template <unsigned long I, class R> void __mori_column(__mori_out& o, const R& rows, long all, long some) {
++  using T = remove_cvref_t<decltype(*std::begin(rows))>;
++  using F = remove_cvref_t<decltype(__builtin_ftl_field<I>(declval<const T&>()))>;
++  const T* name = nullptr;
++  o.text(__builtin_ftl_field_name<I>(*name));
++  long left = some;
++  if constexpr (__mori_number<F>()) {
++    o.tag('#'), o.tag(__mori_number<F>()), o.raw((double)all), o.raw((unsigned)some);
++    for (auto& row : rows) {
++      if (left-- <= 0) break;
++      o.raw(__builtin_ftl_field<I>(row));
++    }
++  } else {
++    o.tag('['), o.raw((double)all), o.raw((unsigned)some);
++    for (auto& row : rows) {
++      if (left-- <= 0) break;
++      __mori_write(o, __builtin_ftl_field<I>(row));
++    }
++  }
++}
++template <class R, unsigned long... I> void __mori_columns(__mori_out& o, const R& rows, long all, long some, index_sequence<I...>) {
++  (__mori_column<I>(o, rows, all, some), ...);
++}
++template <class R> void __mori_list(__mori_out& o, const R& r) {
++  using T = remove_cvref_t<decltype(*std::begin(r))>;
++  long all = 0;
++  if constexpr (requires { r.size(); }) all = (long)r.size();
++  else if constexpr (is_array_v<R>) all = (long)extent_v<R>;
++  else for (auto it = std::begin(r); it != std::end(r) && all <= o.limit; ++it) ++all;
++  long some = all < o.limit ? all : o.limit;
++  if constexpr (__mori_mapped<R>) {
++    constexpr bool named = __mori_text_like<typename R::key_type>;
++    o.tag(named ? '{' : 'M'), o.raw((double)all), o.raw((unsigned)some);
++    for (auto& [k, v] : r) {
++      if (some-- <= 0) break;
++      if constexpr (named) o.text(string_view(k));
++      else __mori_write(o, k);
++      __mori_write(o, v);
++    }
++  } else if constexpr (__mori_number<T>()) {
++    o.tag('#'), o.tag(__mori_number<T>()), o.raw((double)all), o.raw((unsigned)some);
++    if constexpr (requires { r.data(); }) o.bytes.append((const char*)r.data(), (unsigned long)some * sizeof(T));
++    else for (auto it = std::begin(r); some-- > 0; ++it) o.raw((T)*it);
++  } else if constexpr (__mori_record<T>) {
++    constexpr unsigned long n = __builtin_ftl_fields(declval<const T&>());
++    o.tag('T'), o.raw((double)all), o.raw((unsigned)some), o.raw((unsigned)n);
++    __mori_columns(o, r, all, some, make_index_sequence<n>());
++  } else {
++    o.tag('['), o.raw((double)all), o.raw((unsigned)some);
++    for (auto it = std::begin(r); some-- > 0; ++it) {
++      const T& item = *it;
++      __mori_write(o, item);
++    }
++  }
++}
++template <class T> void __mori_write(__mori_out& o, const T& v) {
++  if (o.depth >= 32) return o.refuse("...", "It is nested deeper than 32 levels");
++  ++o.depth;
++  if constexpr (is_same_v<T, bool>) o.tag('?'), o.raw(v);
++  else if constexpr (is_same_v<T, char>) o.tag('"'), o.text(string_view(&v, 1));
++  else if constexpr (is_null_pointer_v<T> || is_same_v<T, nullopt_t> || is_same_v<T, monostate>) o.tag('0');
++  else if constexpr (__mori_number<T>()) o.tag(__mori_number<T>()), o.raw(v);
++  else if constexpr (is_enum_v<T>) {
++    if (const char* name = __builtin_ftl_enum_name(v)) o.tag('"'), o.text(name);
++    else __mori_write(o, to_underlying(v));
++  } else if constexpr (is_same_v<T, const char*> || is_same_v<T, char*>) {
++    if (v) o.tag('"'), o.text(v);
++    else o.tag('0');
++  } else if constexpr (is_array_v<T> && is_same_v<remove_cv_t<remove_extent_t<T>>, char>) o.tag('"'), o.text(string_view(v, strnlen(v, extent_v<T>)));
++  else if constexpr (__mori_text_like<T>) o.tag('"'), o.text(string_view(v));
++  else if constexpr (is_same_v<T, vector<bool>>) {
++    long some = min((long)v.size(), o.limit);
++    o.tag('['), o.raw((double)v.size()), o.raw((unsigned)some);
++    for (long k = 0; k < some; ++k) o.tag('?'), o.raw((bool)v[k]);
++  } else if constexpr (__mori_is_optional<T>) {
++    if (v) __mori_write(o, *v);
++    else o.tag('0');
++  } else if constexpr (__mori_is_variant<T>) visit([&](const auto& x) { __mori_write(o, x); }, v);
++  else if constexpr (__mori_is_time<T>) o.tag('"'), o.text(format("{:%FT%TZ}", chrono::floor<chrono::milliseconds>(v)));
++  else if constexpr (__mori_is_span<T>) o.tag('d'), o.raw(chrono::duration<double>(v).count());
++  else if constexpr (__mori_is_function<T> || is_function_v<T> || is_member_pointer_v<T>) o.refuse("function", "A function exists only in C++");
++  else if constexpr (is_pointer_v<T>) {
++    if constexpr (is_function_v<remove_pointer_t<T>>) o.refuse("function", "A function exists only in C++");
++    else if (!v) o.tag('0');
++    else o.refuse("pointer", "A pointer has a meaning only in C++. Give what it points to, such as *p");
++  } else if constexpr (__mori_smart<T>) {
++    if (v) __mori_write(o, *v);
++    else o.tag('0');
++  } else if constexpr (__mori_range<T>) __mori_list(o, v);
++  else if constexpr (__mori_tupled<T>) {
++    o.tag('['), o.raw((double)tuple_size_v<T>), o.raw((unsigned)tuple_size_v<T>);
++    __mori_items(o, v, make_index_sequence<tuple_size_v<T>>());
++  } else if constexpr (requires { &T::operator(); }) o.refuse("function", "A function exists only in C++");
++  else if constexpr (is_class_v<T> && is_aggregate_v<T>) {
++    constexpr unsigned long n = __builtin_ftl_fields(v);
++    o.tag('R'), o.raw((unsigned)n);
++    __mori_fields(o, v, make_index_sequence<n>());
++  } else if constexpr (is_base_of_v<ios_base, T>) o.refuse("stream", "A stream exists only in C++");
++  else {
++    // A class with private parts has no value of its own elsewhere, though it can be looked at.
++    o.tag('~');
++    if constexpr (formattable<T, char>) o.text(format("{}", v));
++    else if constexpr (requires(ostringstream& s) { s << v; }) { ostringstream s; s << v; o.text(s.str()); }
++    else o.text(ftl::debug_string(v));
++  }
++  --o.depth;
++}
+ inline void __mori_raise(string_view type, string_view what) { __mori_failed(type.data(), (long)type.size(), what.data(), (long)what.size()); }
+ inline int __mori_call(void (*f)()) {
+   try {
+@@ -22,13 +174,28 @@ inline int __mori_call(void (*f)()) {
+     __mori_raise("", "");
+     return 1;
+   }
+-  fflush(nullptr);
+   return 0;
+ }
++// Sends what the program printed and still holds back, also after a crash.
++inline void __mori_flush() {
++  if (__ftl_osb_hook) __ftl_osb_hook(0);
++  fflush(nullptr);
++}
++// Writes the variable that `f` reads and hands it to the host. The memory it needs goes back.
++inline int __mori_read(void (*f)(), long limit) {
++  __mori_sink.limit = limit;
++  __mori_sink.depth = 0;
++  int status = __mori_call(f);
++  if (!status) __mori_value(__mori_sink.bytes.data(), (long)__mori_sink.bytes.size());
++  string().swap(__mori_sink.bytes);
++  return status;
++}
++template <class T> void __mori_put(const T& v) { __mori_write(__mori_sink, v); }
+ template <class T> void __mori_show(const T& v) {
+   if constexpr (!is_base_of_v<ios_base, T>) {
+-    string s;
+-    __ftl_dbg(s, v);
+-    __mori_text(s.data(), (long)s.size());
++    __mori_out o;
++    o.limit = 1000;
++    __mori_write(o, v);
++    __mori_shown(o.bytes.data(), (long)o.bytes.size());
+   }
+ }
