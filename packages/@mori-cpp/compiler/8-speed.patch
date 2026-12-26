@@ -1,0 +1,184 @@
+Speed: compile less for code that runs once
+
+diff --git a/src/front/cells.cpp b/src/front/cells.cpp
+index 4c2a74d64a9e820c84710239c876a756cd499845..9a712668603cf1de148a7791ce5af2db8fc45f8f 100644
+--- a/src/front/cells.cpp
++++ b/src/front/cells.cpp
+@@ -208,6 +208,14 @@ void Parser::define_cell_drops() {
+         Notebook::cells[c].drop = func_id(drop, drop->ty);
+     }
+     static_objs_.clear();
++    // The layer below the library, in the size a notebook needs.
++    for (auto [name, small] : {Pair<const char*, const char*>{"__ftl_syscall", "__mori_syscall"}, {"__ftl_wasi_init", "__mori_start"}}) {
++        Func *whole = runtime_func(name), *own = runtime_func(small);
++        if (!whole || !own) fatal("internal: the library lacks '{}'", small);
++        use(whole), use(own);
++        drain_lazy();
++        whole->body = own->body, whole->params = own->params, whole->locals = own->locals;
++    }
+     for (Notebook::Definition& d : Notebook::definitions) {
+         Var* v = static_cast<Var*>(d.variable);
+         if (!v || !v->global || v->ty->kind == TypeKind::Void) continue;
+diff --git a/src/ir/ir.h b/src/ir/ir.h
+index 93930e189b784e245d39a5dd2bd34e0fb2804751..6248845dd5d4915bc2d8ab3b392f88a2f9b38b26 100644
+--- a/src/ir/ir.h
++++ b/src/ir/ir.h
+@@ -506,6 +506,7 @@ struct Function {
+     Vec<ArgPiece> arg_pieces;
+     Vec<Function*> fnptr_table;
+     i32 cell = -1;
++    bool once = false;  // runs once per cell, so a light pass is enough
+     Vec<Vec<u8>> local_consts;
+     Vec<i32> local_const_globals;
+     Vec<u32> lines;
+diff --git a/src/ir/lower.cpp b/src/ir/lower.cpp
+index abf72292ed9f1cec21061a72fd842ac0e729c99c..118fef567cbdbdf0afc93c77a5f1c9a9911b63e5 100644
+--- a/src/ir/lower.cpp
++++ b/src/ir/lower.cpp
+@@ -660,6 +660,7 @@ class Lowerer {
+     Function* make_ir_function(Func* f) {
+         Function* irf = arena().make<Function>();
+         irf->name = String(interner().name(f->name));
++        if (Notebook::on) irf->once = Notebook::runs_once(irf->name);
+         if (Notebook::on && f->loc.line && !f->runtime) irf->cell = Notebook::cell_at_line(f->loc.line);
+         irf->ret_ty = f->ty->base->is_aggregate() ? Ty::None : abi_ty(f->ty->base);
+         irf->ret_bool = f->ty->base->kind == TypeKind::Bool;
+diff --git a/src/ir/pipeline.cpp b/src/ir/pipeline.cpp
+index cf8a725d2352b5a56db9b1e5a863a984b7f15409..9c89d873817481211864d0061e427a80f697bbab 100644
+--- a/src/ir/pipeline.cpp
++++ b/src/ir/pipeline.cpp
+@@ -540,6 +540,21 @@ static void optimize_function(const Module& m, Function& f, int level, Function*
+         if (drop_stores_of_loaded_values(f)) drop_dead(f), eliminate_dead_code(f);
+         sink_single_uses(f);
+     }
++    if (level == 1) {
++        lower_builtin_calls(m, f);
++        expand_small_mem_copies(f);
++        canonicalize_constants(f);
++        eliminate_dead_code(f);
++        promote_allocas(f);
++        sroa(f);
++        fold_exception_flag(m, f);
++        clean();
++        local_value_numbering(m, f);
++        clean();
++        if constexpr (lowers_target_ops) lower_target_ops(f);
++        canonicalize_constants(f);
++        eliminate_dead_code(f);
++    }
+     realign_locals(f);
+     if (!f.switches.empty()) lower_switches(f, target_has_jump_tables), canonicalize_constants(f);
+     compute_rpo(f);
+@@ -1090,7 +1105,7 @@ void optimize(Module& m, int level, FunctionSink* sink) {
+     Vec<i32> rep_of = sink && sink->copies && !Facts::on ? identical_functions(m) : Vec<i32>(m.funcs.size(), -1);
+     bool verify = verify_memos();
+     auto phase = [&](Function& f) {
+-        optimize_function(m, f, level, sincos, memset_fn, memmove_fn, new_noreturn);
++        optimize_function(m, f, f.once ? 1 : level, sincos, memset_fn, memmove_fn, new_noreturn);
+         note_undefined_calls(f);
+         if (Facts::on) [[unlikely]] Facts::optimized(m, f);
+         if (sink) sink->take(f), release_body(f);
+diff --git a/src/notebook.cpp b/src/notebook.cpp
+index f38cba7bf7e4b7e39350e9c5662fa7802a0a2e10..bb53f50cd46fcdcaea67a2781e270a77fbb6860d 100644
+--- a/src/notebook.cpp
++++ b/src/notebook.cpp
+@@ -103,6 +103,13 @@ i32 cell_at(usize pos) {
+     return k;
+ }
+ 
++bool runs_once(StringView name) {
++    static constexpr StringView parts[] = {"__mori_", "read ", "write ", "drop ", "__ftl_wasi_", "__ftl_syscall", "__ftl_exc_", "__ftl_dyn_typeid",
++        "__ftl_put_fmt", "__ftl_dec_", "__ftl_big_", "__ftl_scaled_", "__ftl_gen_", "__ftl_u64_dec", "__ftl_layout", "__ftl_global_init",
++        "stat<", "plot<", "group", "__ftl_err_", "__ftl_sig_", "__ftl_spare_", "__ftl_purge_"};
++    return std::ranges::any_of(parts, [&](StringView p) { return name.starts_with(p); });
++}
++
+ i32 cell_at_line(u32 line) {
+     if (line >= ended_line) return -1;
+     i32 k = i32(cells.size()) - 1;
+diff --git a/src/notebook.h b/src/notebook.h
+index b3dab6dbab64edaf50134afc3d088095d7c476a5..c753c52db679514065f2b92975bff624af1b3fca 100644
+--- a/src/notebook.h
++++ b/src/notebook.h
+@@ -51,6 +51,9 @@ extern Vec<Cell> cells;
+ extern Vec<Use> uses;
+ extern Vec<Definition> definitions;
+ 
++// Whether a function serves only the start, the end and the output of a cell, and the text of a number.
++bool runs_once(StringView name);
++
+ // Reads the places an earlier build gave out, and turns the notebook on.
+ void open(const char* state, const char* report);
+ 
+diff --git a/src/rt/os/wasi.c b/src/rt/os/wasi.c
+index 50fdfd8186c27e0085f4fca232389361ec87c015..8aa969f72acc8e73543b35626717cd94cd3ae3a5 100644
+--- a/src/rt/os/wasi.c
++++ b/src/rt/os/wasi.c
+@@ -911,11 +911,45 @@ long __ftl_syscall(long nr, long a, long b, long c, long d, long e, long f) {
+   return -38;
+ }
+ 
++// What a notebook needs of the system. It has no files, since all it knows is in its memory, and leaving them out saves
++// most of this layer's code from being compiled each time.
++long __mori_syscall(long nr, long a, long b, long c, long d, long e, long f) {
++  switch (nr) {
++  case __FTL_NR_read: return a == 0 ? 0 : -9;
++  case __FTL_NR_write: {
++    if (a != 1 && a != 2) return -9;
++    struct __wasi_iovec v = {(uint32_t)b, (uint32_t)c};
++    uint32_t done = 0, r = __wasi_fd_write((uint32_t)a, (uint32_t)(uintptr_t)&v, 1, (uint32_t)(uintptr_t)&done);
++    return r ? __ftl_wasi_err(r) : (long)done;
++  }
++  case __FTL_NR_openat: return -2;
++  case __FTL_NR_ioctl: return -25;
++  case __FTL_NR_mmap: return __ftl_wasi_mmap((unsigned long)b, (int)d, (int)e);
++  case __FTL_NR_munmap: return __ftl_wasi_munmap((unsigned long)a, (unsigned long)b);
++  case __FTL_NR_mremap: return __ftl_wasi_mremap((unsigned long)a, (unsigned long)b, (unsigned long)c, (int)d);
++  case __FTL_NR_madvise: return __ftl_wasi_madvise((unsigned long)a, (unsigned long)b, (int)c);
++  case __FTL_NR_clock_gettime: return __ftl_wasi_clock(a, (long*)b);
++  case __FTL_NR_getrandom: return __ftl_wasi_random((void*)a, (unsigned long)b);
++  case __FTL_NR_getrlimit: return __ftl_wasi_getrlimit((int)a, (unsigned long*)b);
++  case __FTL_NR_sched_yield: return 0;
++  case __FTL_NR_getpid: return 2;
++  case __FTL_NR_kill: __builtin_trap();
++  case __FTL_NR_exit:
++  case __FTL_NR_exit_group: __ftl_wasi_exit((int)a);
++  }
++  return -38;
++}
++// The first start of the memory. Later builds of a notebook find it set up.
++void __mori_start(void) {
++  static int started;
++  if (!started++) __ftl_wasi_memory_init();
++}
++
+ int __ftl_argc;
+ char** __ftl_argv;
+ void __ftl_wasi_init(void) {
+   static int started;
+-  if (started++) return; // a later build of a notebook starts in memory that is set up
++  if (started++) __builtin_trap();
+   uint32_t argc = 0, argn = 0, envc = 0, envn = 0;
+   __ftl_wasi_memory_init();
+   __ftl_wasi_preopens();
+diff --git a/src/rt/prelude/mori.hpp b/src/rt/prelude/mori.hpp
+index 0f9fb30f03a4fda61aced62de50a0620801fb285..7f64af04bc333d7e0f8f97b907cd97dd43238347 100644
+--- a/src/rt/prelude/mori.hpp
++++ b/src/rt/prelude/mori.hpp
+@@ -228,13 +228,14 @@ inline int __mori_call(void (*f)()) {
+     __mori_raise(typeid(e).name(), e.what());
+     return 1;
+   } catch (const string& s) {
+-    __mori_raise("std::string", s);
++    __mori_raise("string", s);
+     return 1;
+   } catch (const char* s) {
+     __mori_raise("const char*", s);
+     return 1;
+   } catch (int n) {
+-    __mori_raise("int", to_string(n));
++    char text[16];
++    __mori_raise("int", {text, (size_t)snprintf(text, sizeof text, "%d", n)});
+     return 1;
+   } catch (...) {
+     __mori_raise("", "");
