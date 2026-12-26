@@ -17,6 +17,10 @@ const start = async (cells: Readonly<Record<string, string>>) => {
   return { ...served, notebook };
 };
 
+/** A cell with a text that takes a sixth of the room for texts and variables. */
+const longText = (turn: number) =>
+  `const char* words = "${String(turn % 10).repeat(9_000_000)}";\nwords[0]`;
+
 const shown = async (notebook: Notebook, id: string) =>
   result(await notebook.state(), id).output?.data;
 
@@ -80,6 +84,146 @@ Vitest.describe("the memory of a C++ notebook", () => {
       Vitest.expect((await running).state).toMatchObject({
         outcome: { kind: "cancelled" },
       });
+    } finally {
+      await close();
+    }
+  });
+
+  Vitest.it("catches up with an edit that was interrupted", async () => {
+    const { host, notebook, close } = await start({
+      made: "struct Stuck { ~Stuck() { for (;;) {} } };\nStuck stuck;",
+      other: "1",
+    });
+
+    try {
+      await notebook.run("made", "other");
+      await notebook.replace(
+        "made",
+        'const char* words = "a text that is new";\nstring(words)',
+      );
+      const running = notebook.run("made");
+      const handle = await Effect.runPromise(host.notebook(notebook.id));
+
+      // The destructor of the old value never ends.
+      await Effect.runPromise(Effect.sleep("300 millis"));
+      await Effect.runPromise(handle.interrupt("stop"));
+      Vitest.expect((await running).state).toMatchObject({
+        outcome: { kind: "cancelled" },
+      });
+      await notebook.replace("other", "2");
+      await notebook.run("other");
+      await notebook.run("made");
+      Vitest.expect(await shown(notebook, "made")).toBe("a text that is new");
+      Vitest.expect(await shown(notebook, "other")).toBe("2");
+    } finally {
+      await close();
+    }
+  });
+
+  Vitest.it("lets a name move to another cell", async () => {
+    const { notebook, close } = await start({ first: "int x = 1;", second: "0" });
+
+    try {
+      await notebook.run("first", "second");
+      // The first cell does not run again, so its values are still the old ones.
+      await notebook.replace("first", "int y = 1;");
+      await notebook.replace("second", "int x = 5;\nx");
+      await notebook.run("second");
+      Vitest.expect(await shown(notebook, "second")).toBe("5");
+      await notebook.run("first");
+      Vitest.expect(result(await notebook.state(), "first").variables).toMatchObject([
+        { name: "y", preview: "1" },
+      ]);
+    } finally {
+      await close();
+    }
+  });
+
+  Vitest.it("only looks at what can be looked at", async () => {
+    const { notebook, close } = await start({
+      endless: `#include <generator>
+generator<int> naturals() { for (int i = 0;; i++) co_yield i; }
+auto numbers = naturals();
+int taken() { return *numbers.begin(); }
+auto all = views::iota(0);
+auto even = views::iota(1) | views::filter([](int x) { return x % 2 == 0; });
+struct Trap { int* p = nullptr; };
+ostream& operator<<(ostream& o, const Trap& t) { return o << *t.p; }
+class Hidden { Trap trap; friend ostream& operator<<(ostream& o, const Hidden& h) { return o << h.trap; } };
+Hidden hidden;
+int after = 7;`,
+      other: "vector<int> v(10, 3);\nv.back() + after",
+      first: "taken()",
+    });
+
+    try {
+      await notebook.run("endless", "other", "first");
+      const state = await notebook.state();
+      const previews = Object.fromEntries(
+        result(state, "endless").variables.map(({ name, preview }) => [name, preview]),
+      );
+
+      Vitest.expect(previews).toMatchObject({ numbers: "range", after: "7" });
+      Vitest.expect(previews["all"]).toMatch(/^\{0, 1, 2, .*…\}$/);
+      Vitest.expect(previews["even"]).toMatch(/^\{2, 4, 6, .*…\}$/);
+      Vitest.expect(await shown(notebook, "other")).toBe("10");
+      // Nobody took an element from the generator before.
+      Vitest.expect(await shown(notebook, "first")).toBe("0");
+    } finally {
+      await close();
+    }
+  });
+
+  Vitest.it("starts over when earlier texts fill the memory", async () => {
+    const { notebook, close } = await start({ keep: "int kept = 5;\nkept", big: "0" });
+
+    try {
+      await notebook.run("keep", "big");
+      const before = (await notebook.runtime())?.id;
+      let turn = 1;
+
+      for (; (await notebook.runtime())?.id === before && turn < 12; turn++) {
+        await notebook.replace("big", longText(turn));
+        await notebook.run("big");
+      }
+      Vitest.expect(turn).toBeLessThan(12);
+      await until(async () => (await notebook.runtime())?.state.status === "ready");
+      await notebook.run("keep", "big");
+      Vitest.expect(await shown(notebook, "keep")).toBe("5");
+      Vitest.expect(await shown(notebook, "big")).toBe(String((turn - 1) % 10));
+    } finally {
+      await close();
+    }
+  });
+
+  Vitest.it("prints once when its slider moves while it runs", async () => {
+    const { host, notebook, close } = await start({
+      declares: `auto side = slider("Side", 0, 100);
+volatile double sum = 0;
+for (int i = 0; i < 200'000'000; i++) sum = sum + 1;
+println("done");`,
+      reads: "side + 1",
+    });
+
+    try {
+      const running = notebook.run("declares", "reads");
+      const runtime = await notebook.runtime();
+
+      if (runtime === null) {
+        throw new Error("The notebook has no runtime");
+      }
+
+      await Effect.runPromise(Effect.sleep("200 millis"));
+      await Effect.runPromise(
+        host.commitBinding({
+          key: "move",
+          notebookId: notebook.id,
+          body: { id: "side", runtime_id: runtime.id, revision: 0, value: 80 },
+        }),
+      );
+      await running;
+      Vitest.expect(result(await notebook.state(), "declares").console).toBe("done\n");
+      Vitest.expect(await shown(notebook, "reads")).toBe("81");
     } finally {
       await close();
     }

@@ -59,8 +59,10 @@ const brackets: ReadonlyMap<string, string> = new Map([
 export const isName = (name: string) =>
   /^[A-Za-z]\w*$/.test(name) && !keywords.has(name) && !name.includes("__");
 
+// The lookahead takes the plain characters of a text at once. One by one, a text of a few
+// megabytes would use up the memory a pattern may have.
 const pattern =
-  /(?<space>\s+|\/\/(?:\\\n|[^\n])*|\/\*[\s\S]*?\*\/)|(?<text>(?:u8|[uUL])?R"(?<delimiter>[^()\\\s]{0,16})\([\s\S]*?\)\k<delimiter>"|(?:u8|[uUL])?"(?:\\[\s\S]|[^"\\\n])*"|(?:u8|[uUL])?'(?:\\[\s\S]|[^'\\\n])+')|(?<number>\.?\d(?:'?[\w.]|(?<=[eEpP])[+-])*)|(?<name>[A-Za-z_\u0080-\uffff][\w\u0080-\uffff]*)|(?<mark>::|->|\+\+|--|<<=|>>=|<=>|<<|[-+*/%&|^=!<>]=|&&|\|\||[\s\S])/gy;
+  /(?<space>\s+|\/\/(?:\\\n|[^\n])*|\/\*[\s\S]*?\*\/)|(?<text>(?:u8|[uUL])?R"(?<delimiter>[^()\\\s]{0,16})\([\s\S]*?\)\k<delimiter>"|(?:u8|[uUL])?"(?:(?=(?<plain>[^"\\\n]+))\k<plain>|\\[\s\S])*"|(?:u8|[uUL])?'(?:\\[\s\S]|[^'\\\n])+')|(?<number>\.?\d(?:'?[\w.]|(?<=[eEpP])[+-])*)|(?<name>[A-Za-z_\u0080-\uffff][\w\u0080-\uffff]*)|(?<mark>::|->|\+\+|--|<<=|>>=|<=>|<<|[-+*/%&|^=!<>]=|&&|\|\||[\s\S])/gy;
 
 /** An error that keeps a cell from joining a program. */
 function broken(code: string, at: number, message: string): Graph.Diagnostic {

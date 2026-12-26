@@ -142,6 +142,11 @@ export const Program = Schema.Struct({
   serial: Schema.Number,
   build: Build,
   versions: Schema.Array(Schema.Tuple([Schema.String, Schema.String])),
+  /**
+   * The builds before this one that a cancelled execution may have kept from the worker.
+   * This build only brings what is new since the last of them.
+   */
+  missed: Schema.Array(Schema.Struct({ serial: Schema.Number, build: Build })),
   /** The value of the variable that {@link Task} fills. */
   incoming: Schema.optionalKey(Schema.Uint8Array),
 });

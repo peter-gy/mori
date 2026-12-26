@@ -125,6 +125,36 @@ for (int m = 1; m <= 360; m++) pot = pot * 1.005 + monthly;`,
   }
 });
 
+it("keeps a cell's values when the hand-over after it is interrupted", async () => {
+  const { notebook, session, close } = await start({
+    big: `%%cpp
+struct Row { int id; double value; string text; };
+vector<Row> rows;
+for (int i = 0; i < 250'000; i++) rows.push_back({i, i * 0.5, "row " + to_string(i)});`,
+    reads: "%%js\nconst count = rows.length;",
+    look: "%%cpp\n0",
+  });
+
+  try {
+    const running = notebook.run("big");
+
+    await session.waitFor((state) => variable(state, "rows") !== undefined);
+    // The rows take a few hundred milliseconds to write down for JavaScript.
+    await new Promise((resolve) => {
+      setTimeout(resolve, 100);
+    });
+    await session.client.interrupt();
+    expect((await running).state).toMatchObject({ outcome: { kind: "cancelled" } });
+    // Any other cell would have the worker save the rows, so this one comes only now.
+    await notebook.replace("look", "%%cpp\nint left = 5 + (int)rows.size();");
+    await notebook.run("look");
+    await session.waitFor((state) => variable(state, "left") !== undefined);
+    expect(variable(session.state, "left")?.preview).toBe("250005");
+  } finally {
+    await close();
+  }
+});
+
 it("says why a pointer cannot leave C++", async () => {
   const { notebook, session, close } = await start({
     made: "%%cpp\nint x = 1;\nint* where = &x;",
