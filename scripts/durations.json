@@ -179,6 +179,7 @@
   "packages/@mori-core/tests/Transfer.test.ts": 0,
   "packages/@mori-core/tests/WholeRecords.test.ts": 0.3,
   "packages/@mori-core/tests/Worker.integration.test.ts": 5.2,
+  "packages/@mori-cpp/tests/Blame.integration.test.ts": 12,
   "packages/@mori-cpp/tests/Cells.integration.test.ts": 14,
   "packages/@mori-cpp/tests/Examples.integration.test.ts": 4,
   "packages/@mori-cpp/tests/Execution.integration.test.ts": 3,
