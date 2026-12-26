@@ -968,7 +968,7 @@ const triedOf = (tried: typeof Trials.Tried.Encoded): Tried => {
         ? { _tag: "Stopped" }
         : {
             _tag: "Halted",
-            message: "This was stopped. It runs again with your next change",
+            message: "This was stopped before its end",
           };
   }
 };
