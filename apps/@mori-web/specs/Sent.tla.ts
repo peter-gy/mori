@@ -14,12 +14,13 @@
  * An identical request whose answer was lost gives its key to the next one, as
  * `RequestKeys.tla.ts` checks, and the tab keeps which key that was.
  *
- * @covers apps/@mori-web/src/views/notebook/Sent.ts 9a131d92062d14df
+ * @covers apps/@mori-web/src/views/notebook/Sent.ts b0f6091533834f6b
  * @covers packages/@mori-view/src/Notebook.ts#Keys 096cc72d50f26bd1
  * @covers packages/@mori-view/src/Notebook.ts#Settle f6f4e5d98900b0f9
- * @covers apps/@mori-web/src/views/notebook/NotebookView.ts#NotebookViewUpdate.run 6af985bb458d8df8
+ * @covers apps/@mori-web/src/views/notebook/NotebookView.ts#NotebookViewUpdate.run 924af8711e79aa23
  * @bounds two texts typed, two presses, one load of the page or one more start of the provider in it, and one mishap, which is a lost answer, an edit by a peer or a stop of the runtime, or two of these with `--full`
  * @omits A press whose page goes in the same task, which the browser does not allow. A browser that refuses to keep the work, whose page asks before it goes. Values of controls, whose order `ValueWrites.tla.ts` checks and whose reload is that of code: `Sent.test.ts` covers it. A duplicated tab, which sends the same keys.
+ * @omits the save that follows typing, which nothing waits for
  * @mutation keepsLater whatWasAskedIsDone the write to the tab's storage in the task of the press
  * @mutation leavesUnlocked discardedCodeNeverLands the lock of a cell whose code goes out again, so nobody discards what still lands
  * @mutation namesNewKeys eachPressRunsOnce the keys the work keeps across pages, so the host knows its requests again

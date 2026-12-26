@@ -1,0 +1,173 @@
+/**
+ * A cell that is tried while others use the runtime, in the backend of a `Cells` engine.
+ *
+ * A trial holds the namespace from its start until a run takes it over or it is taken back,
+ * which puts the namespace back to how it was. A client can move a slider at any moment. Its
+ * value waits until no trial holds the namespace, and a trial that keeps it waiting is ended.
+ * The run of the code that was tried takes the trial over when it would do the same, and
+ * otherwise evaluates the cell again.
+ *
+ * @covers packages/@mori-core/src/internal/cells.ts#free 345b1e76a625b05a
+ * @covers packages/@mori-core/src/internal/cells.ts#giveUp 2bb122dbf488c9b7
+ * @covers packages/@mori-core/src/internal/cells.ts#takeOver 27134f28925f1d37
+ * @covers packages/@mori-core/src/internal/cells.ts#attempt 69a4e4a739ec44cc
+ * @covers packages/@mori-core/src/internal/cells.ts#rehearse d5f2726fb97f234f
+ * @covers packages/@mori-core/src/internal/cells.ts#assign 784a236c501af7ba
+ * @bounds one cell that reads one slider, two moves of it, two trials
+ * @omits how the session tries a cell, which `WorkerTrial` checks, and what a client reads meanwhile, which waits as a move of the slider does
+ * @mutation assignsDuringTrial movedValueStays the wait in `assign`, so a trial that is taken back takes the slider's value with it
+ * @mutation waitsForTrial movedValueArrives the end of a trial that keeps others waiting, so one that never ends stops the slider for good
+ * @mutation takesAnyTrial trialShowsItsOwnValues the comparison in `takeOver`, so a cell shows what came of a value that has changed
+ * @mutation keepsNothing codeRunsOnce the trial, so the run evaluates the cell a second time
+ * @module
+ */
+const variant = "none" as
+  | "none"
+  | "assignsDuringTrial"
+  | "waitsForTrial"
+  | "takesAnyTrial"
+  | "keepsNothing";
+
+type Value = 0 | 1 | 2;
+
+const after = (value: Value): Value => (value === 0 ? 1 : 2);
+
+/** The slider as clients see it, and the value the namespace holds. */
+let moved: Value = 0;
+let held: Value = 0;
+/** Whether a move waits to reach the namespace. */
+let waits = false;
+/** The trial, with the value it ran with. A trial taken back restores that value. */
+let trial: "none" | "running" | "done" = "none";
+let triedWith: Value = 0;
+let trials = 0;
+/** Whether the run of the code that was tried waits, and whether its readers' run does. */
+let queued = false;
+let stale = false;
+/** Which of the texts the document has. */
+let code = 0;
+// For the rules.
+let tookOld = false;
+let twice = false;
+
+/** Someone moves the slider, which clients see at once. */
+export const move = () => {
+  if (moved < 2 && !waits) {
+    moved = after(moved);
+    waits = true;
+  }
+};
+
+/** `assign`, once `free` lets it. @fair */
+export const assign = () => {
+  if (!waits || (trial !== "none" && variant !== "assignsDuringTrial")) {
+    return;
+  }
+  held = moved;
+  waits = false;
+  stale = true;
+};
+
+/** `attempt`: the trial begins once no run holds the namespace. */
+export const begin = () => {
+  if (trial === "none" && !queued && !stale && trials < 2) {
+    trials += 1;
+    trial = "running";
+    triedWith = held;
+  }
+};
+
+const takeBack = () => {
+  trial = "none";
+  held = triedWith;
+};
+
+/** The cell ends by itself, which one that loops forever never does. */
+export const finish = (fits: boolean) => {
+  if (trial !== "running") {
+    return;
+  }
+  if (fits) {
+    trial = "done";
+  } else {
+    takeBack();
+  }
+};
+
+/** `free` loses patience, and `giveUp` ends or takes back the trial. @fair */
+export const giveUp = () => {
+  if (waits && trial !== "none" && variant !== "waitsForTrial") {
+    takeBack();
+  }
+};
+
+/** The notebook takes the code of a trial that fits, and queues its run. @fair */
+export const accept = () => {
+  if (trial === "done" && !queued && code < trials) {
+    code = trials;
+    queued = true;
+  }
+};
+
+/** The notebook finds that someone changed the cell, and drops the trial. */
+export const drop = () => {
+  if (trial === "done" && !queued) {
+    takeBack();
+  }
+};
+
+/** `runCells`: the run takes the trial over, or evaluates the cell. @fair */
+export const run = () => {
+  if (!queued || trial === "running") {
+    return;
+  }
+  queued = false;
+  if (
+    trial === "done" &&
+    variant !== "keepsNothing" &&
+    (triedWith === moved || variant === "takesAnyTrial")
+  ) {
+    tookOld = tookOld || triedWith !== moved;
+    trial = "none";
+    return;
+  }
+  if (trial === "done") {
+    twice = twice || triedWith === moved;
+    takeBack();
+  }
+};
+
+/** The cells that read the slider run again. @fair */
+export const rerun = () => {
+  if (stale && !queued && trial === "none") {
+    stale = false;
+  }
+};
+
+const isQuiet = () => !waits && !queued && !stale && trial === "none";
+
+export const stops = () => {
+  if (isQuiet()) {
+    process.exit();
+  }
+};
+
+// Rules
+
+/** The namespace has the value clients see, once nothing is on its way. */
+export const movedValueStays = () => !isQuiet() || held === moved;
+
+const arrived = () => !waits;
+
+/**
+ * A slider that someone moved reaches the namespace.
+ *
+ * @leadsTo arrived
+ */
+export const movedValueArrives = () => waits;
+
+/** A cell never shows a trial's result for a value that has changed since. */
+export const trialShowsItsOwnValues = () => !tookOld;
+
+/** Code that was tried with the values there are is not evaluated again. */
+export const codeRunsOnce = () => !twice;

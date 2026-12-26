@@ -150,6 +150,8 @@ export const accepted = <Error>(
     : {
         ...lane,
         refusal: null,
+        // This is the revision that a later try found in place of the one it named.
+        behind: false,
         text: { ...lane.text, from: code, base, version, conflict: false },
       };
 };

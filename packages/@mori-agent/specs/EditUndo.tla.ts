@@ -11,7 +11,7 @@
  * `pinned`, `moved`, `reached` and `after` are the shipped functions.
  *
  * @covers packages/@mori-agent/src/internal/revisions.ts c59d40e5fe53c870
- * @covers packages/@mori-agent/src/Handlers.ts#applyCells a455b5e59b0e43b6
+ * @covers packages/@mori-agent/src/Handlers.ts#applyCells f9d43646783322c5
  * @covers packages/@mori-agent/src/Handlers.ts#caughtUp 5fc3edffaeec60a7
  * @covers packages/@mori-agent/src/Handlers.ts#layer.open 2305f9104ba6d183
  * @covers packages/@mori-agent/src/Handlers.ts#isDone 004b90ea99aececb

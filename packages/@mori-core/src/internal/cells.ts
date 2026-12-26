@@ -974,7 +974,7 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
                   scope,
                 );
 
-                const end = Effect.andThen(
+                const takeBack = Effect.andThen(
                   Effect.suspend(() =>
                     runtime.trial === null
                       ? Effect.void
@@ -985,12 +985,12 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
 
                 const tried = yield* restore(
                   Effect.timeoutOption(Fiber.join(trying), longest * 1000),
-                ).pipe(Effect.onInterrupt(() => end));
+                ).pipe(Effect.onInterrupt(() => takeBack));
 
                 if (Option.isSome(tried)) {
                   return tried.value;
                 }
-                yield* end;
+                yield* takeBack;
 
                 return Backend.Rehearsed.Refused({
                   cellId,

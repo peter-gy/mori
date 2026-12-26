@@ -209,6 +209,8 @@ export const onNotebook = (client: NotebookClient) => ({
     id: string,
     commit: Parameters<NotebookClient["commitBinding"]>[1],
   ) => change((signal) => client.commitBinding(id, commit, { signal })),
+  "mori.cell.try": (id: string, attempt: Parameters<NotebookClient["try"]>[1]) =>
+    change((signal) => client.try(id, attempt, { signal })),
   "mori.output.read": (...input: Parameters<NotebookClient["readOutput"]>) =>
     read(client.readOutput(...input)),
   "mori.value.read": (
@@ -258,6 +260,7 @@ const instead: Partial<Record<Id, string>> = {
     "Read the rows the cell shows with notebook_read (`cells`), or select fewer in a new cell.",
   "mori.relation.export": "Page the rows with data_query (`table`).",
   "mori.binding.commit": "Change the value in the cell's code with notebook_edit.",
+  "mori.cell.try": "Edit the cell with notebook_edit (`cells`) and `run`.",
 };
 
 /** Refuses an operation a notebook does not permit, before asking. */

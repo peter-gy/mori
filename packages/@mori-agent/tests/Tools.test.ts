@@ -78,6 +78,7 @@ const undone = new Set([
   "notebook.extensions.configuration.set",
   "mori.notebook.configure",
   "mori.binding.commit",
+  "mori.cell.try",
 ]);
 /** These add something, or end what another run or start brings back. */
 const harmless = new Set([

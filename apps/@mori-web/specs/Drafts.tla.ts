@@ -18,14 +18,15 @@
  * @covers apps/@mori-web/src/views/notebook/DraftEdits.ts#landed f2d5c2bac887c008
  * @covers apps/@mori-web/src/views/notebook/Sent.ts#known 59e7f627d05dcf1f
  * @covers apps/@mori-web/src/views/notebook/Sent.ts#isSending 1e523f278a801bba
- * @covers apps/@mori-web/src/views/notebook/NotebookView.ts#NotebookViewUpdate e7264071cb1649bb
+ * @covers apps/@mori-web/src/views/notebook/NotebookView.ts#NotebookViewUpdate 4ec1c0f14c0bc464
  * @covers apps/@mori-web/src/views/notebook/Drafts.ts#StoreDrafts 2d965f9ea04e42b8
  * @covers apps/@mori-web/src/views/notebook/Drafts.ts#Drafts c875bd4d056d305e
  * @covers apps/@mori-web/src/views/notebook/DraftTabs.ts#session 1df20a07151285d6
- * @covers apps/@mori-web/src/views/notebook/NotebookView.ts#NotebookViewUpdate.run 6af985bb458d8df8
+ * @covers apps/@mori-web/src/views/notebook/NotebookView.ts#NotebookViewUpdate.run 924af8711e79aa23
  * @bounds one tab, one cell, two texts typed one after the other, one edit and one change of settings by a peer, one reload or one more start of the provider in the page
  * @omits The drafts of closed tabs, which `DraftTabs.tla.ts` covers.
  * @omits A crash between a keystroke and its storage, which run in one task. A host's restart, which gives cells new ids: `Drafts.test.ts` checks which cell each draft finds. Deleting the cell, which keeps the draft and offers it back.
+ * @omits Cells whose code runs while it is typed, whose drafts `Typing.tla.ts` checks.
  * @mutation forgetsOnReload typedCodeIsKept the tab's storage, so a reload starts without drafts
  * @mutation restoresHistory settledDraftsStayGone `restore: false`, so a reload brings back a draft the router saved with the page's history entry
  * @mutation namesFirstEtag onlyNewCodeConflicts the look at the cell's code in `baseOf`, so a change of the cell's settings refuses the draft

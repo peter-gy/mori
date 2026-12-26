@@ -24,7 +24,7 @@
  * @covers packages/@mori-core/src/Notebook.ts#make.cancelPending e34e07cf3d62b86c
  * @covers packages/@mori-core/src/Notebook.ts#make.finish 26490edc310be4e1
  * @covers packages/@mori-core/src/Notebook.ts#make.advance 22c1433bbfb5d346
- * @covers packages/@mori-core/src/Notebook.ts#make.accept 4e50583c3c177948
+ * @covers packages/@mori-core/src/Notebook.ts#make.accept d7cafdaf7d8156fe
  * @covers packages/@mori-core/src/internal/lifecycle.ts 1e6039aa5f01c798
  * @bounds two runs accepted at most once each, one run the runtime schedules, one restart or reset
  * @omits executions and what they show, which `CellResults` checks, input replies, which only hold reports back, and a hand-over that faults, which ends the runtime failed as `backendExits` does

@@ -7,7 +7,7 @@
  * over the revision the try names, and refuses a try that names another. The stream shows
  * the cell some time later. The peer is anyone else on the cell.
  *
- * @covers apps/@mori-web/src/views/notebook/Typing.ts 8b3c97c2d7679465
+ * @covers apps/@mori-web/src/views/notebook/Typing.ts ba676a82bedc24c3
  * @bounds one cell, two texts typed one after the other (three with `--full`) of which one does not fit, and one mishap: a change by a peer, an answer that never comes, or a try that others stopped
  * @omits The cell's name and settings, whose change moves the etag as a peer does. The time that passes: a try has waited too long at any moment or it has not.
  * @mutation sendsOnce lastTextSettles the look at the newest text after an answer
@@ -42,7 +42,9 @@ interface Request {
 
 type Reply =
   | { readonly key: Key; readonly kind: "accepted"; readonly version: number }
-  | { readonly key: Key; readonly kind: "refused" | "stopped" | "lost" }
+  | { readonly key: Key; readonly kind: "refused" }
+  | { readonly key: Key; readonly kind: "stopped" }
+  | { readonly key: Key; readonly kind: "lost" }
   | { readonly key: Key; readonly kind: "stale"; readonly current: string };
 
 // The host's cell, whose etag names its code. Only `half` does not fit.

@@ -986,7 +986,7 @@ export class Try extends Command.Service<Try>()("@mori/view/Notebook/Try", {
       const sessions = yield* Sessions;
 
       return ({ target, cell, code, base, key }) =>
-        withRuntime(
+        runWithRuntime(
           sessions,
           target,
           "mori.cell.try",
@@ -1011,7 +1011,7 @@ function runtimeSession(session: Session.NotebookSession | undefined) {
 }
 
 /** Sends a request that needs a runtime, and starts one first when there is none. */
-const withRuntime = Effect.fnUntraced(function* <T>(
+const runWithRuntime = Effect.fnUntraced(function* <T>(
   sessions: RcMap.RcMap<Target, Session.NotebookSession>,
   target: Target,
   operation: "runtime.run" | "runtime.execute" | "mori.cell.try",
@@ -1055,7 +1055,7 @@ const run = (
   const requested = cells.map((cell) =>
     cell.etag === undefined ? { id: cell.id } : { id: cell.id, etag: cell.etag },
   );
-  return withRuntime(sessions, target, "runtime.run", (session) => {
+  return runWithRuntime(sessions, target, "runtime.run", (session) => {
     const client = Clients.of(gateway, target.host).notebook(target.notebook);
     return (signal) =>
       client.run({
@@ -1100,7 +1100,7 @@ export class Execute extends Command.Service<Execute>()("@mori/view/Notebook/Exe
       const gateway = yield* Gateway.Service;
       const sessions = yield* Sessions;
       return ({ target, code }) =>
-        withRuntime(sessions, target, "runtime.execute", (session) => {
+        runWithRuntime(sessions, target, "runtime.execute", (session) => {
           const client = Clients.of(gateway, target.host).notebook(target.notebook);
           return (signal) =>
             client.execute({ code, signal, runtimeSession: runtimeSession(session) });
