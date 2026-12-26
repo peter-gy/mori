@@ -20,6 +20,7 @@ export interface Options {
   readonly port?: number | undefined;
   readonly launchKey?: string | undefined;
   readonly publicOrigins?: ReadonlyArray<string> | undefined;
+  readonly signIn?: string | undefined;
   readonly hosts?: ReadonlyArray<Gateway.ManagedHost> | undefined;
   readonly discover?: boolean | undefined;
   readonly stateDir?: string | undefined;
@@ -48,6 +49,7 @@ export const serve = (options: Options) =>
       port: options.port,
       launchKey: options.launchKey,
       publicOrigins: options.publicOrigins,
+      signIn: options.signIn,
       hosts: options.hosts,
       discover: options.discover,
       stateDir: options.stateDir,
@@ -77,6 +79,7 @@ export interface Flags {
   readonly keyFile: Option.Option<string>;
   readonly printLaunchLink: boolean;
   readonly publicOrigins: ReadonlyArray<string>;
+  readonly signIn: Option.Option<string>;
   readonly noDiscovery: boolean;
   readonly web: Option.Option<string>;
 }
@@ -99,6 +102,7 @@ export const command = (config: Flags) =>
           launchKey,
           publicOrigins:
             config.publicOrigins.length > 0 ? config.publicOrigins : undefined,
+          signIn: Option.getOrUndefined(config.signIn),
           discover: !config.noDiscovery,
         });
 

@@ -118,6 +118,17 @@ const webFlags = (noDiscoveryDescription: string) => ({
     Flag.withMetavar("ORIGIN"),
     Flag.withDescription("Allowed public origin (repeatable)"),
   ),
+  signIn: Flag.String("sign-in").pipe(
+    Flag.withMetavar("PATH"),
+    Flag.withDescription(
+      "Path on the public origin that sends a browser on with a launch link",
+    ),
+    Flag.filter(
+      (path) => /^\/(?![/\\])/.test(path),
+      (path) => `--sign-in takes a path such as /open, not ${path}.`,
+    ),
+    Flag.optional,
+  ),
   noDiscovery: Flag.Boolean("no-discovery").pipe(
     Flag.withDefault(false),
     Flag.withoutNegation,

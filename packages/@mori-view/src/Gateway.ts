@@ -46,7 +46,11 @@ export type HostSummary = typeof HostSummary.Type;
 /** The browser has no session with the gateway: open the printed launch link. */
 export class SessionRequired extends Schema.TaggedError<SessionRequired>()(
   "@mori/view/SessionRequired",
-  { message: Schema.String },
+  {
+    message: Schema.String,
+    /** The path on the gateway's origin that hands out a session, when there is one. */
+    signIn: Schema.optional(Schema.String),
+  },
 ) {}
 
 /** The gateway did not answer, or answered with something unexpected. */
@@ -223,6 +227,7 @@ export const layerBrowser = (
 const Problem = Schema.Struct({
   code: Schema.optional(Schema.String),
   error: Schema.optional(Schema.String),
+  sign_in: Schema.optional(Schema.String),
 });
 
 /** The code and reason a refusal of the gateway carries. */
@@ -232,10 +237,14 @@ export const reasonOf = Effect.fnUntraced(function* (
 ) {
   const body = yield* Effect.promise(() => response.text().catch(() => "{}"));
   const problem = yield* Schema.decodeEffect(Schema.fromJsonString(Problem))(body).pipe(
-    Effect.orElseSucceed(() => ({ code: undefined, error: undefined })),
+    Effect.orElseSucceed((): typeof Problem.Type => ({})),
   );
 
-  return { code: problem.code, message: problem.error ?? fallback };
+  return {
+    code: problem.code,
+    message: problem.error ?? fallback,
+    signIn: problem.sign_in,
+  };
 });
 
 /** Reads a JSON answer of the gateway, and fails when it is not what `schema` says. */
@@ -292,9 +301,12 @@ const startSession = Effect.fnUntraced(function* (key: string | null) {
       .pipe(inTime);
 
     if (!exchanged.ok) {
-      const { message } = yield* reasonOf(exchanged, "This launch link is not valid.");
+      const { message, signIn } = yield* reasonOf(
+        exchanged,
+        "This launch link is not valid.",
+      );
 
-      return yield* new SessionRequired({ message });
+      return yield* new SessionRequired({ message, signIn });
     }
     const { token } = yield* readJson(SessionToken)(exchanged);
     gateway.authorize(token);
@@ -303,12 +315,12 @@ const startSession = Effect.fnUntraced(function* (key: string | null) {
   const checked = yield* inTime(gateway.request("/api/session"));
 
   if (checked.status === 401) {
-    const { message } = yield* reasonOf(
+    const { message, signIn } = yield* reasonOf(
       checked,
       "Open the launch link the gateway printed.",
     );
 
-    return yield* new SessionRequired({ message });
+    return yield* new SessionRequired({ message, signIn });
   }
 
   if (!checked.ok) {

@@ -491,6 +491,39 @@ describe("Gateway.serve", () => {
     });
   });
 
+  it("names the place to sign in to a page on the public origin alone", async () => {
+    const served = await start({
+      publicOrigins: ["https://mori.example.ts.net:8443"],
+      signIn: "/open",
+    });
+    const refusal = (host: string) =>
+      new Promise<unknown>((resolve, reject) => {
+        const request = NodeHttp.request(
+          {
+            host: "127.0.0.1",
+            port: served.port,
+            path: "/api/session",
+            headers: { host },
+          },
+          (response) => {
+            let text = "";
+            response.on("data", (chunk: Buffer) => {
+              text += chunk.toString();
+            });
+            response.on("end", () => resolve(JSON.parse(text)));
+          },
+        );
+        request.on("error", reject);
+        request.end();
+      });
+
+    expect(await refusal("mori.example.ts.net:8443")).toMatchObject({
+      code: "session-required",
+      sign_in: "/open",
+    });
+    expect(await refusal(new URL(served.origin).host)).not.toHaveProperty("sign_in");
+  });
+
   it("registers hosts only from a page on the loopback origin", async () => {
     const publicOrigin = "https://mori.example.ts.net:8443";
     const served = await start({ publicOrigins: [publicOrigin] });

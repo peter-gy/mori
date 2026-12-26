@@ -94,15 +94,24 @@
   grid-column: 1 / -1;
 }
 
+/* As high as the field beside it, which a finger gets larger already. */
+@media (pointer: fine) {
+  .gate-link > .md-button {
+    height: 34px;
+  }
+}
+
 .gate-command {
+  box-sizing: border-box;
   width: 100%;
   margin: 0;
   padding: 10px 12px;
-  overflow-x: auto;
   border-radius: var(--radius-sm);
   background: var(--code-surface);
   color: var(--code-ink);
   font-size: var(--text-caption);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 /* Unsent code of a document that is gone */

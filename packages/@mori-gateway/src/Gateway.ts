@@ -84,6 +84,12 @@ export interface Options {
    * proxy forwards to it. The loopback origin is always allowed.
    */
   readonly publicOrigins?: ReadonlyArray<string> | undefined;
+  /**
+   * The path on the public origins that sends a browser on with a launch link, such as
+   * `/open`. The reverse proxy serves it and decides whom it lets in. A page without a
+   * session goes there with the address to come back to as `to`.
+   */
+  readonly signIn?: string | undefined;
   /** Hosts to list first, with the credentials to reach them. */
   readonly hosts?: ReadonlyArray<Connections.ManagedHost> | undefined;
   /** Whether to list hosts from local discovery records. Defaults to true. */
@@ -685,6 +691,14 @@ function createHandler(options: Serving) {
 
     const url = new URL(request.url ?? "/", self);
     const { origin } = request.headers;
+    /** Asks for a session, and says where a browser gets one if this address has a place. */
+    const requireSession = (error: string) =>
+      json(response, 401, {
+        code: "session-required",
+        error,
+        ...(options.signIn !== undefined &&
+          !isLoopback(self) && { sign_in: options.signIn }),
+      });
     // Only a browser vouches for its origin, so the address the request came to counts too.
     const local = isLoopback(self) && (origin === undefined || isLoopback(origin));
 
@@ -708,11 +722,9 @@ function createHandler(options: Serving) {
 
     if (url.pathname === "/api/session" && request.method === "POST") {
       if (!Access.bears(request.headers.authorization, launchKey)) {
-        json(response, 401, {
-          code: "session-required",
-          error:
-            "This launch link is invalid. Use the link the running gateway printed.",
-        });
+        requireSession(
+          "This launch link is invalid. Use the link the running gateway printed.",
+        );
 
         return;
       }
@@ -726,10 +738,7 @@ function createHandler(options: Serving) {
     // service on this loopback address, which shares cookies across ports, can't
     // receive or replay it.
     if (!Access.bears(request.headers.authorization, sessionToken)) {
-      json(response, 401, {
-        code: "session-required",
-        error: "Open the launch link the gateway printed.",
-      });
+      requireSession("Open the launch link the gateway printed.");
 
       return;
     }
