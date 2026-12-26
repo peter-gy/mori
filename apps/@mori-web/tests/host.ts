@@ -135,7 +135,6 @@ export const host = (
     ),
     Notebook.CommitBinding.toLayer(() => Effect.die("This test changes no input")),
     Notebook.Try.toLayer(() => Effect.die("This test types into no such cell")),
-    Notebook.Solve.toLayer(() => Effect.die("This test moves no result")),
     // A document whose etag is `doc-disk` has a file that changed on disk, so its save
     // needs a decision.
     Notebook.Save.toLayer(({ etag, decisions }) => {

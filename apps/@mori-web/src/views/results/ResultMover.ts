@@ -8,7 +8,7 @@
  *
  * @module
  */
-import { Command, Mount, UiSchema } from "effect/ui";
+import { Command, Component, Mount, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 import * as Plot from "@mori/design/Plot";
 import * as Quantity from "@mori/protocol/Quantity";
@@ -17,6 +17,7 @@ import * as Media from "@mori/render/Media";
 import * as Parts from "@mori/render/Parts";
 import * as Notebook from "@mori/view/Notebook";
 import * as Snapshot from "@mori/view/Snapshot";
+import * as Solve from "@mori/view/Solve";
 import { Schema } from "effect";
 import * as Sent from "../notebook/Sent.ts";
 import * as FollowResult from "./FollowResult.ts";
@@ -235,7 +236,7 @@ export const ResultMover = Mover.make({
         ask === null
           ? evolved
           : evolved.run(
-              Notebook.Solve.make({
+              Solve.Solve.make({
                 target,
                 question: {
                   cell_id: cell,
@@ -570,4 +571,4 @@ export const ResultMover = Mover.make({
       },
     );
   },
-});
+}).pipe(Component.provide(Solve.Solve.layer));

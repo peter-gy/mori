@@ -12,6 +12,7 @@
     "./Snapshot": "./src/Snapshot.ts",
     "./TabStorage": "./src/TabStorage.ts",
     "./View": "./src/View.ts",
+    "./Solve": "./src/Solve.ts",
     "./Table": "./src/Table.ts",
     "./CanvasWrites": "./src/CanvasWrites.ts",
     "./Layout": "./src/Layout.ts"

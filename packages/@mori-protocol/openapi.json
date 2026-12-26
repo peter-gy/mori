@@ -999,7 +999,7 @@
             }
           }
         },
-        "description": "Runs the cells between an input and a result with other values of the input, and answers the value nearest to the present one that gives the target. Nobody sees those runs, and nothing changes. Commit the value with `mori.binding.commit` to apply it. A later question for the same notebook stops this one.",
+        "description": "Tries values of the input where nobody sees it, and answers the one nearest to the present that gives the target. Nothing changes until a client commits it with `mori.binding.commit`. A later question for the notebook stops one that has not begun.",
         "summary": "Find the input that gives a result",
         "requestBody": {
           "content": {
@@ -6036,7 +6036,7 @@
           "too-long",
           "varies"
         ],
-        "description": "`outdated` when a cell on the way has no current result, `no-number` when the place holds none, `no-input` when the input does not lead there, `several-inputs` when the request has to name one, `fails` when a cell throws, `too-long` when one run of the cells takes too long, and `varies` when the same input gives another result each time."
+        "description": "`outdated` when a cell on the way has no current result, `no-number` when the place holds none, `no-input` when the input does not lead there, `several-inputs` when the request has to name one, `fails` when a cell throws, `too-long` when one run takes too long, and `varies` when each run differs."
       },
       "MoriSolvedUnrelated": {
         "type": "object",
@@ -6074,7 +6074,7 @@
               "most",
               "least"
             ],
-            "description": "`most` and `least` when the target lies beyond every result, and `closest` when the results jump over it or time ran out."
+            "description": "`most` and `least` when the target is out of reach, `closest` when results jump over it or time ran out."
           },
           "input": {
             "type": "string",
@@ -6165,11 +6165,11 @@
           "within": {
             "type": "number",
             "minimum": 0,
-            "description": "How far from the target the result may lie. Left out, it is what the result shows: half of its last digit, or a two-thousandth of a chart's value."
+            "description": "How far from the target will do. Defaults to half of the last digit shown, or a two-thousandth of a chart's value."
           },
           "input": {
             "type": "string",
-            "description": "The binding to find a value for. Left out, it is the one that leads to the result, if there is just one."
+            "description": "The binding to find a value for. Defaults to the only one that leads to the result."
           }
         },
         "required": [

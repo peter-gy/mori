@@ -6,11 +6,13 @@
  *
  * @module
  */
+import { Component } from "effect/ui";
 import type { View } from "effect/ui";
-import type { Html } from "effect/ui/html";
+import { Html } from "effect/ui/html";
+import { Schema } from "effect";
 import type { Scope } from "effect";
-import * as Plot from "@mori/design/Plot";
-import type * as Results from "@mori/protocol/Results";
+import type * as Plot from "@mori/design/Plot";
+import * as Results from "@mori/protocol/Results";
 
 type Content<M> = View.Content<M, Scope.Scope>;
 type Part<Kind extends Results.Part["kind"]> = Extract<Results.Part, { kind: Kind }>;
@@ -38,6 +40,22 @@ export const ChartImage = <M>(
     draggable: "false",
   });
 
+/** Draws a chart. Its drawing loads by itself, since most notebooks show none. */
+const LazyChart = Component.lazy("ChartPart", () =>
+  import("@mori/design/Plot").then(({ chart }) =>
+    Html.component({
+      name: "ChartPart",
+      props: Schema.Struct({ part: Results.Chart }),
+      model: Schema.Null,
+      message: Schema.Never,
+    }).make({
+      init: () => null,
+      update: ($) => $.model,
+      view: (h) => ChartImage(h, h.props.part, chart(h.props.part)),
+    }),
+  ),
+);
+
 /** The parts of an output in order. `media` draws the ones that are neither. */
 export const PartsView = <M>(
   h: Html.H<M>,
@@ -61,7 +79,11 @@ export const PartsView = <M>(
             .key(String(at))
             .class("part")
             .children(
-              around.chart?.(part, at) ?? ChartImage(h, part, Plot.chart(part)),
+              around.chart?.(part, at) ??
+                LazyChart(h, {
+                  props: { part },
+                  fallback: () => h.div.class("part-chart"),
+                }),
             );
         default:
           return h.div.key(String(at)).class("part").children(media(part));
