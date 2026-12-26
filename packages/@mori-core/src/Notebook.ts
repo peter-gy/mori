@@ -31,11 +31,12 @@ import * as Bindings from "@mori/protocol/Bindings";
 import type * as Config from "@mori/protocol/Config";
 import type * as Relations from "@mori/protocol/Relations";
 import * as RuntimeBindings from "./internal/bindings.ts";
-import type * as Backend from "./Backend.ts";
+import * as Backend from "./Backend.ts";
 import * as AppConfig from "./internal/config.ts";
 import * as Document from "./Document.ts";
 import * as Ids from "./Ids.ts";
 import type * as Value from "./Value.ts";
+import type * as Trials from "@mori/protocol/Trials";
 import type * as Values from "@mori/protocol/Values";
 import * as Engine from "./internal/engine.ts";
 import { Executions } from "./internal/executions.ts";
@@ -245,6 +246,25 @@ export interface Interface {
   readonly restart: (
     requestId: string | null,
   ) => Effect.Effect<Protocol.Runtime, Unready>;
+  /**
+   * Tries `code` in a cell, and edits the document and runs the cell once it fits.
+   *
+   * Code that does not compile, that fails, or that would keep another cell from running
+   * changes nothing. A later try of the same cell stops this one, and so does anyone who
+   * waits long for the runtime. Runs that earlier tries started make room for this one,
+   * and what it interrupted runs again.
+   */
+  readonly tryCell: (
+    cellId: Protocol.CellId,
+    attempt: Trials.Try,
+    requestId: string | null,
+  ) => Effect.Effect<
+    Trials.Tried,
+    | Unready
+    | Problems.InvalidRequestProblem
+    | Problems.PreconditionFailedProblem
+    | Problems.InternalProblem
+  >;
   /** Queues a run of the requested cells. A stale cell etag is a precondition failure. */
   readonly runCells: (
     cells: ReadonlyArray<{
@@ -409,6 +429,16 @@ interface Resources {
   readonly preparation: Scope.Closeable;
 }
 
+/** Someone's code for a cell on its way into the document. */
+interface Try {
+  readonly cellId: Protocol.CellId;
+  /** Done once something else goes first. */
+  readonly stop: Deferred.Deferred<void>;
+}
+
+/** How long a try may keep others waiting who want to use the runtime. */
+const courtesy = "250 millis";
+
 /** How many analyzed sources a notebook remembers the references of. */
 const rememberedSources = 512;
 /** How many reports a notebook applies before it lets another change take the lock. */
@@ -513,6 +543,26 @@ export const make = Effect.fnUntraced(function* (options: Options) {
   const saves = yield* Semaphore.make(1);
   const controlled = <A, E>(effect: Effect.Effect<A, E>) =>
     control.withPermits(1)(effect);
+  /** Held by one try at a time. */
+  const trying = yield* Semaphore.make(1);
+  /** The last try of each cell that has not answered. */
+  const tries = new Map<string, Try>();
+  /** The try that the backend works on. */
+  let trial: Try | null = null;
+  /** The last run that a try started. */
+  let typed: Protocol.RunId | null = null;
+  /** Stops the try in progress if it takes much longer, for someone who waits for it. */
+  const hurry = Effect.suspend(() => {
+    const slow = trial;
+
+    return slow === null
+      ? Effect.void
+      : Deferred.succeed(slow.stop, undefined).pipe(
+          Effect.delay(courtesy),
+          Effect.forkIn(scope),
+          Effect.asVoid,
+        );
+  });
   /**
    * Runs `effect` under the lock. Waiting for the lock can be interrupted, but a
    * section that holds it runs to its end, so the stream never shows half a change.
@@ -1737,6 +1787,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       state: { status: "queued" },
     };
 
+    yield* hurry;
     resources.runner.pending.set(run.id, null);
     yield* apply(executions.begin(run, requestId));
     yield* Queue.offer(resources.runner.queue, {
@@ -1745,6 +1796,178 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     });
 
     return run;
+  });
+
+  /** Queues a run of cells in the document as it is. Called under the lock. */
+  const acceptCells = (
+    live: Ready,
+    cellIds: readonly [Protocol.CellId, ...Array<Protocol.CellId>],
+    requestId: string | null,
+  ) => {
+    const current = Ref.getUnsafe(document);
+
+    return accept(
+      live,
+      { kind: "cells", cell_ids: cellIds },
+      (runId) => ({ kind: "cells", runId, document: current, cellIds }),
+      requestId,
+    );
+  };
+
+  /**
+   * Interrupts the run that the last try started, and answers the cells it did not get to.
+   * They read from the cell that was typed, whose next version makes them run again.
+   */
+  const cut = Effect.suspend(() => {
+    const run = typed === null ? undefined : executions.run(typed);
+
+    if (run === undefined || run.state.status === "completed") {
+      return Effect.succeed([]);
+    }
+
+    return controlled(
+      decide(
+        Effect.sync(() => {
+          const left = records
+            .all("execution")
+            .flatMap(({ run_id: id, cell_id: cell, state: { status } }) =>
+              id === run.id && status !== "completed" && cell !== null ? [cell] : [],
+            );
+          const waiting = runner()?.pending.has(run.id) === true;
+
+          return { left, waiting };
+        }),
+        ({ waiting }) =>
+          waiting
+            ? locked(apply(executions.finish(run.id, "cancelled", null, now())))
+            : engine
+                .cancel(run.id)
+                .pipe(Effect.catch((error) => faulted(run.runtime_id, error))),
+      ),
+    ).pipe(
+      Effect.tap(() => caughtUp),
+      Effect.map(([{ left, waiting }]) =>
+        waiting && run.origin.kind === "cells" ? run.origin.cell_ids : left,
+      ),
+    );
+  });
+
+  /** The answer to a try that changed `cells`, or that found them as they are. */
+  const accepted = (
+    cells: Protocol.EditResponse["cells"],
+    runId: Protocol.RunId | null,
+  ) => ({ kind: "accepted", edit: response(cells), run_id: runId }) as const;
+
+  /** Tries `code` while `own` is the last try of its cell. */
+  const attempt = Effect.fnUntraced(function* (
+    own: Try,
+    { base_etag: baseEtag, code }: Trials.Try,
+    requestId: string | null,
+  ) {
+    const { cellId } = own;
+    const stopped = { kind: "stopped" } as const;
+    let left: ReadonlyArray<Protocol.CellId> = [];
+    /** The document with the code, if the cell is still the one the client read. */
+    const edited = Effect.gen(function* () {
+      yield* requireReady;
+      const previous = yield* Ref.get(document);
+      const cell = previous.cells.get(cellId);
+      const applied =
+        cell &&
+        Document.apply(previous, [
+          {
+            kind: "replace_cell",
+            base_etag: baseEtag,
+            cell: { ...Document.cellInput(cell), code },
+          },
+        ]);
+
+      if (cell === undefined || applied?._tag !== "Applied") {
+        return yield* stale(
+          0,
+          cell === undefined ? null : Document.cellRecord(previous, cell),
+          `Cell ${cellId} has changed since it was read`,
+        );
+      }
+
+      return { previous, applied, same: cell.code === code };
+    });
+
+    if (engine.syntax?.describe(code).reversible !== true) {
+      return yield* new Problems.InvalidRequestProblem({
+        detail: `Running cell ${cellId} with this code could not be taken back, so it cannot be tried`,
+      });
+    }
+    const first = yield* locked(edited);
+
+    if (first.same) {
+      return accepted(first.applied.cells, null);
+    }
+    /** Runs again what made room for a try that came to nothing. */
+    const resume = Effect.suspend(() =>
+      locked(
+        Effect.gen(function* () {
+          const current = yield* Ref.get(document);
+          const [cell, ...cells] = left.filter((id) => current.cells.has(id));
+
+          if (cell !== undefined && state._tag === "Ready") {
+            typed = (yield* acceptCells(state, [cell, ...cells], null)).id;
+          }
+        }),
+      ),
+    );
+    const rehearsed = yield* (
+      engine.rehearse?.({
+        document: first.applied.state,
+        cellId,
+        admit: Effect.map(cut, (cells) => {
+          left = cells;
+        }),
+      }) ?? Effect.succeed(Backend.Rehearsed.Fits({ drop: Effect.void }))
+    ).pipe(
+      Effect.catch((error) => Effect.fail(internal(error))),
+      Effect.raceFirst(
+        Effect.as(Deferred.await(own.stop), Backend.Rehearsed.Stopped()),
+      ),
+      Effect.tapCause(() => resume),
+    );
+
+    trial = null;
+    switch (rehearsed._tag) {
+      case "Refused":
+        yield* resume;
+
+        return {
+          kind: "refused",
+          cell_id: rehearsed.cellId,
+          error: rehearsed.error,
+        } as const;
+      case "Stopped":
+        yield* resume;
+
+        return stopped;
+      case "Fits":
+        return yield* locked(
+          Effect.gen(function* () {
+            const { previous, applied } = yield* edited;
+            const live = yield* requireReady;
+
+            yield* publishChanged(previous, applied, requestId);
+            const run = yield* acceptCells(
+              live,
+              [
+                cellId,
+                ...left.filter((id) => id !== cellId && applied.state.cells.has(id)),
+              ],
+              requestId,
+            );
+
+            typed = run.id;
+
+            return accepted(applied.cells, run.id);
+          }),
+        ).pipe(Effect.tapCause(() => Effect.andThen(rehearsed.drop, resume)));
+    }
   });
 
   const reads = Reads.make({
@@ -2074,6 +2297,45 @@ export const make = Effect.fnUntraced(function* (options: Options) {
         ),
       ).pipe(Effect.map(([{ next }]) => next)),
 
+    tryCell: (cellId, typing, requestId) =>
+      Effect.suspend(() => {
+        const own: Try = { cellId, stop: Deferred.makeUnsafe<void>() };
+        const before = tries.get(cellId);
+
+        tries.set(cellId, own);
+        if (before !== undefined) {
+          Deferred.doneUnsafe(before.stop, Exit.void);
+        }
+
+        return Effect.andThen(
+          trial?.cellId === cellId ? Effect.void : hurry,
+          trying.withPermits(1)(
+            Effect.suspend(() => {
+              if (tries.get(cellId) !== own) {
+                return Effect.succeed({ kind: "stopped" } as const);
+              }
+              trial = own;
+
+              return attempt(own, typing, requestId).pipe(
+                Effect.ensuring(
+                  Effect.sync(() => {
+                    trial = null;
+                  }),
+                ),
+              );
+            }),
+          ),
+        ).pipe(
+          Effect.ensuring(
+            Effect.sync(() => {
+              if (tries.get(cellId) === own) {
+                tries.delete(cellId);
+              }
+            }),
+          ),
+        );
+      }),
+
     runCells: (cells, requestId) =>
       locked(
         Effect.gen(function* () {
@@ -2111,12 +2373,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
             });
           }
 
-          return yield* accept(
-            live,
-            { kind: "cells", cell_ids: [first, ...rest] },
-            (runId) => ({ kind: "cells", runId, document: current, cellIds }),
-            requestId,
-          );
+          return yield* acceptCells(live, [first, ...rest], requestId);
         }),
       ),
 

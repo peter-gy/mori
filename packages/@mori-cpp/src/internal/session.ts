@@ -314,11 +314,12 @@ const start = (context: Cells.Launch<Reader.Cell>) =>
           return interrupts !== before;
         });
 
-      /** Runs the part `id` of the planned program. */
+      /** Runs the part `id` of the planned program with `send`. */
       const evaluate = Effect.fnUntraced(function* (
         part: Program.Part,
         execution: Omit<Cells.Execution<Reader.Cell>, "id" | "cell" | "code">,
         incoming?: { readonly name: string; readonly bytes: Uint8Array },
+        send: Worker.Session<Sent>["run"] = worker.run,
       ) {
         const { id, cell } = part;
         const { build, errors } = planned;
@@ -377,7 +378,7 @@ const start = (context: Cells.Launch<Reader.Cell>) =>
           versions: planned.units.map((unit) => [unit.id, unit.version] as const),
           missed,
         };
-        const done = yield* worker.run({
+        const done = yield* send({
           ...execution,
           id,
           code: part.code,
@@ -492,8 +493,75 @@ const start = (context: Cells.Launch<Reader.Cell>) =>
         );
       });
 
+      /** Hears which cells of `parts` run next. */
+      const expect = (
+        parts: ReadonlyArray<Program.Part>,
+        cells: ReadonlyArray<string>,
+      ) => {
+        document = parts;
+        running = new Set(cells);
+      };
+
+      /** The trial that waits to be kept: its program, and the way back. */
+      let tried: {
+        readonly program: Program.Assembly;
+        readonly back: () => void;
+      } | null = null;
+      const undo = Effect.suspend(() => {
+        tried?.back();
+        tried = null;
+
+        return worker.undo;
+      });
+
+      const attempt = Effect.fnUntraced(function* (
+        execution: Cells.Execution<Reader.Cell>,
+        parts: ReadonlyArray<Program.Part>,
+        cells: ReadonlyArray<string>,
+      ) {
+        const values = new Map(live);
+        const known = { adopted, last, missed, document, planned, running };
+        const back = () => {
+          ({ adopted, last, missed, document, planned, running } = known);
+          live.clear();
+          values.forEach((part, id) => live.set(id, part));
+        };
+        const part = parts.find(({ id }) => id === execution.id);
+
+        expect(parts, cells);
+        const done =
+          part === undefined || (yield* planWithin())
+            ? cancelled
+            : yield* evaluate(part, execution, undefined, worker.attempt);
+
+        if (done.result.status === "succeeded") {
+          tried = { program: planned, back };
+        } else {
+          back();
+        }
+
+        return done;
+      });
+
       return {
         ...worker,
+        trials: {
+          run: attempt,
+          undo,
+          keep: Effect.fnUntraced(function* (parts, cells) {
+            expect(parts, cells);
+            yield* Effect.promise(() => plan());
+
+            if (tried === null || planned !== tried.program) {
+              yield* undo;
+
+              return false;
+            }
+            tried = null;
+
+            return yield* worker.keep;
+          }),
+        },
         forget: (names) =>
           Effect.suspend(() => {
             for (const name of names) {
@@ -520,8 +588,7 @@ const start = (context: Cells.Launch<Reader.Cell>) =>
           ),
         plan: (parts, cells) =>
           Effect.promise(async () => {
-            document = parts;
-            running = new Set(cells);
+            expect(parts, cells);
             await plan();
           }),
       };

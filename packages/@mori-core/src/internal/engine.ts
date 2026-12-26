@@ -112,6 +112,9 @@ export interface Engine {
   readonly stop: (runtimeId: Protocol.RuntimeId) => Effect.Effect<void, Fault>;
   readonly runCells: (run: Backend.CellRun) => Effect.Effect<void, Fault>;
   readonly execute: ((run: Backend.CodeRun) => Effect.Effect<void, Fault>) | undefined;
+  readonly rehearse:
+    | ((rehearsal: Backend.Rehearsal) => Effect.Effect<Backend.Rehearsed, Fault>)
+    | undefined;
   readonly interrupt: Effect.Effect<void, Fault>;
   readonly cancel: (runId: Protocol.RunId) => Effect.Effect<void, Fault>;
   /** Delivers an answer. A refusal passes through as it is. */
@@ -273,6 +276,7 @@ export const make = (
     const commitBinding = backend.commitBinding;
     const readValue = backend.readValue;
     const execute = backend.execute;
+    const rehearse = backend.rehearse;
     const analyze = backend.analyze;
     const save = backend.save;
 
@@ -282,6 +286,7 @@ export const make = (
       serves: {
         "runtime.execute": execute !== undefined,
         "mori.binding.commit": commitBinding !== undefined,
+        "mori.cell.try": rehearse !== undefined,
         "mori.relation.export": exportRelation !== undefined,
         "mori.relation.query": queryRelation !== undefined,
         "mori.value.read": readValue !== undefined,
@@ -360,6 +365,13 @@ export const make = (
         execute === undefined
           ? undefined
           : (run) => call("execute", { run_id: run.runId }, () => execute(run)),
+      rehearse:
+        rehearse === undefined
+          ? undefined
+          : (rehearsal) =>
+              call("rehearse", { cell_id: rehearsal.cellId }, () =>
+                rehearse(rehearsal),
+              ),
       interrupt: call("interrupt", {}, () => backend.interrupt),
       cancel: (runId) => call("cancel", { run_id: runId }, () => backend.cancel(runId)),
       replyInput: (inputId, value) =>

@@ -50,6 +50,7 @@ import type * as Bindings from "@mori/protocol/Bindings";
 import type * as Config from "@mori/protocol/Config";
 import type * as Guide from "@mori/protocol/Guide";
 import type * as Relations from "@mori/protocol/Relations";
+import type * as Trials from "@mori/protocol/Trials";
 import type * as Backend from "./Backend.ts";
 import type * as Feature from "./Feature.ts";
 import * as Document from "./Document.ts";
@@ -90,6 +91,7 @@ export const operations = [
   "mori.relation.export",
   "mori.notebook.configure",
   "mori.binding.commit",
+  "mori.cell.try",
   "mori.value.read",
 ] as const;
 
@@ -436,6 +438,10 @@ export interface Interface {
   readonly commitBinding: (
     call: Call<Bindings.Commit & { readonly id: string }>,
   ) => Effect.Effect<Bindings.Binding, Failure<"commitBinding">>;
+  /** Tries code for a cell, which becomes an edit and a run if it fits. */
+  readonly tryCell: (
+    call: Call<Trials.Try & { readonly id: Protocol.CellId }>,
+  ) => Effect.Effect<Trials.Tried, Failure<"tryCell">>;
   readonly reply: (
     call: Call<{ readonly inputId: string; readonly value: string }>,
   ) => Effect.Effect<Protocol.Input, Failure<"replyInput">>;
@@ -1496,6 +1502,21 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
               JSON.stringify(now.appConfig[name]) ===
               JSON.stringify(document.app_config[name]),
           ),
+        ),
+      ),
+
+    tryCell: ({ key, notebookId, body }) =>
+      mutate(
+        "mori.cell.try",
+        notebookId,
+        key,
+        { notebookId, body },
+        withNotebook(notebookId, (handle) => handle.tryCell(body.id, body, key)),
+        standing(
+          notebookId,
+          (reply, now) =>
+            reply.kind !== "accepted" ||
+            now.cells.get(body.id)?.etag === reply.edit.cells[body.id]?.etag,
         ),
       ),
 

@@ -36,6 +36,7 @@ import * as NodeTimers from "node:timers/promises";
 import { Client } from "@marimo-team/client";
 import type { NotebookClient, Result } from "@marimo-team/client";
 import * as Relations from "@mori/protocol/Relations";
+import type * as Trials from "@mori/protocol/Trials";
 import { Effect, Exit, Layer, Schema, Scope } from "effect";
 import type * as Engine from "../src/Engine.ts";
 import * as Host from "../src/Host.ts";
@@ -208,6 +209,11 @@ export interface Notebook {
   readonly add: (id: string, code: string) => Promise<void>;
   /** Replaces a cell's code, keeping the name test files give it, which is its id. */
   readonly replace: (id: string, code: string) => Promise<void>;
+  /**
+   * Tries `code` in a cell as a client does while someone types it. Its answer comes once
+   * the run of code that fits has completed.
+   */
+  readonly type: (id: string, code: string) => Promise<Trials.Tried>;
   readonly state: () => Promise<State>;
 }
 
@@ -420,6 +426,23 @@ export async function attach(
           },
         ]),
       );
+    },
+    type: async (cell, code) => {
+      const cellId = Protocol.Schemas.CellId.make(cell);
+      const { cells } = await Effect.runPromise(handle.document);
+      const tried = await Effect.runPromise(
+        host.tryCell({
+          key: null,
+          notebookId: Protocol.Schemas.NotebookId.make(id),
+          body: { id: cellId, base_etag: cells.get(cell)?.etag ?? "", code },
+        }),
+      );
+
+      if (tried.kind === "accepted" && tried.run_id !== null) {
+        await finish(tried.run_id);
+      }
+
+      return tried;
     },
     state: () => snapshot(notebook),
   };

@@ -302,6 +302,40 @@ export interface CodeRun {
   readonly code: string;
 }
 
+/** Code for one cell that a client typed, tried before the document has it. */
+export interface Rehearsal {
+  /** The document as it would be with the code. */
+  readonly document: Document.State;
+  readonly cellId: Protocol.CellId;
+  /**
+   * Runs once the code is known to fit the document, before it is tried. The notebook then
+   * ends work that has to make room.
+   */
+  readonly admit: Effect.Effect<void>;
+}
+
+/** What came of a {@link Rehearsal}. */
+export type Rehearsed = Data.TaggedEnum<{
+  /**
+   * The code cannot run, or it ran and failed. `cellId` names the cell with the error,
+   * which is another one when that cell ran until now and could no longer do so.
+   */
+  Refused: {
+    readonly cellId: Protocol.CellId;
+    readonly error: Protocol.CellAnalysis["diagnostics"][number];
+  };
+  /** Someone ended the trial. */
+  Stopped: Readonly<Record<never, never>>;
+  /**
+   * The code fits. A run of the cell in the same document that comes next takes over what
+   * the trial did. `drop` takes it back when no such run follows.
+   */
+  Fits: { readonly drop: Effect.Effect<void> };
+}>;
+
+/** Constructors and matchers for {@link Rehearsed}. */
+export const Rehearsed = Data.taggedEnum<Rehearsed>();
+
 /** Content a save hands back for the notebook to adopt. */
 export type Saved =
   | {
@@ -460,6 +494,18 @@ export interface Backend<Prepared = void> {
    * The notebook hands over the next run only after this one is done.
    */
   readonly runCells: (run: CellRun) => Effect.Effect<void>;
+  /**
+   * Tries code before the document has it, and leaves no trace of code that does not
+   * fit. Only cells whose syntax says that they are `reversible` are rehearsed.
+   *
+   * It reports nothing. The run that follows reports what the trial did as its own, and
+   * a backend that cannot use the trial for it evaluates the cell again. Without a
+   * runtime the code is only checked. Interrupting the call ends the trial. The notebook
+   * calls it outside its control, one at a time, so runs and commits may come meanwhile.
+   */
+  readonly rehearse?:
+    | ((rehearsal: Rehearsal) => Effect.Effect<Rehearsed, BackendError>)
+    | undefined;
   /**
    * Evaluates scratch code against the runtime's values, ending with `RunDone`.
    *

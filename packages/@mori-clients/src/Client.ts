@@ -5,6 +5,7 @@ import * as Output from "@mori/protocol/Output";
 import * as Relations from "@mori/protocol/Relations";
 import { clientEventNames, clientEvents, UnknownProblem } from "@mori/protocol";
 import { Commit, StaleBindingProblem } from "@mori/protocol/Bindings";
+import { Try } from "@mori/protocol/Trials";
 import { Configure } from "@mori/protocol/Config";
 import * as Contract from "@mori/protocol/Client";
 import { Schemas } from "@mori/protocol/Schemas";
@@ -1065,6 +1066,17 @@ export class Client {
             .pipe(Effect.provideService(Mutations.Sent, (key) => options.onKey?.(key))),
           options,
           Schema.is(StaleBindingProblem),
+        ),
+      try: (id: string, payload: typeof Try.Encoded, options: Mutation = {}) =>
+        this.#reply(
+          this.#api["mori.cell"]
+            .try({
+              ...(options.key === undefined ? call() : keyed(options.key)),
+              params: { ...params, id: Schemas.CellId.make(id) },
+              payload: Schema.decodeUnknownSync(Try)(payload),
+            })
+            .pipe(Effect.provideService(Mutations.Sent, (key) => options.onKey?.(key))),
+          options,
         ),
       queryRelation: (execution: string, revision: string, query: Relations.Query) =>
         this.#send(

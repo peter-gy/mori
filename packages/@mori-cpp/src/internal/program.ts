@@ -10,6 +10,10 @@
  * shared memory, so a loop that never ends costs only the thread: the supervisor ends it,
  * and the next worker continues from the copy.
  *
+ * A trial leaves that copy alone and makes another one of what it did. The supervisor
+ * continues from the other one once the trial is kept, and otherwise everything goes back
+ * to the first.
+ *
  * @module
  */
 import * as NodeWorker from "node:worker_threads";
@@ -41,7 +45,7 @@ const State = Schema.Struct({
   memory: Schema.instanceOf(SharedArrayBuffer),
   /** The bytes of memory there are, and the ones in use below the heap. */
   size: Schema.instanceOf(SharedArrayBuffer),
-  build: Builds.Build,
+  build: Schema.NullOr(Builds.Build),
   serial: Schema.Number,
   versions: Schema.Array(Schema.Tuple([Schema.String, Schema.String])),
   live: Schema.Array(Schema.Tuple([Schema.String, Schema.String])),
@@ -76,10 +80,10 @@ let versions = new Map<string, string>();
 let serial = 0;
 let memory = new WebAssembly.Memory({ initial: 0 });
 let program: Program | null = null;
-const live = new Map<string, Live>();
+let live = new Map<string, Live>();
 /** Cells whose names the runtime took back. Their values go when the next cell runs. */
-const forgotten = new Set<string>();
-const revisions = new Map<string, { executionId: string; update: number }>();
+let forgotten = new Set<string>();
+let revisions = new Map<string, { executionId: string; update: number }>();
 /** What the running cell reported: the things it showed, and what it threw. */
 interface Report {
   shown: Array<Display.Item>;
@@ -263,10 +267,32 @@ function clear(from: Builds.Build, id: string) {
   }
 }
 
+/** A copy of the memory, with its pages and the bytes in use below the heap. */
+interface Copy {
+  readonly memory: SharedArrayBuffer;
+  readonly size: SharedArrayBuffer;
+}
+
+const empty = (): Copy => ({
+  memory: new SharedArrayBuffer(0),
+  size: new SharedArrayBuffer(8),
+});
+
 /** The copy of the memory from before the execution, and the lock the supervisor shares. */
 const lock = new Int32Array(new SharedArrayBuffer(4));
-const size = new Int32Array(new SharedArrayBuffer(8));
-let copy = new SharedArrayBuffer(0);
+let copy = empty();
+/** The memory for the copy of a trial. */
+let spare = empty();
+/** Everything as it was before the trial that runs or waits to be kept, or null. */
+let before: {
+  readonly build: Builds.Build | null;
+  readonly serial: number;
+  readonly versions: typeof versions;
+  readonly live: typeof live;
+  readonly forgotten: typeof forgotten;
+  readonly revisions: typeof revisions;
+  readonly copy: Copy;
+} | null = null;
 /** How many requests that nobody waits for this worker has received. */
 let seen = 0;
 /** Whether the copy lacks something the program or this worker did since. */
@@ -279,31 +305,44 @@ let outdated = true;
  * to date before anything that can fail or take long, also a read.
  */
 function save() {
-  if (build === null || !outdated) {
+  if (!outdated) {
     return;
   }
-  const { end, heap } = build.facts;
-  const all = new Uint8Array(memory.buffer);
-  const base = Math.min(stack, end);
-  const needed = end - base + (all.length - heap);
-  const grew = copy.byteLength < needed;
+  if (build !== null) {
+    const { end, heap } = build.facts;
+    const all = new Uint8Array(memory.buffer);
+    const base = Math.min(stack, end);
+    const needed = end - base + (all.length - heap);
 
-  if (grew) {
-    copy = new SharedArrayBuffer(Math.ceil((needed * 1.5) / page) * page);
+    if (copy.memory.byteLength < needed) {
+      copy = {
+        ...copy,
+        memory: new SharedArrayBuffer(Math.ceil((needed * 1.5) / page) * page),
+      };
+    }
+    const target = new Uint8Array(copy.memory);
+    const size = new Int32Array(copy.size);
+
+    Messages.save(lock, () => {
+      target.set(all.subarray(base, end));
+      target.set(all.subarray(heap), end - base);
+      size[0] = all.length / page;
+      size[1] = end;
+    });
   }
-  Messages.save(lock, () => {
-    const into = new Uint8Array(copy);
+  outdated = false;
+  if (before === null) {
+    tell({});
+  }
+}
 
-    into.set(all.subarray(base, end));
-    into.set(all.subarray(heap), end - base);
-    size[0] = all.length / page;
-    size[1] = end;
-  });
+/** Tells the supervisor what another worker can continue from. */
+const tell = (trial: { readonly trial?: true }) => {
   post({
     kind: "saved",
     state: {
-      memory: copy,
-      size: size.buffer,
+      memory: copy.memory,
+      size: copy.size,
       build,
       serial,
       versions: [...versions],
@@ -312,21 +351,21 @@ function save() {
     } satisfies typeof State.Type,
     lock: lock.buffer,
     seen,
+    ...trial,
   });
-  outdated = false;
-}
+};
 
 /** Where the stack ends and the variables begin. */
 const stack = 8 * 1024 * 1024 + page;
 
 /** Brings the copy back. A cell that made the memory grow gives the rest back too. */
-function restore(from: {
-  readonly memory: SharedArrayBuffer;
-  readonly size: Int32Array;
-}) {
-  const [pages = 0, end = 0] = from.size;
+function restore(from: Copy) {
+  const [pages = 0, end = 0] = new Int32Array(from.size);
 
   if (build === null) {
+    memory = new WebAssembly.Memory({ initial: 0 });
+    program = null;
+
     return;
   }
   const { heap } = build.facts;
@@ -341,6 +380,41 @@ function restore(from: {
   all.set(saved.subarray(end - stack, end - stack + all.length - heap), heap);
   // A trap leaves the instance's own state behind, such as how far its stack went.
   program = instantiate(build);
+}
+
+/** Keeps everything aside for a trial, which works with a copy of its own. */
+function begin() {
+  save();
+  before = {
+    build,
+    serial,
+    versions,
+    live: new Map(live),
+    forgotten: new Set(forgotten),
+    revisions: new Map(revisions),
+    copy,
+  };
+  copy = spare;
+  outdated = true;
+}
+
+/** Makes what the trial did count. The supervisor already continues from its copy. */
+function keep() {
+  if (before !== null) {
+    spare = before.copy;
+    before = null;
+  }
+}
+
+/** Puts everything back to how it was before the trial. */
+function undo() {
+  if (before !== null) {
+    spare = copy;
+    ({ build, serial, versions, live, forgotten, revisions, copy } = before);
+    before = null;
+    restore(copy);
+    outdated = false;
+  }
 }
 
 /** Destroys what cells made, the newest first, with the code that made it. */
@@ -365,7 +439,7 @@ function drop(ids: ReadonlySet<string>) {
       program?.call(BigInt(made.drop));
     } catch (error) {
       // A destructor that fails is not called again. What it left behind stays in the heap.
-      restore({ memory: copy, size });
+      restore(copy);
       if (Predicate.isTagged(error, "Stopped")) {
         throw error;
       }
@@ -482,7 +556,7 @@ function variable(name: string, limit: number): Values.Value | null {
   try {
     program?.read(BigInt(found.read), BigInt(limit));
   } catch (error) {
-    restore({ memory: copy, size });
+    restore(copy);
     if (Predicate.isTagged(error, "Stopped")) {
       throw error;
     }
@@ -509,6 +583,20 @@ function fill(name: string, bytes: Uint8Array): void {
 
 const decodeTask = Schema.decodeUnknownSync(Schema.fromJsonString(Task));
 const decodeProgram = Schema.decodeUnknownSync(Builds.Program);
+
+/** Runs a cell so that nothing is left of it unless it succeeds and is then kept. */
+function attempt(request: typeof Messages.Run.Type): Messages.Result {
+  begin();
+  const result = evaluate(request);
+
+  if (result.status === "succeeded") {
+    tell({ trial: true });
+  } else {
+    undo();
+  }
+
+  return result;
+}
 
 /** Runs one cell of the program that `request` brings, or of the one there is. */
 function evaluate(request: typeof Messages.Run.Type): Messages.Result {
@@ -553,8 +641,11 @@ function evaluate(request: typeof Messages.Run.Type): Messages.Result {
     }
     outdated = true;
     clear(build, task.cell);
-    save();
-    outdated = true;
+    // A trial goes back further than to here.
+    if (before === null) {
+      save();
+      outdated = true;
+    }
     answers = new Map(
       task.lives.map(([label, , json]) => [label, Values.incoming(JSON.parse(json))]),
     );
@@ -565,8 +656,10 @@ function evaluate(request: typeof Messages.Run.Type): Messages.Result {
       fill(task.fill, handed.incoming);
     }
     if (status !== 0) {
-      restore({ memory: copy, size });
-      outdated = false;
+      if (before === null) {
+        restore(copy);
+        outdated = false;
+      }
 
       const thrown = lastThrown();
 
@@ -612,9 +705,11 @@ function evaluate(request: typeof Messages.Run.Type): Messages.Result {
         // A program that broke its own output has nothing more to say.
       }
     }
-    restore({ memory: copy, size });
-    live.delete(task.cell);
-    outdated = true;
+    if (before === null) {
+      restore(copy);
+      live.delete(task.cell);
+      outdated = true;
+    }
     if (Predicate.isTagged(error, "Stopped")) {
       return { status: "cancelled" };
     }
@@ -700,7 +795,7 @@ if (shared.saved !== null) {
   for (const [name, revision] of saved.revisions) {
     revisions.set(name, revision);
   }
-  restore({ memory: saved.memory, size: new Int32Array(saved.size) });
+  restore(saved);
 }
 
 const decodeRequest = Schema.decodeUnknownSync(Messages.Request);
@@ -740,8 +835,14 @@ port?.on("message", (message: unknown) => {
         }
       }
       break;
+    case "keep":
+      keep();
+      break;
+    case "undo":
+      undo();
+      break;
     case "run":
-      done(evaluate(request));
+      done(request.trial === true ? attempt(request) : evaluate(request));
       break;
     case "export":
       done(exported(request));

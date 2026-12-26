@@ -179,6 +179,35 @@ export interface Export {
 }
 
 /**
+ * Runs cells so that nothing is left of them until they are kept.
+ *
+ * The runtime calls nothing else of the session between the start of a trial and its
+ * `keep` or `undo`, apart from {@link Session.refine}, {@link Session.interrupt} and
+ * {@link Session.cancel}.
+ */
+export interface Trials<C extends Cell> {
+  /**
+   * Evaluates an execution of a cell of `document`, which nothing else has seen yet. A
+   * trial that does not succeed has taken itself back by the time it answers.
+   */
+  readonly run: (
+    execution: Execution<C>,
+    document: ReadonlyArray<Part<C>>,
+    cells: ReadonlyArray<string>,
+  ) => Effect.Effect<Done>;
+  /**
+   * Keeps what the last trial did, as if a run of `cells` had just evaluated its cell in
+   * `document`. Answers false and takes the trial back when that would do anything else.
+   */
+  readonly keep: (
+    document: ReadonlyArray<Part<C>>,
+    cells: ReadonlyArray<string>,
+  ) => Effect.Effect<boolean>;
+  /** Takes back the last trial, unless it was kept. */
+  readonly undo: Effect.Effect<void>;
+}
+
+/**
  * One runtime's evaluator, which holds the runtime's namespace.
  *
  * The runtime sends it one execution at a time.
@@ -230,6 +259,8 @@ export interface Session<C extends Cell> {
   readonly interrupt?: Effect.Effect<void> | undefined;
   /** Stops the executions of the run `token` names. */
   readonly cancel?: ((token: number) => Effect.Effect<void>) | undefined;
+  /** How an engine that is `reversible` tries a cell. */
+  readonly trials?: Trials<C> | undefined;
 }
 
 /**
@@ -332,14 +363,15 @@ const settle = <C extends Cell>(engine: Engine.Engine, spec: Spec<C>) => ({
   parse: Memo.byText(spec.parse),
   fingerprint: (code: string) =>
     engine.kind + "-v1:" + NodeCrypto.createHash("sha256").update(code).digest("hex"),
-  describe:
-    spec.describe ??
-    ((): Syntax.Description => ({
+  describe: (code: string): Syntax.Description => ({
+    ...(spec.describe?.(code) ?? {
       language: engine.language,
       parameters: [],
       sql: null,
       manual: false,
-    })),
+    }),
+    ...(engine.reversible === true && { reversible: true }),
+  }),
 });
 
 /** Builds the backend of one document of `engine`, as {@link implement}'s host does. */
@@ -370,6 +402,7 @@ function backendOf<C extends Cell>(
     refine: spec.refine,
     launch: spec.launch,
     fingerprint,
+    reversible: engine.reversible === true,
     onCellChange: run.onCellChange,
     spool: run.spool,
     save: run.save,

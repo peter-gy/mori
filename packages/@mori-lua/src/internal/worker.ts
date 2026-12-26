@@ -414,6 +414,10 @@ port?.on("message", (message: unknown) => {
     case "interrupt":
       // The prelude's count hook reads the interrupt counter in shared memory.
       break;
+    // The session never tries a cell.
+    case "keep":
+    case "undo":
+      break;
     case "cancel":
       cancelled.add(request.run);
       break;

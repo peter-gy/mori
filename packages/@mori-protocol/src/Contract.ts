@@ -23,6 +23,7 @@ import { HttpApi } from "effect/http-api";
 import type { HttpApiGroup } from "effect/http-api";
 import { eventNames } from "./Events.ts";
 import bindings from "./extensions/bindings.ts";
+import cells from "./extensions/cells.ts";
 import composite from "./extensions/composite.ts";
 import config from "./extensions/config.ts";
 import files from "./extensions/files.ts";
@@ -41,6 +42,7 @@ const core = [
   relations,
   output,
   bindings,
+  cells,
   config,
   guide,
   syntax,
