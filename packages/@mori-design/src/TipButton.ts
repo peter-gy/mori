@@ -47,7 +47,14 @@ export const TipButton = Html.component({
   },
   view: (h, model) =>
     Tooltip(h, {
-      props: { open: model.open, side: "bottom", sideOffset: 6, delay: 350 },
+      props: {
+        open: model.open,
+        side: "bottom",
+        sideOffset: 6,
+        delay: 350,
+        // It opens over what lies below the button, which still takes the pointer.
+        disableHoverablePopup: true,
+      },
       onEmit: {
         RequestedOpen: () => TipButtonMessage.RequestedOpenTooltip(),
         RequestedClose: () => TipButtonMessage.RequestedCloseTooltip(),

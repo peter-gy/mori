@@ -2267,10 +2267,10 @@ it.skipIf(!process.env.MARIMO_CHECKOUT)(
         .getByRole("article", { name: /^Cell [0-9]+: greeting$/ });
       await greeting.getByRole("button", { name: "Run cell" }).click();
       const answer = greeting.getByRole("textbox", { name: "Who is this plan for?" });
-      // The click takes the pointer off the toolbar, whose tooltip would cover Send.
-      await answer.click();
-      await answer.pressSequentially("Ada");
-      expect(await answer.inputValue()).toBe("Ada");
+      await answer.fill("Ada");
+      // The tooltip of the button under the pointer lies over Send.
+      await greeting.getByRole("button", { name: "Cancel run" }).hover();
+      await page.getByText("Cancel run", { exact: true }).waitFor();
       await greeting.getByRole("button", { name: "Send", exact: true }).click();
       await greeting.getByText("Welcome, Ada", { exact: true }).waitFor();
     } finally {
