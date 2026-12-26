@@ -584,6 +584,84 @@ describe("the first draw of a notebook", () => {
   );
 });
 
+/** The event that says that a run ended. */
+const ended = (id: string, at: number) =>
+  frame(
+    "run",
+    {
+      run: {
+        ...run,
+        id,
+        state: {
+          status: "completed",
+          started_at: time,
+          completed_at: time,
+          outcome: { kind: "succeeded" },
+        },
+      },
+    },
+    at,
+  );
+
+describe("the draw of a run", () => {
+  const snapshot =
+    frame("run", { run }, 1) +
+    frame("document", { document: document("doc-1", "doc-1") }, 2) +
+    frame("ready", {}, 3);
+  const queued = frame("run", { run: { ...run, id: "next" } }, 9);
+
+  /** How many runs ended and how many wait, in each state until the next one is queued. */
+  const states = (...parts: ReadonlyArray<{ after: number; text: string }>) =>
+    Effect.gen(function* () {
+      const follow = yield* Notebook.ScratchRun;
+      const all = yield* Stream.runCollect(
+        follow({ target, run: run.id }).pipe(
+          Stream.takeUntil(({ runs }) => runs.some(({ id }) => id === "next")),
+        ),
+      );
+
+      return [...all].flatMap(({ phase, runs }) => {
+        const ends = runs.filter(({ status }) => status === "completed").length;
+
+        return phase === "live" ? [[ends, runs.length - ends]] : [];
+      });
+    }).pipe(
+      Effect.provide(scripted([paced([{ after: 0, text: snapshot }, ...parts])]).layer),
+    );
+
+  it.live("comes at once when the run ends", () =>
+    Effect.gen(function* () {
+      assert.deepStrictEqual(
+        yield* states(
+          { after: 60, text: ended(run.id, 4) },
+          { after: 30, text: queued },
+        ),
+        [
+          [0, 1],
+          [1, 0],
+          [1, 1],
+        ],
+      );
+    }),
+  );
+
+  it.live("is shared by runs that end in a row", () =>
+    Effect.gen(function* () {
+      assert.deepStrictEqual(
+        yield* states({
+          after: 60,
+          text: ended(run.id, 4) + ended("run-b", 5) + ended("run-c", 6) + queued,
+        }),
+        [
+          [0, 1],
+          [1, 0],
+          [3, 1],
+        ],
+      );
+    }),
+  );
+});
+
 describe("Notebook.Edit", () => {
   it.effect(
     "keeps a cell's settings and returns the etags the host gave the edit",

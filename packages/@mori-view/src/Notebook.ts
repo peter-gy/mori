@@ -177,6 +177,9 @@ class Sessions extends Context.Service<
  */
 const firstDraw = 300;
 
+/** How long the events of a run may take to settle before a view draws them, in milliseconds. */
+const burst = 24;
+
 /**
  * Follows a session's states as a stream, newest state first when the consumer lags.
  *
@@ -196,6 +199,7 @@ const follow = (open: Effect.Effect<Session.NotebookSession, never, Scope.Scope>
       let whole = false;
       let pending = false;
       let earliest = 0;
+      let ended = 0;
       let frame: number | undefined;
       let timeout: ReturnType<typeof setTimeout> | undefined;
       const cancel = () => {
@@ -240,10 +244,19 @@ const follow = (open: Effect.Effect<Session.NotebookSession, never, Scope.Scope>
             } else if (!pending) {
               pending = true;
               // Give a live execution burst time to settle before drawing its latest state.
-              earliest = performance.now() + (live ? 24 : 0);
+              earliest = performance.now() + (live ? burst : 0);
               frame = globalThis.requestAnimationFrame?.(onFrame);
               // Background tabs pause animation frames. Their subscribers still need the latest state.
               timeout = setTimeout(flush, 40);
+            }
+            if (event?.event === "run" && event.data.run.state.status === "completed") {
+              // Nothing more comes of the burst, and a slider waits for this state to
+              // send where it stands now. Runs that end in a row share a frame.
+              earliest = 0;
+              if (whole && performance.now() - ended >= burst) {
+                ended = performance.now();
+                flush();
+              }
             }
           });
           if (session.error === undefined) {
