@@ -1175,6 +1175,8 @@
    when it comes or goes. */
 .nb-mistake {
   position: absolute;
+  /* Its buttons lie over the line that adds a cell. */
+  z-index: 1;
   top: calc(100% + 1px);
   left: 0;
   right: 0;
@@ -1186,6 +1188,19 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   pointer-events: none;
+}
+
+.nb-mistake button {
+  margin-left: 10px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+  pointer-events: auto;
 }
 
 /* Code reaches both edges of a phone, and its mistake starts where the code does. */

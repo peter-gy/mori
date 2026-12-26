@@ -216,7 +216,7 @@ describe("McpServer registrations", () => {
         expect(wrong.isError).toBe(true);
         expect(wrong.content[0]).toMatchObject({
           text: expect.stringMatching(
-            /notebook_edit takes host, notebook, edit[^]*`kind` of cells, try, canvas, guide, app_config, breakpoints, host_config/,
+            /notebook_edit takes host, notebook, edit[^]*`kind` of cells, canvas, guide, app_config, breakpoints, host_config/,
           ),
         });
       }).pipe(Effect.scoped),

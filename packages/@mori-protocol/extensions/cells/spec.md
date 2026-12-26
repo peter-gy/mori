@@ -16,6 +16,7 @@ Idempotency-Key: rate-17
 
 ## What a host tries
 
+- The host MUST refuse code whose run could not be taken back as an `invalid-request`.
 - The host MUST answer `refused` when the code does not compile, when it fails as it runs, or when another cell that could run would no longer be able to. `cell_id` names the cell the error is in, and `error` is a diagnostic of that cell's code.
 - A `refused` or `stopped` try MUST leave the document, the runtime's values, and every record of the stream as they were.
 - Code that fits MUST become one edit of the cell and one run of it, with the request's key, as if the client had sent `notebook.edit` and `runtime.run`. The answer is `accepted`, with the edit's answer in `edit` and the run in `run_id`.

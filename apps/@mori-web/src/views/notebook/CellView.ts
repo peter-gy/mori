@@ -914,7 +914,29 @@ export const CellContent = NotebookViewDef.fragment(
               ),
             ),
         showsCode &&
+          conflict &&
+          !sending &&
+          h.p
+            .key("conflict")
+            .class("nb-mistake")
+            .attr("role", "status")
+            .children(
+              "Someone else changed this code.",
+              h.button
+                .attr("type", "button")
+                .on("click", NotebookViewMessage.PressedRun({ cell: cell.id }))
+                .children("Use mine"),
+              h.button
+                .attr("type", "button")
+                .on(
+                  "click",
+                  NotebookViewMessage.PressedDiscardShortcut({ cell: cell.id }),
+                )
+                .children("Use theirs"),
+            ),
+        showsCode &&
           mistake !== null &&
+          !conflict &&
           h.p
             .key("mistake")
             .class("nb-mistake")

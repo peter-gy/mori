@@ -213,7 +213,7 @@ export const View = Schema.Union([
   }),
   variant(
     "output",
-    "The whole text of an output that was cut.",
+    "An output's whole text.",
     { output_id: text("From a result's `full_output`."), revision: Schema.String },
     access(["mori.output.read"]),
   ),
@@ -328,21 +328,20 @@ export const Edit = Schema.Union([
       changes: Schema.Array(Inputs.Change).check(Schema.isMinLength(1)),
       run: optional(
         Schema.Boolean.annotate({
-          description: "Then runs the changed cells, except manual ones.",
+          description: "Then runs them, except manual ones.",
+        }),
+      ),
+      try: optional(
+        Schema.Boolean.annotate({
+          description: "One cell, only if its new code works.",
         }),
       ),
     },
-    access(["notebook.edit"], ["runtime.run", "runtime.start"]),
-  ),
-  variant(
-    "try",
-    "Replaces a cell's code and runs it, but only if it works and breaks no other cell.",
-    { cell: text("Its id."), code: Schema.String, base },
-    access(["mori.cell.try"], ["runtime.start"]),
+    access(["notebook.edit"], ["runtime.run", "runtime.start", "mori.cell.try"]),
   ),
   variant(
     "canvas",
-    "Arranges cells and frames for everyone.",
+    "Arranges cells and frames.",
     { patch: Inputs.Patch, base },
     // A host that keeps no app config for mori has its canvas in a file beside the
     // notebook, which changes only where the notebook may.
@@ -350,7 +349,7 @@ export const Edit = Schema.Union([
   ),
   variant(
     "guide",
-    "Replaces the notebook's own guidance for agents.",
+    "Replaces the notebook's guide for agents.",
     {
       text: Schema.NullOr(Schema.String).annotate({ description: "Null removes it." }),
       base,
@@ -381,7 +380,7 @@ export const Edit = Schema.Union([
   ),
   variant(
     "host_config",
-    "Changes a marimo host's own configuration.",
+    "Changes a marimo host's configuration.",
     {
       source_id: text("From `config_sources`."),
       set: optional(
@@ -391,7 +390,7 @@ export const Edit = Schema.Union([
       ),
       unset: optional(
         Schema.Array(Schema.Array(Schema.String)).annotate({
-          description: "Paths to return to their defaults.",
+          description: "Paths to reset.",
         }),
       ),
       base,
@@ -429,7 +428,7 @@ export const Interaction = Schema.Union([
   ),
   variant(
     "message",
-    "Sends everyone in the notebook a message.",
+    "Messages everyone in the notebook.",
     {
       text: Schema.String,
       to: optional(text("Defaults to everyone.")),
