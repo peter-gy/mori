@@ -12,10 +12,13 @@
 }
 
 .part-number {
+  min-width: 0;
+  max-width: 100%;
   margin: 0;
 }
 
 .part-number dt {
+  overflow-wrap: anywhere;
   color: var(--ink-muted);
   font-size: 13px;
 }

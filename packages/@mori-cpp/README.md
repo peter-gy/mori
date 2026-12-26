@@ -87,7 +87,9 @@ These functions add to the output in the order the cell calls them:
 
 A number from `stat` and the points of a `plot` can be moved, and the slider that leads to them follows. Drag `$1,004,515`, or press it and type `1m`, and "Each month" goes to 995.505. The number is read out of the text, so `"$" + group(pot)`, `12.5%`, and `1.2M` all work, and a text with several numbers stays as it is.
 
-The engine runs the cells between the slider and the result with other values, puts the memory back, and keeps nothing of it, not even what they printed. It stays near the present value when several give the result, and stops at the nearest result when none does. A result has no answer when its cells read the clock or random numbers, give something else each time, or take longer than a quarter of a second. A slider reaches only the cells that C++ alone connects to it.
+The engine runs the cells between the slider and the result with other values, puts the memory back, and keeps nothing of it, not even what they printed. It looks near the present value first. When it finds no value that gives the result, the slider goes to the nearest one it found, and stays where it is when none is nearer. The page then says what is known: "The most Price can reach is 99.87" after it tried every step of a slider, and "Found nothing above $2,009,030" for a slider without a step, which has too many values to try them all.
+
+A number you type is in the unit on screen, so `350` over `300 K` is 350 kelvin and `2.5` over `$1.2M` is 2.5 million. The search for it takes up to a second, and a step of a drag up to a quarter of one. A result has no answer when its cells read the clock or random numbers, give something else each time, or take longer than that for a single run. A slider reaches only the cells that C++ alone connects to it.
 
 ## Values in other engines
 

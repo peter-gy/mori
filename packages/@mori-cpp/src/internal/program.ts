@@ -789,9 +789,6 @@ function exported(request: typeof Messages.Export.Type): Messages.Result {
   }
 }
 
-/** How long one solve may take, in milliseconds. */
-const patience = 250;
-
 /** The number at a place among what the cell that ran last showed, and how fine it is. */
 function numberAt(place: Results.Place | null) {
   const { part, series, point } = place ?? {};
@@ -839,7 +836,9 @@ function solve(request: typeof Messages.Solve.Type): Messages.Result {
   if (halted(request)) {
     return { status: "cancelled" };
   }
-  const { cells, place, target, within, input } = decodeQuestion(request.source);
+  const { cells, place, target, within, patience, input } = decodeQuestion(
+    request.source,
+  );
   const known = build?.facts.cells ?? [];
   const slice = cells.map(({ cell: id, lives }) => ({
     id,

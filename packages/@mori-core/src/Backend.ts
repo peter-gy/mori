@@ -346,6 +346,8 @@ export interface Question {
   readonly target: number;
   /** How far from the target will do, or null for what the result shows. */
   readonly within: number | null;
+  /** How long the search may take, in milliseconds. */
+  readonly patience: number;
   /** The binding to move, or null when just one leads to the result. */
   readonly input: string | null;
 }

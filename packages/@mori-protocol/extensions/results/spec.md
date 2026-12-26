@@ -47,11 +47,13 @@ Content-Type: application/json
 - A question MUST leave the document, the runtime's values, and every record of the stream as they were.
 - `value` MUST be one the binding's `control` accepts. A `continuous` control accepts values between its steps.
 - `found` MUST mean that a run with `value` gives `result`, no farther from the target than `within`. When several values do, the host SHOULD answer one near the present value.
-- When the target lies beyond every result it finds, the host answers `most` or `least` with the farthest one. It answers `closest` when results jump over the target, or when its time ran out.
-- `unrelated` means that every value it tried gives the same result.
-- The host MUST answer `refused` rather than guess when a cell on the way has no current result, when a cell reads the clock or random numbers, or when one run takes too long. `inputs` names the bindings that lead to the result.
+- When no value that was tried gives the target, the host answers the one that comes nearest: `most` when every result lies below the target, `least` when every one lies above it, and `closest` otherwise. It MUST NOT answer a value whose result is farther from the target than the present one.
+- `unrelated` means that every value that was tried gives the same result.
+- `shown` says what stands behind an answer without the target. The host MUST answer `proven` only when it tried every value the `control` accepts, and MUST answer `rushed` when time ran out. `message` MUST NOT claim more, such as that a result is the most there is when it was not proven.
+- The host SHOULD end its search after `time_ms`, which defaults to 250. A client gives a number that someone typed longer than a step of a drag.
+- The host MUST answer `refused` rather than guess, with the bindings that lead to the result in `inputs` and one of these as the `reason`: `outdated` when a cell on the way has no current result, `no-number` when the place holds none, `no-input` when the input does not lead there, `several-inputs` when the question has to name one, `fails` when a cell throws, `too-long` when one run takes too long, and `varies` when a cell reads the clock or random numbers or each run differs.
 - A question without `input` MUST be refused as `several-inputs` when more than one leads there.
-- The host SHOULD wait for runs that are queued or active, since the commit of the last answer has started one. A later question for the notebook stops one that has not begun, which answers `stopped`.
+- The host SHOULD wait for runs that are queued or active, since the commit of the last answer has started one. A later question for the notebook stops the one before, which answers `stopped`, and so does anyone who waits long for the runtime.
 
 A client applies the answer with [`mori.binding.commit`](../bindings/spec.md), under the revision its gesture started from, so it never replaces someone else's change.
 

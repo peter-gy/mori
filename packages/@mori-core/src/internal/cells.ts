@@ -28,6 +28,7 @@ import * as Ids from "../Ids.ts";
 import * as Protocol from "../Protocol.ts";
 import * as Retained from "../Retained.ts";
 import * as Runner from "../Runner.ts";
+import * as Search from "../Search.ts";
 import type * as Transfer from "../Transfer.ts";
 
 /** The run an execution belongs to. */
@@ -1086,9 +1087,11 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
           );
     });
 
+    /** The token of the last question. */
+    let asking = 0;
     /** Finds the value of a live number that gives a result. */
     const solve = Effect.fnUntraced(function* (question: Backend.Question) {
-      const { document, cellId, place, target, within } = question;
+      const { document, cellId, place, target, within, patience } = question;
       const graph = analyze(document);
       const runtime = current;
       const session = runtime?.session;
@@ -1130,9 +1133,11 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
       if (current !== runtime || !runtime.results.hold(document, graph, cells)) {
         return refuse("outdated", "This result is out of date. Run its cell again");
       }
+      asking = ++token;
       const solved = yield* session.solve({
         executionId: Ids.execution(),
-        token: ++token,
+        token: asking,
+        patience,
         cells: cells.map((id) => {
           const source = graph.sources.get(id);
 
@@ -1162,7 +1167,8 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
           return {
             kind: "unrelated",
             input: only,
-            message: `${name} does not change this result`,
+            shown: solved.shown,
+            message: Search.say(solved, name, ""),
           } as const;
         case "refused":
           return refuse(
@@ -1178,18 +1184,16 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
             }[solved.reason],
           );
         default: {
-          const { kind, input, result, text } = solved;
+          const { input, result, text } = solved;
           const found = { input: only, value: input, result, text };
 
-          return kind === "found"
-            ? { kind, ...found }
+          return solved.kind === "found"
+            ? { kind: solved.kind, ...found }
             : {
-                kind,
+                kind: solved.kind,
+                shown: solved.shown,
                 ...found,
-                message:
-                  kind === "closest"
-                    ? `${text} is the closest ${name} can reach`
-                    : `The ${kind} ${name} can reach is ${text}`,
+                message: Search.say(solved, name, text),
               };
         }
       }
@@ -1510,7 +1514,24 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
       runCells: (run) => accept(run.runId, (work) => runCells(run, work)),
       rehearse: options.reversible ? rehearse : undefined,
       solve: options.solves
-        ? (question) => runner.whenIdle(solve(question))
+        ? (question) =>
+            runner.whenIdle(
+              // A question that is dropped ends in the worker before anything else runs.
+              Effect.uninterruptibleMask((restore) =>
+                Effect.flatMap(Effect.forkIn(solve(question), scope), (looking) =>
+                  restore(Fiber.join(looking)).pipe(
+                    Effect.onInterrupt(() =>
+                      Effect.andThen(
+                        Effect.suspend(
+                          () => current?.session?.cancel?.(asking) ?? Effect.void,
+                        ),
+                        Fiber.await(looking),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            )
         : undefined,
       execute: (run) => accept(run.runId, (work) => execute(run, work)),
       cancel,

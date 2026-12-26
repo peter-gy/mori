@@ -138,6 +138,11 @@
   text-underline-offset: 3px;
 }
 
+.result-input,
+.result-note {
+  overflow-wrap: anywhere;
+}
+
 .result-note {
   margin: 0;
   color: var(--ink);

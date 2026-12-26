@@ -2,9 +2,13 @@
  * Finds the input that gives a wanted result, by running a function many times.
  *
  * Results are often rounded, move in steps, or turn around, so {@link search} uses no
- * slopes. It walks away from the present input in both directions until the result passes
- * the target, and halves that stretch down to the nearest input that reaches it. When
- * nothing passes the target, it looks for the greatest or the least result there is.
+ * proof from slopes. It walks away from the present input in both directions until the
+ * result passes the target, and halves that stretch down to the nearest input that reaches
+ * it. A result that jumps over the target there is no answer, so the walk goes on.
+ *
+ * An answer other than an input that gives the target says what the search has shown. Only
+ * when it tried every input there is, as on a small grid, is it {@link Shown | proven} how
+ * far the results go. {@link say} puts exactly that into words.
  *
  * @example
  * ```ts
@@ -37,7 +41,7 @@ export interface Question {
   /** The result for an input, or null when there is none. It may throw {@link Spent}. */
   readonly evaluate: (input: number) => Reading | null;
   readonly range: Range;
-  /** The present input, which the answer stays as close to as it can. */
+  /** The present input, near which the search looks first. */
   readonly from: number;
   readonly target: number;
 }
@@ -54,32 +58,69 @@ export interface Point {
   readonly result: number;
 }
 
+/**
+ * What stands behind an answer without the target: `proven` when every input was tried,
+ * `tried` when some were, and `rushed` when time ran out before the search was through.
+ */
+export type Shown = "proven" | "tried" | "rushed";
+
 export type Answer =
-  /** The nearest input that gives the target. */
+  /** An input that gives the target. */
   | ({ readonly kind: "found" } & Point)
   /**
-   * The result jumps over the target, or time ran out. This input comes closest among the
-   * ones near the present input, also when one far away gives the target itself.
+   * No input that was tried gives the target. This one comes nearest, and is the present one
+   * when no other is better. The kind is `most` when every result lies below the target,
+   * `least` when every one lies above it, and `closest` otherwise.
    */
-  | ({ readonly kind: "closest" } & Point)
-  /** The target lies beyond every result. This input gives the greatest or the least. */
-  | ({ readonly kind: "most" | "least" } & Point)
-  /** Every input gives the same result. */
-  | { readonly kind: "unrelated" }
+  | ({ readonly kind: "closest" | "most" | "least"; readonly shown: Shown } & Point)
+  /** Every input that was tried gives the same result. */
+  | { readonly kind: "unrelated"; readonly shown: Shown }
   /** The present input gives no result. */
   | { readonly kind: "none" };
+
+/**
+ * An answer without the target in words for a person: what is known of `input`, whose
+ * nearest result reads `text`.
+ */
+export function say(
+  { kind, shown }: Pick<Exclude<Answer, { kind: "found" | "none" }>, "kind" | "shown">,
+  input: string,
+  text: string,
+): string {
+  if (shown === "rushed") {
+    return `Time ran out. The closest so far is ${text}`;
+  }
+  const proven = shown === "proven";
+
+  switch (kind) {
+    case "most":
+      return proven
+        ? `The most ${input} can reach is ${text}`
+        : `Found nothing above ${text}`;
+    case "least":
+      return proven
+        ? `The least ${input} can reach is ${text}`
+        : `Found nothing below ${text}`;
+    case "closest":
+      return proven
+        ? `${text} is the closest ${input} can reach`
+        : `Found nothing closer than ${text}`;
+    case "unrelated":
+      return proven
+        ? `${input} does not change this result`
+        : `Found no value of ${input} that changes this result`;
+  }
+}
 
 /** Thrown by an evaluation that finds the time of the whole search used up. */
 export class Spent extends Data.TaggedError("Spent") {}
 
-/** What a stretch with the target between its ends gives, and where. */
-interface Crossing {
-  readonly answer: Answer;
-  readonly place: number;
-}
-
 /** How many inputs a look at the whole range takes. */
 const overview = 64;
+/** The most inputs that are tried one by one. Time ends most searches of so many. */
+const each = 20_000;
+/** How many peaks and valleys are looked at more closely. */
+const summits = 8;
 
 /** Places on a range, which a search walks and halves. Grid places are whole numbers. */
 interface Places {
@@ -131,6 +172,8 @@ export function search({ evaluate, range, from, target }: Question): Answer {
   const least = Math.abs(target) * 1e-14;
   /** A stretch this short is not worth halving once its end gives the target. */
   const fine = range.continuous ? range.step / 1000 : 1;
+  /** From one place to the next, when places are tried one by one. */
+  const pace = range.continuous ? range.step : 1;
   const known = new Map<number, Reading | null>();
 
   const read = (place: number) => {
@@ -209,24 +252,24 @@ export function search({ evaluate, range, from, target }: Question): Answer {
     return place;
   };
 
-  /** What the stretch from `a` to `b` gives, whose ends lie on both sides of the target. */
-  const cross = (a: number, b: number): Crossing => {
+  /**
+   * The nearest place between `a` and `b` that gives the target, whose ends lie on both
+   * sides of it, or null when the result jumps over it.
+   */
+  const cross = (a: number, b: number): number | null => {
     const below = (at(a) ?? 0) < target;
-    const passes = (place: number) => {
-      const result = at(place);
+    const { having } = edge(
+      a,
+      b,
+      (place) => {
+        const result = at(place);
 
-      return hits(place) || (result !== null && result < target !== below);
-    };
-    const { without, having } = edge(a, b, passes, hits);
+        return hits(place) || (result !== null && result < target !== below);
+      },
+      hits,
+    );
 
-    if (hits(having)) {
-      const place = plain(having, hits);
-
-      return { answer: { kind: "found", ...pointAt(place) }, place };
-    }
-    const place = nearest([without, having]);
-
-    return { answer: { kind: "closest", ...pointAt(place) }, place };
+    return hits(having) ? plain(having, hits) : null;
   };
 
   /** The place whose result is nearest to the target, and nearest to here among equals. */
@@ -266,15 +309,15 @@ export function search({ evaluate, range, from, target }: Question): Answer {
     return [...some].sort((a, b) => away(a) - away(b));
   };
 
-  /** The nearest crossing among `order`, which leads away from here. */
-  const crossing = (order: ReadonlyArray<number>) => {
+  /** The nearest place that gives the target along `order`, which leads away from here. */
+  const walk = (order: ReadonlyArray<number>): number | null => {
     const reached = { left: here, right: here };
-    let found: Crossing | null = null;
+    let found: number | null = null;
 
     for (const place of order) {
       const side = place < here ? "left" : "right";
 
-      if (found !== null && away(reached[side]) >= away(found.place)) {
+      if (found !== null && away(reached[side]) >= away(found)) {
         continue;
       }
       const result = at(place);
@@ -287,107 +330,175 @@ export function search({ evaluate, range, from, target }: Question): Answer {
       if (hits(place) || result < target !== before < target) {
         const next = cross(reached[side], place);
 
-        if (
-          found === null ||
-          (next.answer.kind === "found" && found.answer.kind !== "found") ||
-          (next.answer.kind === found.answer.kind &&
-            away(next.place) < away(found.place))
-        ) {
+        if (next !== null && (found === null || away(next) < away(found))) {
           found = next;
         }
       }
       reached[side] = place;
-      if (found?.answer.kind === "found" && away(place) > away(found.place)) {
-        break;
-      }
     }
 
-    return found?.answer ?? null;
+    return found;
   };
 
-  /** Closes in on the greatest or least result around the best place there is. */
-  const extreme = (): Answer => {
-    const most = (at(here) ?? 0) < target;
-    const better = (a: number | null, b: number | null) =>
-      b === null || (a !== null && (most ? a > b : a < b));
+  /**
+   * Follows the slope at the present input for a few inputs, which finds the answer of an
+   * even relation in a handful of runs. It only proposes, and {@link cross} decides.
+   */
+  const slide = (): number | null => {
+    const aside = places.near(here + (here < last ? pace : -pace));
+    let [a, b] = [here, aside];
 
-    for (let round = 0; round < 60; round++) {
-      const best = nearest(known.keys());
-      const sorted = [...known.keys()].sort((a, b) => a - b);
-      const place = sorted.indexOf(best);
-      const middles = [sorted[place - 1], sorted[place + 1]].flatMap((beside) => {
-        const middle =
-          beside === undefined || Math.abs(beside - best) <= fine
-            ? null
-            : places.between(best, beside);
+    for (let step = 0; step < 6 && a !== b; step++) {
+      const [from, to] = [at(a), at(b)];
 
-        return middle === null ? [] : [middle];
-      });
-
-      if (middles.length === 0) {
-        break;
+      if (from === null || to === null || from === to) {
+        return null;
       }
-      const top = at(best);
+      if (hits(b) || to < target !== (at(here) ?? 0) < target) {
+        return cross(here, b);
+      }
+      [a, b] = [b, places.near(b + ((target - to) * (b - a)) / (to - from))];
+    }
 
-      for (const middle of middles) {
-        const result = at(middle);
+    return null;
+  };
 
-        if (result !== null && (hits(middle) || result < target !== most)) {
-          return cross(best, middle).answer;
+  /** Looks closer at the peaks and valleys that come nearest to the target. */
+  const climb = (): number | null => {
+    const sorted = [...known.keys()].sort((a, b) => a - b);
+    const off = (place: number | undefined) => {
+      const result = place === undefined ? undefined : known.get(place)?.result;
+
+      return result === undefined
+        ? Number.POSITIVE_INFINITY
+        : Math.abs(result - target);
+    };
+    const tops = sorted
+      .filter(
+        (place, index) =>
+          off(place) < Number.POSITIVE_INFINITY &&
+          off(place) <= off(sorted[index - 1]) &&
+          off(place) <= off(sorted[index + 1]),
+      )
+      .sort((a, b) => off(a) - off(b))
+      .slice(0, summits);
+
+    for (let top of tops) {
+      const index = sorted.indexOf(top);
+      let [left, right] = [sorted[index - 1] ?? top, sorted[index + 1] ?? top];
+
+      while (right - left > fine) {
+        const start = top;
+
+        for (const beside of [left, right]) {
+          const middle = places.between(top, beside);
+
+          if (middle === null) {
+            continue;
+          }
+          const result = at(middle);
+
+          if (
+            hits(middle) ||
+            (result !== null && result < target !== (at(top) ?? 0) < target)
+          ) {
+            const found = cross(top, middle);
+
+            if (found !== null) {
+              return found;
+            }
+          }
+          if (off(middle) < off(top)) {
+            [left, right] = middle < top ? [left, top] : [top, right];
+            top = middle;
+            break;
+          }
+          if (beside === left) {
+            left = middle;
+          } else {
+            right = middle;
+          }
+        }
+        if (start === top && off(left) === off(top) && off(right) === off(top)) {
+          break;
         }
       }
-      if (middles.every((middle) => at(middle) === top)) {
-        break;
-      }
     }
-    const best = nearest(known.keys());
-    const top = at(best);
-    const same = (place: number) => !better(top, at(place));
-    const place = best === here ? here : edge(here, best, same).having;
 
-    return { kind: most ? "most" : "least", ...pointAt(plain(place, same)) };
+    return null;
+  };
+
+  /** What the inputs that were tried say, when none of them gives the target. */
+  const best = (shown: Shown): Answer => {
+    const now = at(here);
+    const results = [...known.values()].flatMap((reading) => reading?.result ?? []);
+
+    // An input without a result is a change too.
+    if (
+      shown !== "rushed" &&
+      results.length === known.size &&
+      results.every((result) => result === now)
+    ) {
+      return { kind: "unrelated", shown };
+    }
+
+    return {
+      kind: results.every((result) => result < target)
+        ? "most"
+        : results.every((result) => result > target)
+          ? "least"
+          : "closest",
+      shown,
+      ...pointAt(nearest(known.keys())),
+    };
+  };
+
+  const awayFrom = (order: Iterable<number>) =>
+    [...new Set(order)]
+      .filter((place) => place !== here)
+      .sort((a, b) => away(a) - away(b));
+  const whole = Array.from({ length: overview + 1 }, (_, part) =>
+    places.near(first + ((last - first) * part) / overview),
+  );
+  /** Every place of a grid, or the steps of a range that has more. */
+  const steps = function* () {
+    if ((last - first) / pace <= each) {
+      for (let place = first; place < last; place += pace) {
+        yield places.near(place);
+      }
+      yield last;
+    }
   };
 
   try {
-    const now = at(here);
-
-    if (now === null) {
+    if (at(here) === null) {
       return { kind: "none" };
     }
     if (hits(here)) {
       return { kind: "found", ...pointAt(here) };
     }
-    const crossed = crossing(outward());
+    const found =
+      slide() ??
+      walk(outward()) ??
+      walk(awayFrom([...whole, ...known.keys()])) ??
+      walk(awayFrom([...steps(), ...known.keys()])) ??
+      (range.continuous ? climb() : null);
 
-    if (crossed !== null) {
-      return crossed;
-    }
-    const all = Array.from({ length: overview + 1 }, (_, part) =>
-      places.near(first + ((last - first) * part) / overview),
-    );
-    const later = crossing(
-      [...new Set([...all, ...known.keys()])]
-        .filter((place) => place !== here)
-        .sort((a, b) => away(a) - away(b)),
-    );
-
-    if (later !== null) {
-      return later;
+    if (found !== null) {
+      return { kind: "found", ...pointAt(found) };
     }
 
-    return [...known.values()].every(
-      (reading) => reading === null || reading.result === now,
-    )
-      ? { kind: "unrelated" }
-      : extreme();
+    return best(!range.continuous && known.size > last ? "proven" : "tried");
   } catch (error) {
     if (!Predicate.isTagged(error, "Spent")) {
       throw error;
     }
-    const best = nearest(known.keys());
+    const near = nearest(known.keys());
 
-    return (known.get(best) ?? null) === null
-      ? { kind: "none" }
-      : { kind: hits(best) ? "found" : "closest", ...pointAt(best) };
+    if ((known.get(near) ?? null) === null) {
+      return { kind: "none" };
+    }
+
+    return hits(near) ? { kind: "found", ...pointAt(near) } : best("rushed");
   }
 }
