@@ -109,13 +109,16 @@ function start(): Running {
   return started;
 }
 
-/** How many programs were compiled so far, which tests count. */
-export const compiled = () => serial;
+let asked = 0;
+
+/** How many programs were compiled because someone asked for them, which tests count. */
+export const compiled = () => asked;
 
 /** Compiles `units`, in order, over the places in `state`. */
 export function compile(
   units: ReadonlyArray<Messages.Unit>,
   state: Uint8Array,
+  warmUp = false,
 ): Promise<Messages.Outcome> {
   const key = digest(state, ...units.flatMap(({ id, version }) => [id, version]));
   const known = outcomes.get(key);
@@ -125,6 +128,9 @@ export function compile(
     outcomes.set(key, known);
 
     return known;
+  }
+  if (!warmUp) {
+    asked += 1;
   }
   const { worker, waiting } = start();
   const id = ++serial;
@@ -170,7 +176,7 @@ export async function warm(): Promise<void> {
     if ((running?.waiting.size ?? 0) > 0) {
       await Promise.race(outcomes.values());
     }
-    await compile(units, nowhere);
+    await compile(units, nowhere, true);
     await new Promise<void>((resolve) => {
       setTimeout(resolve, 20).unref();
     });
