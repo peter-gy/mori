@@ -65,13 +65,18 @@ export interface Tokens {
   ];
 }
 
-/** The theme on a light surface. */
+/**
+ * The theme on a light surface.
+ *
+ * Documents carry these values in drawings of their own, and {@link stylesheet} finds them
+ * there, so they stay as they are when the interface around a chart changes color.
+ */
 export const light: Tokens = {
-  ink: lightPalette.ink,
-  text: lightPalette.inkBody,
-  muted: lightPalette.inkMuted,
+  ink: "#0f2a23",
+  text: "#38433e",
+  muted: "#68736d",
   axis: "#b4beb7",
-  grid: lightPalette.hairline,
+  grid: "#e6ebe6",
   wash: "#f2f6f0",
   paper: lightPalette.surface,
   // Seafoam, indigo, orange, violet, amber, ocean, magenta, and olive.
@@ -92,9 +97,9 @@ export const dark: Tokens = {
   ink: darkPalette.ink,
   text: darkPalette.inkBody,
   muted: darkPalette.inkMuted,
-  axis: "#43574d",
+  axis: "#4d504d",
   grid: darkPalette.hairline,
-  wash: "#182a23",
+  wash: "#222422",
   paper: darkPalette.surface,
   series: [
     "#2eb090",

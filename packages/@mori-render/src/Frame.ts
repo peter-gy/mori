@@ -48,7 +48,7 @@ p, ul, ol { margin: 0.6em 0; max-width: 640px; text-wrap: pretty; }
 ul, ol { padding-left: 1.3em; }
 strong { color: ${ld(lightPalette.ink, darkPalette.ink)}; font-weight: 600; }
 code, pre, kbd { font-family: ${fonts.mono}; font-feature-settings: normal; }
-code { padding: 0.1em 0.3em; border-radius: 4px; background: ${ld(lightPalette.codeSurface, darkPalette.codeSurface)}; color: ${ld(lightPalette.data, darkPalette.data)}; font-size: 0.86em; }
+code { padding: 0.1em 0.3em; border-radius: 4px; background: ${ld(lightPalette.codeSurface, darkPalette.codeSurface)}; color: ${ld(lightPalette.ink, darkPalette.ink)}; font-size: 0.86em; }
 pre { margin: 0.6em 0; padding: 10px 14px; border-radius: 6px; background: ${ld(lightPalette.codeSurface, darkPalette.codeSurface)}; font-size: 13px; line-height: 20px; overflow-x: auto; }
 pre code { padding: 0; background: none; color: ${ld(lightPalette.codePlain, darkPalette.codePlain)}; font-size: inherit; }
 table { display: block; width: max-content; overflow-x: auto; border-collapse: collapse; font-variant-numeric: tabular-nums; margin: 2px 0; font-size: 12.5px; line-height: 1.4; }

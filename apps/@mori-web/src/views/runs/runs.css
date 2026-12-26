@@ -28,10 +28,11 @@
   border-bottom: 1px solid var(--hairline);
 }
 
-/* Fixed columns, so a count that changes never moves the others. */
+/* Columns as wide as the longest state, so no word is cut off in a narrow pane and a count
+   that changes never moves the others. */
 .stale-stats {
   display: grid;
-  grid-template-columns: repeat(7, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(84px, 1fr));
   gap: 8px 16px;
   margin: 0;
 }
@@ -49,10 +50,6 @@
   font-size: var(--text-ui);
   font-weight: 500;
   font-variant-numeric: tabular-nums;
-}
-
-.stale-stat[data-status="current"]:not([data-zero]) .stale-number {
-  color: var(--data);
 }
 
 .stale-stat[data-status="outdated"]:not([data-zero]) .stale-number {
@@ -178,7 +175,7 @@
 }
 
 .stale-via code {
-  color: var(--data);
+  color: var(--ink-body);
   font-size: 11.5px;
 }
 
@@ -190,7 +187,7 @@
   border: 0;
   border-radius: var(--radius-sm);
   background: transparent;
-  color: var(--data);
+  color: var(--ink-body);
   font: inherit;
   font-size: var(--text-caption);
   font-weight: 500;

@@ -1039,7 +1039,7 @@ it("offers itself to a home screen", async () => {
       icons: [192, 512, 512, 180],
       themes: [
         ["(prefers-color-scheme: light)", "#ffffff"],
-        ["(prefers-color-scheme: dark)", "#11201b"],
+        ["(prefers-color-scheme: dark)", "#191a19"],
       ],
     });
   });

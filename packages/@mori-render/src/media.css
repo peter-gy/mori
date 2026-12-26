@@ -52,10 +52,6 @@
   white-space: pre-wrap;
 }
 
-.media-json {
-  color: var(--data);
-}
-
 /* Text wraps at its spaces, and a word wider than the page scrolls in a box of its own.
    A box around all of a cell's output would also cut off the focus rings and the menus
    of a table beside the text. */

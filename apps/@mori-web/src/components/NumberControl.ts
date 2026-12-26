@@ -35,7 +35,7 @@ const styles = stylex.create({
       },
     },
     color: {
-      default: colors.data,
+      default: colors.ink,
       ":disabled": colors.inkMuted,
     },
     fontFamily: fonts.mono,

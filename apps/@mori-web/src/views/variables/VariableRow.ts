@@ -106,10 +106,7 @@ export const VariableRow = Def.make({
                 ),
             h.code.children(name),
           ),
-        h.div
-          .class("vars-value")
-          .attr("role", "cell")
-          .children(h.code.key(revision).class("vars-flash").children(value)),
+        h.div.class("vars-value").attr("role", "cell").children(h.code.children(value)),
         h.div
           .class("vars-type")
           .attr("role", "cell")
