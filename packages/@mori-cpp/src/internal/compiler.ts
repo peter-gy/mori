@@ -20,7 +20,7 @@ const nothing = new Uint8Array();
 
 /** Headers every program starts with, which cost little and give names their usual meaning. */
 const common =
-  "algorithm array chrono cmath cstdint cstdio cstdlib cstring format functional iostream map numeric optional print set sstream string tuple unordered_map utility variant vector".split(
+  "algorithm array cassert chrono cmath cstdint cstdio cstdlib cstring format functional iostream map numeric optional print set sstream string tuple unordered_map utility variant vector".split(
     " ",
   );
 
@@ -65,6 +65,10 @@ const text = (bytes: Uint8Array | undefined) => new TextDecoder().decode(bytes);
 const plainly = (message: string) =>
   message
     .replace(/^ftlc: /, "")
+    .replace(
+      /^'(.+)' is not available on \S+ \(absent: [^)]*\): it has (.*)$/,
+      "A notebook cannot call $1, because it has $2",
+    )
     .replaceAll(/\bFTLC's\b/g, "this compiler's")
     .replaceAll(/\bFTLC\b/g, "this compiler");
 
@@ -114,7 +118,11 @@ function attempt(
     start();
   } catch (error) {
     if (!Predicate.isTagged(error, "Exit") || !Predicate.hasProperty(error, "code")) {
-      return stopped(`The C++ compiler stopped on this program (${String(error)})`);
+      return stopped(
+        /stack|recursion/i.test(String(error))
+          ? "This is nested too deeply for the C++ compiler, as a template that never ends is"
+          : `The C++ compiler stopped on this program (${String(error)})`,
+      );
     }
     code = Number(error.code);
   }

@@ -1,3 +1,14 @@
+/** Numbers that are the same for the same seed. */
+export const random = (seed: number) => {
+  let state = seed;
+
+  return (below: number) => {
+    state = (Math.imul(state, 1_103_515_245) + 12_345) >>> 0;
+
+    return (state >>> 8) % below;
+  };
+};
+
 /** Cells that define and use much of what C++ has, for tests that combine them. */
 export const snippets = [
   "int plain = 1, *point = &plain, many[3] = {1, 2, 3};",

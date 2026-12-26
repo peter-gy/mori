@@ -1,0 +1,340 @@
+Programs: a main per cell, and places for errors that had none
+
+A cell that holds a whole program runs its main. What the library, the size of
+the variables or a deep nesting gets wrong is reported at the cell that asked for
+it, and #line stays inside a cell. A function that prints shows no value.
+
+diff --git a/src/front/cells.cpp b/src/front/cells.cpp
+index 0a7baa03c6dc90da7ccfa118c679ea76caa3cdc9..95c66586d04dcdfbbe092e929cc0a8b9c731b6f5 100644
+--- a/src/front/cells.cpp
++++ b/src/front/cells.cpp
+@@ -33,17 +33,23 @@ bool Parser::cell_marker() {
+         expect(Tok::Comma);
+         cell.version = lx_.strings[expect(Tok::StrLit).ival];
+         if (accept(Tok::Comma)) cell.given = " " + String(lx_.strings[expect(Tok::StrLit).ival]) + " ";
++        // The host puts the cell's first line two below its marker, so what has no place of its own gets that one.
++        SrcLoc marker = loc;
++        loc = {marker.line + 2, 1};
+         Func* run = internal_func(interner().intern("cell " + cell.id), void_type, {});
+         run->loc = run->def_loc = loc;
+         run->body = mk_stmt(StmtKind::Block, loc);
+         run->user_def = true;
+         cell.from = pos_;
+-        cell.line = loc.line;
++        cell.line = marker.line;
+         cell.entry = "cell " + cell.id;
+         Notebook::cells.push_back(std::move(cell));
+         cell_code_.push_back({run, nullptr});
++        run_main();
+         global_init_ = run;
++        find_main("main " + Notebook::cells.back().id);
+     } else {
++        run_main();
+         global_init_ = library_init_;
+     }
+     expect(Tok::RParen);
+@@ -51,6 +57,50 @@ bool Parser::cell_marker() {
+     return true;
+ }
+ 
++// A cell can hold a whole program. Its `main` gets a name of its own, so that several cells can, and runs as the last
++// statement of the cell.
++void Parser::find_main(StringView name) {
++    static const u32 sym_main = interner().intern("main");
++    auto ends = [&](usize k) { return toks_[k].kind == Tok::Eof || (toks_[k].kind == Tok::Ident && toks_[k].sym == sym_cell_); };
++    usize from = pos_ + 2, end = from;
++    bool found = false;
++    for (usize k = from; !ends(k); k = opens(toks_[k].kind) ? closer(k) + 1 : k + 1) {
++        found |= k > from && toks_[k].kind == Tok::Ident && toks_[k].sym == sym_main && toks_[k + 1].kind == Tok::LParen
++            && (toks_[k - 1].kind == Tok::KwInt || toks_[k - 1].kind == Tok::KwAuto || toks_[k - 1].kind == Tok::KwVoid);
++    }
++    if (!found) return;
++    main_of_cell_ = interner().intern(name);
++    for (; !ends(end); ++end)
++        if (toks_[end].kind == Tok::Ident && toks_[end].sym == sym_main) toks_[end].sym = main_of_cell_;
++}
++
++void Parser::run_main() {
++    u32 sym = exchange(main_of_cell_, 0u);
++    const Entry* e = sym ? lookup(sym) : nullptr;
++    if (!e || e->kind != EntryKind::Func || !static_cast<Func*>(e->p)->body) return;
++    Func* f = static_cast<Func*>(e->p);
++    Override in_cell(fn_, global_init_);
++    if (f->ty->base->kind != TypeKind::Int) fatal(f->loc, "'main' must return 'int'");
++    Vec<Expr*> given;
++    if (f->ty->params.size() == 2) given = {int_lit(1, int_type, f->loc), lib_call("__mori_argv", {}, f->loc)};
++    else if (!f->ty->params.empty()) fatal(f->loc, "'main' takes nothing, or 'int argc, char** argv'");
++    use(f);
++    global_init_->body->list().push_back(expr_stmt(lib_call("__mori_main", {call(f, given, f->loc)}, f->loc), f->loc));
++}
++
++// Whether the statement from here to `end` only calls a function that prints, whose result counts bytes.
++bool Parser::only_prints(usize end) const {
++    static constexpr StringView names = " printf vprintf fprintf vfprintf puts putchar fputs fputc putc fwrite fflush"
++        " putchar_unlocked putc_unlocked wprintf vwprintf fwprintf putwchar fputws fputwc putwc scanf fscanf wscanf perror ";
++    usize k = pos_;
++    if (toks_[k].kind == Tok::ColonColon) ++k;
++    if (toks_[k].kind == Tok::Ident && interner().name(toks_[k].sym) == "std" && toks_[k + 1].kind == Tok::ColonColon) k += 2;
++    if (toks_[k].kind != Tok::Ident || toks_[k + 1].kind != Tok::LParen || closer(k + 1) + 1 != end) return false;
++    u32 sym = toks_[k].sym;
++    return names.find(" " + String(interner().name(sym)) + " ") != StringView::npos
++        && (sym >= cell_of_name_.size() || cell_of_name_[sym] < 0);
++}
++
+ // A statement at the top level of a cell. The last one shows its value when it is an expression that has one, with
+ // or without a semicolon.
+ bool Parser::cell_statement() {
+@@ -80,12 +130,13 @@ bool Parser::cell_statement() {
+     }
+     SrcLoc loc = peek().loc();
+     usize temporaries = temps_.size();
++    bool prints = only_prints(end);
+     Expr* e = expression();
+     if (semi) expect(Tok::Semi);
+     else if (!marks_end(pos_)) fatal(peek().loc(), "expected ';'");
+     const Expr* last = e;
+     while (last->kind == ExprKind::Comma) last = last->b;
+-    if (last->ty->kind != TypeKind::Void && (!semi || !stores)) e = lib_call("__mori_show", {e}, loc);
++    if (last->ty->kind != TypeKind::Void && !prints && (!semi || !stores)) e = lib_call("__mori_show", {e}, loc);
+     if (Expr* t = flush_temps(temporaries)) e = comma(e, t);
+     global_init_->body->list().push_back(expr_stmt(e, loc));
+     return true;
+@@ -108,7 +159,7 @@ void Parser::note_cell_definition(u32 sym, EntryKind kind, void* p, SrcLoc loc)
+     usize at = user_tok_pos();
+     i32 cell = current_cell();
+     if (cell < 0) return;
+-    if (interner().name(sym).starts_with("__")) return;
++    if (interner().name(sym).starts_with("__") || interner().name(sym).starts_with("main ")) return;
+     if (sym >= cell_of_name_.size()) cell_of_name_.resize(sym + 64, -1);
+     if (cell_of_name_[sym] >= 0) return;
+     cell_of_name_[sym] = cell;
+@@ -219,6 +270,7 @@ void Parser::define_cell_drops() {
+         whole->body = own->body, whole->params = own->params, whole->locals = own->locals;
+     };
+     swap("__ftl_syscall", "__mori_syscall", true), swap("__ftl_wasi_init", "__mori_start", true);
++    swap("__ftl_assert_fail", "__mori_assert_fail", false);
+     for (const char* name : {"sin", "cos", "tan", "asin", "acos", "atan", "exp", "expm1", "log", "log2", "log10", "log1p", "sinh", "cosh", "tanh", "cbrt", "pow", "atan2", "hypot"})
+         swap(name, ("__mori_" + String(name)).c_str(), false);
+     for (Notebook::Definition& d : Notebook::definitions) {
+diff --git a/src/front/parser_impl.h b/src/front/parser_impl.h
+index b5dfe68003e78df72c1ca9fe5424a8a91ef43b6e..2c32ceb607bd793a09398a745665a45df104d613 100644
+--- a/src/front/parser_impl.h
++++ b/src/front/parser_impl.h
+@@ -650,6 +650,10 @@ class Parser {
+     Vec<i32> cell_of_name_;
+     mutable UnorderedSet<u64> used_names_;
+     bool cell_statement();
++    void find_main(StringView name);
++    void run_main();
++    bool only_prints(usize end) const;
++    u32 main_of_cell_ = 0;
+     void name_cell_use(u32 sym) const;
+     void define_cell_drops();
+     void guard_library_inits();
+@@ -4921,7 +4925,11 @@ class Parser {
+     UnorderedMap<usize, Pair<Func*, Vec<Expr*>>> trial_memo_;
+     Pair<usize, usize> trial_span_{SIZE_MAX, 0};
+ 
+-    SrcLoc nesting_loc() { return fn_ && fn_->loc.line ? fn_->loc : peek().loc(); }
++    SrcLoc nesting_loc() {
++        // The functions of the library are nested for the sake of the cell that names them.
++        if (usize at = Notebook::on ? user_tok_pos() : 0; at && at >= user_start_ && at < toks_.size()) return toks_[at].loc();
++        return fn_ && fn_->loc.line ? fn_->loc : peek().loc();
++    }
+     Expr* unary();
+     Expr* unary_operand();
+     bool member_ptr_declarator_ahead(usize k);
+diff --git a/src/front/preprocess.cpp b/src/front/preprocess.cpp
+index 06116516cfdb9ef305f63490becde50b0148ba42..87737e22708a3cbb717e9a1b760f2245ca777ed7 100644
+--- a/src/front/preprocess.cpp
++++ b/src/front/preprocess.cpp
+@@ -7,6 +7,7 @@
+ #include "front/intarith.h"
+ #include "front/lexer_raw.cpp"
+ #include "front/ast.h"
++#include "notebook.h"
+ 
+ namespace Ftl {
+ inline int binary_precedence(Tok k, ExprKind& op) {
+@@ -2579,6 +2580,10 @@ struct Preprocessor {
+             String file(map_file(loc.line));
+             LineState* st = line_state(file);
+             if (!st) st = &line_states.emplace_back(LineState{file});
++            // Inside a cell the host's own lines count, which stand right below a marker.
++            if (static const u32 sym_cell = interner().intern("__mori_cell"); Notebook::on && !marker
++                && !(dst->size() > 9 && (*dst)[dst->size() - 9].sym == sym_cell && dst->back().line + 1 == loc.line))
++                return;
+             if (line_number(ex) >= 0) st->delta = line_number(ex) - logical_line(loc.line) - 1;
+             if (ex.size() >= 2 && ex[1].kind == Tok::StrLit) st->name = lx.strings[ex[1].str];
+             lx.line_marks.push_back({loc.line, st->delta, st->name});
+diff --git a/src/ir/lower.cpp b/src/ir/lower.cpp
+index 118fef567cbdbdf0afc93c77a5f1c9a9911b63e5..4270c21d3c2c184f1f77f001934f0684e10ba09a 100644
+--- a/src/ir/lower.cpp
++++ b/src/ir/lower.cpp
+@@ -544,15 +544,31 @@ class Lowerer {
+         }
+         diag_finish();
+     }
++    static SrcLoc caller_loc(Program& prog, Func* g, StringView& name) {
++        Vec<Func*> reached = {g};
++        UnorderedSet<const Func*> seen = {g};
++        for (usize i = 0; i < reached.size(); ++i)
++            for (Func* f : prog.funcs) {
++                if (!f->body || seen.contains(f)) continue;
++                const Expr* use = use_in(f->body, reached[i]);
++                if (!use) continue;
++                if (!f->runtime && use->loc.line) return name = interner().name(reached[i]->name), use->loc;
++                seen.insert(f), reached.push_back(f);
++            }
++        return {};
++    }
+     static void report_one_undefined(Program& prog, Func* g, Func* user, const Vec<String>* units) {
+         if (diag_error_limit_reached()) return;
+         String sig = Types::signature(g);
+         StringView name = interner().name(g->name);
+         const Expr* use = user && !user->runtime ? use_in(user->body, g) : nullptr;
+         if (use && !use->loc.line) use = nullptr;
+-        if (const AbsentFacility* what = g->runtime || !g->cls ? absent_facility(name) : nullptr)
+-            fatal_absent(use ? name_loc(use->loc, g) : SrcLoc{}, name, *what,
+-                         user && user->runtime ? Types::signature(user).c_str() : nullptr);
++        if (const AbsentFacility* what = g->runtime || !g->cls ? absent_facility(name) : nullptr) {
++            SrcLoc at = use ? name_loc(use->loc, g) : SrcLoc{};
++            // Of a chain of calls through the library, the place where a cell starts it counts.
++            if (Notebook::on && !use) at = caller_loc(prog, g, name);
++            fatal_absent(at, name, *what, user && user->runtime ? Types::signature(user).c_str() : nullptr);
++        }
+         Func* best = nullptr;
+         auto dist = [&](const Func* f) {
+             return std::abs(long(f->ty->params.size()) - long(g->ty->params.size()));
+@@ -1125,7 +1141,8 @@ class Lowerer {
+                 missing->second, "internal: label '{}' used but not defined",
+                 String(interner().name(u32(missing->first))));
+         if (!terminated()) {
+-            if (f->ret_ty != Ty::None && src->constexpr_kind != 0 && !is_main(src)) {
++            if (f->ret_ty != Ty::None && src->constexpr_kind != 0 && !is_main(src)
++                && !(Notebook::on && interner().name(src->name).starts_with("main "))) {
+                 if (san(SanReturn)) ub_report(UbReturn, src->loc, nullptr, nullptr, nullptr);
+                 emit(Op::Unreachable, Ty::None);
+             } else {
+diff --git a/src/notebook.cpp b/src/notebook.cpp
+index bb53f50cd46fcdcaea67a2781e270a77fbb6860d..eff2438b8656451f2a3e3783c82dbc14a5d80c02 100644
+--- a/src/notebook.cpp
++++ b/src/notebook.cpp
+@@ -8,7 +8,6 @@
+ 
+ namespace Ftl::Notebook {
+ 
+-bool on = false;
+ Vec<Cell> cells;
+ Vec<Use> uses;
+ Vec<Definition> definitions;
+diff --git a/src/notebook.h b/src/notebook.h
+index c753c52db679514065f2b92975bff624af1b3fca..ea2d7fda9c7e6c7e66c361826576fe308b6626d6 100644
+--- a/src/notebook.h
++++ b/src/notebook.h
+@@ -46,7 +46,7 @@ struct Range {
+     i32 cell;             // the cell that owns it, or -1
+ };
+ 
+-extern bool on;
++inline bool on = false;
+ extern Vec<Cell> cells;
+ extern Vec<Use> uses;
+ extern Vec<Definition> definitions;
+diff --git a/src/os/wasi/wasm.cpp b/src/os/wasi/wasm.cpp
+index 3a685f2206ea6990ff1a5e5254c7e3cab95ee1c6..6975d52c919d95000a5ffa2cd82c1827a8661a59 100644
+--- a/src/os/wasi/wasm.cpp
++++ b/src/os/wasi/wasm.cpp
+@@ -100,8 +100,20 @@ static void place_notebook(Image& img, Module& m, const Vec<u8>& glob_live, cons
+         }
+         first[i] = fresh;
+     }
+-    if (Notebook::places_end() > stack_top + Notebook::arena)
+-        fatal("the notebook's global variables need more than {} MiB: allocate large ones, as std::vector does", Notebook::arena >> 20);
++    if (Notebook::places_end() > stack_top + Notebook::arena) {
++        const Global* most = nullptr;
++        for (usize i = 0; i < m.globals.size(); ++i)
++            if (glob_live[i] && m.globals[i].cell >= 0 && (!most || size_of(m.globals[i]) > size_of(*most))) most = &m.globals[i];
++        SrcLoc at;
++        String name = "a variable";
++        if (most) {
++            at = {Notebook::cells[usize(most->cell)].line + 2, 1};
++            for (const Notebook::Definition& d : Notebook::definitions)
++                if (d.cell == most->cell && interner().name(d.name) == most->name) at = {d.line, d.col}, name = "'" + most->name + "'";
++        }
++        fatal(at, "{} needs {} MiB, and the variables of a notebook share {} MiB: use a std::vector, whose elements have their own memory",
++              name, (most ? size_of(*most) : 0) >> 20, Notebook::arena >> 20);
++    }
+     for (usize i = 0; i < m.globals.size(); ++i) {
+         const Global& g = m.globals[i];
+         if (!glob_live[i]) continue;
+diff --git a/src/rt/prelude/mori.hpp b/src/rt/prelude/mori.hpp
+index 9246dd6205cdae80dd0cd4cf23910ecf420d3804..bf67efe1766d72f3e20e3cbbfc69d0b90e8b5151 100644
+--- a/src/rt/prelude/mori.hpp
++++ b/src/rt/prelude/mori.hpp
+@@ -153,7 +153,12 @@ template <class T> void __mori_give(__mori_out& o, const T& v) {
+     o.tag('~');
+     if constexpr (formattable<T, char>) o.text(format("{}", v));
+     else if constexpr (requires(ostringstream& s) { s << v; }) { ostringstream s; s << v; o.text(s.str()); }
+-    else o.text(ftl::debug_string(v));
++    else {
++      string s = ftl::debug_string(v);
++      // The parts of the library's own classes mean nothing to a person.
++      if (s.find(" { __") == string::npos) o.text(s);
++      else o.bytes.pop_back(), o.refuse(s.substr(0, s.find(' ')), "It exists only in C++");
++    }
+   }
+   --o.depth;
+ }
+@@ -246,6 +251,16 @@ inline int __mori_call(void (*f)()) {
+   }
+   return 0;
+ }
++// What a program that a cell holds as a whole starts with and ends with.
++inline char** __mori_argv() {
++  static char name[] = "notebook";
++  static char* all[] = {name, nullptr};
++  return all;
++}
++struct __mori_exit : runtime_error { using runtime_error::runtime_error; };
++inline void __mori_main(int status) {
++  if (status) throw __mori_exit("main returned " + std::to_string(status));
++}
+ // Asks the host whether the cell may go on. When not, the host throws through the program.
+ inline void __mori_poll() { __mori_ask(); }
+ // Sends what the program printed and still holds back, also after a crash.
+diff --git a/src/rt/prelude/threads.hpp b/src/rt/prelude/threads.hpp
+index 6956a447a5142a2c88dab5936fc2b120489e3fcc..fa1b6b4c8114380a306cb17fbb7d493c309d5536 100644
+--- a/src/rt/prelude/threads.hpp
++++ b/src/rt/prelude/threads.hpp
+@@ -1139,6 +1139,9 @@ inline void* __ftl_thread_start_body(__ftl_thread_body* b) {
+   void* h = __ftl_thread_create(&__ftl_thread_entry, b, 0, 0);
+   if (!h) {
+     delete b;
++#ifdef __wasi__
++    throw system_error(make_error_code(errc::resource_unavailable_try_again), "A notebook has one thread, and this would start another");
++#endif
+     __ftl_throw_sys(11);
+   }
+   return h;
+diff --git a/src/rt/runtime/cstring.c b/src/rt/runtime/cstring.c
+index 2627b22d6326399956e46bfc9efd39bb7c78e797..b61f3a07f2c0fd68854b35064cd30c229c174306 100644
+--- a/src/rt/runtime/cstring.c
++++ b/src/rt/runtime/cstring.c
+@@ -1576,6 +1576,16 @@ char** __ftl_main_argv_n(long* argc) {
+   return *argc = 0, (char**)0;
+ #endif
+ }
++int __mori_assert_fail(const char* expr, const char* file, int line) {
++  char b[1024], n[24];
++  __ftl_msg_put(n, "", (unsigned long)line, 1);
++  const char* parts[] = {file, ":", n, ":1: runtime error: assertion failed: ", expr};
++  unsigned long at = 0;
++  for (int k = 0; k < 5; k++)
++    for (const char* p = parts[k]; *p && at < sizeof b; p++) b[at++] = *p;
++  __mori_fault(b, (long)at);
++  __builtin_trap();
++}
+ int __ftl_assert_fail(const char* expr, const char* file, int line) {
+   const char* func = file + strlen(file) + 1;
+   char b[24];

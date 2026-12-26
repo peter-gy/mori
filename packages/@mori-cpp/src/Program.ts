@@ -3,7 +3,10 @@
  * what each cell defines, reads and gets wrong.
  *
  * A cell that does not compile must not stop the others, so the program is built again
- * without it and without the cells that need it.
+ * without it and without the cells that need it. The compiler can blame the wrong cell, or
+ * none, as when a macro changes what the next cell says. So a cell is only left out when
+ * it also fails with nothing but the cells it needs, and otherwise the one is found whose
+ * arrival makes the program fail.
  *
  * @module
  */
@@ -105,6 +108,106 @@ function character(line: string, column: number): number {
   return bytes.toString("utf8").length;
 }
 
+/** The versions of cells that were part of a program that compiled. */
+const proven = new Set<string>();
+
+/** How many versions to remember. Without them an error takes a few more compiles. */
+const enough = 10_000;
+
+const errorsOf = (outcome: Compiler.Outcome) =>
+  outcome.kind === "built"
+    ? []
+    : outcome.diagnostics.filter(({ severity }) => severity === "error");
+
+/** The cells of `rest`, in their order, that `id` needs, with `id` itself. */
+function neededBy(
+  id: string,
+  rest: ReadonlyArray<Part>,
+  owner: ReadonlyMap<string, string>,
+  found: Needs,
+): Array<Part> {
+  const byId = new Map(rest.map((part) => [part.id, part]));
+  const needed = new Set<string>();
+  const visit = (next: string) => {
+    const part = byId.get(next);
+
+    if (part === undefined || needed.has(next)) {
+      return;
+    }
+    needed.add(next);
+    part.cell.reads.forEach((name) => {
+      visit(owner.get(name) ?? "");
+    });
+    found.get(next)?.forEach(visit);
+  };
+
+  visit(id);
+
+  return rest.filter((part) => needed.has(part.id));
+}
+
+/**
+ * Finds the cell whose arrival makes a program fail with `message`, and what the compiler
+ * says then. The cells of `victim` are there from the start, and those that compiled
+ * before come next, so a changed one is found at once.
+ */
+async function culprit(
+  rest: ReadonlyArray<Part>,
+  found: Needs,
+  message: string,
+  state: Uint8Array,
+  victim: ReadonlyArray<Part> = [],
+): Promise<{
+  readonly part: Part;
+  readonly errors: ReadonlyArray<Compiler.Diagnostic>;
+}> {
+  const known = (part: Part) => proven.has(unitOf(part).version);
+  const others = rest.filter((part) => !victim.includes(part));
+  const arrivals = [
+    ...victim,
+    ...order(
+      [...others.filter(known), ...others.filter((part) => !known(part))],
+      found,
+    ),
+  ];
+  const failing = async (count: number) => {
+    const there = new Set(arrivals.slice(0, count));
+    const errors = errorsOf(
+      await Compiler.compile(
+        rest.flatMap((part) => (there.has(part) ? [unitOf(part)] : [])),
+        state,
+      ),
+    );
+
+    return errors.some((error) => error.message === message) ? errors : null;
+  };
+  // Fewer cells than `least` compile, and `most` do not.
+  let least = victim.length;
+  let most = arrivals.length;
+  let errors: ReadonlyArray<Compiler.Diagnostic> = [];
+  // Usually only the last cell is new.
+  let next = arrivals.length - 1;
+
+  while (least < most - 1) {
+    const failed = await failing(next);
+
+    if (failed === null) {
+      least = next;
+    } else {
+      most = next;
+      errors = failed;
+    }
+    next = Math.floor((least + most) / 2);
+  }
+  const part = arrivals[most - 1];
+
+  if (part === undefined) {
+    throw new Error("A program without cells cannot fail");
+  }
+
+  return { part, errors };
+}
+
 /** What the compiler found in a cell, in the protocol's form. */
 function diagnostic(
   found: Compiler.Diagnostic,
@@ -193,6 +296,13 @@ export async function assemble(
     const outcome = await Compiler.compile(units, state);
 
     if (outcome.kind === "built") {
+      if (proven.size > enough) {
+        proven.clear();
+      }
+      for (const { version } of units) {
+        proven.add(version);
+      }
+
       return { build: outcome, asked, units, errors, skipped };
     }
     // A name that is not there yet can belong to a cell further down.
@@ -254,27 +364,94 @@ export async function assemble(
       );
       wrong.set(part.id, list);
     }
-    if (wrong.size === 0) {
-      // The compiler blames no cell, so none can be left out for it.
-      const [found] = outcome.diagnostics.filter(
-        ({ severity }) => severity === "error",
+    const fresh = rest.filter((part) => !proven.has(unitOf(part).version));
+    const fails = async (id: string, among: ReadonlyArray<Part>) =>
+      errorsOf(await Compiler.compile(among.map(unitOf), state)).some(
+        ({ file }) => file === id,
       );
-      const general = diagnostic(
-        {
-          ...(found ?? { col: 0, notes: [], message: "The C++ compiler failed" }),
-          file: null,
-          line: 0,
-          severity: "error",
-        },
-        "",
-        null,
-      );
+    /** The cell that makes others fail, with the error that shows it. */
+    let breaker: { readonly part: Part; readonly error: Compiler.Diagnostic } | null =
+      null;
 
-      for (const { id } of rest) {
-        errors.set(id, [general]);
+    for (const id of wrong.keys()) {
+      // Nothing else is new, so the compiler is right.
+      if (fresh.length === 1 && fresh[0]?.id === id) {
+        continue;
       }
+      const needed = neededBy(id, rest, owner, found);
+      const mentions = needed.find((part) => part.id === id)?.cell.mentions;
+      const macros = needed.filter(
+        (part) =>
+          part.id !== id && part.cell.macros.some((name) => mentions?.has(name)),
+      );
+      const [macro] = macros;
 
-      return { build: null, asked, units: [], errors, skipped };
+      if (needed.length < rest.length && !(await fails(id, needed))) {
+        wrong.delete(id);
+      } else if (
+        macro !== undefined &&
+        !(await fails(
+          id,
+          needed.filter((part) => !macros.includes(part)),
+        ))
+      ) {
+        // The cell means something else by the name of a macro, and is right without it.
+        const error = errorsOf(outcome).find(({ file }) => file === id);
+
+        wrong.delete(id);
+        breaker ??= error === undefined ? null : { part: macro, error };
+      }
+    }
+    if (wrong.size === 0) {
+      const [first] = errorsOf(outcome);
+      const message = first?.message ?? "The C++ compiler failed";
+      const { part, errors: said } =
+        breaker === null
+          ? await culprit(
+              rest,
+              found,
+              message,
+              state,
+              first?.file ? neededBy(first.file, rest, owner, found) : [],
+            )
+          : { part: breaker.part, errors: [] };
+      const error = breaker?.error ?? first;
+      const own = said.filter(({ file }) => file === part.id);
+      const elsewhere = rest.some(({ id }) => id === error?.file && id !== part.id);
+      const others = rest.filter(({ id }) => id !== part.id);
+
+      if (
+        elsewhere &&
+        others.some(({ cell }) =>
+          cell.defs.some((name) => part.cell.defs.includes(name)),
+        )
+      ) {
+        // The graph already says that two cells define the name.
+        skipped.add(part.id);
+        rest = others;
+        continue;
+      }
+      const general: Compiler.Diagnostic = {
+        file: null,
+        line: 0,
+        col: 0,
+        severity: "error",
+        message:
+          elsewhere && error !== undefined
+            ? `This cell breaks another one: ${error.message}`
+            : message,
+        notes:
+          elsewhere && error !== undefined
+            ? [{ ...error, message: "The compiler stopped here" }]
+            : [],
+      };
+
+      wrong.set(
+        part.id,
+        (own.length > 0 ? own : [general]).map((item) =>
+          diagnostic(item, part.code, null),
+        ),
+      );
     }
     for (const [id, list] of wrong) {
       errors.set(id, list);

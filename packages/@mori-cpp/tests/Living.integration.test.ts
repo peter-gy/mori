@@ -2,7 +2,7 @@
 import * as Vitest from "@effect/vitest";
 import { cellFile, open, result } from "@mori/core/testing/Served";
 import { implementation } from "../src/host.ts";
-import { snippets } from "./snippets.ts";
+import { random, snippets } from "./snippets.ts";
 
 const made = `struct Shape { virtual double area() const = 0; virtual ~Shape() = default; };
 struct Square : Shape { double s; Square(double s) : s(s) {} double area() const override { return s * s; } };
@@ -26,17 +26,6 @@ all += format("{} {} {} {} {} {} {} {} {} {}", pointer(5), pointers[0](5), point
 counted();
 all`;
 const expected = "9 12 15 12 15 105 36 5 still here 8 a constant in a stream";
-
-/** Numbers that are the same for the same seed. */
-const random = (seed: number) => {
-  let state = seed;
-
-  return (below: number) => {
-    state = (Math.imul(state, 1_103_515_245) + 12_345) >>> 0;
-
-    return (state >>> 8) % below;
-  };
-};
 
 Vitest.it.each([1, 2, 3])("survives edits around it, seed %i", async (seed) => {
   const next = random(seed);
