@@ -58,6 +58,12 @@ An index into a `vector`, a `string`, or a plain array is checked. `std::array`,
 
 A program has 2 GiB of memory, one thread, no processes, no files, and no input. `std::thread` throws `std::system_error`, `system` does not compile, and `std::cin` is at its end. The variables of a notebook share 55 MiB, while the elements of a `vector` have the rest. Texts in the code keep their room when an edit replaces them, and once they fill it the runtime starts over and asks you to run the document again.
 
+## While you type
+
+A cell runs with every key that leaves the program whole. The compiler checks the code first, and the cell then runs with the values of the others kept aside. Code that does not compile, throws, never ends, or would stop another cell changes nothing, so the last good result stays until the code works again. The next key ends a cell that takes long, and one that nobody types in any more ends after ten seconds.
+
+The document has the code once it works, and the web app saves it when typing rests. ⌘↵ runs the cell as it is, whether or not it works.
+
 ## Live values
 
 `slider(label, min, max, start, step)` gives a `double`, `toggle(label, start)` a `bool`, and `input(label, start)` a `string`. Without a start, a slider stands in the middle. The arguments are literals, since a client shows the control before any cell runs. Moving a slider runs the cells that read it and compiles nothing.

@@ -95,3 +95,7 @@ A host MUST NOT run a manual cell as a dependent of a cell it runs, nor as an an
 A client that runs a notebook's stale cells, as Run stale and `notebook_run` without cells do, MUST leave out manual cells and every cell one holds: a cell whose parent needs a run, or failed, and is manual or held itself. `Freshness.held` in `@mori/clients` implements that rule. A control that edits a cell, such as a parameter control, never runs a manual cell after the edit, and a person or an agent runs one by naming it. Freshness stays as the core defines it: a manual cell whose inputs changed reads outdated until someone runs it.
 
 The [conformance tests](conformance/test_syntax.py) hold a host to these requirements. The [rewrite tests](../../tests/Syntax.test.ts) and the [snapshot tests](../../../@mori-view/tests/Snapshot.test.ts) cover what a client does.
+
+## Reversible cells
+
+`reversible` is true for a cell whose run can be taken back: it is quick, it can be stopped at any moment, and it changes nothing outside the notebook. A client MAY send the code of such a cell to [`mori.cell.try`](../cells/spec.md) while someone types it. The host leaves the field out for every other cell.

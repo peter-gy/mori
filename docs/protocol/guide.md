@@ -63,19 +63,20 @@ Each extension's schemas are in [`src/extensions`](../../packages/@mori-protocol
 
 An operation's id starts with its extension's name. Its route mounts under `/extensions/<extension>/notebooks/:notebook_id`, or under `/extensions/<extension>/projects/:project_id` when it works on a whole project.
 
-| Extension                     | Objects and their lifetime                                                                                                      | Operations                                                                          | What it is for                                                                           |
-| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| [`mori.value`][values]        | none, a read addresses a variable revision the stream published                                                                 | `mori.value.read`                                                                   | Links and agents read a value without parsing an output's HTML.                          |
-| [`mori.relation`][rel]        | a table descriptor inside the `output` that shows it, as long as that output                                                    | `mori.relation.query`, `mori.relation.export`                                       | Clients page, filter, profile, and export a large result.                                |
-| [`mori.output`][output]       | a preview inside a capped text `output`, as long as that output                                                                 | `mori.output.read`                                                                  | Clients read the whole of a long log or query result.                                    |
-| [`mori.binding`][binding]     | `mori.binding`, one per live value while its runtime is ready                                                                   | `mori.binding.commit`                                                               | A slider, an agent, or a test changes a running engine's value under a revision.         |
-| [`mori.notebook`][config]     | none, it changes the `document`                                                                                                 | `mori.notebook.configure`                                                           | Clients change `app_config`, which the core publishes and offers no operation for.       |
-| [`mori.guide`][guide]         | `mori.guide` on the catalog stream, as long as its host declares it                                                             | none, a notebook adds its own in `app_config`                                       | Every agent client gives an agent the same rules for a host's notebooks.                 |
-| [`mori.syntax`][syntax]       | `mori.syntax`, one per document revision, published inside that revision's change group                                         | none                                                                                | Parameter controls and editors read a cell without guessing its language.                |
-| [`mori.composite`][composite] | `mori.composite` and `mori.links`, one of each per composite notebook, `mori.segment` per engine step of a run, removed with it | none                                                                                | Clients show how a composite host splits a run across engines and samples linked values. |
-| [`mori.sql`][sql]             | none                                                                                                                            | `mori.sql.catalog`, `.catalog.query`, `.preview`, `.selection`, `.sources`, `.join` | The SQL editor, the catalog browser, and joins of a project's data notebooks.            |
-| [`mori.files`][files]         | none                                                                                                                            | `mori.files.formats`, `mori.files.import`                                           | The web app imports a file dropped onto a SQL project.                                   |
-| [`mori.http`][http]           | an HTTP exchange inside the `output` that shows it, as long as that output                                                      | none                                                                                | Clients show the request behind an output and when its response expires.                 |
+| Extension                     | Objects and their lifetime                                                                                                      | Operations                                                                          | What it is for                                                                            |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| [`mori.value`][values]        | none, a read addresses a variable revision the stream published                                                                 | `mori.value.read`                                                                   | Links and agents read a value without parsing an output's HTML.                           |
+| [`mori.relation`][rel]        | a table descriptor inside the `output` that shows it, as long as that output                                                    | `mori.relation.query`, `mori.relation.export`                                       | Clients page, filter, profile, and export a large result.                                 |
+| [`mori.output`][output]       | a preview inside a capped text `output`, as long as that output                                                                 | `mori.output.read`                                                                  | Clients read the whole of a long log or query result.                                     |
+| [`mori.binding`][binding]     | `mori.binding`, one per live value while its runtime is ready                                                                   | `mori.binding.commit`                                                               | A slider, an agent, or a test changes a running engine's value under a revision.          |
+| [`mori.cell`][cells]          | none, code that fits changes the `document` and runs                                                                            | `mori.cell.try`                                                                     | A client runs a cell while someone types it, and code that does not work changes nothing. |
+| [`mori.notebook`][config]     | none, it changes the `document`                                                                                                 | `mori.notebook.configure`                                                           | Clients change `app_config`, which the core publishes and offers no operation for.        |
+| [`mori.guide`][guide]         | `mori.guide` on the catalog stream, as long as its host declares it                                                             | none, a notebook adds its own in `app_config`                                       | Every agent client gives an agent the same rules for a host's notebooks.                  |
+| [`mori.syntax`][syntax]       | `mori.syntax`, one per document revision, published inside that revision's change group                                         | none                                                                                | Parameter controls and editors read a cell without guessing its language.                 |
+| [`mori.composite`][composite] | `mori.composite` and `mori.links`, one of each per composite notebook, `mori.segment` per engine step of a run, removed with it | none                                                                                | Clients show how a composite host splits a run across engines and samples linked values.  |
+| [`mori.sql`][sql]             | none                                                                                                                            | `mori.sql.catalog`, `.catalog.query`, `.preview`, `.selection`, `.sources`, `.join` | The SQL editor, the catalog browser, and joins of a project's data notebooks.             |
+| [`mori.files`][files]         | none                                                                                                                            | `mori.files.formats`, `mori.files.import`                                           | The web app imports a file dropped onto a SQL project.                                    |
+| [`mori.http`][http]           | an HTTP exchange inside the `output` that shows it, as long as that output                                                      | none                                                                                | Clients show the request behind an output and when its response expires.                  |
 
 ### Reading a value
 
@@ -140,6 +141,19 @@ Idempotency-Key: adjust-gravity-1
 ```
 
 The host publishes the binding at revision 1 with the request key and reruns its readers through the ordinary runtime queue. A gesture from a superseded revision or runtime answers `412` with the current binding. [Spec](../../packages/@mori-protocol/extensions/bindings/spec.md)
+
+### Trying a cell
+
+A cell whose `mori.syntax` says that it is `reversible` can run while someone types it.
+
+```http
+POST /extensions/mori.cell/notebooks/n1/cells/rate/try
+Idempotency-Key: rate-17
+
+{"base_etag":"c3","code":"double rate = 4;"}
+```
+
+Code that compiles, runs to its end, and leaves every other cell able to run becomes an ordinary edit and run, and the answer is `accepted`. Other code is `refused` with the first error, and nothing in the notebook changes. A later try of the cell stops this one. [Spec](../../packages/@mori-protocol/extensions/cells/spec.md)
 
 ### Configuring the app config
 
@@ -224,6 +238,7 @@ The contract is Effect [`HttpApi`](https://effect.website/docs/v4/api/effect/htt
 [rel]: ../../packages/@mori-protocol/extensions/relations/spec.md
 [output]: ../../packages/@mori-protocol/extensions/output/spec.md
 [binding]: ../../packages/@mori-protocol/extensions/bindings/spec.md
+[cells]: ../../packages/@mori-protocol/extensions/cells/spec.md
 [guide]: ../../packages/@mori-protocol/extensions/guide/spec.md
 [config]: ../../packages/@mori-protocol/extensions/config/spec.md
 [syntax]: ../../packages/@mori-protocol/extensions/syntax/spec.md

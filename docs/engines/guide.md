@@ -151,6 +151,8 @@ The session's side of the work comes with three promises, which `@mori/core/test
 
 A language whose cells only make sense together, such as one with types, adds `refine` to its specification. It gets all cells of a document with the readings of `parse` and answers better ones, and it may take its time. A session's `plan` hears which cells a run evaluates before the first of them, so an engine can compile them once. C++ does both.
 
+An engine whose runs can be taken back declares `reversible: true`, and its cells then run while someone types them. A run is quick, it can be stopped at any moment, and it touches nothing but the values of the document. Its session has `trials`: `run` evaluates a cell of a document that nobody else has seen, and leaves nothing behind unless the cell succeeds. `keep` then makes what it did count, and `undo` takes it back. The runtime calls nothing else of the session in between. C++ copies its memory before a trial and goes back to the copy.
+
 A worker that keeps its namespace in shared memory sends `saved` with what another needs to continue. When it does not stop in time, the supervisor starts the next one from that, the execution ends `cancelled`, and every value stays.
 
 `forms` writes the import and export cells a composite host puts into the engine's private documents, which `parse` reads back as the cell's `form`.

@@ -7,7 +7,7 @@
  * over the revision the try names, and refuses a try that names another. The stream shows
  * the cell some time later. The peer is anyone else on the cell.
  *
- * @covers apps/@mori-web/src/views/notebook/Typing.ts ba676a82bedc24c3
+ * @covers apps/@mori-web/src/views/notebook/Typing.ts 28bd6d87be6bd4a9
  * @bounds one cell, two texts typed one after the other (three with `--full`) of which one does not fit, three tries, and one mishap: a change by a peer, an answer that never comes, or a try that others stopped
  * @omits The cell's name and settings, whose change moves the etag as a peer does. The time that passes: a try has waited too long at any moment or it has not.
  * @mutation sendsOnce lastTextSettles the look at the newest text after an answer
