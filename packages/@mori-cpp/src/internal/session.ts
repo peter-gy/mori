@@ -10,7 +10,8 @@
  */
 import type * as Cells from "@mori/core/Cells";
 import * as Worker from "@mori/core/Worker";
-import { Effect } from "effect";
+import * as Transfer from "@mori/core/Transfer";
+import { Effect, Result } from "effect";
 import * as Compiler from "../Compiler.ts";
 import * as Program from "../Program.ts";
 import type * as Reader from "../Reader.ts";
@@ -22,7 +23,7 @@ const grace = 100;
 
 /** A cell with what the worker gets for it. */
 interface Sent extends Reader.Cell {
-  readonly task?: { readonly cell: string; readonly drop: ReadonlyArray<string> };
+  readonly task?: typeof Task.Type;
   readonly program?: unknown;
 }
 
@@ -103,22 +104,38 @@ export const launch = (context: Cells.Launch<Reader.Cell>) =>
         });
       };
 
-      const run = Effect.fnUntraced(function* (
-        execution: Cells.Execution<Reader.Cell>,
+      /** The declarations of the values that other engines handed over, by name. */
+      const imports = new Map<string, Values.Incoming>();
+      /** A document with the declarations of the imports whose data has arrived. */
+      const resolved = (parts: ReadonlyArray<Program.Part>) =>
+        parts.map((part) => {
+          const { form } = part.cell;
+          const known = form?.kind === "load" ? imports.get(form.name) : undefined;
+
+          return known === undefined ? part : { ...part, code: known.code };
+        });
+      /** The cells the current run evaluates. */
+      let running: ReadonlySet<string> = new Set();
+      const plan = async (extra: ReadonlyArray<Program.Part> = []) => {
+        planned = await assemble([
+          ...resolved(document).map((part) =>
+            running.has(part.id) ? part : (live.get(part.id) ?? part),
+          ),
+          ...extra,
+        ]);
+      };
+
+      /** Runs the part `id` of the planned program. */
+      const evaluate = Effect.fnUntraced(function* (
+        part: Program.Part,
+        execution: Omit<Cells.Execution<Reader.Cell>, "id" | "cell" | "code">,
+        incoming?: Uint8Array,
       ) {
-        const id = execution.id ?? scratch;
-
-        if (execution.id === null) {
-          const parts = document.map((part) => live.get(part.id) ?? part);
-
-          planned = yield* Effect.promise(() =>
-            assemble([...parts, { id, code: execution.code, cell: execution.cell }]),
-          );
-        }
+        const { id, cell } = part;
         const { build, errors } = planned;
         const [error] = errors.get(id) ?? [];
 
-        if (build === null || error !== undefined) {
+        if (build === null || !build.facts.cells.some((known) => known.id === id)) {
           const message = error?.message ?? "The cell is not part of the program";
 
           return {
@@ -137,16 +154,28 @@ export const launch = (context: Cells.Launch<Reader.Cell>) =>
           last = { serial, of: planned };
         }
         const drop = outdated(build);
+        const program = {
+          serial: last.serial,
+          build,
+          versions: planned.units.map((unit) => [unit.id, unit.version] as const),
+        };
         const done = yield* worker.run({
           ...execution,
+          id,
+          code: part.code,
           cell: {
-            ...execution.cell,
-            task: { cell: id, drop },
-            program: {
-              serial: last.serial,
-              build,
-              versions: planned.units.map((unit) => [unit.id, unit.version]),
+            ...cell,
+            task: {
+              cell: id,
+              drop,
+              lives: cell.lives.flatMap(({ name, label }) => {
+                const json = execution.live.get(name);
+
+                return json === undefined ? [] : [[label, name, json] as const];
+              }),
+              fill: incoming === undefined ? null : (cell.defs[0] ?? null),
             },
+            program: incoming === undefined ? program : { ...program, incoming },
           },
         });
 
@@ -154,8 +183,8 @@ export const launch = (context: Cells.Launch<Reader.Cell>) =>
           live.delete(gone);
         }
         adopted = planned;
-        if (done.result.status === "succeeded" && execution.id !== null) {
-          live.set(id, { id, code: execution.code, cell: execution.cell });
+        if (done.result.status === "succeeded" && id !== scratch) {
+          live.set(id, part);
         } else {
           live.delete(id);
         }
@@ -163,19 +192,87 @@ export const launch = (context: Cells.Launch<Reader.Cell>) =>
         return done;
       });
 
+      const run = Effect.fnUntraced(function* (
+        execution: Cells.Execution<Reader.Cell>,
+      ) {
+        const part = {
+          id: execution.id ?? scratch,
+          code: execution.code,
+          cell: execution.cell,
+        };
+
+        if (execution.id === null) {
+          running = new Set();
+          yield* Effect.promise(() => plan([part]));
+        }
+
+        return yield* evaluate(part, execution);
+      });
+
+      const refusal = (message: string): Cells.Done => ({
+        updated: [],
+        result: {
+          status: "failed",
+          name: "TransferError",
+          message,
+          traceback: "TransferError: " + message,
+          range: null,
+        },
+      });
+
+      /** Declares an import with the type of its data and fills it. */
+      const load = Effect.fnUntraced(function* (request: Cells.Load<Reader.Cell>) {
+        const { name, cell, text } = request;
+        const decoded = Transfer.decode(text);
+
+        if (Result.isFailure(decoded)) {
+          return refusal(decoded.failure);
+        }
+        const incoming = Values.declare(name, decoded.success, Reader.isName);
+
+        if (typeof incoming === "string") {
+          return refusal(`${name} cannot become a C++ value. ${incoming}`);
+        }
+        const known = imports.get(name);
+        const id = document.find((part) => part.cell.defs.includes(name))?.id;
+
+        if (id === undefined) {
+          return refusal(`No cell imports ${name}`);
+        }
+        imports.set(name, incoming);
+        // Cells that use the value compile once its type is known, and again if it changes.
+        if (known?.code !== incoming.code) {
+          yield* Effect.promise(() => plan());
+        }
+
+        return yield* evaluate(
+          { id, code: incoming.code, cell },
+          {
+            executionId: request.executionId,
+            token: request.token,
+            label: name,
+            inputs: [],
+            outputs: [name],
+            track: [],
+            live: new Map(),
+          },
+          incoming.bytes,
+        );
+      });
+
       return {
         ...worker,
         run,
+        load,
         refine: (parts) =>
-          Effect.promise(async () => Program.readings(parts, await assemble(parts))),
+          Effect.promise(async () =>
+            Program.readings(parts, await assemble(resolved(parts))),
+          ),
         plan: (parts, cells) =>
           Effect.promise(async () => {
             document = parts;
-            planned = await assemble(
-              parts.map((part) =>
-                cells.includes(part.id) ? part : (live.get(part.id) ?? part),
-              ),
-            );
+            running = new Set(cells);
+            await plan();
           }),
       };
     },

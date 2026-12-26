@@ -46,10 +46,15 @@ const digest = (...parts: ReadonlyArray<string | Uint8Array>) => {
 };
 
 /** A cell's code as a part of a program. */
-export const unit = (id: string, code: string): Messages.Unit => ({
+export const unit = (
+  id: string,
+  code: string,
+  given: ReadonlyArray<string> = [],
+): Messages.Unit => ({
   id,
   code,
-  version: digest(code).slice(0, 16),
+  given,
+  version: digest(code, ...given).slice(0, 16),
 });
 
 const decodeReply = Schema.decodeUnknownSync(Messages.Reply);
@@ -119,7 +124,7 @@ export function compile(
   units: ReadonlyArray<Messages.Unit>,
   state: Uint8Array,
 ): Promise<Messages.Outcome> {
-  const key = digest(state, ...units.flatMap(({ id, code }) => [id, code]));
+  const key = digest(state, ...units.flatMap(({ id, version }) => [id, version]));
   const known = outcomes.get(key);
 
   if (known !== undefined) {

@@ -93,7 +93,22 @@ export interface Cell {
   readonly findings?: ReadonlyArray<Diagnostic> | undefined;
   /** The transfer or live form the cell is, or null for ordinary code. */
   readonly form: Form | null;
+  /** The live values that ordinary code declares among other things. */
+  readonly lives?: ReadonlyArray<Declared> | undefined;
 }
+
+/** A live value that a cell declares among other code. */
+export type Declared = Live & {
+  /**
+   * Whether that other code reads the value, so the cell runs again when a client
+   * commits another one. Otherwise only the cells that read it do.
+   */
+  readonly read: boolean;
+};
+
+/** Every live value a cell declares, as the whole cell or among other code. */
+export const livesOf = ({ form, lives }: Pick<Cell, "form" | "lives">) =>
+  form?.kind === "live" ? [{ ...form, read: false }] : (lives ?? []);
 
 /** A document's analysis together with each cell's own reading. */
 export interface Graph<C extends Cell = Cell> {
@@ -160,9 +175,12 @@ export function analyze<C extends Cell>(
   const callable = new Set(
     [...owners].flatMap(([name, definers]) =>
       definers.some((cellId) => {
-        const kind = sources.get(cellId)?.form?.kind;
+        const source = sources.get(cellId);
 
-        return kind !== "load" && kind !== "live";
+        return (
+          source?.form?.kind !== "load" &&
+          !(source !== undefined && livesOf(source).some((live) => live.name === name))
+        );
       })
         ? [name]
         : [],
@@ -188,9 +206,18 @@ export function analyze<C extends Cell>(
     diagnostics.set(id, [
       ...(parsed?.error ? [parsed.error] : []),
       ...(parsed?.findings ?? []),
-      ...(parsed?.form?.kind === "live" && parsed.form.problem !== null
-        ? [error(options.source, "invalid-live-value", parsed.form.problem, null)]
-        : []),
+      ...(parsed === undefined ? [] : livesOf(parsed)).flatMap(({ name, problem }) =>
+        problem === null
+          ? []
+          : [
+              error(
+                options.source,
+                "invalid-live-value",
+                problem,
+                parsed?.sites?.get(name) ?? null,
+              ),
+            ],
+      ),
       ...(parsed?.form && parsed.form.kind !== "live" && !options.spool
         ? [
             error(

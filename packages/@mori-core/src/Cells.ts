@@ -148,6 +148,8 @@ export interface Execution<C extends Cell> {
   readonly outputs: ReadonlyArray<string>;
   /** Names whose values to compare before and after, to report the ones the code changed. */
   readonly track: ReadonlyArray<string>;
+  /** The JSON of the live values the code declares, by name. */
+  readonly live: ReadonlyMap<string, string>;
 }
 
 /**

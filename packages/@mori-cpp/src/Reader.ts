@@ -11,6 +11,8 @@
  */
 import type * as Cells from "@mori/core/Cells";
 import type * as Graph from "@mori/core/Graph";
+import * as Bindings from "@mori/protocol/Bindings";
+import type { Schema } from "effect";
 
 /** A cell as the reader sees it. */
 export interface Cell extends Cells.Cell {
@@ -18,7 +20,11 @@ export interface Cell extends Cells.Cell {
   readonly macros: ReadonlyArray<string>;
   /** Every identifier it mentions outside its own preprocessor names. */
   readonly mentions: ReadonlySet<string>;
+  readonly lives: ReadonlyArray<Live>;
 }
+
+/** A live value, which the program asks for by its label. */
+export type Live = Graph.Declared & { readonly label: string };
 
 interface Token {
   readonly kind: "name" | "text" | "number" | "mark" | "directive";
@@ -354,8 +360,186 @@ function declared(tokens: ReadonlyArray<Token>): Map<string, Token> {
   return names;
 }
 
+/** What a literal argument stands for, or undefined for anything else. */
+function literal(tokens: ReadonlyArray<Token>): string | number | boolean | undefined {
+  const [first, second, ...rest] = tokens;
+
+  if (first === undefined || rest.length > 0) {
+    return undefined;
+  }
+  if (second !== undefined) {
+    const value = first.text === "-" ? literal([second]) : undefined;
+
+    return typeof value === "number" ? -value : undefined;
+  }
+  if (first.kind === "number") {
+    const value = Number(first.text.replaceAll(/'|(?<=\d|\.)[fFlLuU]+$/g, ""));
+
+    return Number.isFinite(value) ? value : undefined;
+  }
+  if (first.kind === "text" && first.text.startsWith('"')) {
+    try {
+      const value: unknown = JSON.parse(first.text);
+
+      return typeof value === "string" ? value : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  return first.text === "true" ? true : first.text === "false" ? false : undefined;
+}
+
+/** A step that splits a range into a hundred or a few hundred parts, such as 0.01 or 10. */
+function stepOf(min: number, max: number, whole: boolean): number {
+  const step = 10 ** Math.floor(Math.log10((max - min) / 100 || 1));
+
+  return whole ? Math.max(1, step) : step;
+}
+
+/** The nearest value to `value` that a slider from `min` in steps of `step` can take. */
+const onGrid = (value: number, min: number, max: number, step: number) => {
+  const digits = Math.max(0, Math.ceil(-Math.log10(step))) + 2;
+  const near = min + Math.round((value - min) / step) * step;
+
+  return Number((near > max ? near - step : near).toFixed(Math.min(digits, 20)));
+};
+
+/** Reads the value and control of `slider(…)`, `toggle(…)` or `input(…)`. */
+function control(
+  kind: string,
+  values: ReadonlyArray<string | number | boolean | undefined>,
+): { readonly value: Schema.Json; readonly control: Bindings.Control } | string {
+  const [first, second, third, fourth] = values;
+
+  if (kind === "toggle") {
+    return first === undefined && values.length === 0
+      ? { value: false, control: { kind: "boolean" } }
+      : typeof first === "boolean"
+        ? { value: first, control: { kind: "boolean" } }
+        : "toggle takes a label and true or false";
+  }
+  if (kind === "input") {
+    return first === undefined && values.length === 0
+      ? { value: "", control: { kind: "text" } }
+      : typeof first === "string"
+        ? { value: first, control: { kind: "text" } }
+        : "input takes a label and a text to start with";
+  }
+  if (
+    typeof first !== "number" ||
+    typeof second !== "number" ||
+    values.slice(2).some((value) => typeof value !== "number") ||
+    values.length > 4
+  ) {
+    return "slider takes a label and plain numbers: slider(label, min, max, start, step). It has its range before the cell runs, so a variable cannot give it";
+  }
+  const step =
+    typeof fourth === "number"
+      ? fourth
+      : stepOf(
+          first,
+          second,
+          [first, second, third ?? 0].every((value) => Number.isInteger(value)),
+        );
+
+  if (!(first < second) || !(step > 0)) {
+    return "slider needs a min below its max and a step above zero";
+  }
+  const range = { kind: "number", min: first, max: second, step } as const;
+  const start = typeof third === "number" ? third : (first + second) / 2;
+  const value = onGrid(start, first, second, step);
+
+  return start < first || start > second || !Bindings.accepts(range, value)
+    ? `slider cannot start at ${start}, which is outside ${first} to ${second}`
+    : { value, control: range };
+}
+
+const widgets = new Set(["slider", "toggle", "input"]);
+
+/** The live values a cell declares, such as `auto rate = slider("Rate", 0, 1);`. */
+function livesIn(tokens: ReadonlyArray<Token>): ReadonlyArray<Live> {
+  const lives: Array<Live> = [];
+
+  for (let at = 0; at < tokens.length; at++) {
+    const { text = "" } = tokens[at] ?? {};
+    const name = tokens[at - 2];
+
+    if (!widgets.has(text) || tokens[at + 1]?.text !== "(") {
+      at = brackets.has(text) ? closing(tokens, at) : at;
+      continue;
+    }
+    if (tokens[at - 1]?.text !== "=" || name?.kind !== "name") {
+      continue;
+    }
+    const end = closing(tokens, at + 1);
+    const parts: Array<Array<Token>> = [[]];
+
+    for (let next = at + 2; next < end; next++) {
+      const token = tokens[next];
+
+      if (token?.text === ",") {
+        parts.push([]);
+      } else if (token !== undefined) {
+        parts.at(-1)?.push(token);
+      }
+    }
+    const [label, ...values] = parts.map(literal);
+    const made =
+      typeof label === "string"
+        ? control(text, values)
+        : `${text} takes its label first, as a text in quotes`;
+    // Any mention beside the declaration, also in a function, may read the value.
+    const read =
+      tokens.filter((token) => token.kind === "name" && token.text === name.text)
+        .length > 1;
+    const base = {
+      kind: "live",
+      name: name.text,
+      label: typeof label === "string" ? label : name.text,
+      read,
+    } as const;
+
+    lives.push(
+      typeof made === "string"
+        ? { ...base, problem: made }
+        : { ...base, ...made, problem: null },
+    );
+    at = end;
+  }
+
+  return lives;
+}
+
+/** The import or export a composite host wrote, or null for a person's code. */
+function formOf(code: string): Graph.Form | null {
+  const load = /^auto (\w+) = mori::load\((?:nullptr|"([^"]*)")\);$/.exec(code.trim());
+  const store = /^mori::store\((\w+)\);$/.exec(code.trim());
+
+  if (load?.[1] !== undefined) {
+    return { kind: "load", name: load[1], handle: load[2] ?? null };
+  }
+
+  return store?.[1] === undefined ? null : { kind: "export", name: store[1] };
+}
+
 /** Reads a cell. */
 export function read(code: string): Cell {
+  const form = formOf(code);
+
+  if (form !== null) {
+    const names = "name" in form ? [form.name] : [];
+
+    return {
+      defs: form.kind === "load" ? names : [],
+      reads: form.kind === "load" ? [] : names,
+      error: null,
+      form,
+      macros: [],
+      mentions: new Set(names),
+      lives: [],
+    };
+  }
   const { tokens, error } = scan(code);
   const directives = tokens.filter(({ kind }) => kind === "directive");
   const program = tokens.filter(({ kind }) => kind !== "directive");
@@ -401,5 +585,6 @@ export function read(code: string): Cell {
     form: null,
     macros: macros.map(({ name }) => name),
     mentions,
+    lives: error === null ? livesIn(program) : [],
   };
 }

@@ -28,10 +28,10 @@ using namespace std;
 const source = (units: ReadonlyArray<Messages.Unit>) =>
   prologue +
   units
-    .map(({ id, version, code }) => {
+    .map(({ id, version, code, given }) => {
       const name = JSON.stringify(id);
 
-      return `__mori_cell(${name}, "${version}");\n#line 1 ${name}\n${code}\n`;
+      return `__mori_cell(${name}, "${version}", "${given.join(" ")}");\n#line 1 ${name}\n${code}\n`;
     })
     .join("") +
   "__mori_cell();\n";

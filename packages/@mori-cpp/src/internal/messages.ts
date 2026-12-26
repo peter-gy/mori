@@ -7,6 +7,8 @@ import { Schema } from "effect";
 
 /** One cell's code in a program. Its version changes with the code. */
 export const Unit = Schema.Struct({
+  /** The variables whose values come from the host. */
+  given: Schema.Array(Schema.String),
   id: Schema.String,
   version: Schema.String,
   code: Schema.String,
@@ -73,6 +75,8 @@ export const Facts = Schema.Struct({
       /** A variable's type, and the function that writes its value. */
       type: Schema.optionalKey(Schema.String),
       read: Schema.optionalKey(Schema.Number),
+      /** The function that takes its value from the host, when the cell gets it there. */
+      write: Schema.optionalKey(Schema.Number),
     }),
   ),
   /** A cell, the cell whose name it uses, and the name. */
@@ -126,6 +130,10 @@ export const Task = Schema.Struct({
   cell: Schema.String,
   /** Cells whose values go first, though their own code did not change. */
   drop: Schema.Array(Schema.String),
+  /** The live values the cell asks for: the label, the variable, and the JSON it holds. */
+  lives: Schema.Array(Schema.Tuple([Schema.String, Schema.String, Schema.String])),
+  /** The variable that gets the bytes the program comes with. */
+  fill: Schema.NullOr(Schema.String),
 });
 
 /** A build that takes over from the last one, with the version of each cell's code. */
@@ -134,4 +142,6 @@ export const Program = Schema.Struct({
   serial: Schema.Number,
   build: Build,
   versions: Schema.Array(Schema.Tuple([Schema.String, Schema.String])),
+  /** The value of the variable that {@link Task} fills. */
+  incoming: Schema.optionalKey(Schema.Uint8Array),
 });
