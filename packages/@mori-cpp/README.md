@@ -54,7 +54,9 @@ A new build takes over the memory of the last one, so pointers, virtual objects,
 
 The memory is copied before each cell runs. When a cell throws, dereferences a null pointer, indexes past the end of a vector, calls `exit`, recurses without end, or is interrupted in an endless loop, the copy comes back and the other cells keep their values. The error names the line where the compiler knows it.
 
-A program has 2 GiB of memory, one thread, no processes, no files, and no input. `std::thread` throws `std::system_error`, `system` does not compile, and `std::cin` is at its end. The variables of a notebook share 55 MiB, while the elements of a `vector` have the rest.
+An index into a `vector`, a `string`, or a plain array is checked. `std::array`, `std::span`, and `std::deque` read past their end like in any other program, so use `at` there.
+
+A program has 2 GiB of memory, one thread, no processes, no files, and no input. `std::thread` throws `std::system_error`, `system` does not compile, and `std::cin` is at its end. The variables of a notebook share 55 MiB, while the elements of a `vector` have the rest. Texts in the code keep their room when an edit replaces them, and once they fill it the runtime starts over and asks you to run the document again.
 
 ## Live values
 
