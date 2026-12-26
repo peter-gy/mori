@@ -18,11 +18,15 @@
  */
 import * as NodeWorker from "node:worker_threads";
 import * as Console from "@mori/core/Console";
+import * as Search from "@mori/core/Search";
 import * as Messages from "@mori/core/WorkerMessages";
+import type { Solved } from "@mori/core/Cells";
 import * as Table from "@mori/core/Table";
+import * as Quantity from "@mori/protocol/Quantity";
+import type * as Results from "@mori/protocol/Results";
 import { Data, Predicate, Result, Schema } from "effect";
 import * as Builds from "./messages.ts";
-import { Task } from "./messages.ts";
+import { Question, Task } from "./messages.ts";
 import * as Display from "./display.ts";
 import * as Values from "./values.ts";
 import * as Wasi from "./wasi.ts";
@@ -111,6 +115,12 @@ const halted = ({ run, epoch }: Pick<Context, "run" | "epoch">) =>
 /** Thrown through a program that prints after it was asked to stop. */
 class Stopped extends Data.TaggedError("Stopped") {}
 
+/** Thrown through a program whose result would differ from run to run. */
+class Varies extends Data.TaggedError("Varies")<{ readonly what: string }> {}
+
+/** When the solve in progress has to be done, by the clock of `performance`, or null. */
+let deadline: number | null = null;
+
 /** A copy of a piece of the program's memory. */
 const taken = (at: number, size: number) =>
   new Uint8Array(memory.buffer).slice(at >>> 0, (at >>> 0) + (size >>> 0));
@@ -119,6 +129,16 @@ const text = (at: number, size: number) =>
   decoder.decode(
     new Uint8Array(memory.buffer).slice(at >>> 0, (at >>> 0) + (size >>> 0)),
   );
+
+/** Ends the program where it stands once it was asked to stop, or a solve took too long. */
+function pause(context: Context) {
+  if (halted(context)) {
+    throw new Stopped();
+  }
+  if (deadline !== null && performance.now() > deadline) {
+    throw new Search.Spent();
+  }
+}
 
 /** Splits output into text without cutting a character that two writes share. */
 const streams = { 1: new TextDecoder(), 2: new TextDecoder() };
@@ -131,13 +151,19 @@ const wasi = Wasi.make(
       if (current === null) {
         return;
       }
-      if (halted(current)) {
-        throw new Stopped();
+      pause(current);
+      if (deadline !== null) {
+        return;
       }
       const written = streams[stream].decode(bytes, { stream: true });
 
       if (written !== "") {
         append(current, stream === 2 ? "stderr" : "stdout", written);
+      }
+    },
+    varies: (what) => {
+      if (deadline !== null) {
+        throw new Varies({ what });
       }
     },
   },
@@ -175,8 +201,8 @@ const host = {
   ...mathematics,
   /** A loop asks whether it may go on. Bun cannot end a thread that WebAssembly keeps. */
   poll: () => {
-    if (current !== null && halted(current)) {
-      throw new Stopped();
+    if (current !== null) {
+      pause(current);
     }
   },
   size: (at: number, size: number) => {
@@ -582,6 +608,7 @@ function fill(name: string, bytes: Uint8Array): void {
 }
 
 const decodeTask = Schema.decodeUnknownSync(Schema.fromJsonString(Task));
+const decodeQuestion = Schema.decodeUnknownSync(Schema.fromJsonString(Question));
 const decodeProgram = Schema.decodeUnknownSync(Builds.Program);
 
 /** Runs a cell so that nothing is left of it unless it succeeds and is then kept. */
@@ -762,6 +789,178 @@ function exported(request: typeof Messages.Export.Type): Messages.Result {
   }
 }
 
+/** How long one solve may take, in milliseconds. */
+const patience = 250;
+
+/** The number at a place among what the cell that ran last showed, and how fine it is. */
+function numberAt({ part, series, point }: Results.Place) {
+  const shown = Display.visible(said.shown)[part];
+
+  if (shown?.kind === "stat") {
+    const { value, unit } = Quantity.read(shown.text) ?? {};
+
+    return value === undefined || unit === undefined
+      ? null
+      : { value, within: unit / 2, text: shown.text };
+  }
+  const value =
+    shown?.kind === "plot" && series !== undefined && point !== undefined
+      ? Display.numberOf(shown, series, point)
+      : null;
+
+  return value === null
+    ? null
+    : {
+        value,
+        within: Math.abs(value) / 2000,
+        text: value.toLocaleString("en-US", { maximumSignificantDigits: 6 }),
+      };
+}
+
+const answer = (json: Solved): Messages.Result => ({
+  status: "succeeded",
+  output: null,
+  variables: [],
+  json: JSON.stringify(json),
+});
+
+/**
+ * Finds the value of an input that makes a cell show a number, and leaves the program as
+ * it was.
+ *
+ * Every probe runs the cells between the two in place, as moving a slider does. The memory
+ * goes back once at the end, and after a probe that failed. The answer is then checked on
+ * the untouched memory, so a cell that gives something else each time is found out.
+ */
+function solve(request: typeof Messages.Solve.Type): Messages.Result {
+  if (halted(request)) {
+    return { status: "cancelled" };
+  }
+  const { cells, place, target, within, input } = decodeQuestion(request.source);
+  const known = build?.facts.cells ?? [];
+  const slice = cells.map(({ cell: id, lives }) => ({
+    id,
+    lives,
+    made: known.find((cell) => cell.id === id),
+  }));
+  const holder = build?.facts.definitions.find(({ name }) => name === input.name);
+
+  if (
+    build === null ||
+    holder === undefined ||
+    slice.some(({ id, made }) => made === undefined || !live.has(id))
+  ) {
+    return answer({ kind: "refused", reason: "outdated" });
+  }
+  const from = build;
+  const inSlice = slice.some(({ id }) => id === known[holder.cell]?.id);
+  let failure: string | null = null;
+
+  /** Shows what the cells show for `value`, or answers false when one of them fails. */
+  const run = (value: number) => {
+    const bytes = Values.incoming(value);
+
+    if (!inSlice) {
+      fill(input.name, bytes);
+    }
+    for (const { made } of [...slice].reverse()) {
+      program?.call(BigInt(made?.drop ?? 0));
+    }
+    for (const { id, lives, made } of slice) {
+      clear(from, id);
+      said.shown = [];
+      said.thrown = null;
+      answers = new Map(
+        lives.map(([label, name, json]) => [
+          label,
+          name === input.name ? bytes : Values.incoming(JSON.parse(json)),
+        ]),
+      );
+      if (program?.call(BigInt(made?.run ?? 0)) !== 0) {
+        failure = lastThrown()?.what ?? "";
+
+        return false;
+      }
+    }
+
+    return true;
+  };
+  const evaluate = (value: number) => {
+    try {
+      if (run(value)) {
+        return numberAt(place)?.value ?? null;
+      }
+    } catch (error) {
+      if (
+        Predicate.isTagged(error, "Spent") ||
+        Predicate.isTagged(error, "Stopped") ||
+        Predicate.isTagged(error, "Varies")
+      ) {
+        throw error;
+      }
+      failure = explain(error).message;
+    }
+    restore(copy);
+
+    return null;
+  };
+
+  save();
+  current = { ...request, budget: new Console.Budget() };
+  deadline = performance.now() + patience;
+  try {
+    // The present input says how finely the result is shown, and what a run costs.
+    const now = evaluate(input.value);
+    const fine = numberAt(place)?.within ?? 0;
+
+    if (now === null) {
+      return answer(
+        failure === null
+          ? { kind: "refused", reason: "no-number" }
+          : { kind: "refused", reason: "fails", detail: failure },
+      );
+    }
+    const found = Search.search({
+      evaluate,
+      range: input,
+      from: input.value,
+      target,
+      within: within ?? fine,
+    });
+
+    if (found.kind === "none") {
+      return answer({ kind: "refused", reason: "too-long" });
+    }
+    if (found.kind === "unrelated") {
+      return answer(found);
+    }
+    restore(copy);
+    deadline = performance.now() + patience;
+
+    return answer(
+      evaluate(found.input) === found.result
+        ? { ...found, text: numberAt(place)?.text ?? "" }
+        : { kind: "refused", reason: "varies" },
+    );
+  } catch (error) {
+    if (Predicate.isTagged(error, "Stopped")) {
+      return { status: "cancelled" };
+    }
+    if (Predicate.isTagged(error, "Spent")) {
+      return answer({ kind: "refused", reason: "too-long" });
+    }
+    if (Predicate.isTagged(error, "Varies")) {
+      return answer({ kind: "refused", reason: "varies" });
+    }
+    throw error;
+  } finally {
+    deadline = null;
+    current = null;
+    said.shown = [];
+    restore(copy);
+  }
+}
+
 function sample(
   request: Extract<Messages.Request, { kind: "read" }>,
 ): (typeof Messages.Sample.Type)["result"] {
@@ -806,9 +1005,7 @@ port?.on("message", (message: unknown) => {
     post({
       kind: "done",
       executionId:
-        request.kind === "run" || request.kind === "load" || request.kind === "export"
-          ? request.executionId
-          : "",
+        "executionId" in request && request.kind !== "read" ? request.executionId : "",
       result,
       updated: [],
     });
@@ -846,6 +1043,9 @@ port?.on("message", (message: unknown) => {
       break;
     case "export":
       done(exported(request));
+      break;
+    case "solve":
+      done(solve(request));
       break;
     case "assign": {
       seen += 1;

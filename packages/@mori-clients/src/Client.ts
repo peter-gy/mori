@@ -5,6 +5,7 @@ import * as Output from "@mori/protocol/Output";
 import * as Relations from "@mori/protocol/Relations";
 import { clientEventNames, clientEvents, UnknownProblem } from "@mori/protocol";
 import { Commit, StaleBindingProblem } from "@mori/protocol/Bindings";
+import { Solve } from "@mori/protocol/Results";
 import { Try } from "@mori/protocol/Trials";
 import { Configure } from "@mori/protocol/Config";
 import * as Contract from "@mori/protocol/Client";
@@ -1077,6 +1078,13 @@ export class Client {
             })
             .pipe(Effect.provideService(Mutations.Sent, (key) => options.onKey?.(key))),
           options,
+        ),
+      solve: (payload: typeof Solve.Encoded) =>
+        this.#send(
+          this.#api["mori.result"].solve({
+            params,
+            payload: Schema.decodeUnknownSync(Solve)(payload),
+          }),
         ),
       queryRelation: (execution: string, revision: string, query: Relations.Query) =>
         this.#send(

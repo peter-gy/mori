@@ -5,6 +5,7 @@
  * @module
  */
 import type { MessagePort } from "node:worker_threads";
+import * as Results from "@mori/protocol/Results";
 import * as Rows from "@mori/relations";
 import { Schema } from "effect";
 
@@ -87,6 +88,21 @@ export const Export = Schema.Struct({
 });
 
 /**
+ * Runs cells with other inputs until one gives a wanted result, and leaves nothing of
+ * them.
+ *
+ * What the engine needs to know stands in `source`. The answer arrives as the result's
+ * `json`.
+ */
+export const Solve = Schema.Struct({
+  kind: Schema.Literal("solve"),
+  executionId: Schema.String,
+  run: Schema.Number,
+  epoch: Schema.Number,
+  source: Schema.String,
+});
+
+/**
  * Replaces the value of a live binding the namespace holds and advances its update, so
  * the cells that read it run with the value a client committed.
  */
@@ -130,6 +146,7 @@ export const Request = Schema.Union([
   Run,
   Load,
   Export,
+  Solve,
   Assign,
   Forget,
   Interrupt,
@@ -154,6 +171,8 @@ export const Result = Schema.Union([
     status: Schema.Literal("succeeded"),
     output: Schema.NullOr(Media),
     rows: Schema.optionalKey(Rows.Snapshot),
+    /** What the output shows as data. */
+    parts: Schema.optionalKey(Schema.Array(Results.Part)),
     variables: Schema.Array(Variable),
     /** The JSON an export serialized. */
     json: Schema.optionalKey(Schema.String),

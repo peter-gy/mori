@@ -30,6 +30,8 @@ const Options = Schema.Struct({
   ylabel: Schema.optionalKey(Schema.String),
   width: Schema.optionalKey(Schema.Number),
   height: Schema.optionalKey(Schema.Number),
+  /** The values between which the y axis runs, instead of the ones that fit. */
+  domain: Schema.optionalKey(Schema.Tuple([Schema.Finite, Schema.Finite])),
   /** Labels for the series, by column name. */
   labels: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
 });
@@ -382,16 +384,79 @@ function linear(low: number, high: number, from: number, to: number) {
   return (value: number) => from + ((value - low) / (high - low || 1)) * (to - from);
 }
 
+/** The marks of a chart in its SVG's own coordinates, and how its y axis measures. */
+export interface Drawn {
+  readonly svg: string;
+  readonly width: number;
+  readonly height: number;
+  /** Where each series has each of its points, or null for a gap. */
+  readonly points: ReadonlyArray<
+    ReadonlyArray<{ readonly x: number; readonly y: number } | null>
+  >;
+  /** The values at the ends of the y axis, and where those are. */
+  readonly axis: {
+    readonly low: number;
+    readonly high: number;
+    readonly bottom: number;
+    readonly top: number;
+  };
+}
+
+/** A chart as data: one value of each series for each `x`. */
+export interface Data {
+  readonly mark: "bar" | "line" | "scatter";
+  readonly x: ReadonlyArray<number | string>;
+  readonly series: ReadonlyArray<{
+    readonly name: string;
+    readonly values: ReadonlyArray<number | null>;
+  }>;
+  readonly title?: string;
+  readonly xlabel?: string;
+  readonly ylabel?: string;
+}
+
+/** Draws a chart from data, on the y axis `domain` when one is given. */
+export function chart(
+  { mark, x, series, title, xlabel, ylabel }: Data,
+  domain?: readonly [number, number],
+): Drawn {
+  const [first, ...rest] = series.map((_, at) => `y${at}`);
+
+  const draw = { bar: drawBars, line: drawLine, scatter: drawPoints }[mark];
+
+  return draw(
+    x.map((value, row) => ({
+      x: value,
+      ...Object.fromEntries(series.map(({ values }, at) => [`y${at}`, values[row]])),
+    })),
+    {
+      x: "x",
+      y: [first ?? "y0", ...rest],
+      labels: Object.fromEntries(series.map(({ name }, at) => [`y${at}`, name])),
+      ...(title !== undefined && { title }),
+      ...(xlabel !== undefined && { xlabel }),
+      ...(ylabel !== undefined && { ylabel }),
+      ...(domain !== undefined && { domain }),
+    },
+  );
+}
+
 /** Bars per category, grouped when `y` names several columns. Bars start at zero. */
-export function bar(rows: unknown, options: unknown): string {
+export const bar = (rows: unknown, options: unknown): string =>
+  drawBars(rows, options).svg;
+
+function drawBars(rows: unknown, options: unknown): Drawn {
   const decoded = decode("bar", rows, options);
   const columns = columnsOf(decoded.options);
   const area = frame(decoded.options, columns.length);
   const values = decoded.rows.flatMap((row) =>
     columns.flatMap((column) => numberOf(row[column]) ?? []),
   );
-  const scaleTicks = ticks(Math.min(0, ...values), Math.max(0, ...values));
-  const y = linear(scaleTicks[0] ?? 0, scaleTicks.at(-1) ?? 1, area.bottom, area.top);
+  const scaleTicks = ticks(
+    ...(decoded.options.domain ?? [Math.min(0, ...values), Math.max(0, ...values)]),
+  );
+  const axis = axisOf(scaleTicks, area);
+  const y = linear(axis.low, axis.high, axis.bottom, axis.top);
   const band = (area.right - area.left) / Math.max(1, decoded.rows.length);
   const gap = Math.min(12, band * 0.2);
   const width = (band - gap) / columns.length;
@@ -433,12 +498,26 @@ export function bar(rows: unknown, options: unknown): string {
     })
     .join("");
 
-  return svg(
+  const drawn = svg(
     "bar chart",
     decoded.options,
     area,
     yAxis(scaleTicks, y, area) + bars + legend(decoded.options, columns, area),
   );
+  const points = columns.map((column, series) =>
+    decoded.rows.map((row, index) => {
+      const value = numberOf(row[column]);
+
+      return value === null
+        ? null
+        : {
+            x: area.left + index * band + gap / 2 + (series + 0.5) * width,
+            y: y(value),
+          };
+    }),
+  );
+
+  return { svg: drawn, width: area.width, height: area.height, points, axis };
 }
 
 /** The x positions of rows: a linear scale when x is numeric, evenly spaced otherwise. */
@@ -476,15 +555,29 @@ function xScale(rows: Rows, key: string, area: Frame) {
   return { at: (index: number) => area.left + index * step, labels };
 }
 
-function plot(kind: "line" | "scatter", rows: unknown, options: unknown): string {
+/** The ends of a y axis that shows `values`. */
+const axisOf = (values: ReadonlyArray<number>, { bottom, top }: Frame) => ({
+  low: values[0] ?? 0,
+  high: values.at(-1) ?? 1,
+  bottom,
+  top,
+});
+
+const drawLine = (rows: unknown, options: unknown) => plot("line", rows, options);
+const drawPoints = (rows: unknown, options: unknown) => plot("scatter", rows, options);
+
+function plot(kind: "line" | "scatter", rows: unknown, options: unknown): Drawn {
   const decoded = decode(kind, rows, options);
   const columns = columnsOf(decoded.options);
   const area = frame(decoded.options, columns.length);
   const values = decoded.rows.flatMap((row) =>
     columns.flatMap((column) => numberOf(row[column]) ?? []),
   );
-  const scaleTicks = ticks(Math.min(...values), Math.max(...values));
-  const y = linear(scaleTicks[0] ?? 0, scaleTicks.at(-1) ?? 1, area.bottom, area.top);
+  const scaleTicks = ticks(
+    ...(decoded.options.domain ?? [Math.min(...values), Math.max(...values)]),
+  );
+  const axis = axisOf(scaleTicks, area);
+  const y = linear(axis.low, axis.high, axis.bottom, axis.top);
   const x = xScale(decoded.rows, decoded.options.x, area);
   const marks = columns
     .map((column, series) => {
@@ -524,7 +617,7 @@ function plot(kind: "line" | "scatter", rows: unknown, options: unknown): string
     })
     .join("");
 
-  return svg(
+  const drawn = svg(
     kind === "line" ? "line chart" : "scatter plot",
     decoded.options,
     area,
@@ -533,12 +626,21 @@ function plot(kind: "line" | "scatter", rows: unknown, options: unknown): string
       marks +
       legend(decoded.options, columns, area),
   );
+  const points = columns.map((column) =>
+    decoded.rows.map((row, index) => {
+      const value = numberOf(row[column]);
+
+      return value === null ? null : { x: x.at(index), y: y(value) };
+    }),
+  );
+
+  return { svg: drawn, width: area.width, height: area.height, points, axis };
 }
 
 /** One line per `y` column across the rows, in row order. */
 export const line = (rows: unknown, options: unknown): string =>
-  plot("line", rows, options);
+  drawLine(rows, options).svg;
 
 /** One point per row and `y` column. */
 export const scatter = (rows: unknown, options: unknown): string =>
-  plot("scatter", rows, options);
+  drawPoints(rows, options).svg;

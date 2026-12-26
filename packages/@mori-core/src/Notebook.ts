@@ -36,6 +36,7 @@ import * as AppConfig from "./internal/config.ts";
 import * as Document from "./Document.ts";
 import * as Ids from "./Ids.ts";
 import type * as Value from "./Value.ts";
+import type * as ResultsProtocol from "@mori/protocol/Results";
 import type * as Trials from "@mori/protocol/Trials";
 import type * as Values from "@mori/protocol/Values";
 import * as Engine from "./internal/engine.ts";
@@ -275,6 +276,19 @@ export interface Interface {
   ) => Effect.Effect<
     Backend.Rehearsed,
     Unready | Problems.InvalidRequestProblem | Problems.InternalProblem
+  >;
+  /**
+   * Finds the value of a binding that gives a result, once the runs so far are done. A
+   * later question stops one that has not begun.
+   */
+  readonly solve: (
+    question: ResultsProtocol.Solve,
+  ) => Effect.Effect<
+    ResultsProtocol.Solved,
+    | Unready
+    | Problems.UnsupportedOperationProblem
+    | Problems.PreconditionFailedProblem
+    | Problems.InternalProblem
   >;
   /** Queues a run of the requested cells. A stale cell etag is a precondition failure. */
   readonly runCells: (
@@ -562,6 +576,10 @@ export const make = Effect.fnUntraced(function* (options: Options) {
   let trial: Try | null = null;
   /** The last run that a try started. */
   let typed: Protocol.RunId | null = null;
+  /** Held by one question at a time. */
+  const solving = yield* Semaphore.make(1);
+  /** The last question. */
+  let question: ResultsProtocol.Solve | null = null;
   /** Stops the try in progress if it takes much longer, for someone who waits for it. */
   const hurry = Effect.suspend(() => {
     const slow = trial;
@@ -2390,6 +2408,49 @@ export const make = Effect.fnUntraced(function* (options: Options) {
           engine.rehearse?.({ document: proposed, cellId: cell.id, admit }) ??
           Effect.as(admit, Backend.Rehearsed.Fits({ drop: Effect.void }))
         ).pipe(Effect.catch((error) => Effect.fail(internal(error))));
+      }),
+
+    solve: (asked) =>
+      Effect.suspend(() => {
+        question = asked;
+
+        return solving.withPermits(1)(
+          Effect.gen(function* () {
+            const solve = engine.solve;
+
+            if (solve === undefined) {
+              return yield* new Problems.UnsupportedOperationProblem({
+                detail: "This document's engine does not look for inputs",
+              });
+            }
+            // The commit of the last answer has started a run, which this one builds on.
+            yield* Effect.forEach([...(runner()?.pending.keys() ?? [])], awaitRun);
+            yield* caughtUp;
+            if (question !== asked) {
+              return { kind: "stopped" } as const;
+            }
+            yield* requireReady;
+            const current = yield* Ref.get(document);
+            const cell = current.cells.get(asked.cell_id);
+
+            if (cell?.etag !== asked.etag) {
+              return yield* stale(
+                0,
+                cell === undefined ? null : Document.cellRecord(current, cell),
+                `Cell ${asked.cell_id} has changed since it was read`,
+              );
+            }
+
+            return yield* solve({
+              document: current,
+              cellId: asked.cell_id,
+              place: asked.place,
+              target: asked.target,
+              within: asked.within ?? null,
+              input: asked.input ?? null,
+            }).pipe(Effect.catch((error) => Effect.fail(internal(error))));
+          }),
+        );
       }),
 
     runCells: (cells, requestId) =>

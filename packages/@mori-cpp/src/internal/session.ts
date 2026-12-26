@@ -12,11 +12,12 @@ import type * as Cells from "@mori/core/Cells";
 import * as Worker from "@mori/core/Worker";
 import type * as Graph from "@mori/core/Graph";
 import * as Transfer from "@mori/core/Transfer";
-import { Effect, Result } from "effect";
+import { Effect, Result, Schema } from "effect";
 import * as Compiler from "../Compiler.ts";
 import * as Program from "../Program.ts";
 import * as Reader from "../Reader.ts";
-import type { Task } from "./messages.ts";
+import { Solved } from "./messages.ts";
+import type { Question, Task } from "./messages.ts";
 import * as Values from "./values.ts";
 
 const url = new URL("program.ts", import.meta.url);
@@ -36,6 +37,8 @@ interface Sent extends Reader.Cell {
 
 /** The name scratch code goes by in a program, which no cell can have. */
 const scratch = "scratch code";
+
+const decodeSolved = Schema.decodeUnknownSync(Schema.fromJsonString(Solved));
 
 const same = (
   left: ReadonlyArray<Compiler.Unit>,
@@ -543,8 +546,36 @@ const start = (context: Cells.Launch<Reader.Cell>) =>
         return done;
       });
 
+      const solve = Effect.fnUntraced(function* (question: Cells.Question) {
+        const { cells, executionId, token, ...rest } = question;
+        const values = {
+          ...rest,
+          cells: cells.map(({ id, live: held }) => ({
+            cell: id,
+            lives:
+              document
+                .find((part) => part.id === id)
+                ?.cell.lives.flatMap(({ name, label }) => {
+                  const json = held.get(name);
+
+                  return json === undefined ? [] : [[label, name, json] as const];
+                }) ?? [],
+          })),
+        } satisfies typeof Question.Type;
+        const result = yield* worker.ask({
+          executionId,
+          token,
+          source: JSON.stringify(values),
+        });
+
+        return result.status === "succeeded" && result.json !== undefined
+          ? decodeSolved(result.json)
+          : null;
+      });
+
       return {
         ...worker,
+        solve,
         trials: {
           run: attempt,
           undo,

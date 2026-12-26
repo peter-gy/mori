@@ -35,7 +35,9 @@ import * as NodePath from "node:path";
 import * as NodeTimers from "node:timers/promises";
 import { Client } from "@marimo-team/client";
 import type { NotebookClient, Result } from "@marimo-team/client";
+import type * as Bindings from "@mori/protocol/Bindings";
 import * as Relations from "@mori/protocol/Relations";
+import * as Results from "@mori/protocol/Results";
 import type * as Trials from "@mori/protocol/Trials";
 import { Effect, Exit, Layer, Schema, Scope } from "effect";
 import type * as Engine from "../src/Engine.ts";
@@ -153,9 +155,10 @@ async function snapshot(notebook: NotebookClient): Promise<State> {
 export function result(state: State, cellId: string) {
   const execution = state.executions.find((item) => item.cell_id === cellId);
   const id = execution?.id;
-  const shown = Relations.detach(
+  const described = Results.detach(
     state.outputs.find((item) => item.execution_id === id)?.media ?? null,
   );
+  const shown = Relations.detach(described.media);
 
   return {
     execution,
@@ -165,6 +168,8 @@ export function result(state: State, cellId: string) {
     output: shown.media,
     /** The table the output describes, if it describes one. */
     relation: shown.descriptor,
+    /** The parts of the output as data, and the inputs that lead to it. */
+    results: described.results,
     /** The console's text, with the data of any media it printed. */
     console: state.consoles
       .filter((item) => item.execution_id === id)
@@ -213,6 +218,16 @@ export interface Notebook {
   readonly press: (id: string, code: string) => Promise<Trials.Tried>;
   /** Tries `code` in a cell, and waits for the run of code that fits. */
   readonly type: (id: string, code: string) => Promise<Trials.Tried>;
+  /** Asks which input makes a cell show `target`, its first part unless `place` says. */
+  readonly solve: (
+    cell: string,
+    target: number,
+    question?: Partial<Pick<Results.Solve, "place" | "input" | "within">>,
+  ) => Promise<Results.Solved>;
+  /** Moves a live value as a client does, and waits for the cells that read it. */
+  readonly commit: (binding: string, value: Schema.Json) => Promise<void>;
+  /** The live values of the runtime. */
+  readonly bindings: () => Promise<ReadonlyArray<Bindings.Binding>>;
   readonly state: () => Promise<State>;
 }
 
@@ -410,6 +425,8 @@ export async function attach(
     );
   };
 
+  const bindings = () => Effect.runPromise(handle.bindings);
+
   return {
     id,
     client: notebook,
@@ -451,6 +468,51 @@ export async function attach(
       }
 
       return tried;
+    },
+    bindings,
+    solve: async (cell, target, question = {}) => {
+      const { cells } = await Effect.runPromise(handle.document);
+
+      return Effect.runPromise(
+        host.solve(Protocol.Schemas.NotebookId.make(id), {
+          cell_id: Protocol.Schemas.CellId.make(cell),
+          etag: cells.get(cell)?.etag ?? Protocol.Schemas.Etag.make("gone"),
+          place: { part: 0 },
+          target,
+          ...question,
+        }),
+      );
+    },
+    commit: async (binding, value) => {
+      const held = (await bindings()).find((item) => item.id === binding);
+
+      if (held === undefined) {
+        throw new Error("No binding " + binding);
+      }
+      const before = new Set(
+        (await snapshot(notebook)).executions.map((item) => item.run_id),
+      );
+
+      await Effect.runPromise(
+        host.commitBinding({
+          key: null,
+          notebookId: Protocol.Schemas.NotebookId.make(id),
+          body: {
+            id: binding,
+            runtime_id: held.runtime_id,
+            revision: held.revision,
+            value,
+          },
+        }),
+      );
+      await until(async () =>
+        (await snapshot(notebook)).executions.some((item) => !before.has(item.run_id)),
+      );
+      for (const { run_id: run } of (await snapshot(notebook)).executions) {
+        if (run !== null && !before.has(run)) {
+          await finish(run);
+        }
+      }
     },
     state: () => snapshot(notebook),
   };

@@ -31,6 +31,7 @@
     "./Retained": "./src/Retained.ts",
     "./Runner": "./src/Runner.ts",
     "./SaveReceipts": "./src/SaveReceipts.ts",
+    "./Search": "./src/Search.ts",
     "./Table": "./src/Table.ts",
     "./Trace": "./src/Trace.ts",
     "./Transfer": "./src/Transfer.ts",
