@@ -214,7 +214,13 @@ export const SentMessage = UiSchema.TaggedEnum({
     label: Schema.String,
     cells: Following.fields.cells,
   },
-  /** A view changed a cell's name or settings, and the host has it as `revision`. */
+  /** Someone's typing came to rest on code that is worth keeping. */
+  AskedSave: {
+    target: Notebook.Target,
+    label: Schema.String,
+    document: Schema.String,
+  },
+  /** A view changed a cell, and the host has it as `revision`. */
   WroteCell: {
     target: Notebook.Target,
     cell: Schema.String,
@@ -401,6 +407,7 @@ export const Sent = Html.component({
       "SentCode",
       "ChangedValue",
       "AskedRun",
+      "AskedSave",
       "WroteCell",
       "LetGo",
       "StoppedRuntime",
@@ -474,6 +481,12 @@ export const Sent = Html.component({
       },
       AskedRun: ({ target, label, cells }) => {
         const asked = asks({ target, label, cells, document: null, after: null });
+        return go({ entries, following: [...following, ...asked] }).run(
+          ...asked.map(settle),
+        );
+      },
+      AskedSave: ({ target, label, document }) => {
+        const asked = asks({ target, label, cells: [], document, after: null });
         return go({ entries, following: [...following, ...asked] }).run(
           ...asked.map(settle),
         );

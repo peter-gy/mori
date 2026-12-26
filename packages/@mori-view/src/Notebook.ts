@@ -40,6 +40,7 @@ import { Commit } from "@mori/protocol/Bindings";
 import * as Canvas from "@mori/protocol/Canvas";
 import * as Protocol from "@mori/protocol/Schemas";
 import * as Sql from "@mori/protocol/Sql";
+import type * as Trials from "@mori/protocol/Trials";
 import { Command, Query } from "effect/ui";
 import * as EditPlan from "@mori/clients/Edit";
 import * as Session from "@mori/clients/Session";
@@ -630,6 +631,17 @@ class Keys extends Context.Service<Keys, (name: string | undefined) => Named>()(
   );
 }
 
+/** What the host answered an edit with, as a view goes on from it. */
+const acceptedOf = (
+  receipt: typeof Protocol.Schemas.EditResponse.Encoded,
+): Accepted => ({
+  document: receipt.document.etag,
+  version: receipt.document.version,
+  cells: Object.entries(receipt.cells).flatMap(([id, cell]) =>
+    cell === null ? [] : [{ id, etag: cell.etag, version: cell.version }],
+  ),
+});
+
 /** Sends planned changes as one unit. */
 const sendEdit = (
   gateway: Gateway.Interface,
@@ -641,15 +653,7 @@ const sendEdit = (
     Clients.of(gateway, target.host)
       .notebook(target.notebook)
       .edit(changes, { signal, ...named }),
-  ).pipe(
-    Effect.map((receipt): Accepted => ({
-      document: receipt.document.etag,
-      version: receipt.document.version,
-      cells: Object.entries(receipt.cells).flatMap(([id, cell]) =>
-        cell === null ? [] : [{ id, etag: cell.etag, version: cell.version }],
-      ),
-    })),
-  );
+  ).pipe(Effect.map(acceptedOf));
 
 /**
  * Applies a group of changes to the document as one unit.
@@ -927,6 +931,74 @@ export class Reply extends Command.Service<Reply>()("@mori/view/Notebook/Reply",
   );
 }
 
+/** What came of trying code while someone types it. */
+export const Tried = Schema.TaggedUnion({
+  /** The document has the code, and the cell runs with it. */
+  Accepted: { accepted: Accepted },
+  /** The code does not fit, for a reason in `cell`, which can be another one. */
+  Refused: {
+    cell: Schema.String,
+    message: Schema.String,
+    range: Schema.NullOr(Protocol.Schemas.Range),
+  },
+  /** Something else went first. */
+  Stopped: {},
+});
+export type Tried = typeof Tried.Type;
+
+const triedOf = (tried: typeof Trials.Tried.Encoded): Tried => {
+  switch (tried.kind) {
+    case "accepted":
+      return { _tag: "Accepted", accepted: acceptedOf(tried.edit) };
+    case "refused":
+      return {
+        _tag: "Refused",
+        cell: tried.cell_id,
+        message: tried.error.message,
+        range: tried.error.range,
+      };
+    case "stopped":
+      return { _tag: "Stopped" };
+  }
+};
+
+/**
+ * Tries code in a cell, which becomes an edit and a run once it fits.
+ *
+ * A notebook without a runtime gets one first, as for {@link Run}. A cell that someone
+ * changed since `base` fails with a `412` {@link OperationFailed}.
+ */
+export class Try extends Command.Service<Try>()("@mori/view/Notebook/Try", {
+  args: {
+    target: Target,
+    cell: Schema.String,
+    code: Schema.String,
+    /** The etag of the cell the code was typed over. */
+    base: Schema.String,
+    key: Schema.String,
+  },
+  success: Tried,
+  error: OperationFailed,
+}) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const gateway = yield* Gateway.Service;
+      const sessions = yield* Sessions;
+
+      return ({ target, cell, code, base, key }) =>
+        withRuntime(
+          sessions,
+          target,
+          "mori.cell.try",
+          () => (signal) =>
+            Clients.of(gateway, target.host)
+              .notebook(target.notebook)
+              .try(cell, { base_etag: base, code }, { signal, key }),
+        ).pipe(Effect.map(triedOf));
+    }),
+  ).pipe(Layer.provide(Sessions.layer));
+}
+
 /** The marimo session a run may prompt through, when the notebook takes replies. */
 function runtimeSession(session: Session.NotebookSession | undefined) {
   const runtime = session?.state.runtime;
@@ -938,15 +1010,14 @@ function runtimeSession(session: Session.NotebookSession | undefined) {
     : undefined;
 }
 
-const runWithRuntime = Effect.fnUntraced(function* (
+/** Sends a request that needs a runtime, and starts one first when there is none. */
+const withRuntime = Effect.fnUntraced(function* <T>(
   sessions: RcMap.RcMap<Target, Session.NotebookSession>,
   target: Target,
-  operation: "runtime.run" | "runtime.execute",
+  operation: "runtime.run" | "runtime.execute" | "mori.cell.try",
   request: (
     session: Session.NotebookSession | undefined,
-  ) => (
-    signal: AbortSignal,
-  ) => Promise<Answer<{ readonly id: string }, NotebookProblem>>,
+  ) => (signal: AbortSignal) => Promise<Answer<T, NotebookProblem>>,
 ) {
   const open = yield* RcMap.getOption(sessions, target);
   const session = Option.getOrUndefined(open);
@@ -963,12 +1034,12 @@ const runWithRuntime = Effect.fnUntraced(function* (
 
   const result = yield* attempt(operation, request(session));
   if (result.ok) {
-    return result.data.id;
+    return result.data;
   }
   if (result.problem.type === "urn:marimo:problem:no-runtime") {
     const session = yield* RcMap.get(sessions, target);
     if (yield* start(session)) {
-      return (yield* send(operation, request(session))).id;
+      return yield* send(operation, request(session));
     }
   }
   return yield* failure(operation, result.problem, result.status);
@@ -984,7 +1055,7 @@ const run = (
   const requested = cells.map((cell) =>
     cell.etag === undefined ? { id: cell.id } : { id: cell.id, etag: cell.etag },
   );
-  return runWithRuntime(sessions, target, "runtime.run", (session) => {
+  return withRuntime(sessions, target, "runtime.run", (session) => {
     const client = Clients.of(gateway, target.host).notebook(target.notebook);
     return (signal) =>
       client.run({
@@ -993,7 +1064,7 @@ const run = (
         ...named,
         runtimeSession: runtimeSession(session),
       });
-  });
+  }).pipe(Effect.map(({ id }) => id));
 };
 
 /**
@@ -1029,11 +1100,11 @@ export class Execute extends Command.Service<Execute>()("@mori/view/Notebook/Exe
       const gateway = yield* Gateway.Service;
       const sessions = yield* Sessions;
       return ({ target, code }) =>
-        runWithRuntime(sessions, target, "runtime.execute", (session) => {
+        withRuntime(sessions, target, "runtime.execute", (session) => {
           const client = Clients.of(gateway, target.host).notebook(target.notebook);
           return (signal) =>
             client.execute({ code, signal, runtimeSession: runtimeSession(session) });
-        });
+        }).pipe(Effect.map(({ id }) => id));
     }),
   ).pipe(Layer.provide(Sessions.layer));
 }
@@ -1235,6 +1306,7 @@ export const layer: Layer.Layer<
   | PreviewSqlDraft
   | Edit
   | Write
+  | Try
   | Settle
   | Configure
   | Save
@@ -1254,6 +1326,7 @@ export const layer: Layer.Layer<
   PreviewSqlDraft.layer,
   Edit.layer,
   Write.layer,
+  Try.layer,
   Settle.layer,
   Configure.layer,
   Save.layer,

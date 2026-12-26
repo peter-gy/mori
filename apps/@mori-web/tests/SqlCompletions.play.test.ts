@@ -155,6 +155,7 @@ it.effect("keeps SQL completions open while a finished run refreshes the catalog
       Notebook.Edit.toLayer(unused),
       Notebook.Write.toLayer(unused),
       Notebook.Settle.toLayer(unused),
+      Notebook.Try.toLayer(unused),
       Notebook.Execute.toLayer(unused),
       Notebook.PreviewSqlDraft.toLayer(unused),
       Notebook.Reply.toLayer(unused),

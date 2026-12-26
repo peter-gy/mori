@@ -1156,3 +1156,30 @@
 .nb-expanded .nb-code {
   max-height: 55dvh;
 }
+
+/* A mistake in code that runs while it is typed */
+
+.nb-mistake-at {
+  grid-area: 1 / 1;
+  margin: 0;
+  padding: 10px 14px;
+  font: inherit;
+  white-space: pre;
+  color: transparent;
+  pointer-events: none;
+}
+
+.nb-mistake-at mark {
+  background: none;
+  color: transparent;
+  text-decoration: underline wavy var(--tone-failed);
+  text-decoration-skip-ink: none;
+  text-underline-offset: 3px;
+}
+
+.nb-mistake {
+  margin: 0;
+  color: var(--tone-failed);
+  font-size: var(--text-caption);
+  overflow-wrap: anywhere;
+}

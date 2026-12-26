@@ -33,6 +33,7 @@ import {
 } from "./views/notebook/Drafts.ts";
 import { KeptDrafts } from "./views/notebook/KeptDrafts.ts";
 import * as Sent from "./views/notebook/Sent.ts";
+import * as Typist from "./views/notebook/Typist.ts";
 
 /** Why an address leads to no notebook now, and whether waiting can help. */
 const Unresolved = Schema.Literals(["away", "unreachable", "missing", "session"]);
@@ -265,15 +266,22 @@ export const makeNoDeps = <R>(views: ReadonlyArray<View.View<R>>) => {
               key: "sent",
               props: { stored: sent },
               view: () =>
-                h.div.class("documents").children(
-                  h.props.route !== null &&
-                    WorkspaceLink(h, {
-                      key: AppRoute.printPath(h.props.route),
-                      props: { route: h.props.route },
-                      onEmit: { EndedSession: () => DocumentsEvents.EndedSession() },
-                    }),
-                  SaveDecisionDialog(h, {}),
-                ),
+                Typist.Typist(h, {
+                  key: "typist",
+                  props: {},
+                  view: () =>
+                    h.div.class("documents").children(
+                      h.props.route !== null &&
+                        WorkspaceLink(h, {
+                          key: AppRoute.printPath(h.props.route),
+                          props: { route: h.props.route },
+                          onEmit: {
+                            EndedSession: () => DocumentsEvents.EndedSession(),
+                          },
+                        }),
+                      SaveDecisionDialog(h, {}),
+                    ),
+                }),
             }),
         }),
       ),
