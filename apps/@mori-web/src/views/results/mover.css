@@ -77,6 +77,19 @@
   pointer-events: none;
 }
 
+/* Beside the label of the x axis there is room, and below it the next cell begins. */
+.result-chart[data-xlabel] > .result-about {
+  top: auto;
+  bottom: 0;
+}
+
+/* A narrow page has room for one line. The message names the input that moved. */
+@media (max-width: 600px) {
+  .result-about[data-told] > .result-input {
+    display: none;
+  }
+}
+
 .result:focus-within > .result-about,
 .result > :hover ~ .result-about,
 .result-about[data-told] {
@@ -167,11 +180,9 @@
     height: 20px;
   }
 
-  .result-about {
-    font-size: 15px;
-  }
-
+  /* A line of text, around which a finger has room. */
   .result-input select {
     min-height: 44px;
+    margin-block: -12px;
   }
 }

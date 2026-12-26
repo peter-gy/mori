@@ -149,7 +149,7 @@ const optional = Schema.optionalKey;
 const host = Schema.String;
 const target = { host, notebook: Schema.String };
 const table = {
-  execution_id: text("With `revision`, from a result's `table`."),
+  execution_id: text("From a result's `table`."),
   revision: Schema.String,
 };
 const query = optional(Inputs.Query);
@@ -236,7 +236,7 @@ export const NotebookRead = defineTool(
 export const Source = Schema.Union([
   variant(
     "table",
-    "Rows or a column profile of a result's table.",
+    "Rows or a profile of a result's table.",
     { ...table, query },
     access(["mori.relation.query"]),
   ),
@@ -274,7 +274,7 @@ export const Source = Schema.Union([
   ),
   variant(
     "relation",
-    "Rows or a column profile of a database relation.",
+    "Rows or a profile of a database relation.",
     {
       reference: text("With `revision`, from `schema` with `relations`."),
       revision: Schema.String,
@@ -284,9 +284,9 @@ export const Source = Schema.Union([
   ),
   variant(
     "input",
-    "The value of a binding that gives a result. Changes nothing.",
+    "The binding value that makes a cell show `target`.",
     {
-      cell: text("It shows the result."),
+      cell: Schema.String,
       target: Schema.Finite,
       binding: optional(Schema.String),
     },
@@ -294,7 +294,7 @@ export const Source = Schema.Union([
   ),
   variant(
     "draft",
-    "What one read-only SQL query would show, without a cell.",
+    "What one read-only SQL query shows.",
     { code: Schema.String },
     access(["mori.sql.preview"]),
   ),

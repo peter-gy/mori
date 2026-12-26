@@ -21,6 +21,7 @@ import {
   decide,
   overtaken,
 } from "../../components/SaveDecision.ts";
+import { ResultMover } from "./ResultMover.ts";
 import "./results.css";
 
 const PickerMessage = UiSchema.TaggedEnum({ Picked: { cell: Schema.String } });
@@ -84,6 +85,11 @@ const Output = Html.component({
     output: Schema.NullOr(Snapshot.Media),
     error: Schema.NullOr(Schema.String),
     operations: Schema.Array(Schema.String),
+    etag: Schema.String,
+    /** The live values that lead to the output, which can then be moved. */
+    inputs: Schema.Array(Snapshot.Binding),
+    ready: Schema.Boolean,
+    busy: Schema.Boolean,
   }),
   model: Schema.Null,
   message: OutputMessage,
@@ -92,13 +98,25 @@ const Output = Html.component({
   init: () => null,
   update: { AddedQuery: ($, added) => $.emit(OutputMessage.AddedQuery(added)) },
   view: (h) => {
-    const { target, id, label, output, error, operations } = h.props;
+    const { target, id, label, output, error, operations, inputs } = h.props;
     return h.div.class("results-output").children(
       error !== null &&
         h.pre.class("results-error").attr("role", "status").children(error),
-      CellOutputView(h, target, { id, label, output }, operations, (added) =>
-        OutputMessage.AddedQuery(added),
-      ),
+      output?.results !== undefined && inputs.length > 0
+        ? ResultMover(h, {
+            props: {
+              target,
+              cell: id,
+              etag: h.props.etag,
+              results: output.results,
+              bindings: inputs,
+              ready: h.props.ready,
+              busy: h.props.busy,
+            },
+          })
+        : CellOutputView(h, target, { id, label, output }, operations, (added) =>
+            OutputMessage.AddedQuery(added),
+          ),
     );
   },
 });
@@ -182,6 +200,12 @@ export const ResultsView = Html.component({
               output: result.output,
               error: result.error?.message ?? null,
               operations: snapshot.operations,
+              etag: result.etag,
+              inputs: Snapshot.inputsOf(snapshot, result),
+              ready:
+                Notebook.ready(h.queries.notebook) !== undefined &&
+                Snapshot.canCommitBinding(snapshot),
+              busy: Snapshot.active(snapshot),
             },
             onEmit: { AddedQuery: (added) => ResultsViewMessage.AddedQuery(added) },
           }),

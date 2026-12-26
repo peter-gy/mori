@@ -1,7 +1,7 @@
 // @cell intro
 md(R"(# Saving a little every month
 
-Move the slider. Every cell below is compiled C++, and none of them compiles again for it.)");
+Move a slider, or drag a result to the number you want and the slider follows. Every cell below is compiled C++, and none of them compiles again for it.)");
 
 // @cell monthly
 auto monthly = slider("Each month", 0, 2000);

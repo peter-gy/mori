@@ -517,6 +517,7 @@ export const ResultMover = Mover.make({
 
           return h.div
             .class("result result-chart")
+            .attr("data-xlabel", part.xlabel === undefined ? undefined : "")
             .style({ maxWidth: `${drawn.width}px` })
             .children(
               Parts.ChartImage(h, part, drawn),

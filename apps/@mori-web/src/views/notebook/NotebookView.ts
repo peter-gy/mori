@@ -1289,11 +1289,6 @@ export const NotebookView = NotebookViewDef.make({
           cells.find((cell) => cell.defs.includes(binding.id))?.id;
         const live = Map.groupBy(snapshot.bindings, definer);
         const loose = live.get(undefined) ?? none;
-        const inputsOf = ({ output }: Snapshot.Cell) =>
-          snapshot.operations.includes("mori.result.solve") &&
-          output?.results !== undefined
-            ? snapshot.bindings.filter(({ id }) => output.results?.inputs.includes(id))
-            : none;
         const busy = Snapshot.active(snapshot);
         const propsOf = (cell: Snapshot.Cell, index: number, expanded: boolean) => {
           const selection = model.selections.get(cell.id);
@@ -1325,9 +1320,11 @@ export const NotebookView = NotebookViewDef.make({
             transfers: planned === undefined ? none : transfersOf(planned),
             waitsFor: Snapshot.cell(snapshot, cell.waitsFor)?.label ?? null,
             bindings: live.get(cell.id) ?? none,
-            inputs: inputsOf(cell),
+            inputs: Snapshot.inputsOf(snapshot, cell),
             // Only a live value waits for a run, so no other cell draws for one.
-            busy: busy && (live.has(cell.id) || inputsOf(cell).length > 0),
+            busy:
+              busy &&
+              (live.has(cell.id) || Snapshot.inputsOf(snapshot, cell).length > 0),
             near: expanded || index < eagerCells || model.near.has(cell.id),
             selection,
             observation:
