@@ -44,6 +44,7 @@ const names = [
   "touch",
   "theme",
   "tab",
+  "rushed",
 ].flatMap((name) => [`${name}-chromium`, `${name}-webkit`]);
 const browsers = new Map<string, Playwright.Browser>();
 let directory: string;
@@ -372,6 +373,33 @@ describe.each(["chromium", "webkit"])("in %s", (engine) => {
       await context.close();
     }
   });
+
+  it("arrives where the hand let go, though the time of a drag was too short", () =>
+    visit(engine, "rushed", async (page, { pot, state }) => {
+      // As a busy host answers: the present value is the closest so far.
+      await page.route(/\/solve$/, (route) =>
+        /"time_ms"/.test(route.request().postData() ?? "")
+          ? route.continue()
+          : route.fulfill({
+              json: {
+                kind: "most",
+                shown: "rushed",
+                input: "monthly",
+                value: 1000,
+                result: 120_000,
+                text: "$120,000",
+                message: "Time ran out. The closest so far is $120,000",
+              },
+            }),
+      );
+      const { x, y } = await middle(pot);
+
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.mouse.move(x + 100, y, { steps: 5 });
+      await page.mouse.up();
+      await expect.poll(state).toEqual(["$140,000", 1167]);
+    }));
 
   it("takes a drag back after the focus went elsewhere", () =>
     visit(engine, "tab", async (page, { pot, state }) => {

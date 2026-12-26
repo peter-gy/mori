@@ -306,7 +306,7 @@ Vitest.it(
     // An even relation takes a few runs, however slow they are.
     Vitest.expect(await living.solve("code", 100, { time_ms: 1000 })).toMatchObject({
       kind: "found",
-      value: Vitest.expect.closeTo(50, 0),
+      value: 50,
       text: "100.0",
     });
     const rushed = await living.solve("code", 1000, { time_ms: 60 });
@@ -351,3 +351,41 @@ Vitest.it("takes a number in the unit it is shown in", async () => {
     text: "350.0 K",
   });
 });
+
+Vitest.it.each([
+  ['"Heat", 250, 400, 300', 'format("{:.1f} K", x)', 350, 350, "350.0 K"],
+  ['"X", 0, 100, 20', 'format("{:.1f}", 2 * x)', 100, 50, "100.0"],
+  ['"X", 0, 100, 5', 'format("{:.1f}", x)', 20, 20, "20.0"],
+] as const)(
+  "takes the value a person would pick for slider(%s)",
+  async (slider, text, target, value, shown) => {
+    const living = await relation(slider, `stat("y", ${text});`);
+
+    Vitest.expect(await living.solve("code", target)).toMatchObject({
+      kind: "found",
+      value,
+      text: shown,
+    });
+  },
+);
+
+Vitest.it(
+  "finds the number of a point itself, and a pixel's worth for a drag",
+  async () => {
+    const living = await relation('"X", 0, 100, 20', "plot(vector<double>{x, 3 * x});");
+    const place = { part: 0, series: 0, point: 1 };
+
+    Vitest.expect(await living.solve("code", 90, { place })).toMatchObject({
+      kind: "found",
+      value: 30,
+      result: 90,
+    });
+    Vitest.expect(
+      await living.solve("code", 90.4, { place, within: 0.5 }),
+    ).toMatchObject({
+      kind: "found",
+      value: 30,
+      result: 90,
+    });
+  },
+);

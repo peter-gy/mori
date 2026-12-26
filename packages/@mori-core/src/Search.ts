@@ -6,6 +6,10 @@
  * result passes the target, and halves that stretch down to the nearest input that reaches
  * it. A result that jumps over the target there is no answer, so the walk goes on.
  *
+ * Many inputs can show the same rounded result. Of the ones beside each other that do, the
+ * answer is the one whose result is nearest to the target, and among equals the one a person
+ * would write: with the fewest decimals, and then the nearest to the present input.
+ *
  * An answer other than an input that gives the target says what the search has shown. Only
  * when it tried every input there is, as on a small grid, is it {@link Shown | proven} how
  * far the results go. {@link say} puts exactly that into words.
@@ -44,6 +48,11 @@ export interface Question {
   /** The present input, near which the search looks first. */
   readonly from: number;
   readonly target: number;
+  /**
+   * Whether every result within reach of the target is as good as the target, as for a hand
+   * that points at a pixel. Otherwise the nearest one wins.
+   */
+  readonly rough?: boolean;
 }
 
 /** A result, and how far from the target it may lie and still count as the target. */
@@ -165,13 +174,21 @@ function placesOf({ min, max, step, continuous }: Range, from: number): Places {
 }
 
 /** Searches the range for the input whose result is the target. */
-export function search({ evaluate, range, from, target }: Question): Answer {
+export function search({
+  evaluate,
+  range,
+  from,
+  target,
+  rough = false,
+}: Question): Answer {
   const places = placesOf(range, from);
   const { here, first, last } = places;
   /** Results lose their last digits on the way, so the target counts within those too. */
   const least = Math.abs(target) * 1e-14;
   /** A stretch this short is not worth halving once its end gives the target. */
   const fine = range.continuous ? range.step / 1000 : 1;
+  /** A stretch this short is one place. Beside zero, halving would go on for long. */
+  const dust = range.continuous ? range.step * 1e-13 : 1;
   /** From one place to the next, when places are tried one by one. */
   const pace = range.continuous ? range.step : 1;
   const known = new Map<number, Reading | null>();
@@ -213,7 +230,9 @@ export function search({ evaluate, range, from, target }: Question): Answer {
     for (;;) {
       const middle = places.between(without, having);
 
-      if (middle === null || (Math.abs(having - without) <= fine && enough(having))) {
+      const width = Math.abs(having - without);
+
+      if (middle === null || width <= dust || (width <= fine && enough(having))) {
         return { without, having };
       }
       if (holds(middle)) {
@@ -224,52 +243,104 @@ export function search({ evaluate, range, from, target }: Question): Answer {
     }
   };
 
-  /** The shortest decimal beside `place` that `fits`, or `place` itself. */
-  const plain = (place: number, fits: (place: number) => boolean) => {
-    if (range.continuous) {
-      const start = Math.ceil(-Math.log10(range.step));
+  /** Whether a place lies below the target, or null for one without a result. */
+  const isBelow = (place: number) => {
+    const result = at(place);
 
-      for (let digits = start; digits < start + 14; digits++) {
-        const unit = 10 ** Math.abs(digits);
-        const candidate = [Math.round, Math.floor, Math.ceil]
-          .map((round) =>
-            digits < 0 ? round(place / unit) * unit : round(place * unit) / unit,
-          )
-          .find(
-            (short) =>
-              short >= first &&
-              short <= last &&
-              Math.abs(short - place) <= range.step / 100 &&
-              fits(short),
-          );
+    return result === null ? null : result < target;
+  };
 
-        if (candidate !== undefined) {
-          return candidate;
-        }
+  /** How far a result that counts as the target is from it, or infinite for any other. */
+  const miss = (place: number) => {
+    if (!hits(place)) {
+      return Number.POSITIVE_INFINITY;
+    }
+    const off = Math.abs((at(place) ?? 0) - target);
+    // A thousandth of what counts as the target is noise.
+    const noise = Math.max((read(place)?.within ?? 0) / 1000, least);
+
+    return rough || off <= noise ? 0 : off;
+  };
+
+  /** The decimal with the fewest digits beside `place` that misses the target by `most`. */
+  const decimal = (place: number, most: number) => {
+    const start = Math.ceil(-Math.log10(range.step));
+
+    for (let digits = start; digits < start + 17; digits++) {
+      const unit = 10 ** Math.abs(digits);
+      const short = [Math.floor, Math.ceil]
+        .flatMap((round) => {
+          const near =
+            digits < 0 ? round(place / unit) * unit : round(place * unit) / unit;
+
+          return near >= first && near <= last && miss(near) <= most ? [near] : [];
+        })
+        .sort((a, b) => away(a) - away(b))[0];
+
+      if (short !== undefined) {
+        return short;
       }
     }
 
-    return place;
+    return null;
+  };
+  /** The decimal with the fewest digits beside `place` that is as good. */
+  const plain = (place: number) => decimal(place, miss(place)) ?? place;
+
+  /** The best of the places on a grid that show the target, from `place` on. */
+  const along = (place: number) => {
+    const side = Math.sign(place - here);
+    let best = place;
+
+    for (
+      let next = place + side;
+      miss(best) > 0 && next >= first && next <= last && hits(next);
+      next += side
+    ) {
+      if (miss(next) < miss(best)) {
+        best = next;
+      }
+    }
+
+    return best;
   };
 
   /**
-   * The nearest place between `a` and `b` that gives the target, whose ends lie on both
-   * sides of it, or null when the result jumps over it.
+   * The place that gives the target between `a` and `b`, whose ends lie on both sides of
+   * it, or null when the result jumps over it. It is in the stretch nearest to `a`.
    */
   const cross = (a: number, b: number): number | null => {
-    const below = (at(a) ?? 0) < target;
-    const { having } = edge(
+    const below = isBelow(a);
+    const { without, having } = edge(
       a,
       b,
-      (place) => {
-        const result = at(place);
-
-        return hits(place) || (result !== null && result < target !== below);
-      },
+      (place) => hits(place) || isBelow(place) === !below,
       hits,
     );
 
-    return hits(having) ? plain(having, hits) : null;
+    if (!range.continuous) {
+      return hits(having) ? along(having) : null;
+    }
+    if (!hits(having)) {
+      // Only a round number may give a target that has to be met to the last digit.
+      return decimal(having, Number.MAX_VALUE);
+    }
+    if (miss(having) === 0) {
+      return plain(having);
+    }
+    // The target itself lies between two inputs on either side of it.
+    const beyond = isBelow(having) === below ? b : having;
+    const pair = edge(
+      beyond === b ? having : without,
+      beyond,
+      (place) => isBelow(place) === !below,
+      (place) => miss(place) === 0,
+    );
+    const best = [having, pair.without, pair.having].reduce((x, y) =>
+      miss(y) < miss(x) ? y : x,
+    );
+
+    return plain(best);
   };
 
   /** The place whose result is nearest to the target, and nearest to here among equals. */

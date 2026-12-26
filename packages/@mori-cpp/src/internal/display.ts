@@ -101,6 +101,15 @@ const items = (value: Values.Value): ReadonlyArray<unknown> =>
       ? value.items.map((item) => (item.kind === "plain" ? item.value : null))
       : [];
 
+/** The numbers of one series of a chart. */
+export const numbersOf = ({ series }: Drawing, at: number): ReadonlyArray<number> => {
+  const values = series[at]?.values;
+
+  return (values === undefined ? [] : items(values)).filter(
+    (value): value is number => typeof value === "number" && Number.isFinite(value),
+  );
+};
+
 /** The number of one point of a chart, or null when it has none there. */
 export function numberOf(
   { series }: Drawing,
