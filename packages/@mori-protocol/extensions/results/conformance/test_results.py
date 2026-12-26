@@ -17,7 +17,8 @@ async def shown(host, scratch, program, name="result"):
     require(scratch, "mori.result.solve")
     produced = await ran(host, scratch, program(name))
     results = metadata(produced["output"]["media"], "mori.results")
-    validate("MoriResults", results)
+    assert results is not None, "the output does not describe what it shows"
+    assert set(results) == {"parts", "inputs"}
     cell = next(
         record["cell"]
         for record in await records(host, scratch)
