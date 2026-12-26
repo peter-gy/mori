@@ -18,6 +18,9 @@
  * what a worker needs to continue, and the supervisor starts the next worker with that.
  * The execution ends `cancelled`, with the namespace as it was before it.
  *
+ * Such a worker can also try a cell. What it saved before the trial stays untouched, so a
+ * trial that fails, stops, or is taken back leaves the namespace as it was.
+ *
  * A worker that sends a message outside {@link Reply} is terminated, which ends the
  * runtime as if the worker had exited.
  *
@@ -116,6 +119,10 @@ interface Supervisor {
   readonly interrupt: () => void;
   /** Stops the executions of `run` and the work they left running. */
   readonly cancel: (run: number) => void;
+  /** Keeps what the last trial did, or answers false when there is nothing to keep. */
+  readonly keep: () => boolean;
+  /** Takes back what the last trial did, unless it was kept. */
+  readonly undo: () => void;
   readonly stop: () => Promise<void>;
 }
 
@@ -135,6 +142,8 @@ interface Launched {
 interface Saved {
   readonly state: unknown;
   readonly lock: Int32Array;
+  /** How many of the requests it was told are part of it. */
+  readonly seen: number;
 }
 
 /** Starts the worker at `url` and resolves once it is ready to evaluate. */
@@ -159,11 +168,18 @@ async function spawn(url: URL, grace: number, handlers: Handlers): Promise<Super
   let timer: NodeJS.Timeout | undefined;
   let current: Launched | null = null;
   let saved: Saved | null = null;
+  /** What a trial left, until it is kept or taken back. */
+  let tried: Saved | null = null;
   /** What the worker was told that no saved namespace has yet, by its number. */
   let told: Array<{ readonly number: number; readonly request: Request }> = [];
   let tellings = 0;
   /** The last worker's replacement, which a stop waits for. */
   let replacing: Promise<void> = Promise.resolve();
+
+  const take = (next: Saved) => {
+    saved = next;
+    told = told.filter(({ number }) => number > next.seen);
+  };
 
   const settle = (done: Done) => {
     const waiting = pending;
@@ -229,10 +245,20 @@ async function spawn(url: URL, grace: number, handlers: Handlers): Promise<Super
               console: text,
             });
             break;
-          case "saved":
-            saved = { state: reply.state, lock: new Int32Array(reply.lock) };
-            told = told.filter(({ number }) => number > reply.seen);
+          case "saved": {
+            const next = {
+              state: reply.state,
+              lock: new Int32Array(reply.lock),
+              seen: reply.seen,
+            };
+
+            if (reply.trial === true) {
+              tried = next;
+            } else {
+              take(next);
+            }
             break;
+          }
           case "done":
             if (
               pending?.executionId === reply.executionId &&
@@ -389,6 +415,7 @@ async function spawn(url: URL, grace: number, handlers: Handlers): Promise<Super
       const { promise, resolve } = Promise.withResolvers<Done>();
 
       pending = { executionId: request.executionId, run: request.run, resolve };
+      tried = null;
       launched.worker.postMessage({
         ...request,
         epoch: Atomics.load(launched.signals, 0),
@@ -428,6 +455,23 @@ async function spawn(url: URL, grace: number, handlers: Handlers): Promise<Super
 
       if (pending?.run === run) {
         escalate(launched);
+      }
+    },
+    keep: () => {
+      if (tried === null || current === null) {
+        return false;
+      }
+      // The next worker continues from here, whether or not this one hears of it.
+      take(tried);
+      tried = null;
+      current.worker.postMessage({ kind: "keep" } satisfies Request);
+
+      return true;
+    },
+    undo: () => {
+      if (tried !== null) {
+        tried = null;
+        current?.worker.postMessage({ kind: "undo" } satisfies Request);
       }
     },
     stop: async () => {
@@ -492,10 +536,19 @@ const done =
         : result,
   });
 
+/** A session in a worker, with what a worker that saves its namespace can do besides. */
+export interface Session<C extends Cells.Cell> extends Cells.Session<C> {
+  /** Evaluates an execution as a trial, which {@link undo} takes back until it is kept. */
+  readonly attempt: Cells.Session<C>["run"];
+  /** Keeps what the last trial did, or answers false when there is nothing to keep. */
+  readonly keep: Effect.Effect<boolean>;
+  readonly undo: Effect.Effect<void>;
+}
+
 /** Starts the worker of one runtime as its session, which closing the scope stops. */
 export const session = <C extends Cells.Cell>(
   options: Options<C>,
-): Effect.Effect<Cells.Session<C>, Backend.BackendError, Scope.Scope> => {
+): Effect.Effect<Session<C>, Backend.BackendError, Scope.Scope> => {
   const { context } = options;
   const float = options.float ?? (() => false);
 
@@ -514,13 +567,15 @@ export const session = <C extends Cells.Cell>(
     }),
     (worker) => Effect.promise(() => worker.stop()),
   ).pipe(
-    Effect.map((worker): Cells.Session<C> => ({
-      version: worker.version,
-      run: (execution) => {
+    Effect.map((worker): Session<C> => {
+      const run = (execution: Cells.Execution<C>, trial: { readonly trial?: true }) => {
         const compiled = options.compile(execution);
 
         if (compiled === null) {
-          return Effect.succeed({ result: { status: "cancelled" }, updated: [] });
+          return Effect.succeed<Cells.Done>({
+            result: { status: "cancelled" },
+            updated: [],
+          });
         }
 
         const { payload } = compiled;
@@ -534,37 +589,47 @@ export const session = <C extends Cells.Cell>(
           inputs: execution.inputs,
           outputs: execution.outputs,
           track: execution.track,
+          ...trial,
         };
 
         return Effect.promise(() =>
           worker.run(payload === undefined ? request : { ...request, payload }),
         ).pipe(Effect.map(done(execution.code)));
-      },
-      load: ({ executionId, token, name, cell, text }) =>
-        Effect.promise(() =>
-          worker.run({
-            kind: "load",
-            executionId,
-            run: token,
-            name,
-            text,
-            float: float(cell),
+      };
+
+      return {
+        version: worker.version,
+        run: (execution) => run(execution, {}),
+        attempt: (execution) => run(execution, { trial: true }),
+        keep: Effect.sync(() => worker.keep()),
+        undo: Effect.sync(() => worker.undo()),
+        load: ({ executionId, token, name, cell, text }) =>
+          Effect.promise(() =>
+            worker.run({
+              kind: "load",
+              executionId,
+              run: token,
+              name,
+              text,
+              float: float(cell),
+            }),
+          ).pipe(Effect.map(done(""))),
+        export: ({ executionId, token, name, limit }) =>
+          Effect.promise(() =>
+            worker.run({ kind: "export", executionId, run: token, name, limit }),
+          ).pipe(Effect.map(done(""))),
+        assign: (name, text, cell) =>
+          Effect.sync(() => worker.assign(name, text, float(cell))),
+        forget: (names) => Effect.sync(() => worker.forget(names)),
+        read: (name, revision, accept) =>
+          Effect.tryPromise({
+            try: () =>
+              worker.read(name, revision.execution_id, revision.update, accept),
+            catch: (cause) => new Backend.BackendError({ message: message(cause) }),
           }),
-        ).pipe(Effect.map(done(""))),
-      export: ({ executionId, token, name, limit }) =>
-        Effect.promise(() =>
-          worker.run({ kind: "export", executionId, run: token, name, limit }),
-        ).pipe(Effect.map(done(""))),
-      assign: (name, text, cell) =>
-        Effect.sync(() => worker.assign(name, text, float(cell))),
-      forget: (names) => Effect.sync(() => worker.forget(names)),
-      read: (name, revision, accept) =>
-        Effect.tryPromise({
-          try: () => worker.read(name, revision.execution_id, revision.update, accept),
-          catch: (cause) => new Backend.BackendError({ message: message(cause) }),
-        }),
-      interrupt: Effect.sync(() => worker.interrupt()),
-      cancel: (token) => Effect.sync(() => worker.cancel(token)),
-    })),
+        interrupt: Effect.sync(() => worker.interrupt()),
+        cancel: (token) => Effect.sync(() => worker.cancel(token)),
+      };
+    }),
   );
 };

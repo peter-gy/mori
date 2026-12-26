@@ -474,6 +474,10 @@ const receive = (message: unknown) => {
     case "interrupt":
       current?.abandon();
       break;
+    // The session never tries a cell.
+    case "keep":
+    case "undo":
+      break;
     case "cancel":
       cancelled.add(request.run);
 

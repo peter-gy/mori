@@ -133,6 +133,10 @@ export const Cell = Schema.Struct({
     description:
       "Whether the cell runs only when a run names it, because running it changes something outside the notebook, as an HTTP POST does. The host never runs it as a dependent or as an ancestor another cell needs, and clients leave it out of the stale cells they run.",
   }),
+  reversible: Schema.optionalKey(Schema.Boolean).annotateKey({
+    description:
+      "Whether a run of the cell can be taken back, because it is quick, can be stopped at any moment, and changes nothing outside the notebook. A client may try such a cell's code while someone types it. Left out for a cell whose runs cannot.",
+  }),
 }).annotate({
   identifier: "MoriSyntaxCell",
   description: "What a host's parser found in one cell's code.",

@@ -8,7 +8,7 @@
  */
 import * as Bindings from "@mori/protocol/Bindings";
 import type * as Syntax from "@mori/protocol/Syntax";
-import { Cause, Effect, Exit, Fiber, FiberSet, Result, Scope } from "effect";
+import { Cause, Deferred, Effect, Exit, Fiber, FiberSet, Result, Scope } from "effect";
 import * as Backend from "../Backend.ts";
 import type * as Cells from "../Cells.ts";
 import type * as Document from "../Document.ts";
@@ -40,6 +40,25 @@ interface Live<C> {
   readonly cell: C;
 }
 
+/** Code the session tried, or tries, that no run has taken over. */
+interface Trial {
+  readonly executionId: Protocol.ExecutionId;
+  readonly cellId: string;
+  readonly code: string;
+  /** The JSON of the live values it ran with. */
+  readonly live: ReadonlyMap<string, string>;
+  readonly console: Array<
+    Pick<Protocol.ConsoleContent & { kind: "text" }, "stream" | "text">
+  >;
+  /** What it did, or null while it runs. */
+  result: Cells.Result | null;
+  /** Done once a run took it over or it was taken back. */
+  readonly settled: Deferred.Deferred<void>;
+}
+
+/** How long a trial may keep a client waiting who changes a value, and one who reads one. */
+const courtesy = { change: "100 millis", read: "1 second" } as const;
+
 /**
  * One runtime, from its start until it ends, with everything its namespace holds. Work
  * that outlives the runtime, as a transfer under way does, changes nothing of the next.
@@ -54,6 +73,7 @@ interface Runtime<C extends Cells.Cell> {
   /** The scope the session lives in. */
   scope: Scope.Closeable | null;
   launching: Fiber.Fiber<void> | null;
+  trial: Trial | null;
 }
 
 /** What one document's backend needs from its engine and host. */
@@ -68,6 +88,8 @@ export interface Options<C extends Cells.Cell> {
   readonly refine?: Cells.Spec<C>["refine"];
   readonly launch: Cells.Spec<C>["launch"];
   readonly fingerprint: (code: string) => string;
+  /** Whether sessions try cells, as `Engine.reversible` says. */
+  readonly reversible: boolean;
   readonly onCellChange: "autorun" | "lazy";
   readonly save?: Backend.Backend["save"];
   /** Where import and export forms reach values another engine owns. */
@@ -118,14 +140,14 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
         return undefined;
       }
     };
-    const analyze = (document: Document.State) =>
+    const analyze = (document: Document.State, readings?: ReadonlyMap<string, C>) =>
       Graph.analyze(
         document,
         options.refine === undefined
           ? options.parse
           : new Map(
               [...document.cells.values()].flatMap((cell) => {
-                const reading = readingOf(cell);
+                const reading = readings?.get(cell.id) ?? readingOf(cell);
 
                 return reading === undefined ? [] : [[cell.id, reading] as const];
               }),
@@ -193,33 +215,81 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
     };
 
     /** Reads the cells of `document` together, for an engine whose cells need it. */
-    const refine = (document: Document.State): Effect.Effect<void> =>
+    const readTogether = (document: Document.State) =>
       Effect.suspend(() => {
         const read = current?.session?.refine ?? options.refine;
 
-        if (read === undefined) {
+        return read === undefined ? Effect.succeed(undefined) : read(partsOf(document));
+      });
+    /** Reads the cells of a revision together, for every later look at them. */
+    const refine = (document: Document.State): Effect.Effect<void> =>
+      Effect.flatMap(readTogether(document), (readings) =>
+        Effect.sync(() => {
+          // A reading that took long gives way to the one of a later revision.
+          if (readings !== undefined && document.version >= committed.version) {
+            refined = new Map(
+              [...document.cells.values()].flatMap(({ id, code }) => {
+                const cell = readings.get(id);
+
+                return cell === undefined ? [] : [[id, { code, cell }] as const];
+              }),
+            );
+          }
+        }),
+      );
+
+    /** Takes back what a trial did, or stops one that still runs. */
+    const giveUp = (runtime: Runtime<C>, trial: Trial): Effect.Effect<void> =>
+      Effect.suspend(() => {
+        if (runtime.trial !== trial) {
           return Effect.void;
         }
+        if (trial.result === null) {
+          return Effect.andThen(
+            runtime.session?.interrupt ?? Effect.void,
+            Deferred.await(trial.settled),
+          );
+        }
 
-        return Effect.flatMap(read(partsOf(document)), (readings) =>
-          Effect.sync(() => {
-            // A reading that took long gives way to the one of a later revision.
-            if (document.version >= committed.version) {
-              refined = new Map(
-                [...document.cells.values()].flatMap(({ id, code }) => {
-                  const cell = readings.get(id);
-
-                  return cell === undefined ? [] : [[id, { code, cell }] as const];
-                }),
-              );
-            }
-          }),
+        return Effect.andThen(
+          runtime.session?.trials?.undo ?? Effect.void,
+          settle(runtime, trial),
         );
+      });
+    const settle = (runtime: Runtime<C>, trial: Trial) =>
+      Effect.sync(() => {
+        if (runtime.trial === trial) {
+          runtime.trial = null;
+        }
+        Deferred.doneUnsafe(trial.settled, Exit.void);
+      });
+    /** Waits until no trial holds the namespace, for a while, and then ends the one that does. */
+    const free = (
+      runtime: Runtime<C>,
+      who: keyof typeof courtesy = "change",
+    ): Effect.Effect<void> =>
+      Effect.suspend(() => {
+        const { trial } = runtime;
+
+        return trial === null
+          ? Effect.void
+          : Deferred.await(trial.settled).pipe(
+              Effect.timeoutOrElse({
+                duration: courtesy[who],
+                orElse: () => giveUp(runtime, trial),
+              }),
+              Effect.andThen(free(runtime, who)),
+            );
       });
 
     /** Removes `names` from the namespace of a runtime's session, if one runs. */
-    const forget = ({ session }: Runtime<C>, names: ReadonlyArray<string>) =>
-      names.length > 0 && session !== null ? session.forget(names) : Effect.void;
+    const forget = (runtime: Runtime<C>, names: ReadonlyArray<string>) =>
+      names.length === 0
+        ? Effect.void
+        : Effect.andThen(
+            free(runtime),
+            Effect.suspend(() => runtime.session?.forget(names) ?? Effect.void),
+          );
 
     const detaching = yield* FiberSet.make<void>();
     const forkDetach = yield* FiberSet.runtime(detaching)();
@@ -251,6 +321,18 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
         FiberSet.awaitEmpty(detaching),
       );
 
+    const print = (
+      executionId: Protocol.ExecutionId,
+      stream: "stdout" | "stderr",
+      text: string,
+    ) =>
+      report(
+        Backend.Event.ConsoleAppended({
+          executionId,
+          content: { kind: "text", stream, text },
+        }),
+      );
+
     /** What the session of `runtime` reports, until the runtime ends. */
     const handlers = (runtime: Runtime<C>) => {
       const lose = (event: Backend.Event) => {
@@ -261,13 +343,15 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
       };
 
       return {
-        console: (executionId: string, stream: "stdout" | "stderr", text: string) =>
-          report(
-            Backend.Event.ConsoleAppended({
-              executionId: Protocol.Schemas.ExecutionId.make(executionId),
-              content: { kind: "text", stream, text },
-            }),
-          ),
+        console: (executionId: string, stream: "stdout" | "stderr", text: string) => {
+          // Nobody knows the execution of a trial until a run takes it over.
+          if (runtime.trial?.executionId === executionId) {
+            runtime.trial.console.push({ stream, text });
+
+            return;
+          }
+          print(Protocol.Schemas.ExecutionId.make(executionId), stream, text);
+        },
         reset: (reason: string) =>
           lose(Backend.Event.Reset({ runtimeId: runtime.id, reason })),
         exit: (reason: string) =>
@@ -438,6 +522,7 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
     ) {
       // The namespace changes before the revision does, so a cell that runs in between
       // can look outdated, and none looks current with the earlier value.
+      yield* free(runtime);
       yield* runtime.session?.assign(name, JSON.stringify(value), cell) ?? Effect.void;
 
       if (!runtime.results.update(name)) {
@@ -454,12 +539,13 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
       return true;
     });
 
-    /** Evaluates a cell whose start the run reported. */
+    /** Evaluates a cell whose start the run reported, unless `trial` already did. */
     const evaluate = Effect.fnUntraced(function* (
       cell: Document.Cell,
       executionId: Protocol.ExecutionId,
       graph: Graph.Graph<C>,
       work: Work<C>,
+      trial: Trial | null,
     ) {
       const { runtime, token } = work;
       const { results } = runtime;
@@ -488,26 +574,22 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
         result = cancelledRun.result;
       } else if (form === null) {
         const lives = parsed.lives ?? [];
-        const texts = () =>
-          new Map(lives.map((live) => [live.name, liveText(runtime, live)] as const));
-        const held = texts();
+        const held = trial?.live ?? livesOf(runtime, parsed);
 
-        ({ result } = yield* running.run({
-          executionId,
-          id: cell.id,
-          token,
-          code: cell.code,
-          cell: parsed,
-          label: label(cell),
-          inputs: refs.filter((name) => results.revision(name) !== undefined),
-          outputs: parsed.defs,
-          track: [],
-          live: held,
-        }));
+        if (trial?.result) {
+          ({ result } = trial);
+          for (const { stream, text } of trial.console) {
+            print(executionId, stream, text);
+          }
+        } else {
+          ({ result } = yield* running.run(
+            executionOf(runtime, graph, cell, { executionId, token, live: held }),
+          ));
+        }
         // A client can commit another value while the code runs, which no name holds yet.
         // Code that only declares it gets the value once its names are bound. Code that
         // reads it runs again as an execution of its own.
-        const now = texts();
+        const now = livesOf(runtime, parsed);
 
         changed =
           result.status === "succeeded"
@@ -574,6 +656,70 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
       return result.status;
     });
 
+    /** The JSON of the live values that the code of a cell declares. */
+    const livesOf = (runtime: Runtime<C>, { lives = [] }: C) =>
+      new Map(lives.map((live) => [live.name, liveText(runtime, live)] as const));
+
+    /** An execution of a document's cell as the session takes it. */
+    const executionOf = (
+      { results }: Runtime<C>,
+      graph: Graph.Graph<C>,
+      cell: Document.Cell,
+      own: Pick<Cells.Execution<C>, "executionId" | "token" | "live">,
+    ): Cells.Execution<C> => {
+      const parsed = graph.sources.get(cell.id) ?? options.parse(cell.code);
+      const refs = graph.cells[cell.id]?.refs ?? [];
+
+      return {
+        ...own,
+        id: cell.id,
+        code: cell.code,
+        cell: parsed,
+        label: label(cell),
+        inputs: refs.filter((name) => results.revision(name) !== undefined),
+        outputs: parsed.defs,
+        track: [],
+      };
+    };
+
+    /** The trial that did what `run` is about to do, or null once there is none. */
+    const takeOver = Effect.fnUntraced(function* (
+      runtime: Runtime<C>,
+      run: Pick<Backend.CellRun, "document" | "cellIds">,
+      graph: Graph.Graph<C>,
+    ) {
+      const { trial } = runtime;
+
+      if (trial === null) {
+        return null;
+      }
+      const cells = Graph.plan(run, graph, runtime.results, options.onCellChange);
+      const cell = cells.find(({ id }) => id === trial.cellId);
+      const parsed = graph.sources.get(trial.cellId);
+      const live = parsed && livesOf(runtime, parsed);
+      const same =
+        trial.result?.status === "succeeded" &&
+        cell?.code === trial.code &&
+        [...trial.live].every(([name, text]) => live?.get(name) === text);
+      const kept =
+        same &&
+        (yield* (
+          runtime.session?.trials?.keep(
+            partsOf(run.document),
+            cells.map(({ id }) => id),
+          ) ?? Effect.succeed(false)
+        ));
+
+      if (!kept) {
+        yield* giveUp(runtime, trial);
+
+        return null;
+      }
+      yield* settle(runtime, trial);
+
+      return trial;
+    });
+
     const runCells = Effect.fnUntraced(function* (run: Backend.CellRun, work: Work<C>) {
       const { runtime } = work;
       const { results } = runtime;
@@ -581,11 +727,12 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
       seen(run.document);
       yield* refine(run.document);
       const graph = analyze(run.document);
+      const trial = yield* takeOver(runtime, run, graph);
 
       yield* prune(runtime, run.document, graph);
       const cells = Graph.plan(run, graph, results, options.onCellChange);
       const executions = cells.map((cell) => ({
-        id: Ids.execution(),
+        id: cell.id === trial?.cellId ? trial.executionId : Ids.execution(),
         cellId: cell.id,
         codeFingerprint: cell.code_fingerprint,
       }));
@@ -603,7 +750,14 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
 
       // The executions of the cells a run plans retire, so their names leave the
       // namespace, and a name bound by other code is no live value from here on.
-      yield* forget(runtime, results.release(new Set(cells.map((cell) => cell.id))));
+      const made = new Set(trial === null ? [] : graph.cells[trial.cellId]?.defs);
+
+      yield* forget(
+        runtime,
+        results
+          .release(new Set(cells.map((cell) => cell.id)))
+          .filter((name) => !made.has(name)),
+      );
       retire(runtime, (_value, name) => rebound.has(name));
       report(Backend.Event.Planned({ runId: run.runId, executions }));
       yield* (
@@ -645,7 +799,13 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
 
         report(Backend.Event.Started({ executionId }));
 
-        const status = yield* evaluate(cell, executionId, graph, work);
+        const status = yield* evaluate(
+          cell,
+          executionId,
+          graph,
+          work,
+          executionId === trial?.executionId ? trial : null,
+        );
 
         if (status === "cancelled") {
           return status;
@@ -660,6 +820,150 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
       return outcome;
     });
 
+    /** Tries a cell of `document`, which fits as far as the engine can tell without it. */
+    const attempt = Effect.fnUntraced(function* (
+      runtime: Runtime<C>,
+      trials: Cells.Trials<C>,
+      { document, cellId }: Backend.Rehearsal,
+      graph: Graph.Graph<C>,
+    ) {
+      const run = { document, cellIds: [cellId] };
+      const cell = document.cells.get(cellId);
+      const parsed = graph.sources.get(cellId);
+      const fits = Backend.Rehearsed.Fits({ drop: Effect.void });
+
+      if (current !== runtime || cell === undefined || parsed === undefined) {
+        return fits;
+      }
+      if (runtime.trial !== null) {
+        yield* giveUp(runtime, runtime.trial);
+      }
+      // A cell above has to run first, which a trial of one cell cannot do.
+      if (Graph.plan(run, graph, runtime.results, "lazy").length > 1) {
+        return fits;
+      }
+      const live = livesOf(runtime, parsed);
+      const trial: Trial = {
+        executionId: Ids.execution(),
+        cellId,
+        code: cell.code,
+        live,
+        console: [],
+        result: null,
+        settled: Deferred.makeUnsafe<void>(),
+      };
+
+      runtime.trial = trial;
+      const { result } = yield* trials
+        .run(
+          executionOf(runtime, graph, cell, {
+            executionId: trial.executionId,
+            token: ++token,
+            live,
+          }),
+          partsOf(document),
+          Graph.plan(run, graph, runtime.results, options.onCellChange).map(
+            ({ id }) => id,
+          ),
+        )
+        .pipe(
+          Effect.onExit((exit) =>
+            Exit.isSuccess(exit) && exit.value.result.status === "succeeded"
+              ? Effect.void
+              : settle(runtime, trial),
+          ),
+        );
+
+      switch (result.status) {
+        case "cancelled":
+          return Backend.Rehearsed.Stopped();
+        case "failed":
+          return Backend.Rehearsed.Refused({
+            cellId,
+            error: {
+              source: options.kind,
+              kind: "exception",
+              severity: "error",
+              message: result.message,
+              range: result.range,
+              related: [],
+            },
+          });
+        case "succeeded":
+          trial.result = result;
+
+          return Backend.Rehearsed.Fits({ drop: giveUp(runtime, trial) });
+      }
+    });
+
+    /** What keeps `document` from running that did not keep the last revision from it. */
+    const refusal = Effect.fnUntraced(function* (
+      { document, cellId }: Backend.Rehearsal,
+      graph: Graph.Graph<C>,
+    ) {
+      const own = Graph.blocking(graph.cells[cellId]);
+
+      if (own !== undefined) {
+        return Backend.Rehearsed.Refused({ cellId, error: own });
+      }
+      const broken = [...document.cells.values()].flatMap(({ id }) => {
+        const error = Graph.blocking(graph.cells[id]);
+
+        return error === undefined ? [] : [{ cellId: id, error }];
+      });
+
+      if (broken.length === 0) {
+        return null;
+      }
+      yield* refine(committed);
+      const before = analyze(committed);
+      const found = broken.find(
+        ({ cellId: id }) => Graph.blocking(before.cells[id]) === undefined,
+      );
+
+      return found === undefined ? null : Backend.Rehearsed.Refused(found);
+    });
+
+    const rehearse = Effect.fnUntraced(function* (rehearsal: Backend.Rehearsal) {
+      const { document, cellId } = rehearsal;
+      const graph = analyze(document, yield* readTogether(document));
+      const refused = yield* refusal(rehearsal, graph);
+      const runtime = current;
+      const trials = runtime?.session?.trials;
+
+      if (refused !== null) {
+        return refused;
+      }
+      yield* rehearsal.admit;
+
+      return runtime === null ||
+        trials === undefined ||
+        document.cells.get(cellId)?.config.disabled === true ||
+        graph.sources.get(cellId)?.form !== null
+        ? Backend.Rehearsed.Fits({ drop: Effect.void })
+        : yield* runner.whenIdle(
+            Effect.uninterruptibleMask((restore) =>
+              Effect.gen(function* () {
+                const trying = yield* Effect.forkIn(
+                  attempt(runtime, trials, rehearsal, graph),
+                  scope,
+                );
+
+                return yield* restore(Fiber.join(trying)).pipe(
+                  Effect.onInterrupt(() =>
+                    Effect.andThen(
+                      runtime.trial === null
+                        ? Effect.void
+                        : giveUp(runtime, runtime.trial),
+                      Fiber.await(trying),
+                    ),
+                  ),
+                );
+              }),
+            ),
+          );
+    });
+
     const execute = Effect.fnUntraced(function* (run: Backend.CodeRun, work: Work<C>) {
       const { runtime } = work;
       const { results } = runtime;
@@ -668,6 +972,9 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
 
       // The scratch run holds the namespace, so a cell deleted during an earlier run
       // has its names forgotten now.
+      if (runtime.trial !== null) {
+        yield* giveUp(runtime, runtime.trial);
+      }
       yield* prune(runtime, committed);
       report(
         Backend.Event.Planned({
@@ -875,6 +1182,7 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
             session: null,
             scope: null,
             launching: null,
+            trial: null,
           };
           const graph = analyze(ctx.currentDocument?.() ?? committed);
 
@@ -943,12 +1251,17 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
         }),
       syntax: options.syntax,
       readValue: (name, revision, accept) =>
-        Effect.suspend(() =>
-          current !== null &&
-          current.session !== null &&
-          Graph.sameRevision(current.results.revision(name), revision)
-            ? current.session.read(name, revision, accept)
-            : Effect.succeed(null),
+        Effect.andThen(
+          Effect.suspend(() =>
+            current === null ? Effect.void : free(current, "read"),
+          ),
+          Effect.suspend(() =>
+            current !== null &&
+            current.session !== null &&
+            Graph.sameRevision(current.results.revision(name), revision)
+              ? current.session.read(name, revision, accept)
+              : Effect.succeed(null),
+          ),
         ),
       stop: (runtimeId) =>
         Effect.suspend(() =>
@@ -964,6 +1277,7 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
           ),
         ),
       runCells: (run) => accept(run.runId, (work) => runCells(run, work)),
+      rehearse: options.reversible ? rehearse : undefined,
       execute: (run) => accept(run.runId, (work) => execute(run, work)),
       cancel,
       interrupt,

@@ -13,6 +13,7 @@
     "./Files": "./src/extensions/files.ts",
     "./Guide": "./src/extensions/guide.ts",
     "./Bindings": "./src/extensions/bindings.ts",
+    "./Trials": "./src/extensions/cells.ts",
     "./Canvas": "./src/config/canvas.ts",
     "./Decimal": "./src/Decimal.ts",
     "./NumberGrid": "./src/NumberGrid.ts",

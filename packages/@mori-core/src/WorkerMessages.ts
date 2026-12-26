@@ -44,6 +44,11 @@ export const Run = Schema.Struct({
   track: Schema.Array(Schema.String),
   /** What the source needs beside its text, such as a compiled program. */
   payload: Schema.optionalKey(Schema.Unknown),
+  /**
+   * Whether the execution is a trial, which the worker takes back unless a `keep`
+   * follows its success. Only a worker that saves its namespace gets one.
+   */
+  trial: Schema.optionalKey(Schema.Literal(true)),
 });
 
 /**
@@ -104,6 +109,12 @@ const Interrupt = Schema.Struct({ kind: Schema.Literal("interrupt") });
 /** Stops the executions of one run, including work they left running. */
 const Cancel = Schema.Struct({ kind: Schema.Literal("cancel"), run: Schema.Number });
 
+/** Makes what a trial did part of the namespace. */
+const Keep = Schema.Struct({ kind: Schema.Literal("keep") });
+
+/** Puts the namespace back to how it was before a trial that succeeded. */
+const Undo = Schema.Struct({ kind: Schema.Literal("undo") });
+
 /** Samples the value of `name` while it holds the requested revision. */
 const Read = Schema.Struct({
   kind: Schema.Literal("read"),
@@ -123,6 +134,8 @@ export const Request = Schema.Union([
   Forget,
   Interrupt,
   Cancel,
+  Keep,
+  Undo,
   Read,
 ]);
 
@@ -190,6 +203,9 @@ export const Reply = Schema.Union([
    * long and before it reports a cell that succeeded, unless nothing changed since the
    * last one. It changes what `state` refers to only through {@link save}, which holds
    * `lock`.
+   *
+   * After a trial, `state` holds what the trial left. It counts once the trial is kept,
+   * and until then another worker continues from what was saved before the trial.
    */
   Schema.Struct({
     kind: Schema.Literal("saved"),
@@ -197,6 +213,7 @@ export const Reply = Schema.Union([
     lock: Schema.instanceOf(SharedArrayBuffer),
     /** How many `assign` and `forget` requests this worker had received by then. */
     seen: Schema.Number,
+    trial: Schema.optionalKey(Schema.Literal(true)),
   }),
   /** The shared console memory holds text the host has not read, or is full. */
   Schema.Struct({ kind: Schema.Literal("console") }),

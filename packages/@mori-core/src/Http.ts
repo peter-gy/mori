@@ -569,6 +569,18 @@ const extensionGroups = Layer.mergeAll(
       );
     }),
   ),
+  HttpApiBuilder.group(Protocol.Api, "mori.cell", (handlers) =>
+    Effect.gen(function* () {
+      const host = yield* Host.Service;
+      return handlers.handle("try", ({ params, payload, headers }) =>
+        host.tryCell({
+          key: headers.idempotencyKey,
+          notebookId: params.notebookId,
+          body: { ...payload, id: params.id },
+        }),
+      );
+    }),
+  ),
   HttpApiBuilder.group(Protocol.Api, "mori.relation", (handlers) =>
     Effect.gen(function* () {
       const host = yield* Host.Service;
