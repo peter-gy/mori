@@ -8,7 +8,17 @@
  */
 import * as Bindings from "@mori/protocol/Bindings";
 import type * as Syntax from "@mori/protocol/Syntax";
-import { Cause, Deferred, Effect, Exit, Fiber, FiberSet, Result, Scope } from "effect";
+import {
+  Cause,
+  Deferred,
+  Effect,
+  Exit,
+  Fiber,
+  FiberSet,
+  Option,
+  Result,
+  Scope,
+} from "effect";
 import * as Backend from "../Backend.ts";
 import type * as Cells from "../Cells.ts";
 import type * as Document from "../Document.ts";
@@ -52,12 +62,17 @@ interface Trial {
   >;
   /** What it did, or null while it runs. */
   result: Cells.Result | null;
+  /** How long that took, in milliseconds. */
+  took: number;
   /** Done once a run took it over or it was taken back. */
   readonly settled: Deferred.Deferred<void>;
 }
 
 /** How long a trial may keep a client waiting who changes a value, and one who reads one. */
 const courtesy = { change: "100 millis", read: "1 second" } as const;
+
+/** How many seconds a trial may take before it is no trial any more. */
+const longest = 10;
 
 /**
  * One runtime, from its start until it ends, with everything its namespace holds. Work
@@ -797,15 +812,22 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
           continue;
         }
 
-        report(Backend.Event.Started({ executionId }));
+        const tried = executionId === trial?.executionId ? trial : null;
 
-        const status = yield* evaluate(
-          cell,
-          executionId,
-          graph,
-          work,
-          executionId === trial?.executionId ? trial : null,
+        // The trial took the time that the execution would have.
+        report(
+          Backend.Event.Started({
+            executionId,
+            at:
+              tried === null
+                ? undefined
+                : Protocol.Schemas.Timestamp.make(
+                    new Date(Date.now() - tried.took).toISOString(),
+                  ),
+          }),
         );
+
+        const status = yield* evaluate(cell, executionId, graph, work, tried);
 
         if (status === "cancelled") {
           return status;
@@ -850,10 +872,12 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
         live,
         console: [],
         result: null,
+        took: 0,
         settled: Deferred.makeUnsafe<void>(),
       };
 
       runtime.trial = trial;
+      const began = performance.now();
       const { result } = yield* trials
         .run(
           executionOf(runtime, graph, cell, {
@@ -891,6 +915,7 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
           });
         case "succeeded":
           trial.result = result;
+          trial.took = performance.now() - began;
 
           return Backend.Rehearsed.Fits({ drop: giveUp(runtime, trial) });
       }
@@ -949,16 +974,35 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
                   scope,
                 );
 
-                return yield* restore(Fiber.join(trying)).pipe(
-                  Effect.onInterrupt(() =>
-                    Effect.andThen(
-                      runtime.trial === null
-                        ? Effect.void
-                        : giveUp(runtime, runtime.trial),
-                      Fiber.await(trying),
-                    ),
+                const end = Effect.andThen(
+                  Effect.suspend(() =>
+                    runtime.trial === null
+                      ? Effect.void
+                      : giveUp(runtime, runtime.trial),
                   ),
+                  Fiber.await(trying),
                 );
+
+                const tried = yield* restore(
+                  Effect.timeoutOption(Fiber.join(trying), longest * 1000),
+                ).pipe(Effect.onInterrupt(() => end));
+
+                if (Option.isSome(tried)) {
+                  return tried.value;
+                }
+                yield* end;
+
+                return Backend.Rehearsed.Refused({
+                  cellId,
+                  error: {
+                    source: options.kind,
+                    kind: "too-long",
+                    severity: "error",
+                    message: `This was stopped after ${longest} seconds. Run the cell to give it longer`,
+                    range: null,
+                    related: [],
+                  },
+                });
               }),
             ),
           );

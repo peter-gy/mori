@@ -77,16 +77,9 @@ const stopped = (message: string): Messages.Refusal => ({
   diagnostics: [{ file: null, line: 0, col: 0, severity: "error", message, notes: [] }],
 });
 
-/** Compiles one program with the headers it seems to need, or with every one there is. */
-function attempt(
-  units: ReadonlyArray<Messages.Unit>,
-  state: Uint8Array,
-  everything: boolean,
-): Messages.Outcome {
-  const files = new Map([
-    ["/notebook.cpp", encoder.encode(source(units, everything))],
-    ["/last", state],
-  ]);
+/** A compiler that has not started, with the files it will find. */
+function prepare() {
+  const files = new Map<string, Uint8Array>();
   const errors: Array<Uint8Array> = [];
   const wasi = Wasi.make(
     {
@@ -112,7 +105,25 @@ function attempt(
     Wasi.link(compiler, { wasi_snapshot_preview1: wasi }),
   );
   const { _start: start, memory } = decodeExports(instance.exports);
+
+  return { files, errors, start };
+}
+
+/** The compiler of the next program, made while nobody waits for one. */
+let next: ReturnType<typeof prepare> | null = null;
+
+/** Compiles one program with the headers it seems to need, or with every one there is. */
+function attempt(
+  units: ReadonlyArray<Messages.Unit>,
+  state: Uint8Array,
+  everything: boolean,
+): Messages.Outcome {
+  const { files, errors, start } = next ?? prepare();
   let code = 0;
+
+  next = null;
+  files.set("/notebook.cpp", encoder.encode(source(units, everything)));
+  files.set("/last", state);
 
   try {
     start();
@@ -172,4 +183,7 @@ port?.on("message", (message: unknown) => {
     id,
     outcome: compile(units, state),
   } satisfies typeof Messages.Reply.Type);
+  setImmediate(() => {
+    next ??= prepare();
+  });
 });
