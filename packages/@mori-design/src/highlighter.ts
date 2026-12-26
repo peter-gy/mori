@@ -140,6 +140,7 @@ const theme: ThemeRegistration = {
 type Grammar = Exclude<Language, "text">;
 
 const grammars: Record<Grammar, () => LanguageInput> = {
+  cpp: () => import("@shikijs/langs/cpp"),
   hurl: () => import("@shikijs/langs/hurl"),
   javascript: () => import("@shikijs/langs/javascript"),
   lua: () => import("@shikijs/langs/lua"),
@@ -152,6 +153,7 @@ const grammars: Record<Grammar, () => LanguageInput> = {
 
 /** The grammars a language's code needs, embedded languages included. */
 const needs: Record<Language, ReadonlyArray<Grammar>> = {
+  cpp: ["cpp"],
   hurl: ["hurl"],
   javascript: ["javascript"],
   lua: ["lua"],
@@ -266,6 +268,9 @@ const colored = (code: string, language: Language): Array<ReadonlyArray<Token>> 
       const drawn = core.codeToTokensBase(text, {
         lang: language,
         theme: "mori",
+        // The first line of a language compiles its grammar, which takes C++ longer than
+        // the half second Shiki allows a line. It would stay half colored from then on.
+        tokenizeTimeLimit: 0,
         ...(state !== undefined && { grammarState: state }),
       });
       const next = core.getLastGrammarState(drawn);

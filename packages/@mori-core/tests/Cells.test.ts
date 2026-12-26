@@ -42,7 +42,7 @@ const setup = Effect.fnUntraced(function* (
     engine,
     {
       comment: "#",
-      parse: () => ({ defs: [], reads: [], error: null, form: null }),
+      parse: (): Cells.Cell => ({ defs: [], reads: [], error: null, form: null }),
       launch: (context) =>
         Effect.gen(function* () {
           const launch = launches.push(context);
@@ -127,7 +127,7 @@ it.live("loads a live value again when a client commits another during its load"
       engine,
       {
         comment: "#",
-        parse: () => ({
+        parse: (): Cells.Cell => ({
           defs: ["gravity"],
           reads: [],
           error: null,

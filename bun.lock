@@ -26,6 +26,7 @@
         "@mori/clients": "workspace:*",
         "@mori/compose": "workspace:*",
         "@mori/core": "workspace:*",
+        "@mori/cpp": "workspace:*",
         "@mori/gateway": "workspace:*",
         "@mori/hurl": "workspace:*",
         "@mori/js": "workspace:*",
@@ -120,6 +121,7 @@
         "@marimo-team/client": "file:../../vendor/client",
         "@mori/clients": "workspace:*",
         "@mori/core": "workspace:*",
+        "@mori/cpp": "workspace:*",
         "@mori/hurl": "workspace:*",
         "@mori/js": "workspace:*",
         "@mori/lua": "workspace:*",
@@ -143,6 +145,17 @@
       },
       "devDependencies": {
         "@marimo-team/client": "file:../../vendor/client",
+      },
+    },
+    "packages/@mori-cpp": {
+      "name": "@mori/cpp",
+      "dependencies": {
+        "@mori/core": "workspace:*",
+        "@mori/design": "workspace:*",
+        "@mori/protocol": "workspace:*",
+        "@mori/relations": "workspace:*",
+        "effect": "4.2.1",
+        "marked": "18.3.0",
       },
     },
     "packages/@mori-design": {
@@ -484,6 +497,8 @@
     "@mori/compose": ["@mori/compose@workspace:packages/@mori-compose"],
 
     "@mori/core": ["@mori/core@workspace:packages/@mori-core"],
+
+    "@mori/cpp": ["@mori/cpp@workspace:packages/@mori-cpp"],
 
     "@mori/design": ["@mori/design@workspace:packages/@mori-design"],
 

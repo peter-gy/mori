@@ -35,7 +35,7 @@ Each function takes the caller's `h` and returns the element's builder, so attri
 
 ## Logos
 
-The logos keep their own colors, so they sit on a light surface. The Python, JavaScript, R, DuckDB, and SQLite marks are the "original" SVGs from [devicon](https://github.com/devicons/devicon), which releases them under the MIT license kept in [`logos/LICENSE-devicon`](src/logos/LICENSE-devicon).
+The logos keep their own colors, so they sit on a light surface. The Python, JavaScript, C++, R, DuckDB, and SQLite marks are the "original" SVGs from [devicon](https://github.com/devicons/devicon), which releases them under the MIT license kept in [`logos/LICENSE-devicon`](src/logos/LICENSE-devicon).
 
 The marimo mark comes from [marimo](https://github.com/marimo-team/marimo), which releases it under the Apache License 2.0 kept in [`logos/LICENSE-marimo`](src/logos/LICENSE-marimo). It redraws the ring and the "m" of marimo's `MarimoIcon` (`frontend/src/components/icons/marimo-icons.tsx`) in a 24 unit box with rounded coordinates, without the ring's smallest brush specks, and with a slightly heavier ring stroke so it stays legible at 14 pixels.
 
@@ -65,7 +65,7 @@ Running seafoam is deepened from `#44b48b` to reach 3:1 against white, so a mark
 
 ## Charts
 
-`@mori/design/Chart` holds the colors every chart and drawing mori makes is drawn in, for the light and the dark theme. JavaScript's `chart` helpers and `chart.colors`, the Lua prelude's `draw` colors, and Vega and Vega-Lite charts read them here.
+`@mori/design/Chart` holds the colors every chart and drawing mori makes is drawn in, for the light and the dark theme. JavaScript's `chart` helpers and `chart.colors`, C++'s `plot`, the Lua prelude's `draw` colors, and Vega and Vega-Lite charts read them here.
 
 ```ts
 import * as Chart from "@mori/design/Chart";

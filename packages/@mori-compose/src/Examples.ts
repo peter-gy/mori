@@ -11,6 +11,8 @@
  * orders, asks for a till's cost with `input()`, and animates the busiest hour in Lua.
  * `coffee.mori` models a café's day in Malloy over a DuckDB menu and JavaScript
  * orders, draws it in Lua, and links the regulars a Malloy notebook queries.
+ * `deliveries.mori` finds the shortest round through the stops of a DuckDB table in C++
+ * and draws it in Lua.
  * `conference.mori` weighs an in-person conference against an online one across
  * DuckDB, JavaScript, Malloy, Python, and Lua, linking the SQLite research graph and
  * the stock marimo notebook `carbon_budget.py`.

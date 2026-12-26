@@ -14,6 +14,8 @@ export const WorkerData = Schema.Struct({
   signals: Schema.instanceOf(SharedArrayBuffer),
   /** The console text on its way to the host, as `@mori/core/Console` lays it out. */
   console: Schema.instanceOf(SharedArrayBuffer),
+  /** What the worker before this one saved, or null for the first of a runtime. */
+  saved: Schema.NullOr(Schema.Struct({ state: Schema.Unknown })),
 });
 
 export type WorkerData = typeof WorkerData.Type;
@@ -40,6 +42,8 @@ export const Run = Schema.Struct({
   outputs: Schema.Array(Schema.String),
   /** Namespace names whose values to compare before and after, to report changes. */
   track: Schema.Array(Schema.String),
+  /** What the source needs beside its text, such as a compiled program. */
+  payload: Schema.optionalKey(Schema.Unknown),
 });
 
 /**
@@ -180,6 +184,16 @@ export const Reply = Schema.Union([
     kind: Schema.Literal("ready"),
     version: Schema.optional(Schema.String),
   }),
+  /**
+   * Another worker can continue from `state`, which holds the namespace as it was before
+   * the execution in progress. The worker changes what `state` refers to only through
+   * {@link save}, which holds `lock`.
+   */
+  Schema.Struct({
+    kind: Schema.Literal("saved"),
+    state: Schema.Unknown,
+    lock: Schema.instanceOf(SharedArrayBuffer),
+  }),
   /** The shared console memory holds text the host has not read, or is full. */
   Schema.Struct({ kind: Schema.Literal("console") }),
   Schema.Struct({
@@ -201,3 +215,18 @@ export const send = (port: MessagePort | null, reply: Reply) =>
       ? Rows.buffers(reply.result.rows)
       : [],
   );
+
+/** Who may touch what a worker saved: nobody does, the worker does, or its supervisor ended it. */
+export const lock = { free: 0, writing: 1, ended: 2 } as const;
+
+/**
+ * Changes what the worker saved, unless its supervisor is ending it. The worker then
+ * waits for its end, since the next one already reads what it saved.
+ */
+export function save(held: Int32Array, change: () => void): void {
+  if (Atomics.compareExchange(held, 0, lock.free, lock.writing) === lock.ended) {
+    Atomics.wait(held, 0, lock.ended);
+  }
+  change();
+  Atomics.store(held, 0, lock.free);
+}

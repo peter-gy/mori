@@ -8,6 +8,7 @@
  * @module
  */
 import type { Html } from "effect/ui/html";
+import cpp from "./logos/cpp.svg";
 import duckdb from "./logos/duckdb.svg";
 import hurl from "./logos/hurl.svg";
 import javascript from "./logos/javascript.svg";
@@ -20,6 +21,7 @@ import sqlite from "./logos/sqlite.svg";
 
 /** A logo mori can draw. */
 export type LogoName =
+  | "cpp"
   | "duckdb"
   | "hurl"
   | "javascript"
@@ -31,6 +33,7 @@ export type LogoName =
   | "sqlite";
 
 const sources: Record<LogoName, string> = {
+  cpp,
   duckdb,
   hurl,
   javascript,
@@ -43,6 +46,7 @@ const sources: Record<LogoName, string> = {
 };
 
 const labels: Record<LogoName, string> = {
+  cpp: "C++",
   duckdb: "DuckDB",
   hurl: "Hurl",
   javascript: "JavaScript",

@@ -32,7 +32,9 @@ interface Work<C extends Cells.Cell> {
 
 /** A value the runtime declared as a binding, which clients may change. */
 interface Live<C> {
-  readonly binding: Pick<Bindings.Binding, "id" | "value" | "control">;
+  readonly binding: Bindings.Declaration;
+  /** Whether the cell that declares it runs again when it changes. */
+  readonly read: boolean;
   /** The cell that declares it. */
   readonly cellId: string;
   readonly cell: C;
@@ -63,6 +65,7 @@ export interface Options<C extends Cells.Cell> {
   };
   readonly parse: (code: string) => C;
   readonly graph: Omit<Graph.Options, "spool">;
+  readonly refine?: Cells.Spec<C>["refine"];
   readonly launch: Cells.Spec<C>["launch"];
   readonly fingerprint: (code: string) => string;
   readonly onCellChange: "autorun" | "lazy";
@@ -72,6 +75,15 @@ export interface Options<C extends Cells.Cell> {
 }
 
 const label = (cell: Document.Cell) => (cell.name === "_" ? cell.id : cell.name);
+
+/** What clients get to change for a live value. */
+const declarationOf = ({
+  name: id,
+  label,
+  value,
+  control,
+}: Extract<Graph.Live, { problem: null }>): Bindings.Declaration =>
+  label === undefined ? { id, value, control } : { id, label, value, control };
 
 /** What an execution reports when its runtime has no session. */
 const cancelledRun: Cells.Done = { result: { status: "cancelled" }, updated: [] };
@@ -90,10 +102,44 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
   Effect.fnUntraced(function* (ctx) {
     const scope = yield* Scope.Scope;
     const report = (event: Backend.Event) => Effect.runSync(ctx.report(event));
+    /** The last readings that `refine` gave, each with the code it is of. */
+    let refined: ReadonlyMap<string, { readonly code: string; readonly cell: C }> =
+      new Map();
+    /** A cell's reading: the refined one while its code is the same, or else its own. */
+    const readingOf = ({ id, code }: Document.Cell): C | undefined => {
+      const known = refined.get(id);
+
+      if (known?.code === code) {
+        return known.cell;
+      }
+      try {
+        return options.parse(code);
+      } catch {
+        return undefined;
+      }
+    };
     const analyze = (document: Document.State) =>
-      Graph.analyze(document, options.parse, {
-        ...options.graph,
-        spool: options.spool !== undefined,
+      Graph.analyze(
+        document,
+        options.refine === undefined
+          ? options.parse
+          : new Map(
+              [...document.cells.values()].flatMap((cell) => {
+                const reading = readingOf(cell);
+
+                return reading === undefined ? [] : [[cell.id, reading] as const];
+              }),
+            ),
+        { ...options.graph, spool: options.spool !== undefined },
+      );
+    /** The cells of a document as an engine takes them when it reads them together. */
+    const partsOf = (document: Document.State): ReadonlyArray<Cells.Part<C>> =>
+      [...document.cells.values()].flatMap(({ id, code }) => {
+        try {
+          return [{ id, code, cell: options.parse(code) }];
+        } catch {
+          return [];
+        }
       });
     /** A failed outcome for an error the session reported, or a refused transfer. */
     const thrown = (
@@ -145,6 +191,31 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
         committed = document;
       }
     };
+
+    /** Reads the cells of `document` together, for an engine whose cells need it. */
+    const refine = (document: Document.State): Effect.Effect<void> =>
+      Effect.suspend(() => {
+        const read = current?.session?.refine ?? options.refine;
+
+        if (read === undefined) {
+          return Effect.void;
+        }
+
+        return Effect.flatMap(read(partsOf(document)), (readings) =>
+          Effect.sync(() => {
+            // A reading that took long gives way to the one of a later revision.
+            if (document.version >= committed.version) {
+              refined = new Map(
+                [...document.cells.values()].flatMap(({ id, code }) => {
+                  const cell = readings.get(id);
+
+                  return cell === undefined ? [] : [[id, { code, cell }] as const];
+                }),
+              );
+            }
+          }),
+        );
+      });
 
     /** Removes `names` from the namespace of a runtime's session, if one runs. */
     const forget = ({ session }: Runtime<C>, names: ReadonlyArray<string>) =>
@@ -391,16 +462,41 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
       if (running === null) {
         result = cancelledRun.result;
       } else if (form === null) {
-        ({ result } = yield* running.run({
-          executionId,
-          token,
-          code: cell.code,
-          cell: parsed,
-          label: label(cell),
-          inputs: refs.filter((name) => results.revision(name) !== undefined),
-          outputs: parsed.defs,
-          track: [],
-        }));
+        const lives = parsed.lives ?? [];
+        const texts = () =>
+          new Map(lives.map((live) => [live.name, liveText(runtime, live)] as const));
+        let held: ReadonlyMap<string, string>;
+        let changed: ReadonlyArray<Graph.Declared>;
+
+        // A client can commit another value while the code runs, which no name holds yet.
+        // Code that only declares it runs once more. Code that reads it runs again as an
+        // execution of its own, since it may have printed.
+        do {
+          held = texts();
+          ({ result } = yield* running.run({
+            executionId,
+            id: cell.id,
+            token,
+            code: cell.code,
+            cell: parsed,
+            label: label(cell),
+            inputs: refs.filter((name) => results.revision(name) !== undefined),
+            outputs: parsed.defs,
+            track: [],
+            live: held,
+          }));
+          const now = texts();
+
+          changed =
+            result.status === "succeeded"
+              ? lives.filter(({ name }) => now.get(name) !== held.get(name))
+              : [];
+        } while (changed.length > 0 && changed.every(({ read }) => !read));
+        const [late] = changed;
+
+        if (late !== undefined && options.onCellChange === "autorun") {
+          forkDetach(rerun(runtime, late.name));
+        }
       } else if (form.kind === "live") {
         let loaded: string;
 
@@ -453,9 +549,11 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
     const runCells = Effect.fnUntraced(function* (run: Backend.CellRun, work: Work<C>) {
       const { runtime } = work;
       const { results } = runtime;
-      const graph = analyze(run.document);
 
       seen(run.document);
+      yield* refine(run.document);
+      const graph = analyze(run.document);
+
       yield* prune(runtime, run.document, graph);
       const cells = Graph.plan(run, graph, results, options.onCellChange);
       const executions = cells.map((cell) => ({
@@ -467,11 +565,11 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
         cells.flatMap(({ id }) => {
           const parsed = graph.sources.get(id);
 
-          return parsed === undefined ||
-            parsed.form?.kind === "live" ||
-            Graph.blocking(graph.cells[id]) !== undefined
+          return parsed === undefined || Graph.blocking(graph.cells[id]) !== undefined
             ? []
-            : parsed.defs;
+            : parsed.defs.filter(
+                (name) => !Graph.livesOf(parsed).some((live) => live.name === name),
+              );
         }),
       );
 
@@ -480,6 +578,12 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
       yield* forget(runtime, results.release(new Set(cells.map((cell) => cell.id))));
       retire(runtime, (_value, name) => rebound.has(name));
       report(Backend.Event.Planned({ runId: run.runId, executions }));
+      yield* (
+        runtime.session?.plan?.(
+          partsOf(run.document),
+          cells.map(({ id }) => id),
+        ) ?? Effect.void
+      );
       const ended = new Map<string, Graph.Skip>();
       let outcome: Runner.Outcome = "succeeded";
 
@@ -581,6 +685,7 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
       const { result, updated } = running
         ? yield* running.run({
             executionId,
+            id: null,
             token: work.token,
             code: run.code,
             cell: parsed,
@@ -588,6 +693,7 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
             inputs,
             outputs: [],
             track: inputs,
+            live: new Map(),
           })
         : cancelledRun;
 
@@ -708,8 +814,12 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
       Effect.suspend(() => {
         const document = ctx.currentDocument?.() ?? committed;
         const graph = analyze(document);
+        const declared = runtime.live.get(name);
         const readers = [...document.cells.values()].flatMap((cell) =>
-          graph.cells[cell.id]?.refs.includes(name) ? [cell.id] : [],
+          graph.cells[cell.id]?.refs.includes(name) ||
+          (declared?.read === true && declared.cellId === cell.id)
+            ? [cell.id]
+            : [],
         );
 
         return ctx.schedule === undefined || current !== runtime
@@ -741,18 +851,18 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
           const graph = analyze(ctx.currentDocument?.() ?? committed);
 
           for (const [id, parsed] of graph.sources) {
-            const form = parsed.form;
-
-            if (
-              form?.kind === "live" &&
-              form.problem === null &&
-              Graph.blocking(graph.cells[id]) === undefined
-            ) {
-              live.set(form.name, {
-                binding: { id: form.name, value: form.value, control: form.control },
-                cellId: id,
-                cell: parsed,
-              });
+            if (Graph.blocking(graph.cells[id]) !== undefined) {
+              continue;
+            }
+            for (const form of Graph.livesOf(parsed)) {
+              if (form.problem === null) {
+                live.set(form.name, {
+                  binding: declarationOf(form),
+                  read: form.read,
+                  cellId: id,
+                  cell: parsed,
+                });
+              }
             }
           }
 
@@ -842,11 +952,17 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
       forget: tables.forget,
       analyze: (document) =>
         Effect.suspend(() => {
-          const graph = analyze(document);
-
           seen(document);
 
-          return pruneDeleted.pipe(Effect.as(graph.cells));
+          return refine(document).pipe(
+            Effect.andThen(
+              Effect.suspend(() => {
+                const graph = analyze(document);
+
+                return pruneDeleted.pipe(Effect.as(graph.cells));
+              }),
+            ),
+          );
         }),
       save: options.save,
     };

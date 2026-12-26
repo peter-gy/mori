@@ -17,6 +17,7 @@
  * @module
  */
 import type * as Engine from "@mori/core/Engine";
+import { engine as cpp } from "@mori/cpp";
 import { engine as hurl } from "@mori/hurl";
 import { engine as js } from "@mori/js";
 import { engine as lua } from "@mori/lua";
@@ -24,7 +25,7 @@ import { engine as malloy } from "@mori/malloy";
 import { engine as r } from "@mori/r";
 import { engine as sql } from "@mori/sql";
 
-export { hurl, js, lua, malloy, r, sql };
+export { cpp, hurl, js, lua, malloy, r, sql };
 
 /**
  * Python, whose documents marimo serves. A composite host runs `%%python` cells in a
@@ -47,6 +48,7 @@ export const engines: ReadonlyArray<Engine.Engine> = [
   sql,
   python,
   js,
+  cpp,
   lua,
   malloy,
   hurl,

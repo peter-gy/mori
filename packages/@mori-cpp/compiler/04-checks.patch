@@ -1,0 +1,142 @@
+Checks: report a null pointer, a bad index and a lost exception
+
+diff --git a/src/front/parser.cpp b/src/front/parser.cpp
+index 56d6d385b5fa8987e0b4fb5a3dd731ba0b721946..48af0f4962e393d723c1c7cea3e6198981336486 100644
+--- a/src/front/parser.cpp
++++ b/src/front/parser.cpp
+@@ -6,6 +6,8 @@
+ namespace Ftl {
+ 
+ Program Parser::run() {
++    // Any cell can throw through the library, and the host has to hear of it.
++    has_exc_ |= Notebook::on;
+     if (has_exc_) init_exceptions();
+     install_diag_context();
+     while (peek().kind != Tok::Eof) {
+@@ -110,6 +112,8 @@ Program Parser::run() {
+     lint_end();
+     if (!pad_classes_.empty()) check_padding();
+     if (!nx_classes_.empty()) check_noexcept_moves();
++    // The functions of cells take part in how exceptions travel, so they come before that is settled.
++    if (Notebook::on) define_cell_drops();
+     if (exc_active_) {
+         if (const Entry* e = hook_entry(HookId::rt_uncaught); e && e->kind == EntryKind::Func) {
+             prog_.uncaught = static_cast<Func*>(e->p);
+@@ -132,7 +136,7 @@ Program Parser::run() {
+         if (!ls.var->referenced) ls.fn->body->list()[ls.index] = mk_stmt(StmtKind::Empty, ls.var->loc);
+     for (auto [g, c] : constinit_later_)
+         if (g->referenced) constinit_dynamic(g, c, g->loc);
+-    if (Notebook::on) guard_library_inits(), define_cell_drops();
++    if (Notebook::on) guard_library_inits();
+     wrap_main_for_statics();
+     if (Func* f = runtime_func(HookId::rt_tls_init); f && !f->body)
+         f->body = mk_stmt(StmtKind::Block, {});
+diff --git a/src/front/parser_impl.h b/src/front/parser_impl.h
+index 56b58b31e7476754ed6e0e149ef47a9255c0bda3..b5dfe68003e78df72c1ca9fe5424a8a91ef43b6e 100644
+--- a/src/front/parser_impl.h
++++ b/src/front/parser_impl.h
+@@ -644,6 +644,7 @@ class Parser {
+     Func* library_init_ = nullptr;
+     String hidden_name(StringView base, int& counter);
+     i32 current_cell() const;
++    Expr* checked_element(Expr* base, Expr* idx, SrcLoc loc);
+     bool cell_marker();
+     void note_cell_definition(u32 sym, EntryKind kind, void* p, SrcLoc loc);
+     Vec<i32> cell_of_name_;
+diff --git a/src/front/sema_exprs.cpp b/src/front/sema_exprs.cpp
+index 9f36552b0145029aff70b25aa8a079f551d0ca4d..3bce4c7f6830d7d49c0ceecbc5d716e8f19c7373 100644
+--- a/src/front/sema_exprs.cpp
++++ b/src/front/sema_exprs.cpp
+@@ -2787,6 +2787,27 @@ bool Parser::iter_member(const Func* f) {
+     return n == "begin" || n == "end" || n == "cbegin" || n == "cend" || n == "rbegin" || n == "rend";
+ }
+ 
++// An index into a vector or a string of a notebook is checked, since memory past the end is there and would be read or
++// written without a sign.
++Expr* Parser::checked_element(Expr* base, Expr* idx, SrcLoc loc) {
++    if (!(sanitize.checks & SanBounds) || !fn_ || fn_->constexpr_kind >= 2 || in_runtime() || unevaluated() || !idx->ty->is_integer()
++        || !designates_lvalue(base))
++        return nullptr;
++    Expr* pre = has_effects(base) ? lvalue_first(base, loc) : nullptr;
++    idx = rvalue(idx);
++    bool u = idx->ty->is_unsigned();
++    Var* t = new_temp(u ? ulong_type : long_type, loc);
++    Expr* first = assign(var_ref(t, loc), cast(idx, t->ty));
++    if (pre) first = comma(pre, first);
++    Expr* size = cast(base->ty->is_vector() ? vec_size(base) : str_size(base), ulong_type);
++    Expr* bad = bin(ExprKind::Ge, cmp_type(), cast(var_ref(t, loc), ulong_type), size);
++    Expr* check = ub_check_expr(bad, 12, SanBounds, loc, Types::display(Types::unqual(base->ty)), cast(var_ref(t, loc), long_type), u);
++    Expr* data = base->ty->is_vector() ? vec_data(base) : str_data(base);
++    Expr* r = comma(comma(first, check), deref(binary(ExprKind::Add, data, var_ref(t, loc), loc), loc));
++    r->lv_comma = true;
++    return r;
++}
++
+ Expr* Parser::index(Expr* base, Expr* idx, SrcLoc loc) {
+     if (is_gnu_vector(base->ty)
+         || (is_vector_like(base->ty) && !base->ty->sd->fields.empty() && base->ty->sd->fields[0].ty->kind == TypeKind::Array))
+@@ -2833,6 +2854,8 @@ Expr* Parser::index(Expr* base, Expr* idx, SrcLoc loc) {
+         b->lv_comma = true;
+         return index(b, var_ref(t, loc), loc);
+     }
++    if (Notebook::on && (base->ty->is_vector() || base->ty->is_string()))
++        if (Expr* checked = checked_element(base, idx, loc)) return checked;
+     if (base->ty->is_vector()) return deref(binary(ExprKind::Add, vec_data(base), idx, loc), loc);
+     if (base->ty->is_string()) {
+         Expr* pre;
+diff --git a/src/ir/lower.cpp b/src/ir/lower.cpp
+index 4327362c38227d539229fe1485e1ae5825783669..abf72292ed9f1cec21061a72fd842ac0e729c99c 100644
+--- a/src/ir/lower.cpp
++++ b/src/ir/lower.cpp
+@@ -660,7 +660,7 @@ class Lowerer {
+     Function* make_ir_function(Func* f) {
+         Function* irf = arena().make<Function>();
+         irf->name = String(interner().name(f->name));
+-        if (Notebook::on && f->loc.line) irf->cell = Notebook::cell_at_line(f->loc.line);
++        if (Notebook::on && f->loc.line && !f->runtime) irf->cell = Notebook::cell_at_line(f->loc.line);
+         irf->ret_ty = f->ty->base->is_aggregate() ? Ty::None : abi_ty(f->ty->base);
+         irf->ret_bool = f->ty->base->kind == TypeKind::Bool;
+         for (Type* p : f->ty->params) irf->params.push_back(abi_ty(p));
+diff --git a/src/rt/os/wasi.c b/src/rt/os/wasi.c
+index 6995e25888f6e8313ff64b54336d750b46607675..9669e498425829d023c7c63d4fafbfbf5990539b 100644
+--- a/src/rt/os/wasi.c
++++ b/src/rt/os/wasi.c
+@@ -56,12 +56,14 @@ __FTL_WASI(sched_yield) uint32_t __wasi_sched_yield(void);
+ __MORI(failed) void __mori_host_failed(uint32_t type, uint32_t type_size, uint32_t what, uint32_t what_size);
+ __MORI(shown) void __mori_host_shown(uint32_t bytes, uint32_t size);
+ __MORI(value) void __mori_host_value(uint32_t bytes, uint32_t size);
++__MORI(fault) void __mori_host_fault(uint32_t text, uint32_t size);
+ __MORI(no_function) void __mori_host_no_function(uint32_t number);
+ void __mori_failed(const char* type, long type_size, const char* what, long what_size) {
+   __mori_host_failed((uint32_t)(uintptr_t)type, (uint32_t)type_size, (uint32_t)(uintptr_t)what, (uint32_t)what_size);
+ }
+ void __mori_shown(const char* bytes, long size) { __mori_host_shown((uint32_t)(uintptr_t)bytes, (uint32_t)size); }
+ void __mori_value(const char* bytes, long size) { __mori_host_value((uint32_t)(uintptr_t)bytes, (uint32_t)size); }
++void __mori_fault(const char* text, long size) { __mori_host_fault((uint32_t)(uintptr_t)text, (uint32_t)size); }
+ __attribute__((cold, noinline)) void __mori_no_function(long number) {
+   __mori_host_no_function((uint32_t)number);
+   __builtin_trap();
+diff --git a/src/rt/runtime/cstring.c b/src/rt/runtime/cstring.c
+index 2187a5340de1714694dce5468b1df1887c81ba4b..2627b22d6326399956e46bfc9efd39bb7c78e797 100644
+--- a/src/rt/runtime/cstring.c
++++ b/src/rt/runtime/cstring.c
+@@ -1612,6 +1612,9 @@ static void __ftl_ubsan_ty(char** o, const char* pre, const char* ty) {
+   __ftl_ubsan_str(o, ty);
+   *(*o)++ = '\'';
+ }
++#if defined(__wasm__)
++void __mori_fault(const char* text, long size);
++#endif
+ __attribute__((cold, noinline)) void __ftl_ubsan(long how, const char* site, long a, long b) {
+   static const char* __ftl_ubsan_seen[1024];
+   int kind = (int)(how & 0xff), u = (how & 0x200) != 0, bits = (int)(how >> 16);
+@@ -1747,6 +1750,9 @@ __attribute__((cold, noinline)) void __ftl_ubsan(long how, const char* site, lon
+     }
+     default: break;
+   }
++#if defined(__wasm__)
++  if (how & 0x100) __mori_fault(buf, o - buf);
++#endif
+   *o++ = '\n';
+   write(2, buf, (unsigned long)(o - buf));
+   if (how & 0x100) _exit(1);

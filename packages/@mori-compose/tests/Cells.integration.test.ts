@@ -10,7 +10,14 @@ import { expect, it } from "vite-plus/test";
 import { Engines } from "../src/index.ts";
 import { data, document, open } from "./host.ts";
 
-const engines = [Engines.sql, Engines.js, Engines.lua, Engines.r, Engines.malloy];
+const engines = [
+  Engines.sql,
+  Engines.js,
+  Engines.cpp,
+  Engines.lua,
+  Engines.r,
+  Engines.malloy,
+];
 
 const connect = (url: string | URL, notebook: string) =>
   new Session.NotebookSession(
@@ -78,6 +85,11 @@ it.each([
     engine: "Lua",
     gravity: "%%lua\nlocal gravity = mori.live(9.8, { min = 0, max = 20, step = 0.1 })",
     fall: "%%lua\nlocal fall = gravity * 2",
+  },
+  {
+    engine: "C++",
+    gravity: '%%cpp\nauto gravity = slider("Gravity", 0, 20, 9.8, 0.1);',
+    fall: "%%cpp\nauto fall = gravity * 2;",
   },
   {
     engine: "R",
@@ -152,6 +164,12 @@ const lives = [
     live: "%%lua\nlocal gravity = mori.live(9.8, { min = 0, max = 20, step = 0.1 })",
     plain: "%%lua\nlocal gravity = 5",
     fall: "%%lua\nlocal fall = gravity * 2",
+  },
+  {
+    engine: "C++",
+    live: '%%cpp\nauto gravity = slider("Gravity", 0, 20, 9.8, 0.1);',
+    plain: "%%cpp\nauto gravity = 5.0;",
+    fall: "%%cpp\nauto fall = gravity * 2;",
   },
 ];
 

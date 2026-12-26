@@ -14,7 +14,7 @@ const validBinding = Schema.is(Bindings.Binding);
 /** Validates all declarations before publishing the first one. */
 export function initial(
   runtimeId: Protocol.RuntimeId,
-  declarations: ReadonlyArray<Pick<Bindings.Binding, "id" | "value" | "control">>,
+  declarations: ReadonlyArray<Bindings.Declaration>,
 ): Map<string, Bindings.Binding> | string {
   const bindings = new Map<string, Bindings.Binding>();
   for (const declaration of declarations) {

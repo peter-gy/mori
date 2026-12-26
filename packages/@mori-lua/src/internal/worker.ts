@@ -22,6 +22,7 @@ import * as NodeWorker from "node:worker_threads";
 import * as Rows from "@mori/relations";
 import { maxRows as drawnRows, present } from "@mori/relations/Html";
 import * as Console from "@mori/core/Console";
+import * as Png from "@mori/core/Png";
 import * as Table from "@mori/core/Table";
 import * as Transfer from "@mori/core/Transfer";
 import { Option, Result, Schema } from "effect";
@@ -135,7 +136,11 @@ const columnOf = (name: string, marked: boolean, json: string) => {
   }
 };
 
-lua.global.set("__mori_host", [stopped, write, Media.png, tableOf, columnOf]);
+/** Pixels as the prelude spells them, in hexadecimal, as a base64 PNG. */
+const png = (columns: number, rows: number, hex: string) =>
+  Png.encode(columns, rows, Buffer.from(hex, "hex")).toString("base64");
+
+lua.global.set("__mori_host", [stopped, write, png, tableOf, columnOf]);
 const [run, bind, exportJson, forget, bound] = decodeEntries(
   lua.doStringSync(
     `local host = __mori_host

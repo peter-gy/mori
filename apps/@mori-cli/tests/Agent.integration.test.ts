@@ -399,6 +399,7 @@ describe("mori mcp", () => {
       expect(catalog.hosts.map((host) => host.id)).toEqual(
         expect.arrayContaining([
           "mori-compose",
+          "mori-cpp",
           "mori-js",
           "mori-lua",
           "mori-malloy",

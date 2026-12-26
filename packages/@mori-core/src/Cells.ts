@@ -64,7 +64,7 @@ import * as CellFile from "./CellFile.ts";
 import type * as Console from "./Console.ts";
 import * as Engine from "./Engine.ts";
 import * as FileHost from "./FileHost.ts";
-import type * as Graph from "./Graph.ts";
+import * as Graph from "./Graph.ts";
 import * as Host from "./Host.ts";
 import * as Memo from "./Memo.ts";
 import * as Protocol from "./Protocol.ts";
@@ -120,9 +120,18 @@ export interface Done {
   readonly updated: ReadonlyArray<Variable>;
 }
 
+/** A cell of a document with its reading. */
+export interface Part<C extends Cell> {
+  readonly id: string;
+  readonly code: string;
+  readonly cell: C;
+}
+
 /** One execution of a cell's code, or of scratch code. */
 export interface Execution<C extends Cell> {
   readonly executionId: Protocol.ExecutionId;
+  /** The cell, or null for scratch code. */
+  readonly id: string | null;
   /**
    * The run the execution belongs to, which {@link Session.cancel} names. The engine
    * stops the execution at the next {@link Session.interrupt} after the call.
@@ -139,6 +148,8 @@ export interface Execution<C extends Cell> {
   readonly outputs: ReadonlyArray<string>;
   /** Names whose values to compare before and after, to report the ones the code changed. */
   readonly track: ReadonlyArray<string>;
+  /** The JSON of the live values the code declares, by name. */
+  readonly live: ReadonlyMap<string, string>;
 }
 
 /**
@@ -175,6 +186,23 @@ export interface Export {
 export interface Session<C extends Cell> {
   /** The engine version clients show as `marimo_version`, or undefined. */
   readonly version?: string | undefined;
+  /**
+   * Reads all cells of a document together, as {@link Spec.refine} does, with what only
+   * the runtime knows.
+   */
+  readonly refine?:
+    | ((document: ReadonlyArray<Part<C>>) => Effect.Effect<ReadonlyMap<string, C>>)
+    | undefined;
+  /**
+   * Hears which cells of `document` a run is about to evaluate, in order, before the
+   * first of them. An engine that compiles cells together does it once here.
+   */
+  readonly plan?:
+    | ((
+        document: ReadonlyArray<Part<C>>,
+        cells: ReadonlyArray<string>,
+      ) => Effect.Effect<void>)
+    | undefined;
   /** Evaluates an execution. Answers `cancelled` when the engine stopped it. */
   readonly run: (execution: Execution<C>) => Effect.Effect<Done>;
   readonly load: (load: Load<C>) => Effect.Effect<Done>;
@@ -232,6 +260,15 @@ export interface Spec<C extends Cell> {
   readonly comment: string;
   /** Reads one cell's code. It must depend on the code alone. */
   readonly parse: (code: string) => C;
+  /**
+   * Reads all cells of a document together and answers better readings by cell id, for a
+   * language whose cells only make sense together, such as one with types. A cell it
+   * leaves out keeps the reading {@link Spec.parse} gave. A runtime that has a
+   * {@link Session.refine} of its own is asked instead.
+   */
+  readonly refine?:
+    | ((document: ReadonlyArray<Part<C>>) => Effect.Effect<ReadonlyMap<string, C>>)
+    | undefined;
   /**
    * Describes one cell's code for clients. Defaults to the engine's language with no
    * parameters.
@@ -330,6 +367,7 @@ function backendOf<C extends Cell>(
       provided: spec.provided ?? (() => false),
       isPrivate: spec.isPrivate ?? ((name: string) => name.startsWith("_")),
     },
+    refine: spec.refine,
     launch: spec.launch,
     fingerprint,
     onCellChange: run.onCellChange,
@@ -346,12 +384,12 @@ export function implement<C extends Cell>(
   const settled = settle(engine, spec);
   const { parse, fingerprint, describe } = settled;
   const format = CellFile.make(spec.comment);
-  /** The form of a cell, or null for one that does not parse, which its analysis reports. */
-  const formOf = (code: string) => {
+  /** A cell's reading, or undefined for one that does not parse, which its analysis reports. */
+  const readingOf = (code: string) => {
     try {
-      return parse(code).form;
+      return parse(code);
     } catch {
-      return null;
+      return undefined;
     }
   };
 
@@ -388,11 +426,15 @@ export function implement<C extends Cell>(
     forms: {
       ...spec.forms,
       isForm: (code) => {
-        const kind = formOf(code)?.kind;
+        const kind = readingOf(code)?.form?.kind;
 
         return kind === "load" || kind === "export";
       },
-      declares: (code) => formOf(code)?.kind === "live",
+      declares: (code) => {
+        const reading = readingOf(code);
+
+        return reading === undefined ? [] : Graph.livesOf(reading);
+      },
     },
     examples: spec.examples && FileHost.copy(spec.examples),
     requires: spec.requires,

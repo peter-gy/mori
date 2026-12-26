@@ -1,0 +1,320 @@
+/**
+ * One C++ runtime's session: the worker that holds its program, and the build each run
+ * hands it.
+ *
+ * The program of a run is made of the cells it evaluates, the cells whose values live, with
+ * the code that made them, and the rest of the document. It is compiled once per run, and
+ * not at all when no code changed, as when someone moves a slider.
+ *
+ * @module
+ */
+import type * as Cells from "@mori/core/Cells";
+import * as Worker from "@mori/core/Worker";
+import * as Transfer from "@mori/core/Transfer";
+import { Effect, Result } from "effect";
+import * as Compiler from "../Compiler.ts";
+import * as Program from "../Program.ts";
+import * as Reader from "../Reader.ts";
+import type { Task } from "./messages.ts";
+import * as Values from "./values.ts";
+
+const url = new URL("program.ts", import.meta.url);
+
+/** How long a cell may go on after an interrupt. Its values are saved, so not long. */
+const grace = 100;
+
+/** A cell with what the worker gets for it. */
+interface Sent extends Reader.Cell {
+  readonly task?: typeof Task.Type;
+  readonly program?: unknown;
+}
+
+/** The name scratch code goes by in a program, which no cell can have. */
+const scratch = "scratch code";
+
+const same = (
+  left: ReadonlyArray<Compiler.Unit>,
+  right: ReadonlyArray<Compiler.Unit>,
+) =>
+  left.length === right.length &&
+  left.every(({ id, version }, at) => {
+    const other = right[at];
+
+    return other?.id === id && other.version === version;
+  });
+
+/** An import whose data cannot become a C++ value. */
+const refusal = (message: string): Cells.Done => ({
+  updated: [],
+  result: {
+    status: "failed",
+    name: "TransferError",
+    message,
+    traceback: "TransferError: " + message,
+    range: null,
+  },
+});
+
+const cancelled: Cells.Done = { updated: [], result: { status: "cancelled" } };
+
+const definitionOf = (of: Compiler.Build, name: string) =>
+  of.facts.definitions.find((definition) => definition.name === name);
+
+/** Starts the worker of one runtime, which closing the scope stops. */
+export const launch = (context: Cells.Launch<Reader.Cell>) => {
+  void Compiler.warm();
+
+  return start(context);
+};
+
+const start = (context: Cells.Launch<Reader.Cell>) =>
+  Effect.map(
+    Worker.session<Sent>({
+      url,
+      grace,
+      context: { ...context, cells: new Map() },
+      compile: ({ cell }) =>
+        cell.task === undefined
+          ? null
+          : { source: JSON.stringify(cell.task), payload: cell.program },
+    }),
+    (worker): Cells.Session<Reader.Cell> => {
+      /** The program the worker has, and its number. */
+      let adopted: Program.Assembly = {
+        build: null,
+        asked: [],
+        units: [],
+        errors: new Map(),
+        skipped: new Set(),
+      };
+      let serial = 0;
+      let last: { readonly serial: number; readonly of: Program.Assembly } | null =
+        null;
+      /** The code of each cell whose values live. */
+      const live = new Map<string, Program.Part>();
+      let document: ReadonlyArray<Program.Part> = [];
+      let planned: Program.Assembly = adopted;
+
+      const assemble = async (parts: ReadonlyArray<Program.Part>) => {
+        // The same program again needs no compiler, and keeps the worker's build.
+        const asked = Program.membersOf(parts).map(Program.unitOf);
+
+        return adopted.build !== null && same(asked, adopted.asked)
+          ? adopted
+          : Program.assemble(parts, adopted.build?.state ?? Compiler.nowhere);
+      };
+
+      /** Live cells whose values are made of a type or a function that `next` changes. */
+      const outdated = (next: Compiler.Build): ReadonlyArray<string> => {
+        const { build, units } = adopted;
+
+        if (build === null || next === build) {
+          return [];
+        }
+        const before = new Map(units.map(({ id, version }) => [id, version]));
+        const after = new Map(planned.units.map(({ id, version }) => [id, version]));
+
+        return next.facts.uses.flatMap(([user, owner, name]) => {
+          const from = next.facts.cells[owner]?.id ?? "";
+          const id = next.facts.cells[user]?.id ?? "";
+          const [was, is] = [definitionOf(build, name), definitionOf(next, name)];
+
+          return before.get(from) === after.get(from) ||
+            (is?.kind === "variable" && was?.type === is.type)
+            ? []
+            : [id];
+        });
+      };
+
+      /** The declarations of the values that other engines handed over, by name. */
+      const imports = new Map<string, Values.Incoming>();
+      /** A document with the declarations of the imports whose data has arrived. */
+      const resolved = (parts: ReadonlyArray<Program.Part>) =>
+        parts.map((part) => {
+          const { form } = part.cell;
+          const known = form?.kind === "load" ? imports.get(form.name) : undefined;
+
+          return known === undefined ? part : { ...part, code: known.code };
+        });
+      /** The cells the current run evaluates. */
+      let running: ReadonlySet<string> = new Set();
+      const plan = async (extra: ReadonlyArray<Program.Part> = []) => {
+        planned = await assemble([
+          ...resolved(document).map((part) =>
+            running.has(part.id) ? part : (live.get(part.id) ?? part),
+          ),
+          ...extra,
+        ]);
+      };
+
+      /** How often the session was interrupted. */
+      let interrupts = 0;
+      /** Plans within an execution, and tells whether it was interrupted meanwhile. */
+      const planWithin = (extra?: ReadonlyArray<Program.Part>) =>
+        Effect.promise(async () => {
+          const before = interrupts;
+
+          await plan(extra);
+
+          return interrupts !== before;
+        });
+
+      /** Runs the part `id` of the planned program. */
+      const evaluate = Effect.fnUntraced(function* (
+        part: Program.Part,
+        execution: Omit<Cells.Execution<Reader.Cell>, "id" | "cell" | "code">,
+        incoming?: Uint8Array,
+      ) {
+        const { id, cell } = part;
+        const { build, errors } = planned;
+        const [error] = errors.get(id) ?? [];
+
+        if (build === null || !build.facts.cells.some((known) => known.id === id)) {
+          const message = error?.message ?? "The cell is not part of the program";
+
+          return {
+            updated: [],
+            result: {
+              status: "failed",
+              name: "Compile error",
+              message,
+              traceback: message,
+              range: error?.range ?? null,
+            },
+          } satisfies Cells.Done;
+        }
+        if (last?.of !== planned) {
+          serial += 1;
+          last = { serial, of: planned };
+        }
+        const drop = outdated(build);
+        const program = {
+          serial: last.serial,
+          build,
+          versions: planned.units.map((unit) => [unit.id, unit.version] as const),
+        };
+        const done = yield* worker.run({
+          ...execution,
+          id,
+          code: part.code,
+          cell: {
+            ...cell,
+            task: {
+              cell: id,
+              drop,
+              lives: cell.lives.flatMap(({ name, label }) => {
+                const json = execution.live.get(name);
+
+                return json === undefined ? [] : [[label, name, json] as const];
+              }),
+              fill: incoming === undefined ? null : (cell.defs[0] ?? null),
+            },
+            program: incoming === undefined ? program : { ...program, incoming },
+          },
+        });
+
+        for (const gone of drop) {
+          live.delete(gone);
+        }
+        adopted = planned;
+        if (done.result.status === "succeeded" && id !== scratch) {
+          live.set(id, part);
+        } else {
+          live.delete(id);
+        }
+
+        return done;
+      });
+
+      const run = Effect.fnUntraced(function* (
+        execution: Cells.Execution<Reader.Cell>,
+      ) {
+        // The part as the document has it. The compiler's reading of the same code could
+        // put the cells in another order, which would be another program.
+        const part = document.find(
+          ({ id, code }) => id === execution.id && code === execution.code,
+        ) ?? {
+          id: execution.id ?? scratch,
+          code: execution.code,
+          cell: execution.cell,
+        };
+
+        if (execution.id === null) {
+          running = new Set();
+          // The worker knows nothing of the execution yet, so it cannot be interrupted.
+          if (yield* planWithin([part])) {
+            return cancelled;
+          }
+        }
+
+        return yield* evaluate(part, execution);
+      });
+
+      /** Declares an import with the type of its data and fills it. */
+      const load = Effect.fnUntraced(function* (request: Cells.Load<Reader.Cell>) {
+        const { name, cell, text } = request;
+        const decoded = Transfer.decode(text);
+
+        if (Result.isFailure(decoded)) {
+          return refusal(decoded.failure);
+        }
+        const incoming = Values.declare(name, decoded.success, Reader.isName);
+
+        if (typeof incoming === "string") {
+          return refusal(`${name} cannot become a C++ value. ${incoming}`);
+        }
+        const known = imports.get(name);
+        const id = document.find((part) => part.cell.defs.includes(name))?.id;
+
+        if (id === undefined) {
+          return refusal(`No cell imports ${name}`);
+        }
+        imports.set(name, incoming);
+        // Cells that use the value compile once its type is known, and again if it changes.
+        if (known?.code !== incoming.code && (yield* planWithin())) {
+          return cancelled;
+        }
+
+        return yield* evaluate(
+          { id, code: incoming.code, cell },
+          {
+            executionId: request.executionId,
+            token: request.token,
+            label: name,
+            inputs: [],
+            outputs: [name],
+            track: [],
+            live: new Map(),
+          },
+          incoming.bytes,
+        );
+      });
+
+      return {
+        ...worker,
+        run,
+        load,
+        interrupt: Effect.suspend(() => {
+          interrupts += 1;
+
+          return worker.interrupt ?? Effect.void;
+        }),
+        refine: (parts) =>
+          Effect.promise(async () =>
+            Program.readings(parts, await assemble(resolved(parts))),
+          ),
+        plan: (parts, cells) =>
+          Effect.promise(async () => {
+            document = parts;
+            running = new Set(cells);
+            await plan();
+          }),
+      };
+    },
+  );
+
+/** Reads a document that no runtime holds. */
+export const refine = (parts: ReadonlyArray<Program.Part>) =>
+  Effect.promise(async () =>
+    Program.readings(parts, await Program.assemble(parts, Compiler.nowhere)),
+  );

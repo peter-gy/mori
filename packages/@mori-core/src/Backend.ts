@@ -43,7 +43,7 @@
  *
  * @module
  */
-import type { Binding } from "@mori/protocol/Bindings";
+import type { Declaration } from "@mori/protocol/Bindings";
 import type * as Relations from "@mori/protocol/Relations";
 import type * as Syntax from "@mori/protocol/Syntax";
 import type { ReadResult } from "./Value.ts";
@@ -98,9 +98,7 @@ export type Event = Data.TaggedEnum<{
   Running: {
     readonly runtimeId: Protocol.RuntimeId;
     /** Writable values and defaults for this runtime, declared when it first becomes ready. */
-    readonly bindings?:
-      | ReadonlyArray<Pick<Binding, "id" | "value" | "control">>
-      | undefined;
+    readonly bindings?: ReadonlyArray<Declaration> | undefined;
     /** The engine version clients show as `marimo_version`. */
     readonly version?: string | null | undefined;
   };

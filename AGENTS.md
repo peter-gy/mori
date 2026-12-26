@@ -20,6 +20,12 @@ Setup fetches the GitHub revision in the `marimo` field in [package.json](packag
 builds marimo's host protocol and client packages with the pnpm version that checkout
 declares, copies them into [vendor](vendor/), and installs workspace dependencies.
 
+Setup also builds the compiler of the C++ engine into `vendor/cpp`, from a pinned release
+of FTLC and the patches in [compiler](packages/@mori-cpp/compiler). To change the compiler,
+apply the patches to a checkout of that release with one commit each, change the commit a
+fix belongs to, and write the patches again with `git diff`. [cpp.ts](scripts/cpp.ts)
+builds the result.
+
 ## Local marimo checkout
 
 Run setup with `MARIMO_CHECKOUT` to build the vendored packages from a local checkout.

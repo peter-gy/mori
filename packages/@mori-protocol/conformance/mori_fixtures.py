@@ -68,6 +68,23 @@ PROGRAMS: dict[str, dict[str, str]] = {
         "long": 'local long = string.rep("x", 20000)\nlong',
         "binding": "local rate = mori.live(0.5, { min = 0, max = 1, step = 0.1 })",
     },
+    "cpp": {
+        "value": "auto price = 17;",
+        "table": (
+            "struct Row { int a; string b; };\n"
+            'vector<Row> rows = {{1, "x"}, {2, "y"}};\nrows'
+        ),
+        "sparse": (
+            "struct Sparse { optional<int> a; string b; };\n"
+            'vector<Sparse> sparse = {{2, "Two"}, {nullopt, "None"}, {10, "Ten"}};\nsparse'
+        ),
+        "wide": (
+            "struct Wide { int n; string text; };\nvector<Wide> wide;\n"
+            "for (int n = 0; n < 6; n++) wide.push_back({n, string(1 << 20, 'x')});\nwide"
+        ),
+        "long": "auto text = string(20000, 'x');\ntext",
+        "binding": 'auto rate = slider("Rate", 0, 1, 0.5, 0.1);',
+    },
     "sql": {
         "value": "price = 17",
         "table": "SELECT 1 AS a, 'x' AS b UNION ALL SELECT 2, 'y' ORDER BY a",

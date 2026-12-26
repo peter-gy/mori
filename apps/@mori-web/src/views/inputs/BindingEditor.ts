@@ -157,7 +157,7 @@ export const BindingEditor = Editor.make({
             Sent.SentMessage.ChangedValue({
               target,
               place,
-              label: binding.id,
+              label: binding.label ?? binding.id,
               value: next,
               whole: null,
               seen,
@@ -240,7 +240,9 @@ export const BindingEditor = Editor.make({
       h.props.binding,
     );
     const disabled = !h.props.writable || retired;
-    const { control, id } = binding;
+    const { control, label: said } = binding;
+    /** What people call the value: the author's words, or its name in the code. */
+    const called = said ?? binding.id;
     const seen = revisionOf(binding);
     const typed = model.draft?.text ?? refusedText(binding, refused);
     const error =
@@ -257,7 +259,7 @@ export const BindingEditor = Editor.make({
         case "boolean":
           return h.input
             .class("input-switch")
-            .attrs({ type: "checkbox", role: "switch", "aria-label": id })
+            .attrs({ type: "checkbox", role: "switch", "aria-label": called })
             .checked(value === true)
             .disabled(disabled || !h.props.ready)
             .on("change", ({ checked }) => Message.Committed({ seen, value: checked }));
@@ -272,7 +274,7 @@ export const BindingEditor = Editor.make({
           const entry = h.textarea
             .attrs({
               rows: control.kind === "text" ? "1" : "3",
-              "aria-label": id,
+              "aria-label": called,
               ...literalText,
             })
             .value(text)
@@ -304,7 +306,9 @@ export const BindingEditor = Editor.make({
     const problem =
       error !== null &&
       h.p.class("binding-error").attr("role", "alert").children(error);
-    const name = h.span.class("binding-name md-mono").children(id);
+    const name = h.span
+      .class(said === undefined ? "binding-name md-mono" : "binding-name")
+      .children(called);
 
     if (control.kind === "number" && typeof value === "number") {
       const { min, max, step } = control;
@@ -314,7 +318,7 @@ export const BindingEditor = Editor.make({
         const next = NumberGrid.advance(now, step, direction, min, max);
         return Nudge(h, {
           key: direction === 1 ? "up" : "down",
-          props: { label: id, direction, disabled: blocked || next === now },
+          props: { label: called, direction, disabled: blocked || next === now },
           onEmit: {
             Pressed: () => Message.Committed({ seen, value: next }),
             Held: () => Message.Stepped({ direction }),
@@ -332,7 +336,7 @@ export const BindingEditor = Editor.make({
                 NumberControl(h, {
                   key: "value",
                   props: {
-                    label: id,
+                    label: called,
                     value: now,
                     min,
                     max,
@@ -348,13 +352,13 @@ export const BindingEditor = Editor.make({
                 h.div.class("binding-slide").children(
                   nudge(-1),
                   Slider(h, {
-                    props: { label: id, value: now, min, max, step, seen, blocked },
+                    props: { label: called, value: now, min, max, step, seen, blocked },
                     onEmit: { Moved: Message.Moved, Committed: Message.Committed },
                   }),
                   nudge(1),
                 ),
               ]
-            : h.output.attr("aria-label", id).children(String(value)),
+            : h.output.attr("aria-label", called).children(String(value)),
           h.div
             .class("binding-range")
             .children(

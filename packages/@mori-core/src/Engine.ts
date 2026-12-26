@@ -118,6 +118,13 @@ export interface Options {
   readonly spool?: Transfer.Spool | undefined;
 }
 
+/** A runtime binding that a cell declares. */
+export interface Declares {
+  readonly name: string;
+  /** Whether the cell's other code reads it, so the cell runs again when it changes. */
+  readonly read: boolean;
+}
+
 /** How a composite host writes an engine's import and export cells. */
 export interface Forms {
   /** Whether `name` can be bound and read in the engine's cells. */
@@ -128,8 +135,8 @@ export interface Forms {
   readonly export: (name: string) => string;
   /** Whether a cell's code is an import or an export, which only the composite writes. */
   readonly isForm: (code: string) => boolean;
-  /** Whether a cell's code declares a runtime binding, which a runtime reads as it starts. */
-  readonly declares: (code: string) => boolean;
+  /** The runtime bindings a cell's code declares, which a runtime reads as it starts. */
+  readonly declares: (code: string) => ReadonlyArray<Declares>;
 }
 
 /** A program an engine needs on the machine, such as `Rscript`. */

@@ -72,7 +72,7 @@ The host's, engines', project's, and notebook's guidance follows. Where two disa
  */
 export const connect = {
   about:
-    "These tools read and change the notebooks that mori and marimo hosts serve on this machine: SQL, JavaScript, Lua, Malloy, Hurl (HTTP requests), R, Python (marimo), and composite notebooks that mix them. People may be working in the same notebooks, so change them only through these tools.",
+    "These tools read and change the notebooks that mori and marimo hosts serve on this machine: SQL, JavaScript, C++, Lua, Malloy, Hurl (HTTP requests), R, Python (marimo), and composite notebooks that mix them. People may be working in the same notebooks, so change them only through these tools.",
   start:
     "Call catalog for the hosts and their notebooks, then notebook_read for one notebook, which leads with the guidance for it. Read that before your first change. catalog (`guide`) returns the same guidance on its own.",
 };
