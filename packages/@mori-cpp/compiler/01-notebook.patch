@@ -273,7 +273,7 @@ index 0000000000000000000000000000000000000000..314ab4410e8d37530effe83f444625a1
 +
 +}
 diff --git a/src/front/parse_decls.cpp b/src/front/parse_decls.cpp
-index b1fa54aa51e0edeb4c4ca9138fd07ef9083db9b3..3f50fb2b3319bf499b98d0a938fb0fc0049323dd 100644
+index b1fa54aa51e0edeb4c4ca9138fd07ef9083db9b3..0ba7509578cd420d08f55c1b24c55cc36f3d8e72 100644
 --- a/src/front/parse_decls.cpp
 +++ b/src/front/parse_decls.cpp
 @@ -5518,6 +5518,7 @@ void Parser::top_level() {
@@ -284,7 +284,45 @@ index b1fa54aa51e0edeb4c4ca9138fd07ef9083db9b3..3f50fb2b3319bf499b98d0a938fb0fc0
      if (is(Tok::Ident) && pos_ >= user_start_) {
          u32 sym = peek().sym;
          if ((sym == sym_imported_ || sym == sym_import_) && import_decl()) return;
-@@ -6922,7 +6923,8 @@ void Parser::static_dtor_only(Var* g, usize n_objs, SrcLoc loc, bool lazy, bool
+@@ -6846,7 +6847,7 @@ void Parser::static_member_definition(Var* g, SrcLoc dloc, bool lazy) {
+ 
+ bool Parser::constant_initialization(Var* g, Expr*& c) {
+     Type* ty = g->ty;
+-    bool dtor = ty->is_class() && destroy_runs_code(ty);
++    bool dtor = ty->is_class() && static_needs_dtor(ty);
+     if (!cxx() || !ty->is_class() || !ty->sd || (dtor && g->tls) || ty->sd->polymorphic || !ty->sd->vbases.empty())
+         return false;
+     ce_no_ptr_int_ = true;
+@@ -6872,9 +6873,15 @@ Expr* Parser::constinit_dynamic(Var* g, Expr* c, SrcLoc loc) {
+     fatal(loc, "'constinit' variable '{}' does not have a constant initializer", name);
+ }
+ 
++// The end of a program gives all memory back, so there only a destructor that does something else counts. A cell runs
++// again and again in one program, so there what holds memory has to give it back.
++bool Parser::static_needs_dtor(Type* t) {
++    return Notebook::on && current_cell() >= 0 ? elem_needs_dtor(t->elem()) : destroy_runs_code(t);
++}
++
+ Expr* Parser::register_static_dtor(Var* g, Expr* c, SrcLoc loc) {
+     Type* et = g->ty->elem();
+-    if (!destroy_runs_code(g->ty)) return c;
++    if (!static_needs_dtor(g->ty)) return c;
+     if (in_runtime() && et->is_class() && (derives_from_named(et, "ios_base") || derives_from_named(et, "basic_streambuf")))
+         return c;
+     if (!static_seq_) static_seq_ = new_global("__ftl_static_seq", long_type);
+@@ -6912,17 +6919,18 @@ bool Parser::constant_init(Expr* e) {
+ void Parser::static_dtor_only(Var* g, usize n_objs, SrcLoc loc, bool lazy, bool was_ref) {
+     if (!cxx() || in_runtime() || !g || !g->global || g->alias || g->const_agg || static_objs_.size() > n_objs) return;
+     Type* et = g->ty->elem();
+-    if (!et->is_struct()) return;
++    if (!et->is_struct() && !(Notebook::on && vec_needs_dtor(et))) return;
+     for (const StaticObj& so : static_objs_)
+         if (so.obj == g) return;
+-    if (!destroy_runs_code(g->ty)) return;
++    if (!static_needs_dtor(g->ty)) return;
+     Override saved(fn_, global_init_func());
+     push_static_init(g, register_static_dtor(g, cast(int_lit(0, int_type, loc), void_type), loc), loc, lazy, was_ref);
+ }
  
  void Parser::to_static(Var* v, Func* f, const String& prefix) {
      std::erase(f->locals, v), std::erase(temps_, v);
@@ -294,6 +332,15 @@ index b1fa54aa51e0edeb4c4ca9138fd07ef9083db9b3..3f50fb2b3319bf499b98d0a938fb0fc0
      v->global = true, v->is_temp = false, v->data.assign(v->ty->size, 0);
      prog_.globals.push_back(v);
  }
+@@ -7416,7 +7424,7 @@ void Parser::global_var_init(u32 name, Type* ty, DeclSpec& ds, SrcLoc loc) {
+         if (init && !paren) check_owning_init(ty, init, OwnInit::Copy);
+         if (Expr* c = paren ? owning_ctor(g, args, loc) : init ? assign(var_ref(g, loc), init) : nullptr)
+             global_init_->body->list().push_back(expr_stmt(c, loc));
+-        if (Expr* d = ty->is_vector() && !g->tls ? register_static_dtor(g, nullptr, loc) : nullptr)
++        if (Expr* d = (ty->is_vector() || Notebook::on) && !g->tls ? register_static_dtor(g, nullptr, loc) : nullptr)
+             global_init_->body->list().push_back(expr_stmt(d, loc));
+         return;
+     }
 diff --git a/src/front/parse_stmts.cpp b/src/front/parse_stmts.cpp
 index bd8d7f264f9107035fe9e7703a55dc1179e676c5..528ba86e55042c293a722c7a89e6408315456e58 100644
 --- a/src/front/parse_stmts.cpp
@@ -356,7 +403,7 @@ index d4c9fed5bab2a976390444e73b2c39df495ea55a..56d6d385b5fa8987e0b4fb5a3dd731ba
          if (more) drain_lazy();
      }
 diff --git a/src/front/parser_impl.h b/src/front/parser_impl.h
-index 51301dbeaab79500309878b440f9aaa8312bf4dc..56b58b31e7476754ed6e0e149ef47a9255c0bda3 100644
+index 51301dbeaab79500309878b440f9aaa8312bf4dc..54b8945a59a7bf7e637ddfd4c3a6c35399c57127 100644
 --- a/src/front/parser_impl.h
 +++ b/src/front/parser_impl.h
 @@ -639,6 +639,19 @@ class Parser {
@@ -391,7 +438,15 @@ index 51301dbeaab79500309878b440f9aaa8312bf4dc..56b58b31e7476754ed6e0e149ef47a92
      usize poly_unit_start_ = 0;
      bool unit_member_defs_ = false;
      UnorderedSet<const Func*> unit_end_made_;
-@@ -2354,6 +2372,7 @@ class Parser {
+@@ -1521,6 +1539,7 @@ class Parser {
+     bool vec_needs_dtor(Type* t);
+     bool elem_needs_dtor(Type* t);
+     bool destroy_runs_code(Type* t);
++    bool static_needs_dtor(Type* t);
+     bool brings_program_code(Type* t, u32 depth);
+     Expr* destroy_any(Expr* obj);
+     void method_body(Func* f, Vec<Var*>& params, Type* cls);
+@@ -2354,6 +2373,7 @@ class Parser {
          g->global = true;
          g->data.assign(ty->size, 0);
          prog_.globals.push_back(g);
@@ -399,7 +454,7 @@ index 51301dbeaab79500309878b440f9aaa8312bf4dc..56b58b31e7476754ed6e0e149ef47a92
          return g;
      }
      Stmt* static_local(u32 name, Type* ty, SrcLoc loc, const DeclSpec& ds, u8& dcv, Type*& auto_first);
-@@ -5240,6 +5259,7 @@ class Parser {
+@@ -5240,6 +5260,7 @@ class Parser {
      u32 sym_export_ = interner().intern("export"), sym_ftl_alignas_ = interner().intern("__ftl_alignas");
      u32 sym_likely_mark_ = interner().intern("__ftl_likely"), sym_tu_end_ = interner().intern("__ftl_tu_end");
      u32 sym_unlikely_mark_ = interner().intern("__ftl_unlikely"), sym_imported_ = interner().intern("__ftlimp");

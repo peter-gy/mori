@@ -54,7 +54,7 @@ index 95c66586d04dcdfbbe092e929cc0a8b9c731b6f5..688d1775bfcfe93def6f1521acfd394b
      Notebook::definitions.push_back({cell, sym, what, loc.line, loc.col, kind == EntryKind::Var ? p : nullptr, String(), -1, -1});
  }
 diff --git a/src/front/parse_decls.cpp b/src/front/parse_decls.cpp
-index 3f50fb2b3319bf499b98d0a938fb0fc0049323dd..1e9ba12828625f8af5949cf3891d592fdbbb44d5 100644
+index 0ba7509578cd420d08f55c1b24c55cc36f3d8e72..f0f31fe6b3ed5f64efd9d285f32b67af9aac5a4a 100644
 --- a/src/front/parse_decls.cpp
 +++ b/src/front/parse_decls.cpp
 @@ -1526,7 +1526,8 @@ Type* Parser::struct_spec() {
@@ -102,8 +102,8 @@ index 3f50fb2b3319bf499b98d0a938fb0fc0049323dd..1e9ba12828625f8af5949cf3891d592f
              if (!e || e->kind != EntryKind::Var) fatal(loc, "invalid structured binding declaration");
              Override sv(fn_, global_init_func());
              decl_internal_ = ds.is_static;
-@@ -6878,7 +6880,7 @@ Expr* Parser::register_static_dtor(Var* g, Expr* c, SrcLoc loc) {
-     if (!destroy_runs_code(g->ty)) return c;
+@@ -6884,7 +6886,7 @@ Expr* Parser::register_static_dtor(Var* g, Expr* c, SrcLoc loc) {
+     if (!static_needs_dtor(g->ty)) return c;
      if (in_runtime() && et->is_class() && (derives_from_named(et, "ios_base") || derives_from_named(et, "basic_streambuf")))
          return c;
 -    if (!static_seq_) static_seq_ = new_global("__ftl_static_seq", long_type);
@@ -134,7 +134,7 @@ index 528ba86e55042c293a722c7a89e6408315456e58..fbae47aef409c3fc01be7603de2cee83
              Stmt* group = block_of({s}, loc);
              Var* hv = static_cast<Var*>(e->p);
 diff --git a/src/front/parser_impl.h b/src/front/parser_impl.h
-index 2c32ceb607bd793a09398a745665a45df104d613..3562d27f6ecb5e1d9ca0b20fcdde8a1332eac3d3 100644
+index f6517540fd3f7bec7d036b5492c39c2495b8b37c..a6432f19c73308846638758b0285e6cddc4d72e9 100644
 --- a/src/front/parser_impl.h
 +++ b/src/front/parser_impl.h
 @@ -655,6 +655,14 @@ class Parser {
