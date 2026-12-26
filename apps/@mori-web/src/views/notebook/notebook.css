@@ -1171,17 +1171,18 @@
   text-underline-offset: 3px;
 }
 
-/* It lies in the gap below the cell, so nothing moves when it comes or goes. */
+/* It lies in the gap below the cell, above the caption of the next one, so nothing moves
+   when it comes or goes. */
 .nb-mistake {
   position: absolute;
-  top: calc(100% + 6px);
+  top: calc(100% + 1px);
   left: 0;
   right: 0;
   margin: 0;
   overflow: hidden;
   color: var(--tone-failed);
   font-size: var(--text-caption);
-  line-height: 20px;
+  line-height: 15px;
   text-overflow: ellipsis;
   white-space: nowrap;
   pointer-events: none;
