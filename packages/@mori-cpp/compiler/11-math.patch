@@ -1,0 +1,94 @@
+Math: the host's functions
+
+diff --git a/src/front/cells.cpp b/src/front/cells.cpp
+index 1692f80beb56acf9543972b40cf34b1bde5c5ab2..8e1bd9737a6ae68bd50f0ac3e88ac81f01018279 100644
+--- a/src/front/cells.cpp
++++ b/src/front/cells.cpp
+@@ -209,14 +209,18 @@ void Parser::define_cell_drops() {
+         Notebook::cells[c].drop = func_id(drop, drop->ty);
+     }
+     static_objs_.clear();
+-    // The layer below the library, in the size a notebook needs.
+-    for (auto [name, small] : {Pair<const char*, const char*>{"__ftl_syscall", "__mori_syscall"}, {"__ftl_wasi_init", "__mori_start"}}) {
+-        Func *whole = runtime_func(name), *own = runtime_func(small);
+-        if (!whole || !own) fatal("internal: the library lacks '{}'", small);
++    // The layer below the library, in the size a notebook needs, and the host's mathematics.
++    auto swap = [&](const char* name, const char* with, bool always) {
++        Func *whole = runtime_func(name), *own = runtime_func(with);
++        if (!whole || !own) fatal("internal: the library lacks '{}'", with);
++        if (!always && !whole->referenced) return;
+         use(whole), use(own);
+         drain_lazy();
+         whole->body = own->body, whole->params = own->params, whole->locals = own->locals;
+-    }
++    };
++    swap("__ftl_syscall", "__mori_syscall", true), swap("__ftl_wasi_init", "__mori_start", true);
++    for (const char* name : {"sin", "cos", "tan", "asin", "acos", "atan", "exp", "expm1", "log", "log2", "log10", "log1p", "sinh", "cosh", "tanh", "cbrt", "pow", "atan2", "hypot"})
++        swap(name, ("__mori_" + String(name)).c_str(), false);
+     for (Notebook::Definition& d : Notebook::definitions) {
+         Var* v = static_cast<Var*>(d.variable);
+         if (!v || !(v->global || v->bf) || v->ty->kind == TypeKind::Void) continue;
+diff --git a/src/front/parser.cpp b/src/front/parser.cpp
+index 48af0f4962e393d723c1c7cea3e6198981336486..3454b925942f29a59db2538da446805dff9ee57d 100644
+--- a/src/front/parser.cpp
++++ b/src/front/parser.cpp
+@@ -103,7 +103,7 @@ Program Parser::run() {
+         drain_lazy();
+     }
+     if (auto s = runtime_.find("sin"), c = runtime_.find("cos");
+-        s != runtime_.end() && c != runtime_.end() && s->second->referenced && c->second->referenced) {
++        !Notebook::on && s != runtime_.end() && c != runtime_.end() && s->second->referenced && c->second->referenced) {
+         prog_.roots.push_back(rt(HookId::rt_sincos2));
+         drain_lazy();
+     }
+diff --git a/src/rt/os/wasi.c b/src/rt/os/wasi.c
+index 8aa969f72acc8e73543b35626717cd94cd3ae3a5..efbf4e0c79998efe46c017feab07b459938f3c67 100644
+--- a/src/rt/os/wasi.c
++++ b/src/rt/os/wasi.c
+@@ -61,6 +61,46 @@ __MORI(size) uint32_t __mori_host_size(uint32_t name, uint32_t size);
+ __MORI(fetch) void __mori_host_fetch(uint32_t into);
+ __MORI(fault) void __mori_host_fault(uint32_t text, uint32_t size);
+ __MORI(no_function) void __mori_host_no_function(uint32_t number);
++// WebAssembly has no fused multiply-add, and the library computes one in software for the last bit of these. The
++// host's own are native code and more than ten times as fast.
++__MORI(sin) double __mori_host_sin(double x);
++double __mori_sin(double x) { return __mori_host_sin(x); }
++__MORI(cos) double __mori_host_cos(double x);
++double __mori_cos(double x) { return __mori_host_cos(x); }
++__MORI(tan) double __mori_host_tan(double x);
++double __mori_tan(double x) { return __mori_host_tan(x); }
++__MORI(asin) double __mori_host_asin(double x);
++double __mori_asin(double x) { return __mori_host_asin(x); }
++__MORI(acos) double __mori_host_acos(double x);
++double __mori_acos(double x) { return __mori_host_acos(x); }
++__MORI(atan) double __mori_host_atan(double x);
++double __mori_atan(double x) { return __mori_host_atan(x); }
++__MORI(exp) double __mori_host_exp(double x);
++double __mori_exp(double x) { return __mori_host_exp(x); }
++__MORI(expm1) double __mori_host_expm1(double x);
++double __mori_expm1(double x) { return __mori_host_expm1(x); }
++__MORI(log) double __mori_host_log(double x);
++double __mori_log(double x) { return __mori_host_log(x); }
++__MORI(log2) double __mori_host_log2(double x);
++double __mori_log2(double x) { return __mori_host_log2(x); }
++__MORI(log10) double __mori_host_log10(double x);
++double __mori_log10(double x) { return __mori_host_log10(x); }
++__MORI(log1p) double __mori_host_log1p(double x);
++double __mori_log1p(double x) { return __mori_host_log1p(x); }
++__MORI(sinh) double __mori_host_sinh(double x);
++double __mori_sinh(double x) { return __mori_host_sinh(x); }
++__MORI(cosh) double __mori_host_cosh(double x);
++double __mori_cosh(double x) { return __mori_host_cosh(x); }
++__MORI(tanh) double __mori_host_tanh(double x);
++double __mori_tanh(double x) { return __mori_host_tanh(x); }
++__MORI(cbrt) double __mori_host_cbrt(double x);
++double __mori_cbrt(double x) { return __mori_host_cbrt(x); }
++__MORI(pow) double __mori_host_pow(double x, double y);
++double __mori_pow(double x, double y) { return __mori_host_pow(x, y); }
++__MORI(atan2) double __mori_host_atan2(double x, double y);
++double __mori_atan2(double x, double y) { return __mori_host_atan2(x, y); }
++__MORI(hypot) double __mori_host_hypot(double x, double y);
++double __mori_hypot(double x, double y) { return __mori_host_hypot(x, y); }
+ void __mori_failed(const char* type, long type_size, const char* what, long what_size) {
+   __mori_host_failed((uint32_t)(uintptr_t)type, (uint32_t)type_size, (uint32_t)(uintptr_t)what, (uint32_t)what_size);
+ }

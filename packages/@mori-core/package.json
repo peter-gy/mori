@@ -25,6 +25,7 @@
     "./LocalHosts": "./src/LocalHosts.ts",
     "./Memo": "./src/Memo.ts",
     "./Notebook": "./src/Notebook.ts",
+    "./Png": "./src/Png.ts",
     "./Protocol": "./src/Protocol.ts",
     "./Records": "./src/Records.ts",
     "./Retained": "./src/Retained.ts",

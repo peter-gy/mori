@@ -7,6 +7,7 @@
  *
  * @module
  */
+import * as Png from "@mori/core/Png";
 import * as Chart from "@mori/design/Chart";
 import * as Plot from "@mori/design/Plot";
 import { present, renderColumns } from "@mori/relations/Html";
@@ -31,6 +32,12 @@ export type Item =
   | { readonly kind: "value"; readonly value: Values.Value }
   | { readonly kind: "stat"; readonly label: string; readonly text: string }
   | { readonly kind: "md" | "html" | "svg"; readonly text: string }
+  | {
+      readonly kind: "image";
+      readonly width: number;
+      readonly height: number;
+      readonly pixels: Uint8Array;
+    }
   | Drawing;
 
 /** Reads an item as the program wrote it. */
@@ -47,6 +54,8 @@ export function read(bytes: Uint8Array): Item {
     case "html":
     case "svg":
       return { kind, text: from.text() };
+    case "image":
+      return { kind, width: from.count(), height: from.count(), pixels: from.rest() };
     case "plot": {
       const name = from.text();
 
@@ -137,6 +146,10 @@ const page = (body: string) => ({
 const markdown = (text: string) =>
   `<div class="markdown">${marked.parse(text, { async: false })}</div>`;
 
+/** An image in a hurry: a slider that draws one waits for this. */
+const png = ({ width, height, pixels }: Extract<Item, { kind: "image" }>) =>
+  Png.encode(width, height, pixels, 1).toString("base64");
+
 /** An item among others. */
 function part(item: Item): string {
   switch (item.kind) {
@@ -151,6 +164,8 @@ function part(item: Item): string {
     case "html":
     case "svg":
       return `<div>${item.text}</div>`;
+    case "image":
+      return `<div><img alt="Drawing" src="data:image/png;base64,${png(item)}" style="display:block;max-width:100%;height:auto"></div>`;
     case "plot":
       return `<div>${drawing(item)}</div>`;
   }
@@ -184,6 +199,8 @@ export function output(shown: ReadonlyArray<Item>) {
       return { output: { mimetype: "text/html", data: only.text } };
     case "svg":
       return { output: { mimetype: "image/svg+xml", data: only.text } };
+    case "image":
+      return { output: { mimetype: "image/png", data: png(only) } };
     case "plot":
       return { output: { mimetype: "image/svg+xml", data: drawing(only) } };
   }
