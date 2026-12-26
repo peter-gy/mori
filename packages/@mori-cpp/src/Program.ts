@@ -59,6 +59,30 @@ const owners = (parts: ReadonlyArray<Part>) => {
   return found;
 };
 
+/** How many cells to remember something of. Without it a build takes a few more compiles. */
+const enough = 10_000;
+
+/**
+ * The names of other cells that each cell used when it last compiled, by its id.
+ *
+ * The reader takes a name that a cell also gives to a member or a parameter for that one,
+ * so without this an edit would first compile the cells in an order that fails.
+ */
+const used = new Map<string, ReadonlySet<string>>();
+
+/** Remembers the names that the cells of a build use. */
+function learn({ cells, uses }: Compiler.Build["facts"]) {
+  if (used.size > enough) {
+    used.clear();
+  }
+  for (const [at, { id }] of cells.entries()) {
+    used.set(
+      id,
+      new Set(uses.flatMap(([user, , name]) => (user === at ? [name] : []))),
+    );
+  }
+}
+
 /** For a cell, the cells that the compiler found it needs, which the reader did not see. */
 type Needs = ReadonlyMap<string, ReadonlySet<string>>;
 
@@ -78,7 +102,12 @@ function order(parts: ReadonlyArray<Part>, found: Needs = new Map()): Array<Part
       return;
     }
     placed.add(part.id);
-    const mentioned = part.cell.reads.map((name) => owner.get(name) ?? "");
+    const learned = [...(used.get(part.id) ?? [])].filter((name) =>
+      part.cell.mentions.has(name),
+    );
+    const mentioned = [...part.cell.reads, ...learned].map(
+      (name) => owner.get(name) ?? "",
+    );
 
     for (const id of [...(found.get(part.id) ?? []), ...mentioned]) {
       const needed = byId.get(id);
@@ -111,9 +140,6 @@ function character(line: string, column: number): number {
 /** The versions of cells that were part of a program that compiled. */
 const proven = new Set<string>();
 
-/** How many versions to remember. Without them an error takes a few more compiles. */
-const enough = 10_000;
-
 const errorsOf = (outcome: Compiler.Outcome) =>
   outcome.kind === "built"
     ? []
@@ -135,7 +161,7 @@ function neededBy(
       return;
     }
     needed.add(next);
-    part.cell.reads.forEach((name) => {
+    [...part.cell.reads, ...(used.get(next) ?? [])].forEach((name) => {
       visit(owner.get(name) ?? "");
     });
     found.get(next)?.forEach(visit);
@@ -302,8 +328,16 @@ export async function assemble(
       for (const { version } of units) {
         proven.add(version);
       }
+      learn(outcome.facts);
 
-      return { build: outcome, asked, units, errors, skipped };
+      // What was learned can change the order in which the same cells are asked for.
+      return {
+        build: outcome,
+        asked: membersOf(parts).map(unitOf),
+        units,
+        errors,
+        skipped,
+      };
     }
     // A name that is not there yet can belong to a cell further down.
     let moved = false;

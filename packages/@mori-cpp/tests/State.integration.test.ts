@@ -122,6 +122,27 @@ Vitest.describe("the memory of a C++ notebook", () => {
     }
   });
 
+  Vitest.it("compiles once for an edit, also when cells share a word", async () => {
+    // The member hides from the reader that the first cell uses the variable.
+    const { notebook, close } = await start({
+      reads: "struct Row { int years; };\nRow row = {(int)years.size()};\nrow.years",
+      makes: "vector<int> years = {1, 2, 3};",
+    });
+
+    try {
+      await notebook.run("makes", "reads");
+      Vitest.expect(await shown(notebook, "reads")).toBe("3");
+      const before = Compiler.compiled();
+
+      await notebook.replace("makes", "vector<int> years = {1, 2, 3, 4};");
+      await notebook.run("makes", "reads");
+      Vitest.expect(await shown(notebook, "reads")).toBe("4");
+      Vitest.expect(Compiler.compiled()).toBe(before + 1);
+    } finally {
+      await close();
+    }
+  });
+
   Vitest.it("follows a slider that moves while its own cell computes", async () => {
     const { host, notebook, close } = await start({
       both: `auto side = slider("Side", 0, 100);
