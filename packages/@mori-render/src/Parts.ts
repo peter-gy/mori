@@ -1,0 +1,70 @@
+/**
+ * Draws the numbers and charts of an output that the host describes as data.
+ *
+ * The page draws them itself rather than in a frame, so they update in place, a person can
+ * take hold of them, and no HTML of a cell can pass for one.
+ *
+ * @module
+ */
+import type { View } from "effect/ui";
+import type { Html } from "effect/ui/html";
+import type { Scope } from "effect";
+import * as Plot from "@mori/design/Plot";
+import type * as Results from "@mori/protocol/Results";
+
+type Content<M> = View.Content<M, Scope.Scope>;
+type Part<Kind extends Results.Part["kind"]> = Extract<Results.Part, { kind: Kind }>;
+
+/** Draws parts in another way, such as with handles to move them, or not when null. */
+export interface Around<M> {
+  readonly number?: (part: Part<"number">, at: number) => Content<M> | null;
+  readonly chart?: (part: Part<"chart">, at: number) => Content<M> | null;
+}
+
+/** The drawing of a chart as an image that scales with its box. */
+export const ChartImage = <M>(
+  h: Html.H<M>,
+  part: Results.Chart,
+  { svg, width, height }: Plot.Drawn,
+) =>
+  h.img.class("media media-image").attrs({
+    src: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg.toWellFormed())}`,
+    alt: part.title ?? part.series.map(({ name }) => name).join(", "),
+    "aria-roledescription": `${part.mark} chart`,
+    width: String(width),
+    height: String(height),
+    // A new picture takes the place of the last one without a gap.
+    decoding: "sync",
+    draggable: "false",
+  });
+
+/** The parts of an output in order. `media` draws the ones that are neither. */
+export const PartsView = <M>(
+  h: Html.H<M>,
+  parts: ReadonlyArray<Results.Part>,
+  media: (part: Part<"media">) => Content<M>,
+  around: Around<M> = {},
+) =>
+  h.div.class("parts").children(
+    parts.map((part, at) => {
+      switch (part.kind) {
+        case "number":
+          return h.dl
+            .key(String(at))
+            .class("part-number")
+            .children(
+              h.dt.children(part.label),
+              h.dd.children(around.number?.(part, at) ?? part.text),
+            );
+        case "chart":
+          return h.div
+            .key(String(at))
+            .class("part")
+            .children(
+              around.chart?.(part, at) ?? ChartImage(h, part, Plot.chart(part)),
+            );
+        default:
+          return h.div.key(String(at)).class("part").children(media(part));
+      }
+    }),
+  );

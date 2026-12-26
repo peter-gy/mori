@@ -33,6 +33,7 @@ import * as Approach from "./Approach.ts";
 import { RenderFrame, staticDocument } from "./Frame.ts";
 import { RelationOutline } from "./relation/outline.ts";
 import { RelationTable } from "./relation/RelationTable.ts";
+import * as Parts from "./Parts.ts";
 import * as Svg from "./Svg.ts";
 import * as Vega from "./Vega.ts";
 
@@ -345,7 +346,7 @@ export const kindOf = (media: Snapshot.Media): Kind =>
   Kinds.find((kind) => kind.matches(media)) ?? other;
 
 /** A cell's output or console media, drawn by its kind, a bundle by the one it picks. */
-const MediaView = <M>(h: Html.H<M>, media: Snapshot.Media, form: Form) => {
+export const MediaView = <M>(h: Html.H<M>, media: Snapshot.Media, form: Form) => {
   const shown = pick(media);
   return kindOf(shown).view(h, shown, form);
 };
@@ -444,7 +445,11 @@ const OutputBody = <M>(
   }
   const data = Table.source(cell.output, operations);
   if (data === null) {
-    return MediaView(h, cell.output, form);
+    return cell.output.results === undefined
+      ? MediaView(h, cell.output, form)
+      : Parts.PartsView(h, cell.output.results.parts, (part) =>
+          MediaView(h, part, form),
+        );
   }
   const props = { target, data, label: cell.label };
   // A rerun that returns the same columns updates the mounted grid, which keeps its
@@ -489,6 +494,9 @@ export const WaitingOutputView = <M>(
     return RelationOutline(h, { data, label: cell.label });
   }
   const { id } = kindOf(pick(cell.output));
+  if (cell.output.results !== undefined) {
+    return null;
+  }
   return cell.output.exchange === undefined && (id === "html" || id === "vega")
     ? h.div.class("media media-frame")
     : null;

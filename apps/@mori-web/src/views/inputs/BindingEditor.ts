@@ -341,6 +341,7 @@ export const BindingEditor = Editor.make({
                     min,
                     max,
                     step,
+                    continuous: control.continuous === true,
                     seen,
                     disabled: retired,
                     pending: !h.props.ready,

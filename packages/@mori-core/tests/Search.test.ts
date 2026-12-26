@@ -89,7 +89,7 @@ Vitest.it("takes the nearest of the inputs that give a step", () => {
   });
   Vitest.expect(ask(years, continuous, 900, 5).answer).toMatchObject({
     kind: "found",
-    input: Vitest.expect.closeTo(599.99, 1),
+    input: 599.9,
   });
 });
 

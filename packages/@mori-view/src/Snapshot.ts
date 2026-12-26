@@ -24,6 +24,7 @@ import { Links } from "@mori/protocol/Composite";
 import { Relation } from "@mori/protocol/Relations";
 import { Exchange } from "@mori/protocol/Http";
 import { OutputPreview } from "@mori/protocol/Output";
+import { Results } from "@mori/protocol/Results";
 import type { CellOutput, InputOutput, OutputOutput } from "@mori/protocol/Schemas";
 import { Schemas } from "@mori/protocol/Schemas";
 import * as Syntax from "@mori/protocol/Syntax";
@@ -77,6 +78,8 @@ export const Media = Schema.Struct({
   relation: Schema.optional(Relation),
   /** The HTTP request and response behind the output, when an HTTP cell made it. */
   exchange: Schema.optional(Exchange),
+  /** What the output shows as data, and the inputs that lead there, when the host says. */
+  results: Schema.optional(Results),
 });
 export type Media = typeof Media.Type;
 
@@ -940,13 +943,13 @@ function mediaOf(state: State, output: OutputOutput | undefined): Media | null {
   if (output === undefined) {
     return null;
   }
-  const { media, relation, preview, exchange } = Session.shown(output);
+  const { media, relation, preview, exchange, results } = Session.shown(output);
   if (media === null) {
     return relation && state.notebook?.operations.includes("mori.relation.query")
       ? { mimetype: "text/plain", data: "", relation, exchange }
       : null;
   }
-  return { ...media, preview, relation, exchange };
+  return { ...media, preview, relation, exchange, results };
 }
 
 const dependent = (cell: Cell): Freshness.Dependent => ({

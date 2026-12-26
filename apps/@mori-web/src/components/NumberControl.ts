@@ -104,6 +104,8 @@ const Options = Schema.Struct({
   step: Schema.Finite.check(Schema.isGreaterThan(0)),
   min: Schema.optional(Schema.Finite),
   max: Schema.optional(Schema.Finite),
+  /** Whether a value between two steps will do. */
+  continuous: Schema.optional(Schema.Boolean),
   /** The literal in the source that the value replaces, which may not hold every number. */
   literal: Schema.optional(Syntax.Literal),
   /** The revision on screen, which a commit names if its gesture began at it. */
@@ -179,7 +181,13 @@ export const misfit = "This value does not fit the literal.";
  */
 export function parse(
   text: string,
-  { min, max, step, literal }: Pick<Options, "min" | "max" | "step" | "literal">,
+  {
+    min,
+    max,
+    step,
+    continuous,
+    literal,
+  }: Pick<Options, "min" | "max" | "step" | "continuous" | "literal">,
 ): number | string {
   const value = decimal(text);
   const range =
@@ -197,7 +205,11 @@ export function parse(
   ) {
     return range;
   }
-  if (min !== undefined && !NumberGrid.contains(value, min, step)) {
+  if (
+    continuous !== true &&
+    min !== undefined &&
+    !NumberGrid.contains(value, min, step)
+  ) {
     return `Enter a value in steps of ${step} from ${min}.`;
   }
   if (literal !== undefined && Syntax.spell(literal, value) === undefined) {

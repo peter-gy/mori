@@ -1,5 +1,6 @@
 /* Every stylesheet the shared output components need, loaded once by each page that renders them. */
 @import "./media.css";
+@import "./parts.css";
 @import "./relation-table.css";
 @import "./render.css";
 @import "./cards.css";

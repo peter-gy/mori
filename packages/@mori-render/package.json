@@ -18,6 +18,7 @@
     "./RelationTable": "./src/relation/RelationTable.ts",
     "./Render": "./src/Render.ts",
     "./Result": "./src/Result.ts",
+    "./Parts": "./src/Parts.ts",
     "./Root": "./src/Root.ts",
     "./Svg": "./src/Svg.ts",
     "./Vega": "./src/Vega.ts",
