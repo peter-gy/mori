@@ -5,8 +5,13 @@ import { document, open } from "./host.ts";
 
 const engines = [Engines.sql, Engines.js, Engines.cpp, Engines.lua];
 
-const start = async (cells: Readonly<Record<string, string>>) => {
-  const source = await open({ "notebook.mori": document(cells) }, { engines });
+const checkout = process.env["MARIMO_CHECKOUT"];
+
+const start = async (
+  cells: Readonly<Record<string, string>>,
+  options: Parameters<typeof open>[1] = { engines },
+) => {
+  const source = await open({ "notebook.mori": document(cells) }, options);
   const notebook = await source.notebook("notebook.mori");
   const session = new Session.NotebookSession(
     Session.connect({ url: source.client.url, token: "compose" }).notebook(notebook.id),
@@ -55,6 +60,39 @@ for (auto& row : sales) shares.push_back({row.region, row.units / total, row.uni
     await close();
   }
 });
+
+it.skipIf(checkout === undefined)(
+  "takes rows from Python and hands structs back",
+  async () => {
+    const { notebook, session, close } = await start(
+      {
+        orders:
+          "%%python\norders = [{'item': 'tea', 'price': 2.5}, {'item': 'cake', 'price': 4.0}]",
+        taxed: `%%cpp
+struct Taxed { string item; double gross; };
+vector<Taxed> taxed;
+for (auto& order : orders) taxed.push_back({order.item, order.price * 1.2});`,
+        total:
+          "%%python\ntotal = f\"{sum(row['gross'] for row in taxed):.2f} for {taxed[1]['item']}\"",
+      },
+      {
+        engines: [Engines.python, Engines.cpp],
+        python: { checkout: checkout ?? "" },
+      },
+    );
+
+    try {
+      await notebook.run("orders");
+      await session.waitFor(
+        (state) =>
+          variable(state, "total")?.preview?.includes("7.80 for cake") ?? false,
+      );
+    } finally {
+      await close();
+    }
+  },
+  120_000,
+);
 
 it("runs a cell that declares a slider and computes with it when it moves", async () => {
   const { notebook, session, runtime, close } = await start({
