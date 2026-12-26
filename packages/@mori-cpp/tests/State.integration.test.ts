@@ -21,10 +21,19 @@ const shown = async (notebook: Notebook, id: string) =>
   result(await notebook.state(), id).output?.data;
 
 Vitest.describe("the memory of a C++ notebook", () => {
-  Vitest.it("ends an endless loop and keeps every other value", async () => {
+  Vitest.it.each([
+    ["loop", "volatile int spin = 0;\nwhile (true) spin = spin + 1;"],
+    ["empty loop", "for (;;) {}"],
+    [
+      "recursion",
+      "long fib(int n) { return n < 2 ? n : fib(n - 1) + fib(n - 2); }\nfib(90)",
+    ],
+    ["library call", "vector<int> v(100'000);\nwhile (true) sort(v.begin(), v.end());"],
+    ["destructor", "struct Stuck { ~Stuck() { for (;;) {} } };\n{ Stuck stuck; }"],
+  ])("ends an endless %s and keeps every other value", async (_, loop) => {
     const { host, notebook, close } = await start({
       made: 'map<string, int> ages = {{"ada", 36}};\nint* age = &ages["ada"];',
-      loop: "volatile int spin = 0;\nwhile (true) spin = spin + 1;",
+      loop,
       look: "*age + 1",
     });
 
@@ -50,6 +59,27 @@ Vitest.describe("the memory of a C++ notebook", () => {
       // The runtime went on, and nothing ran again for it.
       Vitest.expect((await notebook.runtime())?.id).toBe(runtime);
       Vitest.expect(result(await notebook.state(), "made").execution?.id).toBe(made);
+    } finally {
+      await close();
+    }
+  });
+
+  Vitest.it("stops scratch code that still compiles", async () => {
+    const { host, notebook, close } = await start({ base: "int base = 5;" });
+
+    try {
+      const running = notebook.execute("for (;;) {}");
+      const handle = await Effect.runPromise(host.notebook(notebook.id));
+
+      await until(async () => {
+        const { executions } = await notebook.state();
+
+        return executions.some(({ state }) => state.status === "running");
+      });
+      await Effect.runPromise(handle.interrupt("stop"));
+      Vitest.expect((await running).state).toMatchObject({
+        outcome: { kind: "cancelled" },
+      });
     } finally {
       await close();
     }
