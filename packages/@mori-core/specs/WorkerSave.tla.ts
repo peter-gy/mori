@@ -165,9 +165,7 @@ export const commit = () => {
   committed = true;
   if (worker !== "none" && !waiting) {
     held = true;
-  } else if (
-    variant !== (worker === "none" ? "dropsRequests" : "forgetsUnread")
-  ) {
+  } else if (variant !== (worker === "none" ? "dropsRequests" : "forgetsUnread")) {
     queued = true;
   }
 };
