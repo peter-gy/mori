@@ -24,7 +24,8 @@ Setup also builds the compiler of the C++ engine into `vendor/cpp`, from a pinne
 of FTLC and the patches in [compiler](packages/@mori-cpp/compiler). To change the compiler,
 apply the patches to a checkout of that release with one commit each, change the commit a
 fix belongs to, and write the patches again with `git diff`. [cpp.ts](scripts/cpp.ts)
-builds the result.
+builds the result and pins its SHA-256, which is the same on every machine. After a change
+it names the new one.
 
 ## Local marimo checkout
 

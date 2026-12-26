@@ -20,6 +20,8 @@ const release = "0.4.23";
 const commit = "7e83658721a3a8f8b9e15603f3093cfc84bf8e0a";
 /** The SHA-256 of the source archive once it is unpacked from gzip. */
 const source = "30b3ce35a56f4e15a59993af6fed3689d46489ee13818f6afa451dc623600986";
+/** The SHA-256 of the compiler that the patches make, on every machine. */
+const result = "b54257215fa57316772b5f704f172c8078277701282bb33a140524a74489110b";
 /** The release's compiler for each machine that can build, by its SHA-256. */
 const compilers = {
   "darwin-arm64": [
@@ -169,7 +171,7 @@ export async function prepare(force = false): Promise<void> {
   const folder = await NodeFs.mkdtemp(NodePath.join(cache, "cpp-"));
 
   try {
-    const wasm = await build(folder, names);
+    const wasm = verified("compiler.wasm", await build(folder, names), result);
 
     await NodeFs.mkdir(vendor, { recursive: true });
     await NodeFs.writeFile(NodePath.join(vendor, "compiler.wasm"), wasm);
@@ -180,7 +182,7 @@ export async function prepare(force = false): Promise<void> {
     // The key comes last, so a build that was interrupted starts over.
     await NodeFs.writeFile(NodePath.join(vendor, "key"), key);
     process.stdout.write(
-      `Built the C++ compiler in ${((performance.now() - started) / 1000).toFixed(1)} s: ${wasm.length} bytes, SHA-256 ${digest(wasm)}\n`,
+      `Built the C++ compiler in ${((performance.now() - started) / 1000).toFixed(1)} s: ${wasm.length} bytes\n`,
     );
   } finally {
     await NodeFs.rm(folder, { recursive: true, force: true });
