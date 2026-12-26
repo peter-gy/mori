@@ -2,13 +2,16 @@
  * Every example notebook `mori demo` ships, run from the production web build: each
  * notebook on each host finishes with every cell current, and none fails but the cells
  * that show a failure by design, so the demo shows no other error to someone who opens
- * a notebook and chooses **Run document**. The GitHub documents read GitHub's API from
- * recorded responses, which also count the requests a pass sends.
+ * a notebook and chooses **Run document**. Every notebook then runs once more, and shows
+ * the same again. The GitHub documents read GitHub's API from recorded responses, which
+ * also count the requests a pass sends.
  */
 import * as Child from "node:child_process";
 import * as Fs from "node:fs/promises";
 import * as Os from "node:os";
 import * as Path from "node:path";
+import * as Session from "@mori/clients/Session";
+import * as Relations from "@mori/protocol/Relations";
 import * as GitHub from "@mori/hurl/testing/GitHub";
 import * as Playwright from "playwright";
 import { afterAll, beforeAll, expect, inject, it } from "vite-plus/test";
@@ -40,7 +43,26 @@ const failing = {
   "failures.hurl": ["missing", "wrong", "timeout", "follow"],
 } satisfies Record<string, ReadonlyArray<string>>;
 
-/** The GitHub requests one run of every example on a host sends. */
+/**
+ * What differs from run to run by design, taken out before two runs are compared: how
+ * long something took, when it happened, where it is in memory, and which execution it is.
+ */
+const passing: ReadonlyArray<readonly [RegExp, string]> = [
+  [/ · [\d.,]+ m?s\b/g, ""],
+  [/\b\d+(?:\.\d+)? ms\b/g, "0 ms"],
+  [/\bexec-\w{16}\b/g, "exec"],
+  [/\bat 0x[\da-f]+/g, "at 0x"],
+  [/\bafter \d+ milliseconds\b/g, "after a while"],
+  // How a request went, as the Hurl engine writes it into its output.
+  [
+    /(\\*"(?:started_at|expires_at|duration_ms|first_byte_ms)\\*":)(?:\\*"[^"\\]*\\*"|[\d.]+)/g,
+    "$1",
+  ],
+  // The clock that the Julia set reads.
+  [/"(?:began|took): [^"]*"/g, ""],
+];
+
+/** The GitHub requests one run of every example on a host sends. Each runs twice. */
 const budget = new Map([
   ["hurl", 6],
   ["compose", 2],
@@ -231,23 +253,30 @@ async function run(page: Playwright.Page, href: string) {
   if (await stale()) {
     await button.click();
   }
+  await finished(page, href);
+
+  return unsettled(page);
+}
+
+/** Answers any `input()` prompt until nothing of the notebook is left to run. */
+async function finished(page: Playwright.Page, href: string) {
   const prompt = page.locator("article.nb-cell input[name=answer]");
-  const finished = async () => {
+  const settled = async () => {
     if (await prompt.count()) {
       await prompt.first().fill("28");
       await prompt.first().press("Enter");
     }
-    const settled = await page.getByRole("button", { name: "Run stale 0" }).count();
+    const fresh = await page.getByRole("button", { name: "Run stale 0" }).count();
     const busy = await page
       .locator(
         'article.nb-cell:is([data-status="queued"], [data-status="running"], [data-status="unexecuted"]:not([data-manual], [data-waits]))',
       )
       .count();
 
-    return settled === 1 && busy === 0;
+    return fresh === 1 && busy === 0;
   };
   try {
-    await expect.poll(finished, { timeout: 120_000, interval: 500 }).toBe(true);
+    await expect.poll(settled, { timeout: 120_000, interval: 500 }).toBe(true);
   } catch (error) {
     const sent = (await page.requests()).flatMap((request) =>
       request.method() === "POST"
@@ -262,13 +291,132 @@ async function run(page: Playwright.Page, href: string) {
       { cause: error },
     );
   }
+}
 
-  return unsettled(page);
+/** Whether a cell is a query, on a host of queries or in a composite notebook. */
+const queries = (state: Session.NotebookState, cell: string) =>
+  /^%%(?:sql|malloy)\b/.test(state.cells.get(cell)?.code ?? "") ||
+  ["sql", "malloy"].includes(state.syntax?.language ?? "");
+
+/** What a cell showed last: how it ended, its output, its text, and its variables. */
+const shown = (state: Session.NotebookState, cell: string) => {
+  const execution = [...state.executions.values()].findLast(
+    (item) => item.cell_id === cell,
+  );
+  const of = <A extends { readonly execution_id: string | null }>(
+    items: ReadonlyMap<string, A>,
+  ) => [...items.values()].filter((item) => item.execution_id === execution?.id);
+  const text = JSON.stringify({
+    outcome: execution?.state.status === "completed" && execution.state.outcome,
+    outputs: of(state.outputs).map(({ media }) => {
+      const table = Relations.detach(media);
+
+      // SQL gives rows in any order when a query asks for none, and a table shows some.
+      return table.descriptor !== undefined && queries(state, cell)
+        ? [table.descriptor.columns, table.descriptor.rows]
+        : media;
+    }),
+    console: of(state.consoles).map(({ content }) => content),
+    variables: of(state.variables)
+      .map(({ name, type, preview }) => `${name}: ${type} = ${preview}`)
+      .toSorted(),
+  });
+
+  return passing.reduce((kept, [pattern, by]) => kept.replaceAll(pattern, by), text);
+};
+
+/**
+ * Runs every cell of the open notebook again, other than manual ones and what reads them,
+ * and answers the cells that show something else than they did.
+ */
+async function again(page: Playwright.Page, host: string) {
+  const token = await page.evaluate(() => sessionStorage.getItem("mori-web-session"));
+  const id = (await page.requests())
+    .map((request) => /\/notebooks\/([^/]+)\/events/.exec(request.url())?.[1])
+    .findLast((found) => found !== undefined);
+  const session = new Session.NotebookSession(
+    Session.connect({
+      url: new URL(`/api/hosts/${host}/marimo`, launch).toString(),
+      token: token ?? "",
+      // The gateway takes a change only from its own page.
+      fetch: (input, init) => {
+        const request = new Request(input, init);
+
+        request.headers.set("origin", new URL(launch).origin);
+
+        return fetch(request);
+      },
+    }).notebook(decodeURIComponent(id ?? "")),
+  );
+
+  try {
+    const { cells: known } = await session.ready;
+    const waiting = await page
+      .locator("article.nb-cell[data-manual]")
+      .evaluateAll((cells) =>
+        cells.map((cell) => cell.getAttribute("data-cell") ?? ""),
+      );
+    // What a manual cell did, such as deleting a notebook, counts for its readers too.
+    const manual = new Set(waiting);
+
+    for (const cell of manual) {
+      for (const [reader, { refs }] of Object.entries(
+        session.state.analysis?.cells ?? {},
+      )) {
+        if (
+          refs.some((name) => session.state.analysis?.cells[cell]?.defs.includes(name))
+        ) {
+          manual.add(reader);
+        }
+      }
+    }
+    const cells = [...known.keys()].filter((cell) => !manual.has(cell));
+    const before = new Map(cells.map((cell) => [cell, shown(session.state, cell)]));
+    const run = await session.client.run({
+      cells: cells.map((cell) => ({ id: cell })),
+    });
+
+    if (!run.ok) {
+      throw new Error(run.problem.title);
+    }
+    const prompt = page.locator("article.nb-cell input[name=answer]");
+
+    await expect
+      .poll(
+        async () => {
+          if (await prompt.count()) {
+            await prompt.first().fill("28");
+            await prompt.first().press("Enter");
+          }
+
+          return session.state.runs.get(run.data.id)?.state.status;
+        },
+        { timeout: 120_000, interval: 250 },
+      )
+      .toBe("completed");
+
+    return cells.flatMap((cell) => {
+      const [was, is] = [before.get(cell) ?? "", shown(session.state, cell)];
+      let at = 0;
+
+      while (at < is.length && is[at] === was[at]) {
+        at += 1;
+      }
+
+      return was === is
+        ? []
+        : [
+            `${known.get(cell)?.name} (${cell}) showed ${was.slice(Math.max(0, at - 40), at + 120)}, then ${is.slice(Math.max(0, at - 40), at + 400)}`,
+          ];
+    });
+  } finally {
+    session.close();
+  }
 }
 
 for (const [host, matches] of Object.entries(files)) {
   it.skipIf(!checkout)(
-    `runs every ${host} example without a failing cell`,
+    `runs every ${host} example twice without a failing cell`,
     async () => {
       const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
       const crashes: Array<string> = [];
@@ -295,13 +443,15 @@ for (const [host, matches] of Object.entries(files)) {
           const left = (await run(page, link.href)).filter(
             (line) => !expected.some((id) => line.startsWith(`${id} failed:`)),
           );
-          if (left.length > 0) {
-            report[link.text] = left;
+          const changed = await again(page, host);
+
+          if (left.length > 0 || changed.length > 0) {
+            report[link.text] = [...left, ...changed];
           }
         }
         expect(report).toEqual({});
         expect(crashes).toEqual([]);
-        expect(github.requests.length - sent).toBe(budget.get(host) ?? 0);
+        expect(github.requests.length - sent).toBe(2 * (budget.get(host) ?? 0));
       } finally {
         await page.close();
       }
