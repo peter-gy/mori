@@ -9,6 +9,7 @@
  */
 import type * as Cells from "@mori/core/Cells";
 import type * as Graph from "@mori/core/Graph";
+import * as Protocol from "@mori/core/Protocol";
 import * as Compiler from "./Compiler.ts";
 import type * as Reader from "./Reader.ts";
 
@@ -30,6 +31,9 @@ export const isWaiting = ({ code, cell }: Part) =>
 export interface Assembly {
   /** The build, or null when no cell compiles. */
   readonly build: Compiler.Build | null;
+  /** The cells it was asked to put together, in order. */
+  readonly asked: ReadonlyArray<Compiler.Unit>;
+  /** The cells the build has. */
   readonly units: ReadonlyArray<Compiler.Unit>;
   /** What the compiler found wrong, by cell. */
   readonly errors: ReadonlyMap<string, ReadonlyArray<Graph.Diagnostic>>;
@@ -79,6 +83,10 @@ export function order(parts: ReadonlyArray<Part>): Array<Part> {
   return ordered;
 }
 
+/** The cells that belong in a program, in order. An export is the host's own business. */
+export const membersOf = (parts: ReadonlyArray<Part>) =>
+  order(parts).filter((part) => part.cell.form?.kind !== "export" && !isWaiting(part));
+
 /** A column that counts bytes of UTF-8 as one that counts UTF-16 units, as editors do. */
 function character(line: string, column: number): number {
   const bytes = Buffer.from(line).subarray(0, Math.max(0, column - 1));
@@ -115,7 +123,13 @@ export function diagnostic(
     related: found.notes.flatMap((note) =>
       note.file === null || note.file === found.file
         ? []
-        : [{ cell_id: note.file, range: null, message: note.message }],
+        : [
+            {
+              cell_id: Protocol.Schemas.CellId.make(note.file),
+              range: null,
+              message: note.message,
+            },
+          ],
     ),
   };
 }
@@ -128,11 +142,9 @@ export async function assemble(
   const errors = new Map<string, ReadonlyArray<Graph.Diagnostic>>();
   const skipped = new Set<string>();
   const owner = owners(parts);
-  // An export is the host's own business and no part of the program.
-  let rest = order(parts).filter(
-    (part) =>
-      part.cell.error === null && part.cell.form?.kind !== "export" && !isWaiting(part),
-  );
+  const members = membersOf(parts);
+  const asked = members.map(unitOf);
+  let rest = members.filter(({ cell }) => cell.error === null);
 
   for (const { id, cell } of parts) {
     if (cell.error !== null) {
@@ -165,12 +177,12 @@ export async function assemble(
     const units = rest.map(unitOf);
 
     if (units.length === 0) {
-      return { build: null, units, errors, skipped };
+      return { build: null, asked, units, errors, skipped };
     }
     const outcome = await Compiler.compile(units, state);
 
     if (outcome.kind === "built") {
-      return { build: outcome, units, errors, skipped };
+      return { build: outcome, asked, units, errors, skipped };
     }
     const wrong = new Map<string, Array<Graph.Diagnostic>>();
 
@@ -223,7 +235,7 @@ export async function assemble(
         errors.set(id, [general]);
       }
 
-      return { build: null, units: [], errors, skipped };
+      return { build: null, asked, units: [], errors, skipped };
     }
     for (const [id, list] of wrong) {
       errors.set(id, list);
@@ -292,7 +304,13 @@ export function readings(
                 severity: "warning",
                 message: `This cell changes ${name}, which another cell defines, through ${through}. Cells that read ${name} do not run again for it`,
                 range: null,
-                related: [{ cell_id: other, range: null, message: `Defines ${name}` }],
+                related: [
+                  {
+                    cell_id: Protocol.Schemas.CellId.make(other),
+                    range: null,
+                    message: `Defines ${name}`,
+                  },
+                ],
               } satisfies Graph.Diagnostic,
             ];
       }),
