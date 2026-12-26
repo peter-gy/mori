@@ -77,12 +77,6 @@
   pointer-events: none;
 }
 
-.result-chart > .result-about {
-  top: 0;
-  right: 0;
-  left: auto;
-}
-
 .result:focus-within > .result-about,
 .result > :hover ~ .result-about,
 .result-about[data-told] {
@@ -121,6 +115,7 @@
 
 .result-point {
   position: absolute;
+  z-index: 3;
   display: grid;
   width: 32px;
   height: 32px;

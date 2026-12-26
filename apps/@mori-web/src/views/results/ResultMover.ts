@@ -52,6 +52,11 @@ const Gesture = Schema.Struct({
   seen: Schema.Struct({ name: Schema.String, version: Schema.Number }),
   /** Whether the number was typed, which gets an answer in words also when it is close. */
   typed: Schema.Boolean,
+  /**
+   * Whether someone else moved the input meanwhile. The rest of the gesture then does
+   * nothing, until the hand lets go.
+   */
+  broken: Schema.Boolean,
   state: Schema.Struct({
     start: Schema.Number,
     target: Schema.NullOr(Schema.Number),
@@ -88,7 +93,7 @@ const Mover = Html.component({
     note: Schema.NullOr(Schema.Struct({ part: Schema.Number, text: Schema.String })),
     /** The point that each chart's handle stands on, by part. */
     spots: Schema.ReadonlyMap(Schema.Number, Spot),
-    /** The y axis of each chart as the gesture began, by part. */
+    /** What the y axis of each chart showed as the gesture began, by part. */
     axes: Schema.ReadonlyMap(
       Schema.Number,
       Schema.Tuple([Schema.Number, Schema.Number]),
@@ -193,6 +198,9 @@ export const ResultMover = Mover.make({
     };
     /** Takes the gesture's next step, with what else changes in the model. */
     const go = (held: Held, changes: Partial<typeof model> = {}) => {
+      if (held.broken) {
+        return $.evolve({ gesture: held.state.released ? null : held });
+      }
       const binding = bindings.find(({ id }) => id === held.input);
       const now = binding && stateOf($.reads.sent, target, binding);
 
@@ -200,7 +208,7 @@ export const ResultMover = Mover.make({
       if (now === undefined || (held.state.moved && now.refused !== null)) {
         return $.evolve({
           ...changes,
-          gesture: null,
+          gesture: held.state.released ? null : { ...held, broken: true },
           axes: new Map(),
           note: {
             part: held.place.part,
@@ -247,17 +255,13 @@ export const ResultMover = Mover.make({
 
       return change === undefined ? asked : asked.send(Sent.Sent, change);
     };
-    /** The gesture at `place`, or a new one that starts from the input as it is. */
-    const hold = (place: Results.Place, typed: boolean): Held | null => {
-      const { gesture } = model;
-
-      if (
-        gesture !== null &&
-        !gesture.state.released &&
-        gesture.place.part === place.part
-      ) {
-        return gesture;
-      }
+    /** The gesture at `place` that the hand still holds. */
+    const holding = (place: Results.Place): Held | null =>
+      model.gesture?.state.released === false && model.gesture.place.part === place.part
+        ? model.gesture
+        : null;
+    /** A new gesture at `place` that starts from the input as it is. */
+    const begin = (place: Results.Place, typed: boolean): Held | null => {
       const binding = inputOf(props, $.reads.sent, model.input);
 
       if (binding === undefined || !ready) {
@@ -272,6 +276,7 @@ export const ResultMover = Mover.make({
             input: now.id,
             seen: { name: String(now.revision), version: now.revision },
             typed,
+            broken: false,
             state: Moving.begin(now.value),
           };
     };
@@ -282,15 +287,14 @@ export const ResultMover = Mover.make({
           if (part.kind !== "chart") {
             return [];
           }
-          const { low, high } = Plot.chart(part).axis;
-
-          return [[at, [low, high] as const] as const];
+          return [[at, Plot.chart(part).axis.extent] as const];
         }),
       );
 
     return Message.match(message, {
       Moved: ({ place, target: to }) => {
-        const held = hold(place, false);
+        const going = holding(place);
+        const held = going ?? begin(place, false);
 
         return held === null
           ? model
@@ -298,11 +302,8 @@ export const ResultMover = Mover.make({
               { ...held, state: Moving.aim(held.state, to) },
               {
                 draft: null,
-                note: held === model.gesture ? model.note : null,
-                axes:
-                  held === model.gesture || place.point === undefined
-                    ? model.axes
-                    : axes(),
+                note: going === null ? null : model.note,
+                axes: going === null && place.point !== undefined ? axes() : model.axes,
               },
             );
       },
@@ -316,7 +317,7 @@ export const ResultMover = Mover.make({
         if (gesture === null) {
           return $.evolve({ note: null });
         }
-        const start = Moving.undone(gesture.state);
+        const start = gesture.broken ? null : Moving.undone(gesture.state);
         const [change] = start === null ? [] : commit(gesture, start);
         const evolved = $.evolve({ gesture: null, note: null, axes: new Map() });
 
@@ -339,7 +340,7 @@ export const ResultMover = Mover.make({
             note: { part: draft.part, text: "Enter a number, such as 1,000,000 or 1m" },
           });
         }
-        const held = hold({ part: draft.part }, true);
+        const held = begin({ part: draft.part }, true);
 
         return held === null
           ? $.evolve({ draft: null })
