@@ -19,12 +19,12 @@ import type * as DraftEdits from "./DraftEdits.ts";
 /** How long a try may take, in milliseconds, before the next text goes out beside it. */
 export const patience = 200;
 /** How long to wait before code that someone else's work stopped is tried again. */
-export const pause = 300;
+const pause = 300;
 /** How many tries can be out, on a connection that answers late. */
 const most = 4;
 
 /** A try without an answer. */
-export interface Try {
+interface Try {
   /** Names the request. */
   readonly key: string;
   readonly code: string;
@@ -35,7 +35,7 @@ export interface Try {
 }
 
 /** Why the host did not take a text. */
-export interface Refusal<Error> {
+interface Refusal<Error> {
   readonly code: string;
   readonly error: Error;
 }

@@ -271,6 +271,12 @@ sort, and filter.
 With rows selected, the caption shows their count with **Copy rows** and
 **Clear**.
 
+### Run C++ as you type
+
+A C++ cell runs with every key that leaves its code whole, and the cells below follow. Broken code keeps the last good result. When you pause, a line under the cell says what is wrong and where, and it goes once the code works. The document has every version that worked, and the app saves it a second after you stop.
+
+Code that works but would stop another cell, as when you rename a variable it reads, waits until you leave the cell. Then you can mend the other one.
+
 ### Preview a DuckDB draft as you type
 
 In a DuckDB SQL editor, select **Live preview** or press **Ctrl/Cmd+Shift+Period**.

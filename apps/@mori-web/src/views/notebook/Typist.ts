@@ -31,22 +31,21 @@ const settled = 1200;
 const told = 1000;
 
 /** Why a cell's code does not run. */
-export const Mistake = Schema.Struct({
+const Mistake = Schema.Struct({
   /** The cell the error is in, which can be another one. */
   cell: Schema.String,
   message: Schema.String,
   range: Schema.NullOr(Schemas.Range),
 });
-export type Mistake = typeof Mistake.Type;
+type Mistake = typeof Mistake.Type;
 
 /** The cell someone types in, as the page knows it. */
-export const Cell = Schema.Struct({
+const Cell = Schema.Struct({
   id: Schema.String,
   label: Schema.String,
   name: Schema.String,
   config: Sent.Whole.fields.config,
 });
-export type Cell = typeof Cell.Type;
 
 const Lane = Schema.Struct({
   text: Schema.Struct({

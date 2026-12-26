@@ -38,6 +38,7 @@ them with examples and says how to add one.
 | `mori.relation`  | `Relations` | [Query and export the table an output shows](extensions/relations/spec.md) |
 | `mori.output`    | `Output`    | [Read the full text behind a capped output](extensions/output/spec.md)     |
 | `mori.binding`   | `Bindings`  | [Change a value of a running engine](extensions/bindings/spec.md)          |
+| `mori.cell`      | `Trials`    | [Try a cell's code while it is typed](extensions/cells/spec.md)            |
 | `mori.notebook`  | `Config`    | [Change a notebook's app config](extensions/config/spec.md)                |
 | `mori.guide`     | `Guide`     | [Guide agents through a host's notebooks](extensions/guide/spec.md)        |
 | `mori.syntax`    | `Syntax`    | [Read and rewrite a cell's source](extensions/syntax/spec.md)              |
