@@ -116,16 +116,31 @@ const listen = (
 
   on("pointercancel", lost);
   on("lostpointercapture", lost);
+  // Tab can take the focus away in the middle of a drag, and Escape still ends it.
+  document.addEventListener(
+    "keydown",
+    (event) => {
+      if (event.key === "Escape" && held !== null && event.target !== element) {
+        event.preventDefault();
+        event.stopPropagation();
+        end(Gesture.Escaped());
+      }
+    },
+    { signal, capture: true },
+  );
   on("keydown", (event) => {
     const { value, unit, blocked } = now();
     const direction = directions.get(event.key);
 
     if (event.key === "Escape") {
-      if (held !== null) {
+      if (held === null) {
+        // A number that was typed may still be looked for.
+        offer(Gesture.Escaped());
+      } else {
         event.preventDefault();
         event.stopPropagation();
+        end(Gesture.Escaped());
       }
-      end(Gesture.Escaped());
 
       return;
     }
@@ -182,9 +197,26 @@ const keepTouch = (element: HTMLElement, signal: AbortSignal) =>
 
 /** Takes the focus with everything selected, so typing replaces the number. */
 export const TakeField = Mount.make("TakeField", {}, (field: HTMLInputElement) =>
-  Effect.sync(() => {
+  Effect.gen(function* () {
+    const number = field
+      .closest(".result")
+      ?.querySelector<HTMLElement>(".result-number");
+
+    // Its menu is the browser's, for pasting. The cell around it has one of its own.
+    field.addEventListener("contextmenu", (event) => event.stopPropagation());
     field.focus({ preventScroll: true });
     field.select();
+    // The number takes the focus back, unless someone went on to something else.
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        if (
+          document.activeElement === null ||
+          document.activeElement === document.body
+        ) {
+          number?.focus({ preventScroll: true });
+        }
+      }),
+    );
 
     return Component.noop;
   }),
@@ -201,6 +233,8 @@ export const FollowNumber = Mount.makeStream(
         const offer = yield* offerNow(queue);
         let current = initial;
         let from = { x: 0, value: 0, step: 1 };
+        /** Whether the pointer has moved the number since it was pressed. */
+        let dragged = false;
         const hand = listen(element, signal, offer, () => current);
 
         keepTouch(element, signal);
@@ -225,6 +259,7 @@ export const FollowNumber = Mount.makeStream(
             value,
             step: Math.max(unit, niceStep(Math.max(Math.abs(value), unit * 100) / 400)),
           };
+          dragged = false;
           hand.hold(event);
         });
         const follow = (event: PointerEvent) => {
@@ -234,6 +269,7 @@ export const FollowNumber = Mount.makeStream(
             hand.holds(event.pointerId) &&
             (hand.isMoving() || Math.abs(off) >= slack)
           ) {
+            dragged = true;
             hand.move(onStep(from.value + off * from.step, from.step));
           }
         };
@@ -241,12 +277,14 @@ export const FollowNumber = Mount.makeStream(
         hand.on("pointermove", follow);
         hand.on("pointerup", (event) => {
           if (hand.holds(event.pointerId)) {
-            const moved = hand.isMoving();
-
             hand.end(Gesture.Released());
-            if (!moved) {
-              offer(Gesture.Pressed());
-            }
+          }
+        });
+        // Not at the release: a tap still sends its mouse events after that, and they would
+        // land on the field that opens there.
+        hand.on("click", () => {
+          if (!dragged && !current.blocked) {
+            offer(Gesture.Pressed());
           }
         });
         hand.on("keydown", (event) => {
