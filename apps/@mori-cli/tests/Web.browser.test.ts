@@ -39,6 +39,7 @@ import {
 } from "vite-plus/test";
 import { serveHost } from "../src/Serve.ts";
 import * as Web from "../src/Web.ts";
+import { lightPalette, rgb } from "./colors.ts";
 
 const root = NodeUrl.fileURLToPath(new URL("../../..", import.meta.url));
 const responds = (suffix: string) => (response: Playwright.Response) =>
@@ -2010,7 +2011,7 @@ it("runs one cell that needs a run from Runs and cancels a run in progress", asy
       cell
         .locator(".nb-state")
         .evaluate((node) => getComputedStyle(node).backgroundColor);
-    await expect.poll(line).toBe("rgb(153, 164, 158)");
+    await expect.poll(line).toBe(rgb(lightPalette.toneUnexecuted));
     const header = cell.locator(".nb-caption");
     expect(await header.getByText("cancelled", { exact: true }).count()).toBe(1);
     await expect
@@ -2019,7 +2020,7 @@ it("runs one cell that needs a run from Runs and cancels a run in progress", asy
     await cell.hover();
     // The color would change over the length of its transition.
     await page.waitForTimeout(400);
-    expect(await line()).toBe("rgb(153, 164, 158)");
+    expect(await line()).toBe(rgb(lightPalette.toneUnexecuted));
   } finally {
     await page.close();
   }
@@ -2585,7 +2586,7 @@ it("queries and exports a retained table in the normal notebook output", async (
     // The hint has the design's muted ink, since a browser's own grey is too faint.
     expect(
       await search.evaluate((node) => getComputedStyle(node, "::placeholder").color),
-    ).toBe("rgb(104, 115, 109)");
+    ).toBe(rgb(lightPalette.inkMuted));
     const [superseded] = await Promise.all([
       page.waitForRequest(
         (request) => request.postData()?.includes('"search":"held query"') === true,

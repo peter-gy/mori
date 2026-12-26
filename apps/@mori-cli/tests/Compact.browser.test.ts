@@ -12,6 +12,7 @@ import * as Playwright from "playwright";
 import { afterAll, beforeAll, expect, inject, it } from "vite-plus/test";
 import { serveHost } from "../src/Serve.ts";
 import * as Web from "../src/Web.ts";
+import { darkPalette, lightPalette } from "./colors.ts";
 
 const scope = Scope.makeUnsafe();
 const source = [
@@ -1038,8 +1039,8 @@ it("offers itself to a home screen", async () => {
       purposes: ["any", "any", "maskable"],
       icons: [192, 512, 512, 180],
       themes: [
-        ["(prefers-color-scheme: light)", "#ffffff"],
-        ["(prefers-color-scheme: dark)", "#191a19"],
+        ["(prefers-color-scheme: light)", lightPalette.surface],
+        ["(prefers-color-scheme: dark)", darkPalette.surface],
       ],
     });
   });

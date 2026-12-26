@@ -19,6 +19,7 @@ import * as Playwright from "playwright";
 import { afterAll, beforeAll, describe, expect, inject, it } from "vite-plus/test";
 import { serveHost } from "../src/Serve.ts";
 import * as Web from "../src/Web.ts";
+import { darkPalette, lightPalette, rgb } from "./colors.ts";
 
 const scope = Scope.makeUnsafe();
 let browser: Playwright.Browser;
@@ -328,8 +329,8 @@ describe("before the app runs", () => {
   );
 
   it.each([
-    ["light", "rgb(255, 255, 255)"],
-    ["dark", "rgb(11, 22, 19)"],
+    ["light", rgb(lightPalette.canvas)],
+    ["dark", rgb(darkPalette.canvas)],
   ] as const)("stands on the ground of the %s theme", async (colorScheme, ground) => {
     const { page, release, close } = await held("launcher", { colorScheme });
     try {

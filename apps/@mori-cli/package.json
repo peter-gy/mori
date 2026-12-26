@@ -31,6 +31,7 @@
     "effect": "4.2.1"
   },
   "devDependencies": {
+    "@mori/design": "workspace:*",
     "@mori/view": "workspace:*",
     "@types/pngjs": "6.0.5",
     "@w3c/webmcp-polyfill": "0.1.1",
