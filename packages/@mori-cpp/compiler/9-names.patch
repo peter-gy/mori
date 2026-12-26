@@ -1,0 +1,39 @@
+Names: the parts of a structured binding
+
+diff --git a/src/front/cells.cpp b/src/front/cells.cpp
+index 89f30ec0ef1c00e0f44850426d507eda7cc67a47..1692f80beb56acf9543972b40cf34b1bde5c5ab2 100644
+--- a/src/front/cells.cpp
++++ b/src/front/cells.cpp
+@@ -219,14 +219,16 @@ void Parser::define_cell_drops() {
+     }
+     for (Notebook::Definition& d : Notebook::definitions) {
+         Var* v = static_cast<Var*>(d.variable);
+-        if (!v || !v->global || v->ty->kind == TypeKind::Void) continue;
++        if (!v || !(v->global || v->bf) || v->ty->kind == TypeKind::Void) continue;
+         d.type = Types::display(v->ty);
+         auto passes = [&](const char* how, const char* through) {
+             Func* f = internal_func(interner().intern(String(how) + " " + String(interner().name(d.name))), void_type, {});
+             // Beside its own cell, where the variable is not read-only.
+             f->loc = cell_code_[usize(d.cell)].run->loc;
+             Override in_f(fn_, f);
+-            Expr* it = v->ty->kind == TypeKind::Ref ? var_ref(v, f->loc) : var_node(v, v->ty, f->loc);
++            // A name of a structured binding stands for a member of a hidden variable.
++            Expr* it = v->bf ? member(var_ref(v->bf_obj, f->loc), *v->bf)
++                : v->ty->kind == TypeKind::Ref ? var_ref(v, f->loc) : var_node(v, v->ty, f->loc);
+             f->body = block_of({expr_stmt(lib_call(through, {it}, f->loc), f->loc)}, f->loc);
+             use(f);
+             prog_.roots.push_back(f);
+diff --git a/src/front/parser_state.cpp b/src/front/parser_state.cpp
+index 9168aa1cbffe46dcd916c8563bff992c276547ee..0e2e56fedb8f3851ef46e2f846b5018f5ec7e60f 100644
+--- a/src/front/parser_state.cpp
++++ b/src/front/parser_state.cpp
+@@ -1039,7 +1039,8 @@ const Entry* Parser::lookup(u32 sym) const {
+     if (const Entry* e = lookup_scopes(sym)) {
+         // A parameter or a member can share its name with a variable of another cell, and looking for one is no use of
+         // it. `var_ref` notes the variables, except the names of a structured binding, which stand for parts of a hidden one.
+-        if (Notebook::on && e->depth == 0 && !e->rt && (e->kind != EntryKind::Var || static_cast<const Var*>(e->p)->sb_decl_ty)) name_cell_use(sym);
++        if (Notebook::on && e->depth == 0 && !e->rt && (e->kind != EntryKind::Var || static_cast<const Var*>(e->p)->bf
++                || static_cast<const Var*>(e->p)->sb_decl_ty)) name_cell_use(sym);
+         return e;
+     }
+     if (sym && sym == hook(HookId::lib_map_btree) && const_cast<Parser*>(this)->demand_hook(HookId::lib_map_btree))

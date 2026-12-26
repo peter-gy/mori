@@ -44,10 +44,10 @@ index 56b58b31e7476754ed6e0e149ef47a9255c0bda3..b5dfe68003e78df72c1ca9fe5424a8a9
      void note_cell_definition(u32 sym, EntryKind kind, void* p, SrcLoc loc);
      Vec<i32> cell_of_name_;
 diff --git a/src/front/sema_exprs.cpp b/src/front/sema_exprs.cpp
-index e888f169e244a27cd026171a4776edb83a7aa7e4..b85cfa9f3f501c16b80f222c4e7491e5850a8349 100644
+index 9f36552b0145029aff70b25aa8a079f551d0ca4d..3bce4c7f6830d7d49c0ceecbc5d716e8f19c7373 100644
 --- a/src/front/sema_exprs.cpp
 +++ b/src/front/sema_exprs.cpp
-@@ -2786,6 +2786,27 @@ bool Parser::iter_member(const Func* f) {
+@@ -2787,6 +2787,27 @@ bool Parser::iter_member(const Func* f) {
      return n == "begin" || n == "end" || n == "cbegin" || n == "cend" || n == "rbegin" || n == "rend";
  }
  
@@ -75,7 +75,7 @@ index e888f169e244a27cd026171a4776edb83a7aa7e4..b85cfa9f3f501c16b80f222c4e7491e5
  Expr* Parser::index(Expr* base, Expr* idx, SrcLoc loc) {
      if (is_gnu_vector(base->ty)
          || (is_vector_like(base->ty) && !base->ty->sd->fields.empty() && base->ty->sd->fields[0].ty->kind == TypeKind::Array))
-@@ -2832,6 +2853,8 @@ Expr* Parser::index(Expr* base, Expr* idx, SrcLoc loc) {
+@@ -2833,6 +2854,8 @@ Expr* Parser::index(Expr* base, Expr* idx, SrcLoc loc) {
          b->lv_comma = true;
          return index(b, var_ref(t, loc), loc);
      }

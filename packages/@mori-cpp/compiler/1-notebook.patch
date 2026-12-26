@@ -47,10 +47,10 @@ index 86a01934cb3491f1353d443f23cef2b10319dff1..bfcdcecc2cb82298fde298a24c9771aa
      u32 dflt_pos = 0;
 diff --git a/src/front/cells.cpp b/src/front/cells.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..51418217f3387e35d50aafe8b2837e0bd2d1f5a8
+index 0000000000000000000000000000000000000000..314ab4410e8d37530effe83f444625a1f2bc0dbb
 --- /dev/null
 +++ b/src/front/cells.cpp
-@@ -0,0 +1,220 @@
+@@ -0,0 +1,221 @@
 +// MIT License, see LICENSE
 +// Changes for mori, not part of the original compiler.
 +
@@ -160,6 +160,7 @@ index 0000000000000000000000000000000000000000..51418217f3387e35d50aafe8b2837e0b
 +    usize at = user_tok_pos();
 +    i32 cell = current_cell();
 +    if (cell < 0) return;
++    if (interner().name(sym).starts_with("__")) return;
 +    if (sym >= cell_of_name_.size()) cell_of_name_.resize(sym + 64, -1);
 +    if (cell_of_name_[sym] >= 0) return;
 +    cell_of_name_[sym] = cell;
@@ -407,7 +408,7 @@ index 51301dbeaab79500309878b440f9aaa8312bf4dc..56b58b31e7476754ed6e0e149ef47a92
      u32 sym_integer_pack_ = interner().intern("__integer_pack"), sym_local_label_ = interner().intern("__label__");
      u32 sym_load_ = interner().intern("__load"), sym_load_lax_ = interner().intern("__load_lax");
 diff --git a/src/front/parser_state.cpp b/src/front/parser_state.cpp
-index 72cb8da456df962ba6a82b7ad815452706315bf1..f2ce39755b3373c461c463a973d2982a1c82aa07 100644
+index 72cb8da456df962ba6a82b7ad815452706315bf1..9168aa1cbffe46dcd916c8563bff992c276547ee 100644
 --- a/src/front/parser_state.cpp
 +++ b/src/front/parser_state.cpp
 @@ -901,6 +901,8 @@ bool Parser::class_scoped(u32 sym, EntryKind kind, void* p) const {
@@ -419,13 +420,15 @@ index 72cb8da456df962ba6a82b7ad815452706315bf1..f2ce39755b3373c461c463a973d2982a
      if (kind == EntryKind::Func || kind == EntryKind::Template) note_overload_decl(sym);
      if (sym >= table_.size()) table_.resize(sym + 64);
      forget_lookup(sym);
-@@ -1034,7 +1036,10 @@ void Parser::declare_checked(u32 sym, EntryKind kind, void* p, i64 value, SrcLoc
+@@ -1034,7 +1036,12 @@ void Parser::declare_checked(u32 sym, EntryKind kind, void* p, i64 value, SrcLoc
  }
  
  const Entry* Parser::lookup(u32 sym) const {
 -    if (const Entry* e = lookup_scopes(sym)) return e;
 +    if (const Entry* e = lookup_scopes(sym)) {
-+        if (Notebook::on && e->depth == 0 && !e->rt) name_cell_use(sym);
++        // A parameter or a member can share its name with a variable of another cell, and looking for one is no use of
++        // it. `var_ref` notes the variables, except the names of a structured binding, which stand for parts of a hidden one.
++        if (Notebook::on && e->depth == 0 && !e->rt && (e->kind != EntryKind::Var || static_cast<const Var*>(e->p)->sb_decl_ty)) name_cell_use(sym);
 +        return e;
 +    }
      if (sym && sym == hook(HookId::lib_map_btree) && const_cast<Parser*>(this)->demand_hook(HookId::lib_map_btree))
@@ -559,10 +562,16 @@ index a2ae25edf08ce17b6a715c8eb8f11098938b8282..aaf0f8229647f542290718fa4e11ddb2
  }
  
 diff --git a/src/front/sema_exprs.cpp b/src/front/sema_exprs.cpp
-index d27bb818df41c6d650f22575dace599bc5b605ff..e888f169e244a27cd026171a4776edb83a7aa7e4 100644
+index d27bb818df41c6d650f22575dace599bc5b605ff..9f36552b0145029aff70b25aa8a079f551d0ca4d 100644
 --- a/src/front/sema_exprs.cpp
 +++ b/src/front/sema_exprs.cpp
-@@ -110,6 +110,8 @@ Expr* Parser::var_ref(Var* v, SrcLoc loc) {
+@@ -105,11 +105,14 @@ Expr* Parser::var_node(Var* v, Type* ty, SrcLoc loc) {
+ }
+ 
+ Expr* Parser::var_ref(Var* v, SrcLoc loc) {
++    if (Notebook::on && v->cell >= 0 && v->global) name_cell_use(v->name);
+     if (v->header_static) [[unlikely]]
+         v = header_static_use(v, loc);
      v->referenced |= !unevaluated() && !in_requires_;
      if (v->unused_cand) v->dflt_pos = u32(pos_ - 1);
      if (v->ty->kind == TypeKind::Ref) return ref_var_use(v, loc);

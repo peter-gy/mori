@@ -1,10 +1,10 @@
 Speed: compile less for code that runs once
 
 diff --git a/src/front/cells.cpp b/src/front/cells.cpp
-index 4c2a74d64a9e820c84710239c876a756cd499845..9a712668603cf1de148a7791ce5af2db8fc45f8f 100644
+index 3f592513c4e7989f82ae598b66bfa682f4f7950f..89f30ec0ef1c00e0f44850426d507eda7cc67a47 100644
 --- a/src/front/cells.cpp
 +++ b/src/front/cells.cpp
-@@ -208,6 +208,14 @@ void Parser::define_cell_drops() {
+@@ -209,6 +209,14 @@ void Parser::define_cell_drops() {
          Notebook::cells[c].drop = func_id(drop, drop->ty);
      }
      static_objs_.clear();

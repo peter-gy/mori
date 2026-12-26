@@ -360,6 +360,46 @@ function declared(tokens: ReadonlyArray<Token>): Map<string, Token> {
   return names;
 }
 
+/**
+ * Names that a cell declares inside something, such as parameters, members and the
+ * variables of a loop. They often share their name with a variable of another cell.
+ */
+function inner(tokens: ReadonlyArray<Token>): Set<string> {
+  const names = new Set<string>();
+
+  for (const [at, { kind, text }] of tokens.entries()) {
+    const before = tokens[at - 1];
+    const typed =
+      before !== undefined &&
+      ((before.kind === "name" &&
+        (types.has(before.text) || !keywords.has(before.text))) ||
+        [">", "*", "&", "&&", "..."].includes(before.text));
+
+    if (
+      kind === "name" &&
+      typed &&
+      !keywords.has(text) &&
+      [",", ")", ";", "=", "{", "[", ":", "("].includes(tokens[at + 1]?.text ?? "")
+    ) {
+      // `a * b;` looks like a declaration as well, so an operator needs a type before it.
+      const type = tokens[at - 2];
+
+      if (
+        before.kind === "name" ||
+        before.text === ">" ||
+        (type !== undefined &&
+          (types.has(type.text) ||
+            type.text === ">" ||
+            /^[(,;{]$/.test(tokens[at - 3]?.text ?? ";")))
+      ) {
+        names.add(text);
+      }
+    }
+  }
+
+  return names;
+}
+
 /** What a literal argument stands for, or undefined for anything else. */
 function literal(tokens: ReadonlyArray<Token>): string | number | boolean | undefined {
   const [first, second, ...rest] = tokens;
@@ -565,6 +605,7 @@ export function read(code: string): Cell {
       mentions.add(name);
     }
   }
+  const locals = inner(program);
   const defs = [...new Set([...macros.map(({ name }) => name), ...found.keys()])];
   const position = (at: number, size: number): Graph.Range => {
     const before = code.slice(0, at).split("\n");
@@ -576,7 +617,7 @@ export function read(code: string): Cell {
 
   return {
     defs,
-    reads: [...mentions].filter((name) => !defs.includes(name)),
+    reads: [...mentions].filter((name) => !defs.includes(name) && !locals.has(name)),
     sites: new Map([
       ...macros.map(({ name, at }) => [name, position(at, name.length)] as const),
       ...[...found].map(([name, { at }]) => [name, position(at, name.length)] as const),
