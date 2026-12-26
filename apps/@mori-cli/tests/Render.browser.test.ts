@@ -20,6 +20,7 @@ import * as Cache from "@mori/render/Cache";
 import { Effect, Exit, Schema, Scope } from "effect";
 import { afterAll, beforeAll, describe, expect, inject, it, vi } from "vite-plus/test";
 import * as Web from "../src/Web.ts";
+import { channels, darkPalette } from "./colors.ts";
 
 const root = NodePath.resolve(import.meta.dirname, "../../..");
 const main = NodePath.join(root, "apps/@mori-cli/src/main.ts");
@@ -314,7 +315,7 @@ describe("the render endpoint", () => {
       show: { kind: "cell", cell: "intro" },
       theme: "dark",
     });
-    expect([...dark.image.data.subarray(0, 3)]).toEqual([0x11, 0x20, 0x1b]);
+    expect([...dark.image.data.subarray(0, 3)]).toEqual(channels(darkPalette.surface));
     expect(inked(dark.image)).toBeGreaterThan(0.02);
   });
 
@@ -361,7 +362,7 @@ describe("the render endpoint", () => {
       theme: "dark",
     });
     expect(chart.renderer).toBe("resvg");
-    expect([...chart.image.data.subarray(0, 3)]).toEqual([0x11, 0x20, 0x1b]);
+    expect([...chart.image.data.subarray(0, 3)]).toEqual(channels(darkPalette.surface));
     // The title in the dark ink and the first series in the dark seafoam.
     expect(share(chart.image, "#e3e9db", 30)).toBeGreaterThan(0.001);
     expect(share(chart.image, "#2eb090", 30)).toBeGreaterThan(0.001);
