@@ -103,7 +103,7 @@ Vitest.it("takes the nearest of the inputs that give a step", () => {
   });
   Vitest.expect(ask(years, continuous, 900, 5).answer).toMatchObject({
     kind: "found",
-    input: 599.9,
+    input: 590,
   });
 });
 
@@ -183,6 +183,10 @@ Vitest.it("goes on where a result jumps over the target", () => {
     kind: "found",
     result: Vitest.expect.closeTo(2, 9),
   });
+  // A result with all its digits is only met by the number itself.
+  Vitest.expect(ask((x) => 1 / (x - 5), pole, 1, 2).answer).toMatchObject({
+    input: 5.5,
+  });
   Vitest.expect(
     ask((x) => (x < 5 ? 0 : x < 7 ? 10 : 12 - x), pole, 1, 4).answer,
   ).toMatchObject({ kind: "found", input: 8 });
@@ -204,6 +208,46 @@ Vitest.it("tries every step of a grid before it says how far results go", () => 
 Vitest.it("takes the nearer of two inputs on either side of a flat place", () => {
   Vitest.expect(ask(bowl(16, 14), steps, 50, 10).answer).toMatchObject({ input: 64 });
   Vitest.expect(ask(bowl(14, 16), steps, 50, 10).answer).toMatchObject({ input: 36 });
+});
+
+/** Rounds to so many digits, as a text shows a result. */
+const to = (digits: number) => (y: number) => Number(y.toFixed(digits));
+/** The input that {@link ask} finds, or what it says instead. */
+const input = (...question: Parameters<typeof ask>) => {
+  const { answer } = ask(...question);
+
+  return answer.kind === "found" ? answer.input : answer.kind;
+};
+
+Vitest.it("takes the value that a person would pick", () => {
+  const kelvin = { min: 250, max: 400, step: 1, continuous: true };
+  const hundred = { min: 0, max: 100, step: 1, continuous: true };
+
+  Vitest.expect(input(to(1), kelvin, 300, 350, 0.05)).toBe(350);
+  Vitest.expect(input((x) => to(1)(2 * x), hundred, 20, 100, 0.05)).toBe(50);
+  Vitest.expect(input(to(1), hundred, 5, 20, 0.05)).toBe(20);
+  // Without rounding the nearest result is the target itself.
+  Vitest.expect(input((x) => 3 * x, hundred, 20, 90, 1e-7)).toBe(30);
+  Vitest.expect(input((x) => 3 * x, hundred, 20, 90, 0.5)).toBe(30);
+  // On a grid 29, 30 and 31 give 11.6, 12 and 12.4. A hand takes the first.
+  Vitest.expect(input((x) => 0.4 * x, steps, 20, 12.1, 0.6)).toBe(30);
+  Vitest.expect(
+    Search.search({
+      evaluate: (x) => ({ result: 0.4 * x, within: 0.6 }),
+      range: steps,
+      from: 20,
+      target: 12.1,
+      rough: true,
+    }),
+  ).toMatchObject({ kind: "found", input: 29 });
+  Vitest.expect(input((x) => x / 3, hundred, 20, 10.1, 1e-7)).toBeCloseTo(30.3, 9);
+});
+
+Vitest.it("ends beside zero, where numbers are finest", () => {
+  const { answer, runs } = ask((x) => (x > 0 ? 9 : 0), continuous, 1000, 4);
+
+  Vitest.expect(answer).toMatchObject({ kind: "closest", shown: "tried" });
+  Vitest.expect(runs).toBeLessThan(500);
 });
 
 Vitest.it("claims nothing about a grid that is too large to try", () => {
@@ -228,7 +272,7 @@ const random = (seed: number) => {
 type Relation = (x: number) => number | null;
 
 /** A relation with turns, steps, poles, gaps or a lone peak, and rounded now and then. */
-const relation = (next: () => number, max: number): Relation => {
+const relation = (next: () => number, max: number) => {
   const [a, b, c] = [next() * 20 - 10, next() * max, 0.2 + next() * 3];
   const kinds: ReadonlyArray<Relation> = [
     (x) => a * x + b,
@@ -243,8 +287,7 @@ const relation = (next: () => number, max: number): Relation => {
   ];
   const curve = kinds[Math.floor(next() * kinds.length)] ?? (() => null);
   const digits = [null, 0, 1][Math.floor(next() * 3)] ?? null;
-
-  return (x) => {
+  const rounded: Relation = (x) => {
     const y = curve(x);
 
     return y === null || !Number.isFinite(y)
@@ -253,8 +296,10 @@ const relation = (next: () => number, max: number): Relation => {
         ? y
         : Number(y.toFixed(digits));
   };
-};
 
+  // What a text with so many digits can tell apart, or a number with all of its own.
+  return { curve: rounded, within: digits === null ? 1e-7 : 10 ** -digits / 2 };
+};
 /** Whether what {@link Search.say} says is so, given every result there is. */
 const isTrue = (said: string, results: ReadonlyArray<number | null>, text: number) => {
   const all = results.flatMap((result) => result ?? []);
@@ -276,12 +321,13 @@ Vitest.it("says only what is so, over random relations", () => {
     const continuous = next() < 0.4;
     const max = [10, 40, 100, 300][Math.floor(next() * 4)] ?? 10;
     const range = { min: 0, max, step: continuous ? max / 100 : 1, continuous };
-    const curve = relation(next, max);
+    const { curve, within: shown } = relation(next, max);
+    const rough = next() < 0.3;
+    const within = rough ? next() : shown;
     const count = continuous ? 4000 : max;
     const results = Array.from({ length: count + 1 }, (_, at) =>
       curve((at * max) / count),
     );
-    const within = next() < 0.5 ? 0 : next();
     const from = Math.round(next() * max);
     const spread = results.flatMap((result) => result ?? []);
     const target =
@@ -303,6 +349,7 @@ Vitest.it("says only what is so, over random relations", () => {
       range,
       from,
       target,
+      rough,
     });
     const about = `seed ${seed}: ${JSON.stringify({ range, from, target, within, budget, answer })}`;
     const off = (result: number | null) =>
@@ -329,6 +376,38 @@ Vitest.it("says only what is so, over random relations", () => {
     }
     if (answer.kind === "found") {
       Vitest.expect(off(answer.result), about).toBeLessThanOrEqual(reach);
+      if (answer.input !== from && budget === Number.POSITIVE_INFINITY) {
+        const missed = (x: number) => {
+          const far = off(curve(x));
+
+          return far > reach
+            ? Number.POSITIVE_INFINITY
+            : rough || far <= Math.max(within / 1000, Math.abs(target) * 1e-14)
+              ? 0
+              : far;
+        };
+        const own = missed(answer.input);
+
+        // No value beside it does better, and none with fewer decimals does as well.
+        for (const x of [answer.input - 1, answer.input + 1]) {
+          if (!continuous && x >= 0 && x <= max) {
+            Vitest.expect(missed(x), about).toBeGreaterThanOrEqual(own);
+          }
+        }
+        const decimals = String(answer.input).split(".")[1]?.length ?? 0;
+
+        for (let fewer = max < 100 ? 1 : 0; continuous && fewer < decimals; fewer++) {
+          const unit = 10 ** fewer;
+
+          for (const round of [Math.floor, Math.ceil]) {
+            const short = round(answer.input * unit) / unit;
+
+            if (short >= 0 && short <= max) {
+              Vitest.expect(missed(short), `${short} ${about}`).toBeGreaterThan(own);
+            }
+          }
+        }
+      }
       continue;
     }
     if (budget === Number.POSITIVE_INFINITY && !continuous) {

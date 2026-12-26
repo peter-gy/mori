@@ -46,7 +46,8 @@ Content-Type: application/json
 
 - A question MUST leave the document, the runtime's values, and every record of the stream as they were.
 - `value` MUST be one the binding's `control` accepts. A `continuous` control accepts values between its steps.
-- `found` MUST mean that a run with `value` gives `result`, no farther from the target than `within`. When several values do, the host SHOULD answer one near the present value.
+- `found` MUST mean that a run with `value` gives `result`, no farther from the target than `within`. Without `within`, the result has to show the target: a number in a text with all the digits the text has, and a point of a chart exactly, apart from the last digits of floating-point arithmetic.
+- When several values do, the host SHOULD take the one whose result is nearest to the target, then the one with the fewest decimals, and then the one nearest to the present value.
 - When no value that was tried gives the target, the host answers the one that comes nearest: `most` when every result lies below the target, `least` when every one lies above it, and `closest` otherwise. It MUST NOT answer a value whose result is farther from the target than the present one.
 - `unrelated` means that every value that was tried gives the same result.
 - `shown` says what stands behind an answer without the target. The host MUST answer `proven` only when it tried every value the `control` accepts, and MUST answer `rushed` when time ran out. `message` MUST NOT claim more, such as that a result is the most there is when it was not proven.

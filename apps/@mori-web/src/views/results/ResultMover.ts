@@ -52,8 +52,16 @@ const Gesture = Schema.Struct({
   input: Schema.String,
   /** The input's revision as the gesture began, which every change of it names. */
   seen: Schema.Struct({ name: Schema.String, version: Schema.Number }),
-  /** Whether the number was typed, which gets an answer in words also when it is close. */
-  typed: Schema.Boolean,
+  /**
+   * Whether nothing waits for the next answer, as after someone typed a number. The host
+   * may then take longer, and the answer is told in words also when it is close.
+   */
+  final: Schema.Boolean,
+  /** The last target, and whether time ran out for its answer. */
+  aimed: Schema.Number,
+  short: Schema.Boolean,
+  /** What a pixel of the chart is worth, or null for a number. */
+  within: Schema.NullOr(Schema.Number),
   /**
    * Whether someone else moved the input meanwhile. The rest of the gesture then does
    * nothing, until the hand lets go.
@@ -244,8 +252,9 @@ export const ResultMover = Mover.make({
                   etag,
                   place: held.place,
                   target: ask.target,
+                  ...(held.within !== null && { within: held.within }),
                   // Who typed a number can wait longer than a hand that moves.
-                  ...(held.typed && { time_ms: 1000 }),
+                  ...(held.final && { time_ms: 1000 }),
                   input: held.input,
                 },
               }).pipe(
@@ -264,8 +273,23 @@ export const ResultMover = Mover.make({
       model.gesture?.state.released === false && model.gesture.place.part === place.part
         ? model.gesture
         : null;
+    /** What half a pixel of the drawing is worth, for a place in a chart. */
+    const pixelOf = ({ part: at, point }: Results.Place) => {
+      const part = results.parts[at];
+
+      if (part?.kind !== "chart" || point === undefined) {
+        return null;
+      }
+      const { low, high, top, bottom } = Plot.chart(part, model.axes.get(at)).axis;
+
+      return (high - low) / (bottom - top) / 2;
+    };
     /** A new gesture at `place` that starts from the input as it is. */
-    const begin = (place: Results.Place, typed: boolean): Held | null => {
+    const begin = (
+      place: Results.Place,
+      aimed: number,
+      final: boolean,
+    ): Held | null => {
       const binding = inputOf(props, $.reads.sent, model.input);
 
       if (binding === undefined || !ready) {
@@ -279,11 +303,26 @@ export const ResultMover = Mover.make({
             place,
             input: now.id,
             seen: { name: String(now.revision), version: now.revision },
-            typed,
+            final,
+            aimed,
+            short: false,
+            within: pixelOf(place),
             broken: false,
             state: Moving.begin(now.value),
           };
     };
+    /**
+     * Asks once more for the place where the hand let go, when the time of a drag was too
+     * short for it. Nobody waits for the next picture then.
+     */
+    const insist = (held: Held): Held =>
+      held.short &&
+      !held.final &&
+      held.state.released &&
+      held.state.asked === null &&
+      held.state.target === null
+        ? { ...held, final: true, state: Moving.aim(held.state, held.aimed) }
+        : held;
     /** The axes of all charts, which hold still while a hand moves something. */
     const axes = () =>
       new Map(
@@ -298,12 +337,12 @@ export const ResultMover = Mover.make({
     return Message.match(message, {
       Moved: ({ place, target: to }) => {
         const going = holding(place);
-        const held = going ?? begin(place, false);
+        const held = going ?? begin(place, to, false);
 
         return held === null
           ? model
           : go(
-              { ...held, state: Moving.aim(held.state, to) },
+              { ...held, aimed: to, short: false, state: Moving.aim(held.state, to) },
               {
                 draft: null,
                 note: going === null ? null : model.note,
@@ -314,7 +353,12 @@ export const ResultMover = Mover.make({
       Released: () =>
         model.gesture === null
           ? model
-          : go({ ...model.gesture, state: Moving.release(model.gesture.state) }),
+          : go(
+              insist({
+                ...model.gesture,
+                state: Moving.release(model.gesture.state),
+              }),
+            ),
       Escaped: () => {
         const { gesture } = model;
 
@@ -348,7 +392,7 @@ export const ResultMover = Mover.make({
             note: { part: draft.part, text: "Enter a number, such as 1,000,000 or 1m" },
           });
         }
-        const held = begin({ part: draft.part }, true);
+        const held = begin({ part: draft.part }, to, true);
 
         return held === null
           ? $.evolve({ draft: null })
@@ -370,18 +414,20 @@ export const ResultMover = Mover.make({
         const value = "value" in solved ? solved.value : null;
         // On the way a hand passes many results that an input can only come close to.
         const said =
-          "message" in solved && (solved.kind !== "closest" || gesture.typed)
+          "message" in solved && (solved.kind !== "closest" || gesture.final)
             ? solved.message
-            : solved.kind === "stopped" && gesture.typed
+            : solved.kind === "stopped" && gesture.final
               ? "Something else ran first. Try again"
               : null;
 
-        return go(
-          { ...gesture, state: Moving.answered(gesture.state, question, value) },
-          {
-            note: said === null ? null : { part: gesture.place.part, text: said },
-          },
-        );
+        const state = Moving.answered(gesture.state, question, value);
+        const short =
+          ("shown" in solved && solved.shown === "rushed") ||
+          ("reason" in solved && solved.reason === "too-long");
+
+        return go(insist({ ...gesture, short, state }), {
+          note: said === null ? null : { part: gesture.place.part, text: said },
+        });
       },
       Failed: ({ question, error }) => {
         const { gesture } = model;

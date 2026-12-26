@@ -126,7 +126,7 @@ export const Solve = Schema.Struct({
     Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)),
   ).annotateKey({
     description:
-      "How far from the target will do. Defaults to half of the last digit shown, or a two-thousandth of a chart's value.",
+      "How far from the target will do. Without it, the result has to show the target.",
   }),
   time_ms: Schema.optionalKey(
     Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 1000 })),

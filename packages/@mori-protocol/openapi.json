@@ -6185,7 +6185,7 @@
           "within": {
             "type": "number",
             "minimum": 0,
-            "description": "How far from the target will do. Defaults to half of the last digit shown, or a two-thousandth of a chart's value."
+            "description": "How far from the target will do. Without it, the result has to show the target."
           },
           "time_ms": {
             "type": "integer",

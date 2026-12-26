@@ -803,16 +803,21 @@ function numberAt(place: Results.Place | null) {
       ? null
       : { value, within: unit / 2, text: shown.text };
   }
-  const value =
-    shown?.kind === "plot" && series !== undefined && point !== undefined
-      ? Display.numberOf(shown, series, point)
-      : null;
+  if (shown?.kind !== "plot" || series === undefined || point === undefined) {
+    return null;
+  }
+  const value = Display.numberOf(shown, series, point);
+  const reach = Display.numbersOf(shown, series).reduce(
+    (most, other) => Math.max(most, Math.abs(other)),
+    0,
+  );
 
   return value === null
     ? null
     : {
         value,
-        within: Math.abs(value) / 2000,
+        // A chart shows no digits. Its number is exact as far as its series has any.
+        within: 1e-9 * reach,
         text: value.toLocaleString("en-US", { maximumSignificantDigits: 6 }),
       };
 }
@@ -929,6 +934,7 @@ function solve(request: typeof Messages.Solve.Type): Messages.Result {
       range: input,
       from: input.value,
       target,
+      rough: within !== null,
     });
 
     if (found.kind === "none") {
