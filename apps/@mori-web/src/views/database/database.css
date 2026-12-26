@@ -108,7 +108,7 @@
 }
 
 .db-relation-name small {
-  color: var(--data);
+  color: var(--ink-muted);
 }
 
 .db-relation > small {

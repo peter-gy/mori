@@ -65,7 +65,7 @@
 }
 
 .gate-card > svg {
-  color: var(--ink);
+  color: var(--action);
 }
 
 .gate-body {
@@ -191,7 +191,7 @@
   align-items: center;
   gap: 10px;
   border-radius: var(--radius-sm);
-  color: var(--ink);
+  color: var(--action);
   text-decoration: none;
 }
 
@@ -882,7 +882,7 @@
 }
 
 .ticker-item .md-mono {
-  color: var(--data);
+  color: var(--ink-body);
   font-size: 11px;
 }
 
@@ -993,7 +993,7 @@
   display: grid;
   flex: none;
   place-items: center;
-  color: var(--data);
+  color: var(--ink-muted);
 }
 
 .hint-text {
@@ -1008,7 +1008,7 @@
   padding: 1px 5px;
   border-radius: var(--radius-xs);
   background: var(--code-surface);
-  color: var(--data);
+  color: var(--ink);
   font-size: 12px;
 }
 
@@ -1061,7 +1061,7 @@
 .nudge-value {
   min-width: 52px;
   padding: 0 4px;
-  color: var(--data);
+  color: var(--ink);
   font-size: 12.5px;
   font-weight: 500;
   font-variant-numeric: tabular-nums;

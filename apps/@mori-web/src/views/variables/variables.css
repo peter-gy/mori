@@ -133,7 +133,7 @@
   border: 0;
   border-radius: var(--radius-sm);
   background: transparent;
-  color: var(--data);
+  color: var(--ink-body);
   font: inherit;
   font-weight: 500;
   cursor: pointer;
@@ -204,7 +204,7 @@
 }
 
 .vars-name code {
-  color: var(--data);
+  color: var(--ink);
   font-size: 12px;
   font-weight: 500;
 }
@@ -314,12 +314,6 @@
 
 .vars-detail .vars-facts {
   grid-template-columns: repeat(3, minmax(0, 1fr));
-}
-
-.vars-flash {
-  padding: 1px 4px;
-  border-radius: var(--radius-xs);
-  background: var(--tone-running-wash);
 }
 
 .vars-row[data-status="outdated"] .vars-value code {

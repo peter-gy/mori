@@ -7,18 +7,20 @@ import { sx } from "../src/sx.ts";
 import { darkPalette, lightPalette } from "../src/tokens.ts";
 
 describe("@mori/design tokens and StyleX bridge", () => {
-  it("keeps Chart light and dark palettes aligned with @mori/design/Tokens", () => {
-    expect(Chart.light.ink).toBe(lightPalette.ink);
-    expect(Chart.light.text).toBe(lightPalette.inkBody);
-    expect(Chart.light.muted).toBe(lightPalette.inkMuted);
-    expect(Chart.light.grid).toBe(lightPalette.hairline);
+  it("draws charts on the app's surfaces, in its text colors by night", () => {
     expect(Chart.light.paper).toBe(lightPalette.surface);
-
     expect(Chart.dark.ink).toBe(darkPalette.ink);
     expect(Chart.dark.text).toBe(darkPalette.inkBody);
     expect(Chart.dark.muted).toBe(darkPalette.inkMuted);
     expect(Chart.dark.grid).toBe(darkPalette.hairline);
     expect(Chart.dark.paper).toBe(darkPalette.surface);
+  });
+
+  it("gives a drawing in the light theme's published colors its dark ones", () => {
+    // Documents hold these values, so another value here would leave their charts dark.
+    for (const color of ["#0f2a23", "#38433e", "#68736d", "#b4beb7", "#e6ebe6"]) {
+      expect(Chart.stylesheet).toContain(`[fill="${color}"]`);
+    }
   });
 
   it("merges StyleX classes and inline styles without clobbering existing attributes", async () => {

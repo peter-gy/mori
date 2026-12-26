@@ -1,6 +1,6 @@
 # @mori/design
 
-Tokens, type, and styled [`effect/ui`](https://github.com/Effect-TS/effect/tree/main/ai-docs/src/90_ui) primitives for mori's clients, which read as documents on white paper: Night Pine, the color of the logo, for structure and primary actions, seafoam for data and running work, and Signal Orange for the few states that need attention, such as an outdated result.
+Tokens, type, and styled [`effect/ui`](https://github.com/Effect-TS/effect/tree/main/ai-docs/src/90_ui) primitives for mori's clients, which read as documents on white paper. Surfaces, lines, and text are neutral, white and off-white by day and near-black by night, so a color always says something: Night Pine is the logo and the primary action, seafoam marks controls, data, and running work, and Signal Orange the few states that need attention, such as an outdated result.
 
 ```ts
 import "@mori/design/style.css";
@@ -58,8 +58,8 @@ Every view colors a cell's state with the same `Tone`, and `--tone-<state>` and 
 | `queued`     | Seafoam outline         | A run will execute the cell.                           |
 | `running`    | Seafoam `#36a37c`       | The cell is executing.                                 |
 | `failed`     | Brick `#c2391f`         | The latest execution raised an error.                  |
-| `cancelled`  | Steel `#99a49e`         | The run was cancelled before the cell finished.        |
-| `unexecuted` | Steel outline `#99a49e` | No execution produced a result.                        |
+| `cancelled`  | Grey `#9b9d9b`          | The run was cancelled before the cell finished.        |
+| `unexecuted` | Grey outline `#9b9d9b`  | No execution produced a result.                        |
 
 Running seafoam is deepened from `#44b48b` to reach 3:1 against white, so a mark reads on its own.
 
