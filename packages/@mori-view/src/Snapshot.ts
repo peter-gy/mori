@@ -211,6 +211,8 @@ export const Cell = Schema.Struct({
    * something outside the notebook, such as an HTTP POST.
    */
   manual: Schema.Boolean,
+  /** Whether a run can be taken back, so that code may run while someone types it. */
+  reversible: Schema.optionalKey(Schema.Boolean),
   /**
    * The manual cell that has to run before this one can, or null. Run stale leaves
    * the cell out until then, and it keeps its result.

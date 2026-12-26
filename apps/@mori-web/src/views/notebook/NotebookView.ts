@@ -87,6 +87,7 @@ import {
   settledCell,
   settledNotebook,
   transfersOf,
+  typingOf,
 } from "./CellView.ts";
 import {
   CellHandle,
@@ -102,6 +103,7 @@ import {
 import type { LivePreview, Notice } from "./NotebookViewDef.ts";
 import * as DraftEdits from "./DraftEdits.ts";
 import * as Sent from "./Sent.ts";
+import * as Typist from "./Typist.ts";
 import * as Drafts from "./Drafts.ts";
 import { SortCells } from "./SortCells.ts";
 import "./notebook.css";
@@ -181,6 +183,24 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
     Drafts.DraftsMessage.KeptDraft({ target, cell, draft });
   const drop = (cells: ReadonlyArray<string>) =>
     Drafts.DraftsMessage.DroppedDrafts({ target, cells });
+  const typing = (cell: string) => Typist.of($.reads.typist, target, cell);
+  /** Whether a try of the cell's code is out, whose answer decides what its draft is. */
+  const isTrying = (cell: string) => (typing(cell)?.lane.out.length ?? 0) > 0;
+  const handOver = (cell: string) => Typist.TypistMessage.HandedOver({ target, cell });
+  /** Hands the code someone typed to the host, which runs it if it fits. */
+  const type = (cell: Snapshot.Cell, draft: Drafts.Draft) =>
+    Typist.TypistMessage.Typed({
+      target,
+      cell: {
+        id: cell.id,
+        label: labelOf(cell),
+        name: cell.name,
+        config: cell.config,
+      },
+      draft,
+      version: cell.version,
+      saves: permits("notebook.save"),
+    });
   const labelFor = (id: string) => {
     const cell = Snapshot.cell(snapshot, id);
     return cell === undefined ? id : labelOf(cell);
@@ -283,21 +303,29 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
 
     const cell = Sent.known(work, target, found);
     const step = $.model.livePreview === null ? $ : stoppedPreview();
+    if (isTrying(id)) {
+      return step.send(
+        Typist.Typist,
+        Typist.TypistMessage.Forced({ target, cell: id }),
+      );
+    }
     if (draft === undefined) {
       return step.send(Sent.Sent, runCell(cell));
     }
 
-    return step.send(
-      Sent.Sent,
-      Sent.SentMessage.SentCode({
-        target,
-        cell: id,
-        label: labelOf(found),
-        whole: { code: draft.code, name: cell.name, config: cell.config },
-        base: { name: DraftEdits.baseOf(draft, cell), version: cell.version },
-        save: permits("notebook.save"),
-      }),
-    );
+    return step
+      .send(
+        Sent.Sent,
+        Sent.SentMessage.SentCode({
+          target,
+          cell: id,
+          label: labelOf(found),
+          whole: { code: draft.code, name: cell.name, config: cell.config },
+          base: { name: DraftEdits.baseOf(draft, cell), version: cell.version },
+          save: permits("notebook.save"),
+        }),
+      )
+      .send(Typist.Typist, handOver(id));
   };
 
   const cancelRun = (run: string) =>
@@ -562,7 +590,10 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
     FocusedCode: ({ cell }) => $.evolve({ focused: cell }),
     // Focus that moves to another cell's code arrives there first or after.
     BlurredCode: ({ cell }) =>
-      $.model.focused === cell ? $.evolve({ focused: null }) : $.model,
+      ($.model.focused === cell ? $.evolve({ focused: null }) : $).send(
+        Typist.Typist,
+        Typist.TypistMessage.Left({ target, cell }),
+      ),
     SelectedProducer: ({ cell }) => $.emit(View.Events.Selected({ cell })),
     UpdatedDraft: ({ cell, code }) => {
       const found = Snapshot.cell(snapshot, cell);
@@ -573,19 +604,27 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
         return $.model;
       }
       // Typing over sent code starts from the revision it wrote.
-      const origin = DraftEdits.typed(draft, Sent.known(work, target, found), code);
-      const step = $.send(
+      const known = Sent.known(work, target, found);
+      const tries = may("mori.cell.try") && known.reversible === true;
+      // A try that is out can still become the cell's code, so the text stays a draft.
+      const origin =
+        DraftEdits.typed(draft, known, code) ??
+        (tries ? { from: known.code, base: known.etag, conflict: false } : undefined);
+      const typed = origin && {
+        ...origin,
+        code,
+        was,
+        label: labelOf(found),
+        after: snapshot.document?.order[found.index - 1] ?? null,
+      };
+      const kept = $.send(
         Drafts.Drafts,
-        origin === undefined
-          ? drop([cell])
-          : keep(cell, {
-              ...origin,
-              code,
-              was,
-              label: labelOf(found),
-              after: snapshot.document?.order[found.index - 1] ?? null,
-            }),
+        typed === undefined ? drop([cell]) : keep(cell, typed),
       );
+      const step =
+        tries && typed !== undefined
+          ? kept.send(Typist.Typist, type(known, typed))
+          : kept;
       const active = $.model.livePreview;
       if (active?.cell !== cell || active.code === code) {
         return step;
@@ -683,7 +722,10 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
     PressedDiscardShortcut: ({ cell }) =>
       isSending(cell) || !drafts.has(cell)
         ? $.model
-        : $.send(Drafts.Drafts, drop([cell])),
+        : isTrying(cell)
+          ? // The code goes back to what the page last had, over whatever comes of the try.
+            $.send(Typist.Typist, Typist.TypistMessage.Discarded({ target, cell }))
+          : $.send(Drafts.Drafts, drop([cell])).send(Typist.Typist, handOver(cell)),
     RequestedOpenCellMenu: ({ cell }) =>
       $.model.lifted === null ? $.evolve({ menu: cell, context: null }) : $.model,
     RequestedCloseCellMenu: () => $.evolve({ menu: null }),
@@ -1013,7 +1055,9 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
         snapshot.phase === "live"
           ? snapshot.cells.flatMap((cell) => {
               const draft = drafts.get(cell.id);
-              return draft !== undefined && DraftEdits.landed(draft, cell)
+              return draft !== undefined &&
+                !isTrying(cell.id) &&
+                DraftEdits.landed(draft, cell)
                 ? [cell.id]
                 : [];
             })
@@ -1042,7 +1086,19 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
               : null,
         })
         .run(...next.commands);
-      return landed.length === 0 ? changed : changed.send(Drafts.Drafts, drop(landed));
+      const told =
+        landed.length === 0 ? changed : changed.send(Drafts.Drafts, drop(landed));
+
+      const typed = snapshot.cells.flatMap(({ id, code, etag, version }) =>
+        typing(id) === undefined ? [] : [{ id, code, etag, version }],
+      );
+
+      return snapshot.phase !== "live" || typed.length === 0
+        ? told
+        : told.send(
+            Typist.Typist,
+            Typist.TypistMessage.SawCells({ target, cells: typed }),
+          );
     },
     ApproachedCells: ({ cells }) =>
       $.evolve({ near: (near) => new Set([...near, ...cells]) }),
@@ -1222,6 +1278,7 @@ export const NotebookView = NotebookViewDef.make({
             draft: drafts.get(cell.id),
             submission: Sent.submissionOf(work, target, cell),
             sending: Sent.isSending(work, target, cell.id),
+            typing: typingOf(snapshot, Typist.of(h.reads.typist, target, cell.id)),
             selected: h.props.selected === cell.id,
             folded: model.folded.has(cell.id),
             answers:

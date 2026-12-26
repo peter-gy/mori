@@ -112,6 +112,7 @@ it.effect("draws only the cell an event or a keystroke changed", () =>
       Notebook.Edit.toLayer(unused),
       Notebook.Write.toLayer(unused),
       Notebook.Settle.toLayer(unused),
+      Notebook.Try.toLayer(unused),
       Notebook.Execute.toLayer(unused),
       Notebook.PreviewSqlDraft.toLayer(unused),
       Notebook.Reply.toLayer(unused),

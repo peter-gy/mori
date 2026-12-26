@@ -24,6 +24,7 @@ import { ScratchRequest, isLeft } from "../database/ScratchResult.ts";
 import type * as CellOrder from "./CellOrder.ts";
 import { Draft, Drafts } from "./Drafts.ts";
 import * as Sent from "./Sent.ts";
+import * as Typist from "./Typist.ts";
 
 /** What the view holds for one cell beside the host's record. */
 export interface Held {
@@ -225,7 +226,7 @@ export const NotebookViewDef = Html.component({
   }),
   message: NotebookViewMessage,
   events: View.Events,
-  reads: { drafts: Drafts, sent: Sent.Sent, frame: Frame },
+  reads: { drafts: Drafts, sent: Sent.Sent, typist: Typist.Typist, frame: Frame },
   queries: {
     notebook: {
       query: Notebook.Live,

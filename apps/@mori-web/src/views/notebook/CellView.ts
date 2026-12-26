@@ -23,6 +23,7 @@ import type { IconName } from "@mori/design";
 import { cellEngineLabel, cellLogo } from "../../engines.ts";
 import { CodeTokens, codeHeight, editorSize, languageOf } from "@mori/design/Code";
 import type * as Sql from "@mori/protocol/Sql";
+import * as Syntax from "@mori/protocol/Syntax";
 import type * as Composite from "@mori/view/Composite";
 import type * as Notebook from "@mori/view/Notebook";
 import * as Snapshot from "@mori/view/Snapshot";
@@ -56,6 +57,7 @@ import type { Draft } from "./Drafts.ts";
 import type { LivePreview } from "./NotebookViewDef.ts";
 import type { Submission } from "./Sent.ts";
 import { SqlEditor } from "./SqlEditor.ts";
+import type * as Typist from "./Typist.ts";
 
 /** The keys a lifted handle answers: they move, drop or cancel the move. */
 const liftedKeys = new Set(["ArrowUp", "ArrowDown", "Home", "End", "Escape"]);
@@ -222,6 +224,8 @@ export interface CellProps {
   readonly submission: Submission | undefined;
   /** Whether a change of the cell is on its way, so its code waits. */
   readonly sending: boolean;
+  /** What becomes of the code while it is typed, for a cell that runs it. */
+  readonly typing: Typed | undefined;
   readonly selected: boolean;
   readonly folded: boolean;
   /** The cell's prompts the host takes an answer to now. */
@@ -250,6 +254,47 @@ export interface CellProps {
   /** Code shown or hidden in this view, or undefined to follow the cell. */
   readonly code: boolean | undefined;
 }
+
+/** Code that runs while it is typed. */
+interface Typed {
+  /** Why the code does not run, once typing rests. */
+  readonly mistake: {
+    readonly message: string;
+    /** The offsets of the mistake in the code, or null when it lies elsewhere. */
+    readonly at: { readonly start: number; readonly end: number } | null;
+  } | null;
+}
+
+/** What {@link CellProps} takes of someone's typing in a cell. */
+export const typingOf = (
+  snapshot: Snapshot.Snapshot,
+  entry: ReturnType<typeof Typist.of>,
+): Typed | undefined => {
+  if (entry === undefined) {
+    return undefined;
+  }
+  const { cell, mistake, lane } = entry;
+
+  if (mistake === null) {
+    return { mistake: null };
+  }
+  const { code, error } = mistake;
+  const other =
+    error.cell === cell.id ? undefined : Snapshot.cell(snapshot, error.cell);
+
+  return {
+    mistake: {
+      message:
+        other === undefined
+          ? error.message
+          : `${labelOf(other)} could not run with this. ${error.message}`,
+      at:
+        other !== undefined || error.range === null || code !== lane.text.code
+          ? null
+          : (Syntax.span(code, error.range) ?? null),
+    },
+  };
+};
 
 /** What a cell's actions depend on. */
 export function factsOf({
@@ -364,6 +409,7 @@ export const CellContent = NotebookViewDef.fragment(
       draft,
       submission,
       sending,
+      typing,
       selected,
       active,
       selection,
@@ -380,8 +426,10 @@ export const CellContent = NotebookViewDef.fragment(
     const frame = Snapshot.sqlFrame(cell);
     const sql = frame !== undefined;
     const cancel = facts.cancellable ? active : undefined;
-    const dirty = draft !== undefined;
     const conflict = draft !== undefined && DraftEdits.conflicts(draft, cell);
+    const mistake = typing?.mistake ?? null;
+    // Code that runs while it is typed says so by its result, until there is a mistake.
+    const dirty = draft !== undefined && (typing === undefined || mistake !== null);
     const took =
       cell.startedAt !== null && cell.completedAt !== null
         ? duration(cell.completedAt - cell.startedAt)
@@ -810,6 +858,16 @@ export const CellContent = NotebookViewDef.fragment(
                   key: `${cell.id}:${language}`,
                   props: { code, language },
                 }),
+                mistake !== null &&
+                  mistake.at !== null &&
+                  h.pre
+                    .key("mistake")
+                    .class("nb-mistake-at")
+                    .attr("aria-hidden", "true")
+                    .children(
+                      code.slice(0, mistake.at.start),
+                      h.mark.children(code.slice(mistake.at.start, mistake.at.end)),
+                    ),
                 h.textarea
                   .class("md-code-input")
                   .attrs({
@@ -831,7 +889,7 @@ export const CellContent = NotebookViewDef.fragment(
                     ({ ctrl, key, meta, shift }) =>
                       key === "Enter" && (ctrl || meta || shift)
                         ? NotebookViewMessage.PressedRunShortcut({ cell: cell.id })
-                        : key === "Escape" && dirty
+                        : key === "Escape" && draft !== undefined
                           ? NotebookViewMessage.PressedDiscardShortcut({
                               cell: cell.id,
                             })
@@ -840,6 +898,13 @@ export const CellContent = NotebookViewDef.fragment(
                   ),
               ),
             ),
+        showsCode &&
+          mistake !== null &&
+          h.p
+            .key("mistake")
+            .class("nb-mistake")
+            .attr("role", "status")
+            .children(mistake.message),
         livePreview !== null &&
           livePreview.code === code &&
           h.section
