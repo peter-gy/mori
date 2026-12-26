@@ -13,6 +13,20 @@ index b64ee68f02c6759c64ee6a82299ebcfde5e7f1a6..611bbbca2d16bdd284bfe89210e0feed
    unsigned long at = more > pages ? __ftl_wasi_grow_pages(more) : 0;
    if (at) pages = more;
    else if (!(at = __ftl_wasi_grow_pages(pages))) return 0;
+diff --git a/src/rt/runtime/core.c b/src/rt/runtime/core.c
+index 98cac4c7729859c584ad1546013c4b8de2c9c5b5..56fc70a5dadcf084b4d0bc8c82da5143226f5a5f 100644
+--- a/src/rt/runtime/core.c
++++ b/src/rt/runtime/core.c
+@@ -190,7 +190,9 @@ typedef int memory_order;
+ 
+ __thread int errno;
+ __attribute__((noinline, noreturn)) void __ftl_out_of_memory(void) {
++#if !defined(__wasm__) // The host says so in its own words.
+   __builtin_syscall(__FTL_NR_write, 2, (long)"ftlc runtime: out of memory\n", 28);
++#endif
+   __builtin_syscall(__FTL_NR_exit_group, 134);
+   __builtin_unreachable();
+ }
 diff --git a/src/rt/runtime/malloc.c b/src/rt/runtime/malloc.c
 index 79bfa8cf9414aff1f5110778d88d9208145085b0..26b1249847377f4aa5e422efac6bba116cfa3ba3 100644
 --- a/src/rt/runtime/malloc.c

@@ -1,5 +1,5 @@
 import { cellFile, open, result } from "@mori/core/testing/Served";
-import * as Vitest from "vitest";
+import * as Vitest from "@effect/vitest";
 import * as Compiler from "../src/Compiler.ts";
 import { implementation } from "../src/host.ts";
 
@@ -32,7 +32,9 @@ for (int m = 1; m <= 360; m++) {
       await notebook.run("monthly", "savings", "result");
       const state = await notebook.state();
 
-      Vitest.expect(result(state, "result").output?.data).toBe("1004515 after 30 years");
+      Vitest.expect(result(state, "result").output?.data).toBe(
+        "1004515 after 30 years",
+      );
       Vitest.expect(
         result(state, "savings").variables.map(({ name, type }) => [name, type]),
       ).toEqual([

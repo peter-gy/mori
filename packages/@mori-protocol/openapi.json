@@ -4082,6 +4082,11 @@
             "type": "string",
             "description": "Names the binding within its runtime, such as `gravity`."
           },
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "description": "What the author calls the value, such as `Each month`. Clients show the id without it."
+          },
           "runtime_id": {
             "$ref": "#/components/schemas/RuntimeId",
             "description": "The runtime that holds the value. A commit names it."

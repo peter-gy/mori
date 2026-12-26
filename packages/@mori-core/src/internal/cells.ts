@@ -32,7 +32,7 @@ interface Work<C extends Cells.Cell> {
 
 /** A value the runtime declared as a binding, which clients may change. */
 interface Live<C> {
-  readonly binding: Pick<Bindings.Binding, "id" | "value" | "control">;
+  readonly binding: Bindings.Declaration;
   /** Whether the cell that declares it runs again when it changes. */
   readonly read: boolean;
   /** The cell that declares it. */
@@ -75,6 +75,15 @@ export interface Options<C extends Cells.Cell> {
 }
 
 const label = (cell: Document.Cell) => (cell.name === "_" ? cell.id : cell.name);
+
+/** What clients get to change for a live value. */
+const declarationOf = ({
+  name: id,
+  label,
+  value,
+  control,
+}: Extract<Graph.Live, { problem: null }>): Bindings.Declaration =>
+  label === undefined ? { id, value, control } : { id, label, value, control };
 
 /** What an execution reports when its runtime has no session. */
 const cancelledRun: Cells.Done = { result: { status: "cancelled" }, updated: [] };
@@ -848,7 +857,7 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
             for (const form of Graph.livesOf(parsed)) {
               if (form.problem === null) {
                 live.set(form.name, {
-                  binding: { id: form.name, value: form.value, control: form.control },
+                  binding: declarationOf(form),
                   read: form.read,
                   cellId: id,
                   cell: parsed,

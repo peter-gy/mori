@@ -9,7 +9,7 @@
  * @module
  */
 import type * as Rows from "@mori/relations";
-import { Result } from "effect";
+import { Result, Schema } from "effect";
 
 /** A value of a C++ program. */
 export type Value =
@@ -76,8 +76,14 @@ const numbers = {
 
 const isNumber = (tag: string): tag is keyof typeof numbers => tag in numbers;
 
-/** Reads the value that `bytes` hold. */
-export function read(bytes: Uint8Array): Value {
+const plain = (value: null | boolean | number | bigint | string): Value => ({
+  kind: "plain",
+  value,
+});
+const times = <A>(size: number, one: () => A) => Array.from({ length: size }, one);
+
+/** Reads what `bytes` hold, value by value and text by text. */
+export function reader(bytes: Uint8Array) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   let at = 0;
 
@@ -94,11 +100,6 @@ export function read(bytes: Uint8Array): Value {
 
     return decoder.decode(bytes.subarray(skip(size), at));
   };
-  const plain = (value: null | boolean | number | bigint | string): Value => ({
-    kind: "plain",
-    value,
-  });
-  const times = <A>(size: number, one: () => A) => Array.from({ length: size }, one);
 
   const value = (): Value => {
     const kind = tag();
@@ -170,8 +171,11 @@ export function read(bytes: Uint8Array): Value {
     }
   };
 
-  return value();
+  return { text, value };
 }
+
+/** Reads the one value that `bytes` hold. */
+export const read = (bytes: Uint8Array): Value => reader(bytes).value();
 
 /** The elements of a table's column. */
 const cells = (column: Value): ReadonlyArray<Value> =>
@@ -261,10 +265,10 @@ export function describe(value: Value, limit = 200): string {
   return text.length > limit + 40 ? text.slice(0, limit) + "…" : text;
 }
 
+const inside = (where: string, reason: string) => `${reason} (${where})`;
+
 /** A value as other engines take it, or why it cannot leave C++. */
 export function portable(value: Value): Result.Result<unknown, string> {
-  const inside = (where: string, reason: string) => `${reason} (${where})`;
-
   switch (value.kind) {
     case "plain":
       return Result.succeed(value.value);
@@ -297,7 +301,7 @@ export function portable(value: Value): Result.Result<unknown, string> {
       for (const [key, item] of entries) {
         all.push([describe(key), item]);
       }
-      const object: Record<string, unknown> = {};
+      const object = new Map<string, unknown>();
 
       for (const [name, item] of all) {
         const one = portable(item);
@@ -305,15 +309,10 @@ export function portable(value: Value): Result.Result<unknown, string> {
         if (Result.isFailure(one)) {
           return Result.fail(inside(name, one.failure));
         }
-        Object.defineProperty(object, name, {
-          value: one.success,
-          enumerable: true,
-          configurable: true,
-          writable: true,
-        });
+        object.set(name, one.success);
       }
 
-      return Result.succeed(object);
+      return Result.succeed(Object.fromEntries(object));
     }
     case "table": {
       const columns: Array<readonly [string, ReadonlyArray<unknown>]> = [];
@@ -450,8 +449,7 @@ const writeNumber = (value: unknown, out: Array<Uint8Array>) => {
       : scalar("d", 8, (view) => view.setFloat64(1, Number(value), true)),
   );
 };
-const isObject = (value: unknown): value is Readonly<Record<string, unknown>> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
+const isObject = Schema.is(Schema.Record(Schema.String, Schema.Unknown));
 
 /** A name for a member that C++ accepts, and that no other member has. */
 function member(

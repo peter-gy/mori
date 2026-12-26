@@ -9,16 +9,11 @@
  * @module
  */
 import * as NodeCrypto from "node:crypto";
+import { Data } from "effect";
 
 /** A program ended itself, as `exit` does. */
-export class Exit extends Error {
-  readonly code: number;
-
-  constructor(code: number) {
-    super(`The program called exit(${code})`);
-    this.name = "Exit";
-    this.code = code;
-  }
+export class Exit extends Data.TaggedError("Exit")<{ readonly code: number }> {
+  override readonly message = `The program called exit(${this.code})`;
 }
 
 /** The errors of WASI that this module answers, by their numbers. */
@@ -159,7 +154,7 @@ export function make(options: Options, memory: () => WebAssembly.Memory) {
     },
     sched_yield: () => errno.success,
     proc_exit: (code: number) => {
-      throw new Exit(code);
+      throw new Exit({ code });
     },
     // One directory, `/`, holds every file.
     fd_prestat_get: (fd: number, at: number) => {
