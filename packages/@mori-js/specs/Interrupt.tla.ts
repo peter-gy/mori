@@ -9,7 +9,7 @@
  * @covers packages/@mori-js/src/internal/compile.ts#after d80a8779f593326e
  * @covers packages/@mori-js/src/internal/worker.ts#evaluate b6d36f90684abbbb
  * @covers packages/@mori-js/src/internal/worker.ts#run 1ab3803ca21f48e2
- * @covers packages/@mori-js/src/internal/worker.ts#receive cac2ba57b0e354c1
+ * @covers packages/@mori-js/src/internal/worker.ts#receive deb58cd166f56d1d
  * @covers packages/@mori-js/src/internal/compile.ts#guard ba7f515ec96f2997
  * @covers packages/@mori-js/src/internal/compile.ts#interruptible b36d6f08ad2e88f2
  * @covers packages/@mori-lua/src/internal/worker.ts#halted 2d0ffee6c44d8759
