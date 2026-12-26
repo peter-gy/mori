@@ -9,18 +9,20 @@ millions of orders and keeps the shortest, Lua draws the round, and DuckDB sums 
 
 Under **Inputs**, change how many stops there are and how long the search may
 go on.
-# %% {"id":"stops","name":"stops","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":231}
-%%sql
-SELECT
-  row_number() OVER (ORDER BY hash(i)) AS stop,
-  round(400 + 300 * cos(i * 2.4) * sqrt(i / 60), 1)::DOUBLE AS x,
-  round(260 + 190 * sin(i * 2.4) * sqrt(i / 60), 1)::DOUBLE AS y
-FROM range(1, 61) AS t(i)
-ORDER BY stop
 # %% {"id":"search","name":"search","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":102}
 %%cpp
 auto wanted = slider("Stops", 5, 60, 40, 1);
 auto effort = slider("Million tries", 1, 20, 4, 1);
+# %% {"id":"map","name":"map","config":{"column":null,"disabled":false,"hide_code":true,"expand_output":false},"length":374}
+%%lua
+local c = draw.canvas(800, 520, { title = "The round through " .. #legs .. " stops" })
+local path = {}
+for _, leg in ipairs(legs) do path[#path + 1] = { leg.x, leg.y } end
+c:path(path, { stroke = draw.series[1], width = 3, close = true })
+for i, leg in ipairs(legs) do
+  c:circle(leg.x, leg.y, i == 1 and 9 or 5, { fill = i == 1 and draw.series[3] or draw.ink })
+end
+c
 # %% {"id":"round","name":"round","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":1295}
 %%cpp
 struct Leg { int step; double x; double y; double length; };
@@ -54,19 +56,17 @@ for (int k = 0; k < n; k++) {
 }
 stat("Length of the round", group(total) + " km");
 stat("Tries", group(tries));
-# %% {"id":"map","name":"map","config":{"column":null,"disabled":false,"hide_code":true,"expand_output":false},"length":374}
-%%lua
-local c = draw.canvas(800, 520, { title = "The round through " .. #legs .. " stops" })
-local path = {}
-for _, leg in ipairs(legs) do path[#path + 1] = { leg.x, leg.y } end
-c:path(path, { stroke = draw.series[1], width = 3, close = true })
-for i, leg in ipairs(legs) do
-  c:circle(leg.x, leg.y, i == 1 and 9 or 5, { fill = i == 1 and draw.series[3] or draw.ink })
-end
-c
 # %% {"id":"longest","name":"longest","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":105}
 %%sql
 SELECT step AS "From stop", round(length, 1) AS "Kilometers"
 FROM legs
 ORDER BY length DESC
 LIMIT 5
+# %% {"id":"stops","name":"stops","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":231}
+%%sql
+SELECT
+  row_number() OVER (ORDER BY hash(i)) AS stop,
+  round(400 + 300 * cos(i * 2.4) * sqrt(i / 60), 1)::DOUBLE AS x,
+  round(260 + 190 * sin(i * 2.4) * sqrt(i / 60), 1)::DOUBLE AS y
+FROM range(1, 61) AS t(i)
+ORDER BY stop

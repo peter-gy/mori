@@ -1914,6 +1914,7 @@ describe("mori demo", () => {
       "checkout.mori",
       "coffee.mori",
       "conference.mori",
+      "deliveries.mori",
       "fireflies.mori",
       "marimo.mori",
       "members.mori",
