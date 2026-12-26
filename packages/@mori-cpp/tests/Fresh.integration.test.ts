@@ -92,7 +92,14 @@ Vitest.it.each(seeds)(
 
           steps.push(`type [${id}] ${tried.kind}\n${text}`);
           if (tried.kind === "accepted") {
-            await Promise.all([fresh.replace(id, text), fresh.restart()]);
+            // An earlier edit can have broken cells that do not read from this one.
+            const without = ids.filter((cell) => before[cell] === null);
+
+            await Promise.all([
+              without.length > 0 ? living.run(...without) : Promise.resolve(),
+              fresh.replace(id, text),
+              fresh.restart(),
+            ]);
             before = await compare();
           } else {
             Vitest.expect(await shown(living, ids), steps.join("\n\n")).toEqual(before);

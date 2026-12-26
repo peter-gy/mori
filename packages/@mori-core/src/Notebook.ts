@@ -265,6 +265,17 @@ export interface Interface {
     | Problems.PreconditionFailedProblem
     | Problems.InternalProblem
   >;
+  /**
+   * Tries a cell without changing the document, as a composite does with a cell of its
+   * own. An edit that writes the cell and a run of it take over what the trial did.
+   */
+  readonly rehearse: (
+    cell: Protocol.CellInput,
+    admit: Effect.Effect<void>,
+  ) => Effect.Effect<
+    Backend.Rehearsed,
+    Unready | Problems.InvalidRequestProblem | Problems.InternalProblem
+  >;
   /** Queues a run of the requested cells. A stale cell etag is a precondition failure. */
   readonly runCells: (
     cells: ReadonlyArray<{
@@ -2334,6 +2345,32 @@ export const make = Effect.fnUntraced(function* (options: Options) {
             }),
           ),
         );
+      }),
+
+    rehearse: (cell, admit) =>
+      Effect.gen(function* () {
+        const proposed = yield* locked(
+          Effect.gen(function* () {
+            yield* requireReady;
+            const current = yield* Ref.get(document);
+            const applied = Document.apply(current, [
+              current.cells.has(cell.id)
+                ? { kind: "replace_cell", base_etag: "*", cell }
+                : { kind: "create_cell", cell },
+            ]);
+
+            return applied._tag === "Applied"
+              ? applied.state
+              : yield* new Problems.InvalidRequestProblem({
+                  detail: `Cell ${cell.id} does not fit into the document`,
+                });
+          }),
+        );
+
+        return yield* (
+          engine.rehearse?.({ document: proposed, cellId: cell.id, admit }) ??
+          Effect.as(admit, Backend.Rehearsed.Fits({ drop: Effect.void }))
+        ).pipe(Effect.catch((error) => Effect.fail(internal(error))));
       }),
 
     runCells: (cells, requestId) =>

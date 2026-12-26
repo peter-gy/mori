@@ -20,6 +20,23 @@ export const random = (seed: number): Next => {
   };
 };
 
+/** Four states of a cell on the way when someone types over the end of `from` with `to`. */
+export function typed(from: string, to: string, next: Next): ReadonlyArray<string> {
+  let same = 0;
+
+  while (same < from.length && from[same] === to[same]) {
+    same += 1;
+  }
+
+  return [
+    from.slice(0, same + next(from.length - same + 1)),
+    ...Array.from({ length: 2 }, () => same + next(to.length - same + 1))
+      .toSorted((a, b) => a - b)
+      .map((end) => to.slice(0, end)),
+    to,
+  ];
+}
+
 /** What a cell defines under its own name: rows of `id`, `x` and `name`, or one number. */
 type Kind = "table" | "number";
 

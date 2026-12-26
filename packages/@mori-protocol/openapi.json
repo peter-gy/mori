@@ -724,6 +724,160 @@
         }
       }
     },
+    "/api/marimo/v1/extensions/mori.cell/notebooks/{notebook_id}/cells/{id}/try": {
+      "post": {
+        "tags": [
+          "mori.cell"
+        ],
+        "operationId": "mori.cell.try",
+        "parameters": [
+          {
+            "name": "notebook_id",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/NotebookId",
+              "description": "The notebook's id."
+            },
+            "required": true
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/CellId",
+              "description": "The cell the code is for."
+            },
+            "required": true
+          },
+          {
+            "name": "idempotency-key",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "description": "A key the client makes up for this request, such as a UUID. Sending the same request again with its key returns the first answer without doing the work twice, and events the request causes carry the key as `request_id`. Sending the key with another request is a `conflict`."
+            },
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "hostToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "What came of trying a cell's code, tagged on `kind`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MoriTried"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request is malformed or could not apply to any state.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestProblem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is missing or wrong.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedProblem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The request did not come from this machine, or the object's `operations` do not permit this client to call the operation.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenProblem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The requested object or route was not found.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotFoundProblem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The current state does not allow the request. | The request needs a runtime and the notebook has none, or its runtime has ended.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ConflictProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/NoRuntimeProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "The request named a state the document no longer has. The problem carries the cell and the document as they now are.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PreconditionFailedProblem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The host failed.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InternalProblem"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "The host does not offer this operation. Its `operations` list says which it does.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnsupportedOperationProblem"
+                }
+              }
+            }
+          }
+        },
+        "description": "Runs the code if the cell still has `base_etag`. Code that compiles, runs to its end, and leaves every other cell able to run becomes an edit and a run like any other. Any other code changes nothing. A later try of the same cell stops this one.",
+        "summary": "Try a cell's code while it is typed",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MoriTry"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
     "/api/marimo/v1/extensions/mori.notebook/notebooks/{notebook_id}/app-config": {
       "post": {
         "tags": [
@@ -3805,6 +3959,10 @@
           "manual": {
             "type": "boolean",
             "description": "Whether the cell runs only when a run names it, because running it changes something outside the notebook, as an HTTP POST does. The host never runs it as a dependent or as an ancestor another cell needs, and clients leave it out of the stale cells they run."
+          },
+          "reversible": {
+            "type": "boolean",
+            "description": "Whether a run of the cell can be taken back, because it is quick, can be stopped at any moment, and changes nothing outside the notebook. A client may try such a cell's code while someone types it. Left out for a cell whose runs cannot."
           }
         },
         "required": [
@@ -4210,6 +4368,85 @@
           "step"
         ],
         "description": "A finite number on a grid between two bounds."
+      },
+      "CellDiagnostic": {
+        "type": "object",
+        "properties": {
+          "source": {
+            "type": "string",
+            "description": "Analyzer that defines the kind."
+          },
+          "kind": {
+            "type": "string",
+            "description": "Identifier scoped to the source."
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "error",
+              "warning",
+              "information",
+              "hint"
+            ]
+          },
+          "message": {
+            "type": "string"
+          },
+          "range": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Range"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Span in this cell, or null for a whole-cell finding or unknown location."
+          },
+          "related": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Related"
+            }
+          }
+        },
+        "required": [
+          "source",
+          "kind",
+          "severity",
+          "message",
+          "range",
+          "related"
+        ]
+      },
+      "Related": {
+        "type": "object",
+        "properties": {
+          "cell_id": {
+            "$ref": "#/components/schemas/CellId"
+          },
+          "range": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Range"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Where in that cell, when known."
+          },
+          "message": {
+            "type": "string",
+            "description": "What that cell contributes, such as `reads x from C`."
+          }
+        },
+        "required": [
+          "cell_id",
+          "range",
+          "message"
+        ],
+        "description": "A cell involved in an error, possibly the one carrying it."
       },
       "Variable": {
         "type": "object",
@@ -5575,6 +5812,114 @@
             ]
           }
         ]
+      },
+      "MoriTried": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/MoriTryAccepted"
+          },
+          {
+            "$ref": "#/components/schemas/MoriTryRefused"
+          },
+          {
+            "$ref": "#/components/schemas/MoriTryStopped"
+          }
+        ],
+        "description": "What came of trying a cell's code, tagged on `kind`."
+      },
+      "MoriTryStopped": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "stopped"
+            ],
+            "description": "Something else came first, and nothing changed."
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "description": "Something else came first, and nothing changed."
+      },
+      "MoriTryRefused": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "refused"
+            ],
+            "description": "The code does not fit, and nothing changed."
+          },
+          "cell_id": {
+            "$ref": "#/components/schemas/CellId",
+            "description": "The cell the error is in. It is another one when that cell could no longer run."
+          },
+          "error": {
+            "$ref": "#/components/schemas/CellDiagnostic",
+            "description": "The first error, with its place in the code of `cell_id`."
+          }
+        },
+        "required": [
+          "kind",
+          "cell_id",
+          "error"
+        ],
+        "description": "The code does not fit, and nothing changed."
+      },
+      "MoriTryAccepted": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "accepted"
+            ],
+            "description": "The code fits, and the document has it now."
+          },
+          "edit": {
+            "$ref": "#/components/schemas/EditResponse",
+            "description": "What the edit answered, with the cell's new etag."
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RunId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The run of the cell and the cells that read from it, or null when the cell had this code already."
+          }
+        },
+        "required": [
+          "kind",
+          "edit",
+          "run_id"
+        ],
+        "description": "The code fits, and the document has it now."
+      },
+      "MoriTry": {
+        "type": "object",
+        "properties": {
+          "base_etag": {
+            "$ref": "#/components/schemas/Etag",
+            "description": "The cell's etag when the client last read or changed it."
+          },
+          "code": {
+            "type": "string",
+            "description": "The cell's code as it is now typed."
+          }
+        },
+        "required": [
+          "base_etag",
+          "code"
+        ],
+        "additionalProperties": false,
+        "description": "Code for a cell, as far as someone typed it."
       },
       "StaleBindingProblem": {
         "type": "object",
