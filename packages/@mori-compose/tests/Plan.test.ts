@@ -21,6 +21,8 @@ interface Shape {
   readonly results?: ReadonlyArray<string>;
   /** The cells deleted and created again since they gave their result. */
   readonly recreated?: ReadonlyArray<string>;
+  /** What each cell read that the last run skipped, which can be more than it reads now. */
+  readonly skipped?: Readonly<Record<string, ReadonlyArray<string>>>;
   /** Whether results are captured, and whether engines hold the bridges of them. */
   readonly captured?: boolean;
   readonly loaded?: boolean;
@@ -92,8 +94,9 @@ function plan(
   const { document, analysis } = notebookOf(shape);
   const latest = (id: string): Results.Execution | undefined => {
     const cell = document.cells.get(id);
+    const skipped = shape.skipped?.[id];
 
-    return cell === undefined || !results.includes(id)
+    return cell === undefined || (!results.includes(id) && skipped === undefined)
       ? undefined
       : {
           id: ExecutionId.make("ran-" + id),
@@ -104,13 +107,25 @@ function plan(
           created: cell.created - (shape.recreated?.includes(id) === true ? 1 : 0),
           cause: null,
           table: null,
-          state: {
-            status: "completed",
-            outcome: { kind: "succeeded" },
-            dependsOn: Object.fromEntries(
-              parentsOf(id).map((parent) => [parent, revision(parent)]),
-            ),
-          },
+          state:
+            skipped === undefined
+              ? {
+                  status: "completed",
+                  outcome: { kind: "succeeded" },
+                  dependsOn: Object.fromEntries(
+                    parentsOf(id).map((parent) => [parent, revision(parent)]),
+                  ),
+                }
+              : {
+                  status: "completed",
+                  outcome: {
+                    kind: "skipped",
+                    reason: "upstream-failed",
+                    message: "A cell this one reads from did not complete.",
+                    related: [],
+                  },
+                  dependsOn: Object.fromEntries(skipped.map((name) => [name, null])),
+                },
         };
   };
 
@@ -160,6 +175,21 @@ describe("a run's plan", () => {
 
     expect(plan(shape, ["b"], "lazy").cells).toEqual(["b"]);
     expect(plan({ ...shape, recreated: ["a"] }, ["b"], "lazy").cells).toEqual([
+      "a",
+      "b",
+    ]);
+  });
+
+  it("runs a skipped cell with what it read then, unless it is manual", () => {
+    const shape = { parents: { a: [], b: ["a"], c: [] }, skipped: { c: ["b"] } };
+
+    expect(plan(shape, ["a"], "autorun").cells).toEqual(["a", "b", "c"]);
+    expect(plan(shape, ["a"], "lazy").cells).toEqual(["a"]);
+    expect(plan({ ...shape, manual: ["c"] }, ["a"], "autorun").cells).toEqual([
+      "a",
+      "b",
+    ]);
+    expect(plan({ ...shape, recreated: ["c"] }, ["a"], "autorun").cells).toEqual([
       "a",
       "b",
     ]);

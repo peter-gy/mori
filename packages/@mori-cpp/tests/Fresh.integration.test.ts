@@ -92,14 +92,7 @@ Vitest.it.each(seeds)(
 
           steps.push(`type [${id}] ${tried.kind}\n${text}`);
           if (tried.kind === "accepted") {
-            // An earlier edit can have broken cells that do not read from this one.
-            const without = ids.filter((cell) => before[cell] === null);
-
-            await Promise.all([
-              without.length > 0 ? living.run(...without) : Promise.resolve(),
-              fresh.replace(id, text),
-              fresh.restart(),
-            ]);
+            await Promise.all([fresh.replace(id, text), fresh.restart()]);
             before = await compare();
           } else {
             Vitest.expect(await shown(living, ids), steps.join("\n\n")).toEqual(before);
@@ -108,7 +101,7 @@ Vitest.it.each(seeds)(
       };
 
       for (let turn = 0; turn <= edits; turn++) {
-        const is = await compare();
+        await compare();
         const after = Programs.edited(slots, next);
         const changed = after.filter(({ code }, at) => code !== slots[at]?.code);
 
@@ -124,13 +117,10 @@ Vitest.it.each(seeds)(
           await Promise.all([living.replace(id, code), fresh.replace(id, code)]);
           steps.push(`edit [${id}]\n${code}`);
         }
-        // Two cells with the same name stop each other. The other one runs again too, once
-        // the edit has parted them.
-        const without = ids.filter((id) => is[id] === null);
-        const again = new Set([...changed.map(({ id }) => id), ...without]);
+        const again = changed.map(({ id }) => id);
 
         await Promise.all([
-          again.size > 0 ? living.run(...again) : Promise.resolve(),
+          again.length > 0 ? living.run(...again) : Promise.resolve(),
           fresh.restart(),
         ]);
       }

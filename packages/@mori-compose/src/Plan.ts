@@ -2,7 +2,7 @@
  * Which cells a composite run evaluates, and in which engine segments.
  *
  * A plan starts from the requested cells, adds their descendants across engines under
- * `autorun`, and adds every ancestor whose result is not {@link current} or that reads
+ * `autorun`, with the cells that were skipped while they read from one, and adds every ancestor whose result is not {@link current} or that reads
  * from a cell the plan runs, whose new value would outdate it. A manual cell,
  * such as a `%%hurl` POST, joins a plan only when the run names it: it is never added as
  * a descendant or an ancestor. It needs a run when its result is not current or the
@@ -195,6 +195,28 @@ export function make(input: Input): Planned {
 
     return found;
   };
+  /**
+   * The cells that were skipped with the code they have while they read a name of `id`.
+   *
+   * An engine may read more into a cell while another one is broken, such as a name that
+   * only its text mentions, so the analysis need not name `id` as a parent any more.
+   */
+  const waitingFor = (id: string) =>
+    order.filter((reader) => {
+      const cell = document.cells.get(reader);
+      const last = state.latest(reader);
+
+      return (
+        last?.state.status === "completed" &&
+        last.state.outcome.kind === "skipped" &&
+        last.runtime === state.runtimeId &&
+        last.fingerprint === cell?.code_fingerprint &&
+        last.created === cell.created &&
+        Object.keys(last.state.dependsOn).some(
+          (name) => analysis.definers.get(name) === id,
+        )
+      );
+    });
   const foreignReads = (id: string) => {
     const engine = engineOf(analysis, id);
 
@@ -348,7 +370,7 @@ export function make(input: Input): Planned {
     const reached = [...requested];
 
     for (const id of reached) {
-      for (const child of children.get(id) ?? []) {
+      for (const child of [...(children.get(id) ?? []), ...waitingFor(id)]) {
         if (!manual(child) && !dependents.has(child)) {
           dependents.add(child);
           reached.push(child);

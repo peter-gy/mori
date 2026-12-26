@@ -380,6 +380,34 @@ it("plans the requested cells, their readers, and the ancestors without a curren
   expect(planned("c", "lazy")).toEqual(["c"]);
 });
 
+/** Reads `c <- b` in another way than {@link parse}, which finds no use of `b`. */
+const withoutB = (code: string) => parse(code === "c <- b" ? "c <-" : code);
+
+it("plans a cell it skipped with what the cell read then, until the cell runs or changes", () => {
+  const before = document({ a: "a <-", b: "b <- a", c: "c <- b" });
+  const results = new Graph.Results();
+  const planned = (id: string, onCellChange: "autorun" | "lazy", cells = before) =>
+    Graph.plan(
+      { document: cells, cellIds: [Protocol.Schemas.CellId.make(id)] },
+      Graph.analyze(cells, withoutB, options),
+      results,
+      onCellChange,
+    ).map((cell) => cell.id);
+  const c = before.cells.get("c");
+
+  expect(planned("a", "autorun")).toEqual(["a", "b"]);
+  if (c !== undefined) {
+    results.skip(c, ["b"]);
+  }
+  expect(planned("a", "autorun")).toEqual(["a", "b", "c"]);
+  expect(planned("a", "lazy")).toEqual(["a"]);
+  expect(
+    planned("a", "autorun", document({ a: "a <-", b: "b <- a", c: "c <- d" })),
+  ).toEqual(["a", "b"]);
+  results.release(new Set(["c"]));
+  expect(planned("a", "autorun")).toEqual(["a", "b"]);
+});
+
 it("skips a cell for its own setting first, then for the first parent that did not complete", () => {
   const cells = document({ a: "a <-", b: "b <- a", c: "c <- c2", c2: "c2 <- c" });
   const graph = Graph.analyze(cells, parse, options);

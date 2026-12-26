@@ -1,3 +1,4 @@
+import * as Served from "@mori/core/testing/Served";
 import * as Session from "@mori/clients/Session";
 import { expect, it } from "vite-plus/test";
 import { Engines } from "../src/index.ts";
@@ -214,5 +215,40 @@ it("says why a pointer cannot leave C++", async () => {
     );
   } finally {
     await close();
+  }
+});
+
+it("runs a macro again once the cell it needs is mended", async () => {
+  const source = await open(
+    {
+      "notebook.mori": document({
+        rate: "%%cpp\nint rate = 2;",
+        twice: "%%cpp\nint twice = rate * 2;",
+        plus: "%%cpp\n#define plus(x) ((x) + twice)",
+      }),
+    },
+    { engines },
+  );
+
+  try {
+    const { id } = await source.notebook("notebook.mori");
+    const notebook = await Served.attach(source.client, source.host, id);
+    const outcomes = async () => {
+      const state = await notebook.state();
+
+      return ["twice", "plus"].map((cell) => Served.result(state, cell).outcome?.kind);
+    };
+
+    await notebook.start();
+    await notebook.run("rate", "plus");
+    expect(await outcomes()).toEqual(["succeeded", "succeeded"]);
+    await notebook.replace("rate", "%%cpp\nint rate = ;");
+    await notebook.run("rate", "plus");
+    expect(await outcomes()).toEqual(["skipped", "skipped"]);
+    await notebook.replace("rate", "%%cpp\nint rate = 3;");
+    await notebook.run("rate");
+    expect(await outcomes()).toEqual(["succeeded", "succeeded"]);
+  } finally {
+    await source.close();
   }
 });
