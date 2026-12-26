@@ -167,13 +167,13 @@ export const Listing = Schema.Union([
     {
       include_sources: optional(
         Schema.Boolean.annotate({
-          description: "Add the SQL sources and file formats notebook_create takes.",
+          description: "Add what notebook_create can start from.",
         }),
       ),
     },
     access([], ["mori.sql.sources", "mori.files.formats"]),
   ),
-  variant("guide", "The shared rules, or everything for one host or notebook.", {
+  variant("guide", "The shared rules, or those of one host or notebook.", {
     notebook: optional(text("A notebook on `host`.")),
   }),
 ]);
@@ -194,7 +194,7 @@ export const Catalog = defineTool(
 export const View = Schema.Union([
   variant(
     "overview",
-    "A line per cell, with the runtime, bindings, canvas, unread guidance, and a cursor.",
+    "A line per cell, with the runtime, bindings, canvas, guidance, and a cursor.",
     {},
   ),
   variant("cells", "Cells with their code and full results, which an edit needs.", {
@@ -204,7 +204,7 @@ export const View = Schema.Union([
   }),
   variant("changes", "What happened after a cursor.", {
     cursor: text("From an earlier result."),
-    run: optional(text("Wait for this run and return its results.")),
+    run: optional(text("Waits for this run.")),
     timeout_ms: optional(
       Schema.Int.check(Schema.isBetween({ minimum: 100, maximum: 600_000 })).annotate({
         description: "Defaults to 10000.",
@@ -242,13 +242,13 @@ export const Source = Schema.Union([
   ),
   variant(
     "selection_sql",
-    "The SQL that selects these rows of a result's table.",
+    "The SQL that selects these rows.",
     { ...table, selection: Inputs.Selection },
     access(["mori.sql.selection"]),
   ),
   variant(
     "variable",
-    "A runtime variable as JSON, or as rows when it is a table.",
+    "A variable as JSON, or as rows if it is a table.",
     {
       name: Schema.String,
       offset: optional(
@@ -276,7 +276,7 @@ export const Source = Schema.Union([
     "relation",
     "Rows or a profile of a database relation.",
     {
-      reference: text("With `revision`, from `schema` with `relations`."),
+      reference: text("From `schema` with `relations`."),
       revision: Schema.String,
       query,
     },
@@ -284,7 +284,7 @@ export const Source = Schema.Union([
   ),
   variant(
     "input",
-    "The binding value that makes a cell show `target`.",
+    "The `binding` value that shows `target`.",
     {
       cell: Schema.String,
       target: Schema.Finite,
@@ -432,7 +432,7 @@ export const Interaction = Schema.Union([
   ),
   variant(
     "input",
-    "Answers a cell's input and returns its run.",
+    "Answers a cell's input.",
     { id: text("From `pending_inputs`."), value: Schema.String },
     access(["input.reply"]),
   ),
@@ -491,7 +491,7 @@ export const NotebookRun = defineTool(
 /** Evaluates code that is not in the notebook. */
 export const NotebookExecute = defineTool(
   "notebook_execute",
-  "Runs scratch code against the notebook's live values, without adding a cell.",
+  "Runs scratch code on the notebook's live values, without a cell.",
   { ...target, code: Schema.String },
   [executing],
   { title: "Run scratch code", openWorld: true },
@@ -499,12 +499,7 @@ export const NotebookExecute = defineTool(
 
 /** What runtime_control does. */
 export const Control = Schema.Union([
-  variant(
-    "start",
-    "Starts a runtime and waits for it.",
-    { decisions },
-    access(["runtime.start"]),
-  ),
+  variant("start", "Starts a runtime.", { decisions }, access(["runtime.start"])),
   variant("stop", "Ends the runtime and its values.", {}, access(["runtime.stop"])),
   variant(
     "restart",
@@ -544,12 +539,12 @@ export const Origin = Schema.Union([
   variant(
     "blank",
     "An empty notebook.",
-    { path: text("Its path, or its name in a project without files.") },
+    { path: text("Its path, or its name without files.") },
     access(["notebook.create"]),
   ),
   variant(
     "join",
-    "A SQL notebook over two data sources, read-only.",
+    "A read-only SQL notebook over two sources.",
     { left: text("A source from catalog."), right: Schema.String },
     access(["mori.sql.join"]),
   ),
@@ -584,7 +579,7 @@ export const Manage = Schema.Union([
   ),
   variant(
     "rename",
-    "Changes the name people see, not the file.",
+    "Changes its name, not the file.",
     { name: Schema.String, base },
     access(["notebook.update"]),
   ),
@@ -603,14 +598,14 @@ export const NotebookManage = defineTool(
 /** Writes a result's table to a file. */
 export const DataExport = defineTool(
   "data_export",
-  "Writes a result's whole table to a Parquet file.",
+  "Writes a result's table to a Parquet file.",
   {
     ...target,
     ...table,
     path: text("On this machine."),
     columns: optional(
       Schema.Array(Schema.Finite).check(Schema.isMinLength(1)).annotate({
-        description: "Zero-based ordinals. Defaults to every column.",
+        description: "Zero-based ordinals. Defaults to all.",
       }),
     ),
     overwrite: optional(
