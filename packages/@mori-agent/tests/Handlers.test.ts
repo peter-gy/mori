@@ -450,7 +450,7 @@ describe("notebook_read", () => {
       expect(without).toEqual(
         expect.arrayContaining([
           "notebook_execute",
-          "data_query (table, selection_sql, variable, schema, relation)",
+          "data_query (table, selection_sql, variable, schema, relation, input)",
         ]),
       );
       expect(without).not.toContain("notebook_run");

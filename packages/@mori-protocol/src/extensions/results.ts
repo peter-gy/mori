@@ -129,7 +129,9 @@ export type Place = typeof Place.Type;
 export const Solve = Schema.Struct({
   cell_id: CellId.annotateKey({ description: "The cell that shows the result." }),
   etag: Etag.annotateKey({ description: "The cell's etag when the client read it." }),
-  place: Place,
+  place: Schema.optionalKey(Place).annotateKey({
+    description: "The number that is meant. Left out, it is the first one shown.",
+  }),
   target: Schema.Finite.annotateKey({ description: "The result that is wanted." }),
   within: Schema.optionalKey(
     Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)),
@@ -209,7 +211,7 @@ export type Reason = typeof Reason.Type;
 
 const Refused = Schema.Struct({
   kind: kind("refused", "The host cannot look for an input."),
-  reason: Reason,
+  reason: Reason.annotateKey({ description: "Why, for a client to act on." }),
   message: Message,
   inputs: Schema.Array(Schema.String).annotateKey({
     description: "The bindings that lead to the result.",

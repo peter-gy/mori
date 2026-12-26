@@ -283,6 +283,16 @@ export const Source = Schema.Union([
     access(["mori.sql.catalog.query"]),
   ),
   variant(
+    "input",
+    "The value of a binding that gives a result. Changes nothing.",
+    {
+      cell: text("It shows the result."),
+      target: Schema.Finite,
+      binding: optional(Schema.String),
+    },
+    access(["mori.result.solve"]),
+  ),
+  variant(
     "draft",
     "What one read-only SQL query would show, without a cell.",
     { code: Schema.String },

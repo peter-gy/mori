@@ -218,7 +218,7 @@ export interface Notebook {
   readonly press: (id: string, code: string) => Promise<Trials.Tried>;
   /** Tries `code` in a cell, and waits for the run of code that fits. */
   readonly type: (id: string, code: string) => Promise<Trials.Tried>;
-  /** Asks which input makes a cell show `target`, its first part unless `place` says. */
+  /** Asks which input makes a cell show `target`, its first number unless `place` says. */
   readonly solve: (
     cell: string,
     target: number,
@@ -477,7 +477,6 @@ export async function attach(
         host.solve(Protocol.Schemas.NotebookId.make(id), {
           cell_id: Protocol.Schemas.CellId.make(cell),
           etag: cells.get(cell)?.etag ?? Protocol.Schemas.Etag.make("gone"),
-          place: { part: 0 },
           target,
           ...question,
         }),

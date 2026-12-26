@@ -70,6 +70,7 @@ An operation's id starts with its extension's name. Its route mounts under `/ext
 | [`mori.output`][output]       | a preview inside a capped text `output`, as long as that output                                                                 | `mori.output.read`                                                                  | Clients read the whole of a long log or query result.                                     |
 | [`mori.binding`][binding]     | `mori.binding`, one per live value while its runtime is ready                                                                   | `mori.binding.commit`                                                               | A slider, an agent, or a test changes a running engine's value under a revision.          |
 | [`mori.cell`][cells]          | none, code that fits changes the `document` and runs                                                                            | `mori.cell.try`                                                                     | A client runs a cell while someone types it, and code that does not work changes nothing. |
+| [`mori.result`][results]      | the parts of an `output` as data, as long as that output                                                                        | `mori.result.solve`                                                                 | A person drags a result, and the input that gives it follows.                             |
 | [`mori.notebook`][config]     | none, it changes the `document`                                                                                                 | `mori.notebook.configure`                                                           | Clients change `app_config`, which the core publishes and offers no operation for.        |
 | [`mori.guide`][guide]         | `mori.guide` on the catalog stream, as long as its host declares it                                                             | none, a notebook adds its own in `app_config`                                       | Every agent client gives an agent the same rules for a host's notebooks.                  |
 | [`mori.syntax`][syntax]       | `mori.syntax`, one per document revision, published inside that revision's change group                                         | none                                                                                | Parameter controls and editors read a cell without guessing its language.                 |
@@ -155,6 +156,18 @@ Idempotency-Key: rate-17
 
 Code that compiles, runs to its end, and leaves every other cell able to run becomes an ordinary edit and run, and the answer is `accepted`. Other code is `refused` with the first error, and nothing in the notebook changes. A later try of the cell stops this one. [Spec](../../packages/@mori-protocol/extensions/cells/spec.md)
 
+### Finding the input for a result
+
+An output that shows numbers or charts describes them as data under `mori.results` in its mimebundle, with the bindings that lead to them.
+
+```http
+POST /extensions/mori.result/notebooks/n1/solve
+
+{"cell_id":"savings","etag":"c3","place":{"part":0},"target":1000000,"input":"monthly"}
+```
+
+The host runs the cells between the binding and the result with other values, where nobody sees it, and answers `{"kind":"found","value":995.505,…}`. Nothing changes until a client commits that value. [Spec](../../packages/@mori-protocol/extensions/results/spec.md)
+
 ### Configuring the app config
 
 ```http
@@ -239,6 +252,7 @@ The contract is Effect [`HttpApi`](https://effect.website/docs/v4/api/effect/htt
 [output]: ../../packages/@mori-protocol/extensions/output/spec.md
 [binding]: ../../packages/@mori-protocol/extensions/bindings/spec.md
 [cells]: ../../packages/@mori-protocol/extensions/cells/spec.md
+[results]: ../../packages/@mori-protocol/extensions/results/spec.md
 [guide]: ../../packages/@mori-protocol/extensions/guide/spec.md
 [config]: ../../packages/@mori-protocol/extensions/config/spec.md
 [syntax]: ../../packages/@mori-protocol/extensions/syntax/spec.md

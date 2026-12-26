@@ -17,12 +17,13 @@ const ask = (
     evaluate: (input) => {
       runs += 1;
 
-      return evaluate(input);
+      const result = evaluate(input);
+
+      return result === null ? null : { result, within };
     },
     range,
     from,
     target,
-    within,
   });
 
   return { answer, runs };

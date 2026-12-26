@@ -1,5 +1,6 @@
 import * as Served from "@mori/core/testing/Served";
 import * as Session from "@mori/clients/Session";
+import { Effect } from "effect";
 import { expect, it } from "vite-plus/test";
 import { Engines } from "../src/index.ts";
 import { document, open } from "./host.ts";
@@ -14,14 +15,17 @@ const start = async (
 ) => {
   const source = await open({ "notebook.mori": document(cells) }, options);
   const notebook = await source.notebook("notebook.mori");
-  const session = new Session.NotebookSession(
-    Session.connect({ url: source.client.url, token: "compose" }).notebook(notebook.id),
-  );
+  const client = Session.connect({
+    url: source.client.url,
+    token: "compose",
+  }).notebook(notebook.id);
+  const session = new Session.NotebookSession(client);
 
   await session.ready;
   const runtime = await notebook.start();
 
   return {
+    client,
     notebook,
     session,
     runtime,
@@ -250,5 +254,54 @@ it("runs a macro again once the cell it needs is mended", async () => {
     expect(await outcomes()).toEqual(["succeeded", "succeeded"]);
   } finally {
     await source.close();
+  }
+});
+
+it("finds the C++ input for a C++ result, and leaves out what another engine passes on", async () => {
+  const { client, notebook, session, close } = await start({
+    monthly: '%%cpp\nauto monthly = slider("Each month", 0, 100, 20);',
+    base: "%%js\nconst base = 5;",
+    pot: '%%cpp\nstat("Pot", 12 * monthly + base);',
+    doubled: "%%js\nconst doubled = monthly * 2;",
+    far: '%%cpp\nstat("Far", doubled + 1);',
+  });
+  const inputs = (cell: string) => {
+    const { state } = session;
+    const execution = [...state.executions.values()].findLast(
+      (item) => item.cell_id === cell,
+    );
+    const output = [...state.outputs.values()].find(
+      (item) => item.execution_id === execution?.id,
+    );
+
+    return output && Session.shown(output).results?.inputs;
+  };
+  const solve = async (cell: string, target: number) =>
+    Effect.runPromise(
+      client.solve({
+        cell_id: cell,
+        etag: session.state.cells.get(cell)?.etag ?? "",
+        target,
+      }),
+    );
+
+  try {
+    await notebook.run("monthly", "base");
+    await session.waitFor(
+      () => inputs("pot") !== undefined && inputs("far") !== undefined,
+    );
+    expect(inputs("pot")).toEqual(["monthly"]);
+    expect(inputs("far")).toEqual([]);
+    expect(await solve("pot", 605)).toMatchObject({ kind: "found", value: 50 });
+    expect(await solve("far", 60)).toMatchObject({
+      kind: "refused",
+      reason: "no-input",
+    });
+    expect(await solve("base", 60)).toMatchObject({
+      kind: "refused",
+      reason: "no-input",
+    });
+  } finally {
+    await close();
   }
 });

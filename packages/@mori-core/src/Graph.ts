@@ -653,6 +653,46 @@ export class Results {
     return isCurrent;
   }
 
+  /**
+   * Whether `cellIds` and every cell above them ran the code that `document` has, on the
+   * revisions that the names they refer to hold now.
+   *
+   * It is less strict than {@link currency}, for which a result is outdated also when it
+   * read a name that a better reading of the same code no longer finds in it.
+   */
+  hold(
+    document: Document.State,
+    graph: Pick<Graph, "cells">,
+    cellIds: Iterable<string>,
+  ): boolean {
+    const above = new Set(cellIds);
+
+    for (const id of above) {
+      const cell = document.cells.get(id);
+      const last = this.#read.get(id);
+      const analysis = graph.cells[id];
+
+      if (
+        cell === undefined ||
+        last === undefined ||
+        analysis === undefined ||
+        last.fingerprint !== cell.code_fingerprint ||
+        last.created !== cell.created ||
+        !analysis.refs.every(
+          (name) =>
+            Object.hasOwn(last.inputs, name) &&
+            sameRevision(this.#revisions.get(name), last.inputs[name]),
+        ) ||
+        !analysis.defs.every((name) => this.#owners.get(name)?.id === id)
+      ) {
+        return false;
+      }
+      analysis.parents?.forEach((parent) => above.add(parent));
+    }
+
+    return true;
+  }
+
   #unbind(
     leaves: (name: string, owner: Pick<Document.Cell, "id" | "created">) => boolean,
   ): Array<string> {

@@ -878,6 +878,141 @@
         }
       }
     },
+    "/api/marimo/v1/extensions/mori.result/notebooks/{notebook_id}/solve": {
+      "post": {
+        "tags": [
+          "mori.result"
+        ],
+        "operationId": "mori.result.solve",
+        "parameters": [
+          {
+            "name": "notebook_id",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/NotebookId",
+              "description": "The notebook's id."
+            },
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "hostToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The value of an input that gives a result, tagged on `kind`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MoriSolved"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request is malformed or could not apply to any state.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestProblem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is missing or wrong.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedProblem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The request did not come from this machine, or the object's `operations` do not permit this client to call the operation.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenProblem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The requested object or route was not found.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotFoundProblem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The current state does not allow the request. | The request needs a runtime and the notebook has none, or its runtime has ended.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ConflictProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/NoRuntimeProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "The request named a state the document no longer has. The problem carries the cell and the document as they now are.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PreconditionFailedProblem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The host failed.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InternalProblem"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "The host does not offer this operation. Its `operations` list says which it does.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnsupportedOperationProblem"
+                }
+              }
+            }
+          }
+        },
+        "description": "Runs the cells between an input and a result with other values of the input, and answers the value nearest to the present one that gives the target. Nobody sees those runs, and nothing changes. Commit the value with `mori.binding.commit` to apply it. A later question for the same notebook stops this one.",
+        "summary": "Find the input that gives a result",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MoriSolve"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
     "/api/marimo/v1/extensions/mori.notebook/notebooks/{notebook_id}/app-config": {
       "post": {
         "tags": [
@@ -4358,7 +4493,14 @@
           "step": {
             "type": "number",
             "exclusiveMinimum": 0,
-            "description": "The distance between two values. Every value is `min + k × step`."
+            "description": "The distance between two values. Every value is `min + k × step`, unless the control is `continuous`."
+          },
+          "continuous": {
+            "type": "boolean",
+            "enum": [
+              true
+            ],
+            "description": "Present when any value between the bounds will do, and `step` only paces a control that moves in steps."
           }
         },
         "required": [
@@ -4367,7 +4509,7 @@
           "max",
           "step"
         ],
-        "description": "A finite number on a grid between two bounds."
+        "description": "A finite number between two bounds, on a grid or not."
       },
       "CellDiagnostic": {
         "type": "object",
@@ -5812,6 +5954,259 @@
             ]
           }
         ]
+      },
+      "MoriSolved": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/MoriSolvedFound"
+          },
+          {
+            "$ref": "#/components/schemas/MoriSolvedNearest"
+          },
+          {
+            "$ref": "#/components/schemas/MoriSolvedUnrelated"
+          },
+          {
+            "$ref": "#/components/schemas/MoriSolvedRefused"
+          },
+          {
+            "$ref": "#/components/schemas/MoriSolvedStopped"
+          }
+        ],
+        "description": "The value of an input that gives a result, tagged on `kind`."
+      },
+      "MoriSolvedStopped": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "stopped"
+            ],
+            "description": "Something else came first."
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "description": "Something else came first."
+      },
+      "MoriSolvedRefused": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "refused"
+            ],
+            "description": "The host cannot look for an input."
+          },
+          "reason": {
+            "$ref": "#/components/schemas/MoriSolveReason",
+            "description": "Why, for a client to act on."
+          },
+          "message": {
+            "type": "string",
+            "description": "What to tell the person, as one sentence without its period."
+          },
+          "inputs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The bindings that lead to the result."
+          }
+        },
+        "required": [
+          "kind",
+          "reason",
+          "message",
+          "inputs"
+        ],
+        "description": "The host cannot look for an input."
+      },
+      "MoriSolveReason": {
+        "type": "string",
+        "enum": [
+          "outdated",
+          "no-number",
+          "no-input",
+          "several-inputs",
+          "fails",
+          "too-long",
+          "varies"
+        ],
+        "description": "`outdated` when a cell on the way has no current result, `no-number` when the place holds none, `no-input` when the input does not lead there, `several-inputs` when the request has to name one, `fails` when a cell throws, `too-long` when one run of the cells takes too long, and `varies` when the same input gives another result each time."
+      },
+      "MoriSolvedUnrelated": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "unrelated"
+            ],
+            "description": "Every value of the input gives the same result."
+          },
+          "input": {
+            "type": "string",
+            "description": "The binding."
+          },
+          "message": {
+            "type": "string",
+            "description": "What to tell the person, as one sentence without its period."
+          }
+        },
+        "required": [
+          "kind",
+          "input",
+          "message"
+        ],
+        "description": "Every value of the input gives the same result."
+      },
+      "MoriSolvedNearest": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "closest",
+              "most",
+              "least"
+            ],
+            "description": "`most` and `least` when the target lies beyond every result, and `closest` when the results jump over it or time ran out."
+          },
+          "input": {
+            "type": "string",
+            "description": "The binding."
+          },
+          "value": {
+            "type": "number",
+            "description": "The value for the binding, which its `control` takes."
+          },
+          "result": {
+            "type": "number",
+            "description": "The result with that value."
+          },
+          "text": {
+            "type": "string",
+            "description": "The result as the output would show it."
+          },
+          "message": {
+            "type": "string",
+            "description": "What to tell the person, as one sentence without its period."
+          }
+        },
+        "required": [
+          "kind",
+          "input",
+          "value",
+          "result",
+          "text",
+          "message"
+        ],
+        "description": "No value gives the target. This one comes nearest."
+      },
+      "MoriSolvedFound": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "found"
+            ],
+            "description": "The value gives the target."
+          },
+          "input": {
+            "type": "string",
+            "description": "The binding."
+          },
+          "value": {
+            "type": "number",
+            "description": "The value for the binding, which its `control` takes."
+          },
+          "result": {
+            "type": "number",
+            "description": "The result with that value."
+          },
+          "text": {
+            "type": "string",
+            "description": "The result as the output would show it."
+          }
+        },
+        "required": [
+          "kind",
+          "input",
+          "value",
+          "result",
+          "text"
+        ],
+        "description": "A value gives the target."
+      },
+      "MoriSolve": {
+        "type": "object",
+        "properties": {
+          "cell_id": {
+            "$ref": "#/components/schemas/CellId",
+            "description": "The cell that shows the result."
+          },
+          "etag": {
+            "$ref": "#/components/schemas/Etag",
+            "description": "The cell's etag when the client read it."
+          },
+          "place": {
+            "$ref": "#/components/schemas/MoriResultPlace",
+            "description": "The number that is meant. Left out, it is the first one shown."
+          },
+          "target": {
+            "type": "number",
+            "description": "The result that is wanted."
+          },
+          "within": {
+            "type": "number",
+            "minimum": 0,
+            "description": "How far from the target the result may lie. Left out, it is what the result shows: half of its last digit, or a two-thousandth of a chart's value."
+          },
+          "input": {
+            "type": "string",
+            "description": "The binding to find a value for. Left out, it is the one that leads to the result, if there is just one."
+          }
+        },
+        "required": [
+          "cell_id",
+          "etag",
+          "target"
+        ],
+        "additionalProperties": false,
+        "description": "A result to find the input for."
+      },
+      "MoriResultPlace": {
+        "type": "object",
+        "properties": {
+          "part": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "The part, by its place in `parts`."
+          },
+          "series": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "The series of a chart. Left out for a number."
+          },
+          "point": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "The point of the series. Left out for a number."
+          }
+        },
+        "required": [
+          "part"
+        ],
+        "additionalProperties": false,
+        "description": "Which number of an output is meant."
       },
       "MoriTried": {
         "anyOf": [

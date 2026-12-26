@@ -1901,6 +1901,19 @@ export const layer = Tools.toolkit.toLayer(
                 }),
               );
             }
+            case "input": {
+              const operations = yield* permit(Tools.jobOf(Tools.Source, source));
+              const { cell, target, binding } = source;
+
+              return json(
+                yield* operations["mori.result.solve"]({
+                  cell_id: cell,
+                  etag: opened.session.state.cells.get(cell)?.etag ?? "",
+                  target,
+                  ...(binding !== undefined && { input: binding }),
+                }),
+              );
+            }
             case "draft": {
               const operations = yield* permit(Tools.jobOf(Tools.Source, source));
               const preview = yield* operations["mori.sql.preview"](source.code);

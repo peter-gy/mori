@@ -11,11 +11,10 @@
  * import * as Search from "@mori/core/Search";
  *
  * Search.search({
- *   evaluate: (monthly) => Math.round(monthly * 1004.515),
+ *   evaluate: (monthly) => ({ result: Math.round(monthly * 1004.515), within: 0.5 }),
  *   range: { min: 0, max: 2000, step: 10, continuous: true },
  *   from: 1000,
  *   target: 1_000_000,
- *   within: 0.5,
  * }); // { kind: "found", input: 995.505, result: 1000000 }
  * ```
  *
@@ -36,12 +35,16 @@ export interface Range {
 
 export interface Question {
   /** The result for an input, or null when there is none. It may throw {@link Spent}. */
-  readonly evaluate: (input: number) => number | null;
+  readonly evaluate: (input: number) => Reading | null;
   readonly range: Range;
   /** The present input, which the answer stays as close to as it can. */
   readonly from: number;
   readonly target: number;
-  /** How far from the target a result may lie and still count as the target. */
+}
+
+/** A result, and how far from the target it may lie and still count as the target. */
+export interface Reading {
+  readonly result: number;
   readonly within: number;
 }
 
@@ -121,27 +124,34 @@ function placesOf({ min, max, step, continuous }: Range, from: number): Places {
 }
 
 /** Searches the range for the input whose result is the target. */
-export function search({ evaluate, range, from, target, within }: Question): Answer {
+export function search({ evaluate, range, from, target }: Question): Answer {
   const places = placesOf(range, from);
   const { here, first, last } = places;
   /** Results lose their last digits on the way, so the target counts within those too. */
-  const near = Math.max(within, Math.abs(target) * 1e-14);
+  const least = Math.abs(target) * 1e-14;
   /** A stretch this short is not worth halving once its end gives the target. */
   const fine = range.continuous ? range.step / 1000 : 1;
-  const known = new Map<number, number | null>();
+  const known = new Map<number, Reading | null>();
 
-  const at = (place: number) => {
-    let result = known.get(place);
+  const read = (place: number) => {
+    let reading = known.get(place);
 
-    if (result === undefined) {
-      result = evaluate(places.inputAt(place));
-      known.set(place, result);
+    if (reading === undefined) {
+      reading = evaluate(places.inputAt(place));
+      known.set(place, reading);
     }
 
-    return result;
+    return reading;
   };
-  const hits = (result: number | null) =>
-    result !== null && Math.abs(result - target) <= near;
+  const at = (place: number) => read(place)?.result ?? null;
+  const hits = (place: number) => {
+    const reading = read(place);
+
+    return (
+      reading !== null &&
+      Math.abs(reading.result - target) <= Math.max(reading.within, least)
+    );
+  };
   const away = (place: number) => Math.abs(place - here);
   const pointAt = (place: number): Point => ({
     input: places.inputAt(place),
@@ -152,21 +162,18 @@ export function search({ evaluate, range, from, target, within }: Question): Ans
   const edge = (
     a: number,
     b: number,
-    holds: (result: number | null) => boolean,
-    enough: (result: number | null) => boolean = () => true,
+    holds: (place: number) => boolean,
+    enough: (place: number) => boolean = () => true,
   ) => {
     let [without, having] = [a, b];
 
     for (;;) {
       const middle = places.between(without, having);
 
-      if (
-        middle === null ||
-        (Math.abs(having - without) <= fine && enough(at(having)))
-      ) {
+      if (middle === null || (Math.abs(having - without) <= fine && enough(having))) {
         return { without, having };
       }
-      if (holds(at(middle))) {
+      if (holds(middle)) {
         having = middle;
       } else {
         without = middle;
@@ -175,7 +182,7 @@ export function search({ evaluate, range, from, target, within }: Question): Ans
   };
 
   /** The shortest decimal beside `place` that `fits`, or `place` itself. */
-  const plain = (place: number, fits: (result: number | null) => boolean) => {
+  const plain = (place: number, fits: (place: number) => boolean) => {
     if (range.continuous) {
       const start = Math.ceil(-Math.log10(range.step));
 
@@ -190,7 +197,7 @@ export function search({ evaluate, range, from, target, within }: Question): Ans
               short >= first &&
               short <= last &&
               Math.abs(short - place) <= range.step / 100 &&
-              fits(at(short)),
+              fits(short),
           );
 
         if (candidate !== undefined) {
@@ -205,11 +212,14 @@ export function search({ evaluate, range, from, target, within }: Question): Ans
   /** What the stretch from `a` to `b` gives, whose ends lie on both sides of the target. */
   const cross = (a: number, b: number): Crossing => {
     const below = (at(a) ?? 0) < target;
-    const passes = (result: number | null) =>
-      hits(result) || (result !== null && result < target !== below);
+    const passes = (place: number) => {
+      const result = at(place);
+
+      return hits(place) || (result !== null && result < target !== below);
+    };
     const { without, having } = edge(a, b, passes, hits);
 
-    if (hits(at(having))) {
+    if (hits(having)) {
       const place = plain(having, hits);
 
       return { answer: { kind: "found", ...pointAt(place) }, place };
@@ -225,7 +235,7 @@ export function search({ evaluate, range, from, target, within }: Question): Ans
     let distance = Number.POSITIVE_INFINITY;
 
     for (const place of among) {
-      const result = known.get(place) ?? null;
+      const result = known.get(place)?.result ?? null;
       const off =
         result === null ? Number.POSITIVE_INFINITY : Math.abs(result - target);
 
@@ -274,7 +284,7 @@ export function search({ evaluate, range, from, target, within }: Question): Ans
       }
       const before = at(reached[side]) ?? 0;
 
-      if (hits(result) || result < target !== before < target) {
+      if (hits(place) || result < target !== before < target) {
         const next = cross(reached[side], place);
 
         if (
@@ -322,7 +332,7 @@ export function search({ evaluate, range, from, target, within }: Question): Ans
       for (const middle of middles) {
         const result = at(middle);
 
-        if (result !== null && (hits(result) || result < target !== most)) {
+        if (result !== null && (hits(middle) || result < target !== most)) {
           return cross(best, middle).answer;
         }
       }
@@ -332,7 +342,7 @@ export function search({ evaluate, range, from, target, within }: Question): Ans
     }
     const best = nearest(known.keys());
     const top = at(best);
-    const same = (result: number | null) => !better(top, result);
+    const same = (place: number) => !better(top, at(place));
     const place = best === here ? here : edge(here, best, same).having;
 
     return { kind: most ? "most" : "least", ...pointAt(plain(place, same)) };
@@ -344,7 +354,7 @@ export function search({ evaluate, range, from, target, within }: Question): Ans
     if (now === null) {
       return { kind: "none" };
     }
-    if (hits(now)) {
+    if (hits(here)) {
       return { kind: "found", ...pointAt(here) };
     }
     const crossed = crossing(outward());
@@ -365,17 +375,19 @@ export function search({ evaluate, range, from, target, within }: Question): Ans
       return later;
     }
 
-    return [...known.values()].every((result) => result === null || result === now)
+    return [...known.values()].every(
+      (reading) => reading === null || reading.result === now,
+    )
       ? { kind: "unrelated" }
       : extreme();
   } catch (error) {
     if (!Predicate.isTagged(error, "Spent")) {
       throw error;
     }
-    const best = pointAt(nearest(known.keys()));
+    const best = nearest(known.keys());
 
-    return Number.isNaN(best.result)
+    return (known.get(best) ?? null) === null
       ? { kind: "none" }
-      : { kind: hits(best.result) ? "found" : "closest", ...best };
+      : { kind: hits(best) ? "found" : "closest", ...pointAt(best) };
   }
 }

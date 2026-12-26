@@ -84,6 +84,7 @@ PROGRAMS: dict[str, dict[str, str]] = {
         ),
         "long": "auto text = string(20000, 'x');\ntext",
         "binding": 'auto rate = slider("Rate", 0, 1, 0.5, 0.1);',
+        "result": 'auto x = slider("X", 0, 100, 20, 1);\nstat("Twice", 2 * x);',
     },
     "sql": {
         "value": "price = 17",
@@ -126,6 +127,7 @@ for engine in ("sql", "malloy"):
 PROGRAMS["compose"] = {
     **{name: "%%js\n" + code for name, code in PROGRAMS["js"].items()},
     "export": "%%sql\n" + PROGRAMS["sql"]["table"],
+    "result": "%%cpp\n" + PROGRAMS["cpp"]["result"],
 }
 
 
