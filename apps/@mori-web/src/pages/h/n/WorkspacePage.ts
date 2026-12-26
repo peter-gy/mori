@@ -72,6 +72,7 @@ import {
 import { Drafts, DraftsMessage } from "../../../views/notebook/Drafts.ts";
 import { KeptDrafts } from "../../../views/notebook/KeptDrafts.ts";
 import * as Sent from "../../../views/notebook/Sent.ts";
+import * as Typist from "../../../views/notebook/Typist.ts";
 import { placeOf, stateOf } from "../../../views/inputs/SourceParameter.ts";
 import * as Registry from "../../../views/registry.ts";
 
@@ -365,7 +366,7 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
       lost: false,
       reopened: false,
     }),
-    reads: { sent: Sent.Sent, frame: Frame },
+    reads: { sent: Sent.Sent, typist: Typist.Typist, frame: Frame },
     queries: {
       notebook: {
         query: Notebook.Live,
@@ -727,6 +728,15 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
   const SaveState = WorkspacePageDef.fragment(
     (h, document: Snapshot.Document, savable: boolean, ready: boolean) => {
       const saving = h.isRunning(Notebook.Save);
+      const { target } = h.props;
+
+      // What someone types is saved as soon as it rests, and nobody has to ask for it.
+      if (!document.saved && Typist.willSave(h.reads.typist, target)) {
+        return h.div
+          .class("save-state")
+          .attr("data-saving", "")
+          .children(h.span.class("save-state-text").children("Saving…"));
+      }
 
       return h.div
         .class("save-state")
