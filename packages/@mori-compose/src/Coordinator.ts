@@ -64,6 +64,7 @@ import * as Bundle from "@mori/protocol/Bundle";
 import * as Analysis from "./Analysis.ts";
 import * as Child from "./Child.ts";
 import type * as Engines from "./internal/engines.ts";
+import type * as Engine from "@mori/core/Engine";
 import * as Grammar from "./Grammar.ts";
 import * as Links from "./Links.ts";
 import * as Mirror from "./Mirror.ts";
@@ -785,7 +786,7 @@ export const make =
           return (
             owner?.kind === "cell" &&
             !document.cells.has(owner.id) &&
-            projection.engine.forms.declares(cell.code)
+            projection.engine.forms.declares(cell.code).length > 0
           );
         });
 
@@ -802,6 +803,17 @@ export const make =
           );
         }
       });
+
+      /** The bindings a composite cell declares, as its engine reads the code below the marker. */
+      const declares = (code: string): ReadonlyArray<Engine.Declares> => {
+        const { kind, body } = Grammar.parse(code);
+
+        return (
+          options.engines
+            .find(({ engine }) => engine.kind === kind)
+            ?.engine.forms.declares(body) ?? []
+        );
+      };
 
       /**
        * Asks for a run of the cells that read a committed value, in a fiber of the runtime.
@@ -845,7 +857,14 @@ export const make =
             const readers = [...document.cells.values()].flatMap((cell) => {
               const refs = analysis.value.cells[cell.id]?.refs ?? [];
 
-              return changed.some((id) => refs.includes(id)) ? [cell.id] : [];
+              // A cell that computes with a value it declares itself does not refer to it.
+              const own = new Set(
+                declares(cell.code).flatMap(({ name, read }) => (read ? [name] : [])),
+              );
+
+              return changed.some((id) => refs.includes(id) || own.has(id))
+                ? [cell.id]
+                : [];
             });
 
             current.changed.clear();
@@ -1853,7 +1872,10 @@ export const make =
 
                     if (
                       child.bindings !== undefined &&
-                      cells.some((cell) => projection.engine.forms.declares(cell.code))
+                      cells.some(
+                        (cell) =>
+                          projection.engine.forms.declares(cell.code).length > 0,
+                      )
                     ) {
                       yield* restore(projection.write(child, cells));
                     }

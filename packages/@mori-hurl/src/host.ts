@@ -46,7 +46,7 @@ const forms: Engine.Forms = {
   load: (name, handle) => `# ${name} = mori.load(${literal(handle)})`,
   export: (name) => `# mori.export(${name})`,
   isForm: (code) => Analysis.form(code) !== null,
-  declares: () => false,
+  declares: () => [],
 };
 
 /** The format of Hurl documents: `.hurl` files whose comment lines mark the cells. */

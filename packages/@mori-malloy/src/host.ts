@@ -105,7 +105,7 @@ export const implementation: Engine.Implementation = {
     load: (name, handle) => `${name} = mori.load(${literal(handle)})`,
     export: (name) => `mori.export(${name})`,
     isForm: (code) => Analysis.parseCell(code).form !== null,
-    declares: () => false,
+    declares: () => [],
   },
   examples: Examples.write,
 };

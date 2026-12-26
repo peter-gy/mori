@@ -268,6 +268,9 @@ const colored = (code: string, language: Language): Array<ReadonlyArray<Token>> 
       const drawn = core.codeToTokensBase(text, {
         lang: language,
         theme: "mori",
+        // The first line of a language compiles its grammar, which takes C++ longer than
+        // the half second Shiki allows a line. It would stay half colored from then on.
+        tokenizeTimeLimit: 0,
         ...(state !== undefined && { grammarState: state }),
       });
       const next = core.getLastGrammarState(drawn);

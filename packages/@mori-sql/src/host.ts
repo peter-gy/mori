@@ -58,7 +58,7 @@ const forms: Engine.Forms = {
 
     return kind === "import" || kind === "export";
   },
-  declares: () => false,
+  declares: () => [],
 };
 
 /** Whether `path` names a directory, whose files the host serves, or one file. */
