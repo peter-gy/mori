@@ -6,6 +6,7 @@
 import "@mori/design/style.css";
 import "./app.css";
 import "@mori/render/style.css";
+import * as Popup from "@mori/design/Popup";
 import * as Sheets from "@mori/design/Sheets";
 import { Router } from "effect/ui";
 import { BrowserHost, BrowserRouter } from "effect/ui/html";
@@ -58,6 +59,7 @@ const Main = BrowserHost.mount(
   }),
   root,
 ).pipe(
+  Layer.merge(Popup.layer),
   Layer.provide([
     Sheets.layer(BrowserRouter.layer({ routes: AppRoute })),
     Gateway.layerBrowser({ fetch: Early.fetch }),

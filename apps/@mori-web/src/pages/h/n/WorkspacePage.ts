@@ -33,6 +33,7 @@ import {
 } from "effect/ui/kit";
 import { Html } from "effect/ui/html";
 import * as Brand from "@mori/brand";
+import * as Popup from "@mori/design/Popup";
 import { Button, Dot, EngineMark, Icon, IconButton, Logo } from "@mori/design";
 import { DangerButton } from "@mori/design/Kit";
 import { engineOf, notebookFileLogo } from "../../../engines.ts";
@@ -172,7 +173,7 @@ const saveFailure = (failure: Bridge.Question & { readonly _tag: "Save" }) =>
     decisions: Option.getOrElse(decodeDecisions(failure.failure.current), () => []),
   });
 
-const Popup = Schema.Literals(["host", "notebook", "runtime"]);
+const OpenPopup = Schema.Literals(["host", "notebook", "runtime"]);
 
 /** An open document as the launcher remembers it, under the name it has now. */
 const visitOf = (
@@ -324,7 +325,7 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
     name: "WorkspacePage",
     props: WorkspaceProps,
     model: Schema.Struct({
-      popup: Schema.NullOr(Popup),
+      popup: Schema.NullOr(OpenPopup),
       hintDismissed: Schema.Boolean,
       /** The agent's question that waits for the person to allow deleting the notebook. */
       consent: Schema.NullOr(Schema.Number),
@@ -407,6 +408,7 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
       model: typeof WorkspacePageDef.model.Type,
       hosts: ReadonlyArray<Gateway.HostSummary>,
     ) => {
+      const keep = Popup.keeper(h);
       const current = hosts.find((host) => host.id === h.props.target.host);
       const items = hosts.map((host) => ({ value: host.id, label: host.name }));
 
@@ -458,7 +460,7 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
                 select
                   .popup(h.div.class("md-popup"))
                   .children(
-                    model.popup === "host" &&
+                    ...keep("host", select, () =>
                       hosts.map((host) =>
                         select
                           .item({ element: h.div.class("md-option"), value: host.id })
@@ -483,6 +485,7 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
                               ),
                           ),
                       ),
+                    ),
                   ),
               ),
           ),
@@ -497,6 +500,7 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
       hosts: ReadonlyArray<Gateway.HostSummary>,
       snapshot: Snapshot.Snapshot,
     ) => {
+      const keep = Popup.keeper(h);
       const { host, notebook } = h.props.target;
       // An id tells a person nothing, so it waits until the document has no name.
       const title =
@@ -556,7 +560,7 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
               ),
             select.positioner(h.div.class("md-positioner")).children(
               select.popup(h.div.class("md-popup notebook-popup")).children(
-                model.popup === "notebook" &&
+                ...keep("notebook", select, () =>
                   hosts.map((summary) => {
                     const mine = rows.filter((row) => row.host.id === summary.id);
 
@@ -612,6 +616,7 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
                             ),
                           );
                   }),
+                ),
               ),
             ),
           ),
@@ -626,6 +631,7 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
       snapshot: Snapshot.Snapshot,
       ready: boolean,
     ) => {
+      const keep = Popup.keeper(h);
       const runtime = snapshot.runtime;
       const actions = runtimeChoices(snapshot, ready);
       const items = actions.map(({ value, label, disabled }) => ({
@@ -666,17 +672,22 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
               .children(RuntimeBadge(h, runtime), Icon(h, "chevron-down", 14)),
             menu.positioner(h.div.class("md-positioner")).children(
               menu.popup(h.div.class("md-popup runtime-popup")).children(
-                runtime !== null &&
-                  runtime.message !== null &&
-                  h.p.class("runtime-message md-caption").children(runtime.message),
-                actions.map((action) =>
-                  menu
-                    .item({ element: h.div.class("md-option"), value: action.value })
-                    .children(
-                      Icon(h, action.icon),
-                      h.span.class("md-option-text").children(action.label),
-                    ),
-                ),
+                ...keep("runtime", menu, () => [
+                  runtime !== null &&
+                    runtime.message !== null &&
+                    h.p.class("runtime-message md-caption").children(runtime.message),
+                  actions.map((action) =>
+                    menu
+                      .item({
+                        element: h.div.class("md-option"),
+                        value: action.value,
+                      })
+                      .children(
+                        Icon(h, action.icon),
+                        h.span.class("md-option-text").children(action.label),
+                      ),
+                  ),
+                ]),
               ),
             ),
           ),
@@ -801,8 +812,10 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
 
   /** Asks the person whether an agent may delete the notebook. */
   const AgentDelete = WorkspacePageDef.fragment(
-    (h, open: boolean, snapshot: Snapshot.Snapshot) =>
-      Dialog(h, {
+    (h, open: boolean, snapshot: Snapshot.Snapshot) => {
+      const keep = Popup.keeper(h);
+
+      return Dialog(h, {
         props: { open },
         onEmit: {
           RequestedOpen: () => undefined,
@@ -818,28 +831,34 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
                 dialog
                   .popup(h.div.class("md-dialog"))
                   .children(
-                    dialog
-                      .title(h.h2.class("md-heading"))
-                      .children("An agent asks to delete this document"),
-                    dialog
-                      .description(h.p.class("md-caption"))
-                      .children(
-                        `Delete “${snapshot.name ?? h.props.target.notebook}”${snapshot.path === null ? "" : ` at ${snapshot.path}`}? This cannot be undone.`,
-                      ),
-                    h.div
-                      .class("dialog-actions")
-                      .children(
-                        dialog
-                          .close(Button(h, { variant: "quiet" }))
-                          .children("Keep it"),
-                        DangerButton(h)
-                          .on("click", WorkspacePageMessage.ClickedConfirmAgentDelete())
-                          .children("Delete document"),
-                      ),
+                    ...keep("agent-delete", dialog, () => [
+                      dialog
+                        .title(h.h2.class("md-heading"))
+                        .children("An agent asks to delete this document"),
+                      dialog
+                        .description(h.p.class("md-caption"))
+                        .children(
+                          `Delete “${snapshot.name ?? h.props.target.notebook}”${snapshot.path === null ? "" : ` at ${snapshot.path}`}? This cannot be undone.`,
+                        ),
+                      h.div
+                        .class("dialog-actions")
+                        .children(
+                          dialog
+                            .close(Button(h, { variant: "quiet" }))
+                            .children("Keep it"),
+                          DangerButton(h)
+                            .on(
+                              "click",
+                              WorkspacePageMessage.ClickedConfirmAgentDelete(),
+                            )
+                            .children("Delete document"),
+                        ),
+                    ]),
                   ),
               ),
           ),
-      }),
+      });
+    },
   );
 
   /**
@@ -847,8 +866,10 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
    * something outside the notebook.
    */
   const AgentRun = WorkspacePageDef.fragment(
-    (h, open: boolean, cells: ReadonlyArray<string>, code: string | null) =>
-      Dialog(h, {
+    (h, open: boolean, cells: ReadonlyArray<string>, code: string | null) => {
+      const keep = Popup.keeper(h);
+
+      return Dialog(h, {
         key: "agent-run",
         props: { open },
         onEmit: {
@@ -865,40 +886,43 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
                 dialog
                   .popup(h.div.class("md-dialog"))
                   .children(
-                    dialog
-                      .title(h.h2.class("md-heading"))
-                      .children(
-                        code === null
-                          ? "An agent asks to run a manual cell"
-                          : "An agent asks to run code",
-                      ),
-                    dialog
-                      .description(h.p.class("md-caption"))
-                      .children(
-                        code === null
-                          ? `Run ${cells.join(", ")}? ${
-                              cells.length === 1 ? "It changes" : "They change"
-                            } something outside the document, such as data on a server, so ${
-                              cells.length === 1 ? "it runs" : "they run"
-                            } only when someone asks.`
-                          : "This code may change something outside the document, such as data on a server.",
-                      ),
-                    code !== null &&
-                      h.pre.class("md-code agent-run-code").children(code),
-                    h.div
-                      .class("dialog-actions")
-                      .children(
-                        dialog
-                          .close(Button(h, { variant: "quiet" }))
-                          .children("Don't run"),
-                        Button(h, { variant: "primary" })
-                          .on("click", WorkspacePageMessage.ClickedConfirmAgentRun())
-                          .children("Run"),
-                      ),
+                    ...keep("agent-run", dialog, () => [
+                      dialog
+                        .title(h.h2.class("md-heading"))
+                        .children(
+                          code === null
+                            ? "An agent asks to run a manual cell"
+                            : "An agent asks to run code",
+                        ),
+                      dialog
+                        .description(h.p.class("md-caption"))
+                        .children(
+                          code === null
+                            ? `Run ${cells.join(", ")}? ${
+                                cells.length === 1 ? "It changes" : "They change"
+                              } something outside the document, such as data on a server, so ${
+                                cells.length === 1 ? "it runs" : "they run"
+                              } only when someone asks.`
+                            : "This code may change something outside the document, such as data on a server.",
+                        ),
+                      code !== null &&
+                        h.pre.class("md-code agent-run-code").children(code),
+                      h.div
+                        .class("dialog-actions")
+                        .children(
+                          dialog
+                            .close(Button(h, { variant: "quiet" }))
+                            .children("Don't run"),
+                          Button(h, { variant: "primary" })
+                            .on("click", WorkspacePageMessage.ClickedConfirmAgentRun())
+                            .children("Run"),
+                        ),
+                    ]),
                   ),
               ),
           ),
-      }),
+      });
+    },
   );
 
   const Page = WorkspacePageDef.make({
@@ -1387,6 +1411,7 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
       ),
     ],
     view: (h, model) => {
+      const keep = Popup.keeper(h);
       const { route, target } = h.props;
       const result = h.queries.notebook;
       const snapshot = snapshotOf(result);
@@ -1645,33 +1670,37 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
                         drawer.portal(h.div)?.children(
                           drawer.viewport(h.div.class("view-sheet-viewport")).children(
                             drawer.popup(h.div.class("view-sheet")).children(
-                              h.div
-                                .class("view-sheet-head")
-                                .children(
-                                  !landscape &&
+                              ...keep("sheet", drawer, () => [
+                                h.div
+                                  .class("view-sheet-head")
+                                  .children(
+                                    !landscape &&
+                                      drawer
+                                        .snapTrigger(h.button.class("view-sheet-grip"))
+                                        .attr(
+                                          "aria-label",
+                                          model.sheetHeight === 1
+                                            ? "Show half of the sheet"
+                                            : "Show the whole sheet",
+                                        ),
                                     drawer
-                                      .snapTrigger(h.button.class("view-sheet-grip"))
-                                      .attr(
-                                        "aria-label",
-                                        model.sheetHeight === 1
-                                          ? "Show half of the sheet"
-                                          : "Show the whole sheet",
-                                      ),
-                                  drawer
-                                    .title(h.h2.class("view-sheet-title"))
-                                    .children(over?.title ?? ""),
-                                  drawer
-                                    .close(
-                                      h.button
-                                        .class("md-icon-button")
-                                        .attr("aria-label", "Close"),
-                                    )
-                                    .children(Icon(h, "close", 18)),
-                                ),
-                              // A mouse selects and drags in the view.
-                              drawer
-                                .content(h.div.class("view-sheet-content"))
-                                .children(over !== undefined && pane(over.id, 0, true)),
+                                      .title(h.h2.class("view-sheet-title"))
+                                      .children(over?.title ?? ""),
+                                    drawer
+                                      .close(
+                                        h.button
+                                          .class("md-icon-button")
+                                          .attr("aria-label", "Close"),
+                                      )
+                                      .children(Icon(h, "close", 18)),
+                                  ),
+                                // A mouse selects and drags in the view.
+                                drawer
+                                  .content(h.div.class("view-sheet-content"))
+                                  .children(
+                                    over !== undefined && pane(over.id, 0, true),
+                                  ),
+                              ]),
                             ),
                           ),
                         ),

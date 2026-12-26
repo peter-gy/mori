@@ -132,6 +132,26 @@ h.div.class("md-code").children(
 
 `effect/ui/kit` components are headless, so draw their parts with these classes: `md-positioner` and `md-popup` for a `Select` or `Menu` popup, `md-option` for its items, `md-tooltip` for a `Tooltip` popup, `md-toasts` and `md-toast` for a `ToastProvider`, and `md-dialog-backdrop` and `md-dialog` for a `Dialog`. A popup's title that only a sheet needs has the class `md-sheet-title`. Popups animate through the kit's `data-starting-style` and `data-ending-style` attributes, and `prefers-reduced-motion` shortens every animation and transition to a millisecond.
 
+A popup stays on screen for its exit after it closed, when its component may have forgotten what it was about. Draw its content through the `keeper` of `@mori/design/Popup`, which returns what the popup showed last until it has left, and nothing after that:
+
+```ts
+import * as Popup from "@mori/design/Popup";
+
+const keep = Popup.keeper(h);
+
+Menu(h, {
+  // ...
+  view: (menu) =>
+    menu
+      .popup(h.div.class("md-popup"))
+      .children(
+        ...keep("menu", menu, () => actions.map((action) => Item(h, menu, action))),
+      ),
+});
+```
+
+Provide `Popup.layer` beside the app, and a popup whose choice leads to another page finishes its exit over that page.
+
 ## Fingers and small windows
 
 Under `(pointer: coarse)`, buttons, icon buttons and fields are 44 pixels high, and fields have 16 pixel text, the smallest that iOS doesn't zoom into. Give an element that has to look smaller the class `md-hit`, and it takes touches in 44 by 44 pixels around its center.

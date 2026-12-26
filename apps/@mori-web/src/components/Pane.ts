@@ -7,6 +7,7 @@
 import { Router, UiSchema } from "effect/ui";
 import { Select } from "effect/ui/kit";
 import { Html } from "effect/ui/html";
+import * as Popup from "@mori/design/Popup";
 import { Icon, TipButton, isIconName } from "@mori/design";
 import type * as View from "@mori/view/View";
 import { Schema } from "effect";
@@ -85,6 +86,7 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) =>
       PressedClose: ($) => $.emit(PaneEvents.RequestedClose()),
     },
     view: (h, model) => {
+      const keep = Popup.keeper(h);
       const current = views.find((view) => view.id === h.props.view);
       const choices = views.filter((view) => h.props.choices.includes(view.id));
       const items = choices.map((view) => ({ value: view.id, label: view.title }));
@@ -149,7 +151,7 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) =>
                       ),
                     select.positioner(h.div.class("md-positioner")).children(
                       select.popup(h.div.class("md-popup view-menu")).children(
-                        model.picking &&
+                        ...keep("views", select, () =>
                           choices.map((view) =>
                             select
                               .item({
@@ -176,6 +178,7 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) =>
                                 ),
                               ),
                           ),
+                        ),
                       ),
                     ),
                   ),

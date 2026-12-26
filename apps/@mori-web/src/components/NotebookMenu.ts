@@ -2,6 +2,7 @@
 import { Command, Component, Router, UiSchema } from "effect/ui";
 import { Dialog, Menu } from "effect/ui/kit";
 import { Html } from "effect/ui/html";
+import * as Popup from "@mori/design/Popup";
 import { Button, Icon, Logo, isIconName } from "@mori/design";
 import { LinkButton } from "@mori/design/Kit";
 import { cellEngineLabel, cellLogo } from "../engines.ts";
@@ -271,6 +272,7 @@ const NotebookMenuNoDeps = Html.component({
   },
   view: (h, model) => {
     const { notebook, inWorkspace } = h.props;
+    const keep = Popup.keeper(h);
     const actions = offered(h.props);
     const views =
       notebook === undefined
@@ -356,34 +358,34 @@ const NotebookMenuNoDeps = Html.component({
                     h.div.class(views.length > 0 ? "md-popup view-menu" : "md-popup"),
                   )
                   .children(
-                    model.menu &&
+                    ...keep("menu", menu, () => [
                       engines.length > 1 &&
-                      h.ul
-                        .class("menu-engines")
-                        .attr("aria-hidden", "true")
-                        .children(
-                          engines.map(({ logo, label }) =>
-                            h.li
-                              .class("engine-chip")
-                              .children(
-                                h.span.class("logo-tile").children(Logo(h, logo, 14)),
-                                label,
-                              ),
+                        h.ul
+                          .class("menu-engines")
+                          .attr("aria-hidden", "true")
+                          .children(
+                            engines.map(({ logo, label }) =>
+                              h.li
+                                .class("engine-chip")
+                                .children(
+                                  h.span.class("logo-tile").children(Logo(h, logo, 14)),
+                                  label,
+                                ),
+                            ),
                           ),
-                        ),
-                    model.menu &&
+
                       runtime !== undefined &&
-                      h.div
-                        .class("menu-runtime")
-                        .children(
-                          RuntimeBadge(h, runtime.runtime),
-                          runtime.runtime !== null &&
-                            runtime.runtime.message !== null &&
-                            h.p
-                              .class("runtime-message md-caption")
-                              .children(runtime.runtime.message),
-                        ),
-                    model.menu &&
+                        h.div
+                          .class("menu-runtime")
+                          .children(
+                            RuntimeBadge(h, runtime.runtime),
+                            runtime.runtime !== null &&
+                              runtime.runtime.message !== null &&
+                              h.p
+                                .class("runtime-message md-caption")
+                                .children(runtime.runtime.message),
+                          ),
+
                       runtimeActions.map(({ value, label, icon }) =>
                         menu
                           .item({
@@ -395,8 +397,8 @@ const NotebookMenuNoDeps = Html.component({
                             h.span.class("md-option-text").children(label),
                           ),
                       ),
-                    model.menu && runtime !== undefined && h.div.class("md-separator"),
-                    model.menu &&
+                      runtime !== undefined && h.div.class("md-separator"),
+
                       views.map(({ view, value, href }) =>
                         menu
                           .linkItem({
@@ -416,7 +418,7 @@ const NotebookMenuNoDeps = Html.component({
                               ),
                           ),
                       ),
-                    model.menu &&
+
                       actions.map((value) =>
                         menu
                           .item({
@@ -430,6 +432,7 @@ const NotebookMenuNoDeps = Html.component({
                           })
                           .children(Icon(h, icons[value], 16), labels[value]),
                       ),
+                    ]),
                   ),
               ),
             ),
@@ -453,147 +456,149 @@ const NotebookMenuNoDeps = Html.component({
             dialog.portal(h.div)?.children(
               dialog.backdrop(h.div.class("md-dialog-backdrop")),
               dialog.popup(h.div.class("md-dialog")).children(
-                dialog
-                  .title(h.h2.class("md-heading"))
-                  .children(action === null ? "" : labels[action]),
-                action === "delete" &&
+                ...keep("dialog", dialog, () => [
                   dialog
-                    .description(h.p.class("md-caption"))
-                    .children(
-                      `Delete “${notebook?.name ?? ""}”${notebook?.path ? ` at ${notebook.path}` : ""}? This cannot be undone.`,
-                    ),
-                action === "duplicate" &&
-                  dialog
-                    .description(h.p.class("md-caption"))
-                    .children(
-                      `Copies cells and their settings into ${project?.name ?? "the same project"}. The copy starts with a fresh runtime.`,
-                    ),
-                creating &&
-                  project !== undefined &&
-                  action === "new" &&
-                  dialog
-                    .description(h.p.class("md-caption"))
-                    .children(
-                      project.root === null
-                        ? "This project creates documents by name."
-                        : "The path is relative to the project root.",
-                    ),
-                h.form
-                  .class("notebook-action-form")
-                  .on("submit", ({ entries }) => {
-                    const value = (key: string) =>
-                      entries.find(([name]) => name === key)?.[1];
-
-                    return NotebookMenuMessage.Submitted({
-                      path: String(value("path") ?? ""),
-                      name: String(value("name") ?? ""),
-                    });
-                  })
-                  .children(
+                    .title(h.h2.class("md-heading"))
+                    .children(action === null ? "" : labels[action]),
+                  action === "delete" &&
+                    dialog
+                      .description(h.p.class("md-caption"))
+                      .children(
+                        `Delete “${notebook?.name ?? ""}”${notebook?.path ? ` at ${notebook.path}` : ""}? This cannot be undone.`,
+                      ),
+                  action === "duplicate" &&
+                    dialog
+                      .description(h.p.class("md-caption"))
+                      .children(
+                        `Copies cells and their settings into ${project?.name ?? "the same project"}. The copy starts with a fresh runtime.`,
+                      ),
+                  creating &&
+                    project !== undefined &&
                     action === "new" &&
-                      project !== undefined &&
-                      h.label.class("md-field").children(
-                        h.span.class("md-field-label").children("Project"),
-                        h.select
-                          .class("md-input")
-                          .disabled(model.submitting)
-                          .on("change", ({ value }) =>
-                            NotebookMenuMessage.ChangedProject({ id: value }),
-                          )
-                          .children(
-                            h.props.projects.map(({ id, name, root }) =>
-                              h.option
-                                .key(id)
-                                .attrs({
-                                  value: id,
-                                  selected: id === project.id ? "" : undefined,
-                                })
-                                .children(root === null ? name : `${name} · ${root}`),
-                            ),
-                          ),
+                    dialog
+                      .description(h.p.class("md-caption"))
+                      .children(
+                        project.root === null
+                          ? "This project creates documents by name."
+                          : "The path is relative to the project root.",
                       ),
-                    draft === null &&
-                      action !== null &&
-                      action !== "delete" &&
-                      (!withPath || action === "rename") &&
-                      h.label.class("md-field").children(
-                        h.span.class("md-field-label").children("Name"),
-                        h.input
-                          .key(action)
-                          .class("md-input")
-                          .attrs({
-                            name: "name",
-                            required: "",
-                            autocomplete: "off",
-                            value:
-                              action === "new"
-                                ? ""
-                                : action === "duplicate"
-                                  ? `${notebook?.name ?? ""} copy`
-                                  : (model.renameBase?.name ?? ""),
-                          }),
-                      ),
-                    draft === null &&
-                      action !== null &&
-                      action !== "delete" &&
-                      withPath &&
-                      h.label.class("md-field").children(
-                        h.span.class("md-field-label").children("Path"),
-                        h.input
-                          .key(action)
-                          .class("md-input")
-                          .attrs({
-                            name: "path",
-                            required: "",
-                            autocomplete: "off",
-                            value:
-                              action === "new"
-                                ? ""
-                                : action === "duplicate"
-                                  ? copyPath(notebook?.path ?? notebook?.name ?? "")
-                                  : (model.renameBase?.path ?? ""),
-                          }),
-                      ),
-                    model.error !== null &&
-                      h.p
-                        .class("form-error")
-                        .attr("role", "alert")
-                        .children(model.error.message),
-                    h.div.class("dialog-actions").children(
-                      dialog
-                        .close(Button(h, { variant: "quiet" }))
-                        .disabled(model.submitting)
-                        .children(draft === null ? "Cancel" : "Dismiss"),
-                      opened !== null
-                        ? LinkButton(h, { variant: "secondary" })
-                            .attr(
-                              "href",
-                              AppRoute.print(
-                                workspace(h.props.host, opened, {
-                                  panes: h.props.panes,
-                                }),
-                              ),
-                            )
-                            .children(
-                              draft === null
-                                ? "Open the document"
-                                : "Open the created document",
-                            )
-                        : Button(h, { variant: "primary" })
-                            .attrs({
-                              type: "submit",
-                              "data-tone": action === "delete" ? "danger" : undefined,
-                            })
+                  h.form
+                    .class("notebook-action-form")
+                    .on("submit", ({ entries }) => {
+                      const value = (key: string) =>
+                        entries.find(([name]) => name === key)?.[1];
+
+                      return NotebookMenuMessage.Submitted({
+                        path: String(value("path") ?? ""),
+                        name: String(value("name") ?? ""),
+                      });
+                    })
+                    .children(
+                      action === "new" &&
+                        project !== undefined &&
+                        h.label.class("md-field").children(
+                          h.span.class("md-field-label").children("Project"),
+                          h.select
+                            .class("md-input")
                             .disabled(model.submitting)
+                            .on("change", ({ value }) =>
+                              NotebookMenuMessage.ChangedProject({ id: value }),
+                            )
                             .children(
-                              model.submitting
-                                ? "Working…"
-                                : action === null
-                                  ? ""
-                                  : labels[action],
+                              h.props.projects.map(({ id, name, root }) =>
+                                h.option
+                                  .key(id)
+                                  .attrs({
+                                    value: id,
+                                    selected: id === project.id ? "" : undefined,
+                                  })
+                                  .children(root === null ? name : `${name} · ${root}`),
+                              ),
                             ),
+                        ),
+                      draft === null &&
+                        action !== null &&
+                        action !== "delete" &&
+                        (!withPath || action === "rename") &&
+                        h.label.class("md-field").children(
+                          h.span.class("md-field-label").children("Name"),
+                          h.input
+                            .key(action)
+                            .class("md-input")
+                            .attrs({
+                              name: "name",
+                              required: "",
+                              autocomplete: "off",
+                              value:
+                                action === "new"
+                                  ? ""
+                                  : action === "duplicate"
+                                    ? `${notebook?.name ?? ""} copy`
+                                    : (model.renameBase?.name ?? ""),
+                            }),
+                        ),
+                      draft === null &&
+                        action !== null &&
+                        action !== "delete" &&
+                        withPath &&
+                        h.label.class("md-field").children(
+                          h.span.class("md-field-label").children("Path"),
+                          h.input
+                            .key(action)
+                            .class("md-input")
+                            .attrs({
+                              name: "path",
+                              required: "",
+                              autocomplete: "off",
+                              value:
+                                action === "new"
+                                  ? ""
+                                  : action === "duplicate"
+                                    ? copyPath(notebook?.path ?? notebook?.name ?? "")
+                                    : (model.renameBase?.path ?? ""),
+                            }),
+                        ),
+                      model.error !== null &&
+                        h.p
+                          .class("form-error")
+                          .attr("role", "alert")
+                          .children(model.error.message),
+                      h.div.class("dialog-actions").children(
+                        dialog
+                          .close(Button(h, { variant: "quiet" }))
+                          .disabled(model.submitting)
+                          .children(draft === null ? "Cancel" : "Dismiss"),
+                        opened !== null
+                          ? LinkButton(h, { variant: "secondary" })
+                              .attr(
+                                "href",
+                                AppRoute.print(
+                                  workspace(h.props.host, opened, {
+                                    panes: h.props.panes,
+                                  }),
+                                ),
+                              )
+                              .children(
+                                draft === null
+                                  ? "Open the document"
+                                  : "Open the created document",
+                              )
+                          : Button(h, { variant: "primary" })
+                              .attrs({
+                                type: "submit",
+                                "data-tone": action === "delete" ? "danger" : undefined,
+                              })
+                              .disabled(model.submitting)
+                              .children(
+                                model.submitting
+                                  ? "Working…"
+                                  : action === null
+                                    ? ""
+                                    : labels[action],
+                              ),
+                      ),
                     ),
-                  ),
+                ]),
               ),
             ),
           ),

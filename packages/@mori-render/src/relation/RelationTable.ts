@@ -12,6 +12,7 @@ import type { View as UiView } from "effect/ui";
 import { Command, Component, Mount, UiSchema } from "effect/ui";
 import { Menu, Popover } from "effect/ui/kit";
 import { Html, HtmlCommand } from "effect/ui/html";
+import * as Popup from "@mori/design/Popup";
 import { Button, Icon } from "@mori/design";
 import { CodeTokens } from "@mori/design/Code";
 import * as Relations from "@mori/protocol/Relations";
@@ -1864,6 +1865,7 @@ export const RelationTable = RelationTableDef.make({
       ...(props.sqlSelection ? [{ value: "sql", label: "Selection SQL" }] : []),
     ];
     const busy = h.isRunning(Table.Deliver);
+    const keep = Popup.keeper(h);
     const panel = model.panel;
     const panelColumn = panel === null ? null : columns[panel];
     const activeId =
@@ -1942,7 +1944,7 @@ export const RelationTable = RelationTableDef.make({
                   .children(Icon(h, "more", 17)),
                 menu.positioner(h.div.class("md-positioner")).children(
                   menu.popup(h.div.class("md-popup relation-menu-popup")).children(
-                    model.menu &&
+                    ...keep("menu", menu, () =>
                       items.flatMap((item, index) => [
                         index > 0 &&
                           item.value === "sql" &&
@@ -1957,6 +1959,7 @@ export const RelationTable = RelationTableDef.make({
                             item.label,
                           ),
                       ]),
+                    ),
                   ),
                 ),
               ),
@@ -2118,54 +2121,61 @@ export const RelationTable = RelationTableDef.make({
                         ),
                     )
                     .children(
-                      panel !== null &&
-                        panelColumn !== null &&
-                        ColumnPanel(
-                          h,
-                          {
-                            column: panel,
-                            name: labels[panel],
-                            type: panelColumn.type,
-                            kind: kinds[panel],
-                            direction: model.sort.find((key) => key.column === panel)
-                              ?.direction,
-                            profile: profileOf(panel).profile,
-                            status: (() => {
-                              const result = profileOf(panel).result;
-                              return result !== undefined &&
-                                AsyncResult.isFailure(result)
-                                ? {
-                                    failed: true,
-                                    message: readFailure(
-                                      result.cause,
-                                      "Could not load the column summary.",
-                                    ),
-                                  }
-                                : { failed: false, message: "Loading summary…" };
-                            })(),
-                            filters: model.filters,
-                            operator: model.operator,
-                            literal: model.literal,
-                            canHide: model.columns.length > 1,
-                          },
-                          {
-                            sort: (direction) =>
-                              RelationTableMessage.SetSort({
-                                column: panel,
-                                direction,
-                              }),
-                            pick: (filters) =>
-                              RelationTableMessage.PickedFilters({ filters }),
-                            operator: (value) =>
-                              RelationTableMessage.ChangedOperator({ value }),
-                            literal: (value) =>
-                              RelationTableMessage.ChangedLiteral({ value }),
-                            submit: RelationTableMessage.SubmittedFilter(),
-                            hide: RelationTableMessage.HidColumn({ column: panel }),
-                            retry: RelationTableMessage.RetriedRead(),
-                            close: RelationTableMessage.ClosedPanel(),
-                          },
-                        ),
+                      ...keep("panel", popover, () =>
+                        panel === null || panelColumn === null
+                          ? []
+                          : [
+                              ColumnPanel(
+                                h,
+                                {
+                                  column: panel,
+                                  name: labels[panel],
+                                  type: panelColumn.type,
+                                  kind: kinds[panel],
+                                  direction: model.sort.find(
+                                    (key) => key.column === panel,
+                                  )?.direction,
+                                  profile: profileOf(panel).profile,
+                                  status: (() => {
+                                    const result = profileOf(panel).result;
+                                    return result !== undefined &&
+                                      AsyncResult.isFailure(result)
+                                      ? {
+                                          failed: true,
+                                          message: readFailure(
+                                            result.cause,
+                                            "Could not load the column summary.",
+                                          ),
+                                        }
+                                      : { failed: false, message: "Loading summary…" };
+                                  })(),
+                                  filters: model.filters,
+                                  operator: model.operator,
+                                  literal: model.literal,
+                                  canHide: model.columns.length > 1,
+                                },
+                                {
+                                  sort: (direction) =>
+                                    RelationTableMessage.SetSort({
+                                      column: panel,
+                                      direction,
+                                    }),
+                                  pick: (filters) =>
+                                    RelationTableMessage.PickedFilters({ filters }),
+                                  operator: (value) =>
+                                    RelationTableMessage.ChangedOperator({ value }),
+                                  literal: (value) =>
+                                    RelationTableMessage.ChangedLiteral({ value }),
+                                  submit: RelationTableMessage.SubmittedFilter(),
+                                  hide: RelationTableMessage.HidColumn({
+                                    column: panel,
+                                  }),
+                                  retry: RelationTableMessage.RetriedRead(),
+                                  close: RelationTableMessage.ClosedPanel(),
+                                },
+                              ),
+                            ],
+                      ),
                     ),
                 ),
             ),

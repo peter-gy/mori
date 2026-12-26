@@ -41,6 +41,7 @@ import { Command, Component, Mount } from "effect/ui";
 import { ContextMenu, Dialog, ToastProvider } from "effect/ui/kit";
 import { HtmlCommand } from "effect/ui/html";
 import type { Renderer } from "effect/ui";
+import * as Popup from "@mori/design/Popup";
 import { Button, Icon } from "@mori/design";
 import { SrOnly } from "@mori/design/Kit";
 import * as EditPlan from "@mori/clients/Edit";
@@ -1165,6 +1166,8 @@ export const NotebookView = NotebookViewDef.make({
         const count = cells.length;
         const reorderable = CellOrder.host(snapshot) !== undefined && count > 1;
         const insertable = editable && connected;
+        // The menus of the cells, which `h.lazy` draws, need it here as well.
+        const keep = Popup.keeper(h);
         const notebook = h.div
           .class("nb")
           .attr("data-compact", h.reads.frame.compact ? "" : undefined);
@@ -1428,8 +1431,9 @@ export const NotebookView = NotebookViewDef.make({
                     contextMenu
                       .popup(h.div.class("md-popup nb-menu-popup"))
                       .children(
-                        context !== undefined &&
+                        ...keep("context", contextMenu, () =>
                           MenuEntries(h, contextMenu, contextGroups),
+                        ),
                       ),
                   ),
               ),
@@ -1468,16 +1472,23 @@ export const NotebookView = NotebookViewDef.make({
               h.div.children(
                 dialog.portal(h.div)?.children(
                   dialog.backdrop(h.div.class("md-dialog-backdrop")),
-                  expanded &&
-                    dialog.popup(h.div.class("md-dialog nb-expanded")).children(
-                      h.header.class("nb-expanded-head").children(
-                        dialog.title(h.h2.class("md-heading")).children(expanded.label),
-                        Button(h, { variant: "secondary", size: "sm" })
-                          .on("click", NotebookViewMessage.CollapsedCell())
-                          .children(Icon(h, "close", 14), "Close expanded cell"),
-                      ),
-                      expandedCell(expanded),
+                  dialog.popup(h.div.class("md-dialog nb-expanded")).children(
+                    ...keep("expanded", dialog, () =>
+                      expanded === undefined
+                        ? []
+                        : [
+                            h.header.class("nb-expanded-head").children(
+                              dialog
+                                .title(h.h2.class("md-heading"))
+                                .children(expanded.label),
+                              Button(h, { variant: "secondary", size: "sm" })
+                                .on("click", NotebookViewMessage.CollapsedCell())
+                                .children(Icon(h, "close", 14), "Close expanded cell"),
+                            ),
+                            expandedCell(expanded),
+                          ],
                     ),
+                  ),
                 ),
               ),
           }),
