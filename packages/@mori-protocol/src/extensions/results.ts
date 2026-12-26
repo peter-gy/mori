@@ -18,8 +18,8 @@ import * as P from "../Parameters.ts";
 
 const { CellId, Etag } = Schemas;
 
-const kind = <const Kind extends string>(name: Kind, description: string) =>
-  Schema.Literal(name).annotateKey({ description });
+const kind = <const Kind extends string>(name: Kind) =>
+  Schema.Literal(name).annotateKey({ description: "Which answer it is." });
 const Index = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 
 // These describe metadata, which no route carries, so their words stay out of the schemas
@@ -128,6 +128,11 @@ export const Solve = Schema.Struct({
     description:
       "How far from the target will do. Defaults to half of the last digit shown, or a two-thousandth of a chart's value.",
   }),
+  time_ms: Schema.optionalKey(
+    Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 1000 })),
+  ).annotateKey({
+    description: "How long the host may look. Defaults to 250.",
+  }),
   input: Schema.optionalKey(Schema.String).annotateKey({
     description:
       "The binding to find a value for. Defaults to the only one that leads to the result.",
@@ -139,7 +144,12 @@ export const Solve = Schema.Struct({
 export type Solve = typeof Solve.Type;
 
 const Message = Schema.String.annotateKey({
-  description: "What to tell the person, as one sentence without its period.",
+  description: "What to tell the person, without the last period.",
+});
+
+const shown = Schema.Literals(["proven", "tried", "rushed"]).annotateKey({
+  description:
+    "What stands behind it: `proven` when every value of the input was tried, `tried` when some were, and `rushed` when time ran out.",
 });
 
 const point = {
@@ -154,7 +164,7 @@ const point = {
 };
 
 const Found = Schema.Struct({
-  kind: kind("found", "The value gives the target."),
+  kind: kind("found"),
   ...point,
 }).annotate({
   identifier: "MoriSolvedFound",
@@ -164,22 +174,25 @@ const Found = Schema.Struct({
 const Nearest = Schema.Struct({
   kind: Schema.Literals(["closest", "most", "least"]).annotateKey({
     description:
-      "`most` and `least` when the target is out of reach, `closest` when results jump over it or time ran out.",
+      "`most` when every result that was tried lies below the target, `least` when every one lies above it, and `closest` otherwise.",
   }),
+  shown,
   ...point,
   message: Message,
 }).annotate({
   identifier: "MoriSolvedNearest",
-  description: "No value gives the target. This one comes nearest.",
+  description:
+    "No value that was tried gives the target. This one comes nearest, and is the present one when no other is better.",
 });
 
 const Unrelated = Schema.Struct({
-  kind: kind("unrelated", "Every value of the input gives the same result."),
+  kind: kind("unrelated"),
   input: point.input,
+  shown,
   message: Message,
 }).annotate({
   identifier: "MoriSolvedUnrelated",
-  description: "Every value of the input gives the same result.",
+  description: "Every value that was tried gives the same result.",
 });
 
 /** Why a host does not look for an input. */
@@ -193,13 +206,12 @@ export const Reason = Schema.Literals([
   "varies",
 ]).annotate({
   identifier: "MoriSolveReason",
-  description:
-    "`outdated` when a cell on the way has no current result, `no-number` when the place holds none, `no-input` when the input does not lead there, `several-inputs` when the request has to name one, `fails` when a cell throws, `too-long` when one run takes too long, and `varies` when each run differs.",
+  description: "Why the host does not look for an input, as the spec explains.",
 });
 export type Reason = typeof Reason.Type;
 
 const Refused = Schema.Struct({
-  kind: kind("refused", "The host cannot look for an input."),
+  kind: kind("refused"),
   reason: Reason.annotateKey({ description: "Why, for a client to act on." }),
   message: Message,
   inputs: Schema.Array(Schema.String).annotateKey({
@@ -211,7 +223,7 @@ const Refused = Schema.Struct({
 });
 
 const Stopped = Schema.Struct({
-  kind: kind("stopped", "Something else came first."),
+  kind: kind("stopped"),
 }).annotate({
   identifier: "MoriSolvedStopped",
   description: "Something else came first.",
@@ -246,7 +258,7 @@ const solve = HttpApiEndpoint.post("solve", "/solve", {
   .annotate(OpenApi.Summary, "Find the input that gives a result")
   .annotate(
     OpenApi.Description,
-    "Tries values of the input where nobody sees it, and answers the one nearest to the present that gives the target. Nothing changes until a client commits it with `mori.binding.commit`. A later question for the notebook stops one that has not begun.",
+    "Tries values of the input where nobody sees it, and answers the one nearest to the present that gives the target. Nothing changes until a client commits it with `mori.binding.commit`. A later question for the notebook stops this one.",
   );
 
 export default defineHostExtension({

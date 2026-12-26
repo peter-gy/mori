@@ -222,7 +222,7 @@ export interface Notebook {
   readonly solve: (
     cell: string,
     target: number,
-    question?: Partial<Pick<Results.Solve, "place" | "input" | "within">>,
+    question?: Partial<Pick<Results.Solve, "place" | "input" | "within" | "time_ms">>,
   ) => Promise<Results.Solved>;
   /** Moves a live value as a client does, and waits for the cells that read it. */
   readonly commit: (binding: string, value: Schema.Json) => Promise<void>;

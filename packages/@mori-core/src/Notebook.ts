@@ -279,7 +279,7 @@ export interface Interface {
   >;
   /**
    * Finds the value of a binding that gives a result, once the runs so far are done. A
-   * later question stops one that has not begun.
+   * later question stops it, and so does anyone who waits long for the runtime.
    */
   readonly solve: (
     question: ResultsProtocol.Solve,
@@ -580,9 +580,20 @@ export const make = Effect.fnUntraced(function* (options: Options) {
   const solving = yield* Semaphore.make(1);
   /** The last question. */
   let question: ResultsProtocol.Solve | null = null;
-  /** Stops the try in progress if it takes much longer, for someone who waits for it. */
+  /** Ends the search in progress. */
+  let searching: Deferred.Deferred<void> | null = null;
+  /** Stops the try or the search in progress if it takes much longer, for someone who waits for it. */
   const hurry = Effect.suspend(() => {
     const slow = trial;
+    const search = searching;
+
+    if (search !== null) {
+      return Deferred.succeed(search, undefined).pipe(
+        Effect.delay(courtesy),
+        Effect.forkIn(scope),
+        Effect.asVoid,
+      );
+    }
 
     return slow === null
       ? Effect.void
@@ -2413,6 +2424,9 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     solve: (asked) =>
       Effect.suspend(() => {
         question = asked;
+        if (searching !== null) {
+          Deferred.doneUnsafe(searching, Exit.void);
+        }
 
         return solving.withPermits(1)(
           Effect.gen(function* () {
@@ -2441,14 +2455,28 @@ export const make = Effect.fnUntraced(function* (options: Options) {
               );
             }
 
+            const stop = Deferred.makeUnsafe<void>();
+
+            searching = stop;
             return yield* solve({
               document: current,
               cellId: asked.cell_id,
               place: asked.place ?? null,
               target: asked.target,
               within: asked.within ?? null,
+              patience: asked.time_ms ?? 250,
               input: asked.input ?? null,
-            }).pipe(Effect.catch((error) => Effect.fail(internal(error))));
+            }).pipe(
+              Effect.catch((error) => Effect.fail(internal(error))),
+              Effect.raceFirst(
+                Effect.as(Deferred.await(stop), { kind: "stopped" } as const),
+              ),
+              Effect.ensuring(
+                Effect.sync(() => {
+                  searching = null;
+                }),
+              ),
+            );
           }),
         );
       }),

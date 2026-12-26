@@ -68,6 +68,8 @@ async def test_a_target_out_of_reach_answers_the_farthest_result(host, scratch, 
     least = await answer(host, scratch, cell, -5)
 
     assert (most["kind"], most["value"], most["result"]) == ("most", 100, 200)
+    # The slider has 101 values, so a host can have tried them all, but need not.
+    assert {most["shown"], least["shown"]} <= {"proven", "tried"}
     assert (least["kind"], least["value"], least["result"]) == ("least", 0, 0)
 
 

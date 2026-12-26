@@ -244,6 +244,8 @@ export const ResultMover = Mover.make({
                   etag,
                   place: held.place,
                   target: ask.target,
+                  // Who typed a number can wait longer than a hand that moves.
+                  ...(held.typed && { time_ms: 1000 }),
                   input: held.input,
                 },
               }).pipe(
@@ -332,7 +334,11 @@ export const ResultMover = Mover.make({
           : $.evolve({ draft: { ...model.draft, text }, note: null }),
       Submitted: () => {
         const { draft } = model;
-        const to = draft === null ? undefined : Quantity.typed(draft.text);
+        const part = draft === null ? undefined : results.parts[draft.part];
+        const to =
+          draft === null || part?.kind !== "number"
+            ? undefined
+            : Quantity.typed(draft.text, Quantity.read(part.text));
 
         if (draft === null) {
           return model;
@@ -363,13 +369,17 @@ export const ResultMover = Mover.make({
         }
         const value = "value" in solved ? solved.value : null;
         // On the way a hand passes many results that an input can only come close to.
-        const quiet =
-          !("message" in solved) || (solved.kind === "closest" && !gesture.typed);
+        const said =
+          "message" in solved && (solved.kind !== "closest" || gesture.typed)
+            ? solved.message
+            : solved.kind === "stopped" && gesture.typed
+              ? "Something else ran first. Try again"
+              : null;
 
         return go(
           { ...gesture, state: Moving.answered(gesture.state, question, value) },
           {
-            note: quiet ? null : { part: gesture.place.part, text: solved.message },
+            note: said === null ? null : { part: gesture.place.part, text: said },
           },
         );
       },

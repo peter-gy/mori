@@ -83,7 +83,7 @@ Vitest.it("asks which of several inputs is meant", async () => {
     kind: "most",
     value: 2000,
     text: "$2,009,030",
-    message: "The most Each month can reach is $2,009,030",
+    message: "Found nothing above $2,009,030",
   });
 });
 
@@ -117,7 +117,11 @@ Vitest.it.each([
     x,
     'stat("y", 5 + 0 * x);',
     7,
-    { kind: "unrelated", message: "X does not change this result" },
+    {
+      kind: "unrelated",
+      shown: "tried",
+      message: "Found no value of X that changes this result",
+    },
   ],
   [
     "a text",
@@ -166,14 +170,14 @@ Vitest.it.each([
     x,
     'for (volatile int k = 0; x > 25; k = k + 1) {} stat("y", x * 2);',
     120,
-    { kind: "closest" },
+    { shown: "rushed" },
   ],
   [
     "a cell that prints forever for some",
     x,
     String.raw`while (x > 25) cout << "more\n"; stat("y", x * 2);`,
     120,
-    { kind: "closest" },
+    { shown: "rushed" },
   ],
 ] as const)("answers for %s", async (_name, input, code, target, expected) => {
   const living = await notebook({ input, code, last: "x * 1000" });
@@ -255,5 +259,95 @@ Vitest.it("answers after an edit and a slider that moved in between", async () =
   Vitest.expect(await living.solve("code", 60)).toMatchObject({
     kind: "refused",
     reason: "outdated",
+  });
+});
+
+/** A notebook of a slider `x` and a cell that shows a number made of it. */
+const relation = (slider: string, code: string) =>
+  notebook({ input: `auto x = slider(${slider});`, code });
+
+Vitest.it("goes on where a result jumps over the target", async () => {
+  const living = await relation('"X", 0, 10, 1', 'stat("y", 1 / (x - 5));');
+
+  Vitest.expect(await living.solve("code", 2)).toMatchObject({
+    kind: "found",
+    value: 5.5,
+  });
+});
+
+Vitest.it("says how far results go only after it tried every step", async () => {
+  const living = await relation(
+    '"X", 0, 100, 86, 1',
+    'stat("y", format("{:.2f}", 100 * sin(1.3 * x)));',
+  );
+
+  Vitest.expect(await living.solve("code", -13)).toMatchObject({
+    kind: "closest",
+    shown: "proven",
+    value: 75,
+    message: "-11.04 is the closest X can reach",
+  });
+  Vitest.expect(await living.solve("code", 120)).toMatchObject({
+    kind: "most",
+    shown: "proven",
+    value: 93,
+    message: "The most X can reach is 99.87",
+  });
+});
+
+Vitest.it(
+  "says so when time runs out, and stays where it is unless it is closer",
+  async () => {
+    const living = await relation(
+      '"X", 0, 100, 20',
+      'double q = 0; for (int k = 0; k < 2\'000\'000; k++) q = q * 0.5 + x; stat("y", format("{:.1f}", q));',
+    );
+
+    // An even relation takes a few runs, however slow they are.
+    Vitest.expect(await living.solve("code", 100, { time_ms: 1000 })).toMatchObject({
+      kind: "found",
+      value: Vitest.expect.closeTo(50, 0),
+      text: "100.0",
+    });
+    const rushed = await living.solve("code", 1000, { time_ms: 60 });
+
+    Vitest.expect(rushed).toMatchObject({ shown: "rushed" });
+    Vitest.expect(rushed).toHaveProperty(
+      "message",
+      Vitest.expect.stringMatching(/^Time ran out\. The closest so far is /),
+    );
+    Vitest.expect("result" in rushed && rushed.result).toBeGreaterThanOrEqual(40);
+  },
+);
+
+Vitest.it("ends a search for the next question and for a run", async () => {
+  const living = await relation(
+    '"X", 0, 100, 20',
+    "double q = 0; for (int k = 0; k < 6'000'000; k++) q = q * 0.5 + sin(x); stat(\"y\", q);",
+  );
+  const long = living.solve("code", 77, { time_ms: 1000 });
+  const next = living.solve("code", 78, { time_ms: 50 });
+
+  Vitest.expect(await long).toEqual({ kind: "stopped" });
+  Vitest.expect((await next).kind).not.toBe("stopped");
+  const again = living.solve("code", 79, { time_ms: 1000 });
+  const start = performance.now();
+
+  await living.run("code");
+  await again;
+  Vitest.expect(performance.now() - start).toBeLessThan(900);
+  Vitest.expect((await living.bindings())[0]?.value).toBe(20);
+});
+
+Vitest.it("takes a number in the unit it is shown in", async () => {
+  const living = await relation(
+    '"Heat", 250, 400, 300, 0.5',
+    'stat("t", format("{:.1f} K", x));',
+  );
+
+  Vitest.expect(await living.solve("code", 350)).toMatchObject({
+    kind: "found",
+    value: 350,
+    text: "350.0 K",
   });
 });

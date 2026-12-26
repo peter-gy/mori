@@ -228,6 +228,8 @@ export interface Question {
   readonly target: number;
   /** How far from the target a result may lie, or null for what the result shows. */
   readonly within: number | null;
+  /** How long the search may take, in milliseconds. */
+  readonly patience: number;
   readonly input: Search.Range & { readonly name: string; readonly value: number };
 }
 
@@ -235,7 +237,7 @@ export interface Question {
 export type Solved =
   /** The answer, with the text that the cell shows for it. */
   | (Extract<Search.Answer, Search.Point> & { readonly text: string })
-  | { readonly kind: "unrelated" }
+  | Extract<Search.Answer, { kind: "unrelated" }>
   | {
       readonly kind: "refused";
       readonly reason: Results.Reason;

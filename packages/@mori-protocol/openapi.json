@@ -999,7 +999,7 @@
             }
           }
         },
-        "description": "Tries values of the input where nobody sees it, and answers the one nearest to the present that gives the target. Nothing changes until a client commits it with `mori.binding.commit`. A later question for the notebook stops one that has not begun.",
+        "description": "Tries values of the input where nobody sees it, and answers the one nearest to the present that gives the target. Nothing changes until a client commits it with `mori.binding.commit`. A later question for the notebook stops this one.",
         "summary": "Find the input that gives a result",
         "requestBody": {
           "content": {
@@ -5983,7 +5983,7 @@
             "enum": [
               "stopped"
             ],
-            "description": "Something else came first."
+            "description": "Which answer it is."
           }
         },
         "required": [
@@ -5999,7 +5999,7 @@
             "enum": [
               "refused"
             ],
-            "description": "The host cannot look for an input."
+            "description": "Which answer it is."
           },
           "reason": {
             "$ref": "#/components/schemas/MoriSolveReason",
@@ -6007,7 +6007,7 @@
           },
           "message": {
             "type": "string",
-            "description": "What to tell the person, as one sentence without its period."
+            "description": "What to tell the person, without the last period."
           },
           "inputs": {
             "type": "array",
@@ -6036,7 +6036,7 @@
           "too-long",
           "varies"
         ],
-        "description": "`outdated` when a cell on the way has no current result, `no-number` when the place holds none, `no-input` when the input does not lead there, `several-inputs` when the request has to name one, `fails` when a cell throws, `too-long` when one run takes too long, and `varies` when each run differs."
+        "description": "Why the host does not look for an input, as the spec explains."
       },
       "MoriSolvedUnrelated": {
         "type": "object",
@@ -6046,23 +6046,33 @@
             "enum": [
               "unrelated"
             ],
-            "description": "Every value of the input gives the same result."
+            "description": "Which answer it is."
           },
           "input": {
             "type": "string",
             "description": "The binding."
           },
+          "shown": {
+            "type": "string",
+            "enum": [
+              "proven",
+              "tried",
+              "rushed"
+            ],
+            "description": "What stands behind it: `proven` when every value of the input was tried, `tried` when some were, and `rushed` when time ran out."
+          },
           "message": {
             "type": "string",
-            "description": "What to tell the person, as one sentence without its period."
+            "description": "What to tell the person, without the last period."
           }
         },
         "required": [
           "kind",
           "input",
+          "shown",
           "message"
         ],
-        "description": "Every value of the input gives the same result."
+        "description": "Every value that was tried gives the same result."
       },
       "MoriSolvedNearest": {
         "type": "object",
@@ -6074,7 +6084,16 @@
               "most",
               "least"
             ],
-            "description": "`most` and `least` when the target is out of reach, `closest` when results jump over it or time ran out."
+            "description": "`most` when every result that was tried lies below the target, `least` when every one lies above it, and `closest` otherwise."
+          },
+          "shown": {
+            "type": "string",
+            "enum": [
+              "proven",
+              "tried",
+              "rushed"
+            ],
+            "description": "What stands behind it: `proven` when every value of the input was tried, `tried` when some were, and `rushed` when time ran out."
           },
           "input": {
             "type": "string",
@@ -6094,18 +6113,19 @@
           },
           "message": {
             "type": "string",
-            "description": "What to tell the person, as one sentence without its period."
+            "description": "What to tell the person, without the last period."
           }
         },
         "required": [
           "kind",
+          "shown",
           "input",
           "value",
           "result",
           "text",
           "message"
         ],
-        "description": "No value gives the target. This one comes nearest."
+        "description": "No value that was tried gives the target. This one comes nearest, and is the present one when no other is better."
       },
       "MoriSolvedFound": {
         "type": "object",
@@ -6115,7 +6135,7 @@
             "enum": [
               "found"
             ],
-            "description": "The value gives the target."
+            "description": "Which answer it is."
           },
           "input": {
             "type": "string",
@@ -6166,6 +6186,12 @@
             "type": "number",
             "minimum": 0,
             "description": "How far from the target will do. Defaults to half of the last digit shown, or a two-thousandth of a chart's value."
+          },
+          "time_ms": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000,
+            "description": "How long the host may look. Defaults to 250."
           },
           "input": {
             "type": "string",

@@ -161,6 +161,8 @@ export const Question = Schema.Struct({
   target: Schema.Number,
   /** How far from the target will do, or null for what the result shows. */
   within: Schema.NullOr(Schema.Number),
+  /** How long the search may take, in milliseconds. */
+  patience: Schema.Number,
   input: Schema.Struct({
     name: Schema.String,
     value: Schema.Number,
@@ -173,15 +175,22 @@ export const Question = Schema.Struct({
 
 export type Question = typeof Question.Type;
 
+const answered = {
+  input: Schema.Number,
+  result: Schema.Number,
+  text: Schema.String,
+};
+const shown = Schema.Literals(["proven", "tried", "rushed"]);
+
 /** The answer to a {@link Question}. */
 export const Solved = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("found"), ...answered }),
   Schema.Struct({
-    kind: Schema.Literals(["found", "closest", "most", "least"]),
-    input: Schema.Number,
-    result: Schema.Number,
-    text: Schema.String,
+    kind: Schema.Literals(["closest", "most", "least"]),
+    shown,
+    ...answered,
   }),
-  Schema.Struct({ kind: Schema.Literal("unrelated") }),
+  Schema.Struct({ kind: Schema.Literal("unrelated"), shown }),
   Schema.Struct({
     kind: Schema.Literal("refused"),
     reason: Results.Reason,

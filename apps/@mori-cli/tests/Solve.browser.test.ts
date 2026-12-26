@@ -5,6 +5,7 @@
 import * as NodeFs from "node:fs/promises";
 import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
+import * as FileHost from "@mori/core/FileHost";
 import { implementation as Cpp } from "@mori/cpp/host";
 import * as Chart from "@mori/design/Chart";
 import { Effect, Exit, Scope } from "effect";
@@ -34,9 +35,16 @@ html(R"(<div class="result"><span class="result-number" role="spinbutton" tabind
 <script>parent.postMessage({ _tag: "Moved", target: 1 }, "*")</script>)");
 `;
 /** Each case has a notebook of its own, so none sees another's slider. */
-const names = ["mouse", "typed", "keys", "point", "peer", "touch", "theme"].flatMap(
-  (name) => [`${name}-chromium`, `${name}-webkit`],
-);
+const names = [
+  "mouse",
+  "typed",
+  "keys",
+  "point",
+  "peer",
+  "touch",
+  "theme",
+  "tab",
+].flatMap((name) => [`${name}-chromium`, `${name}-webkit`]);
 const browsers = new Map<string, Playwright.Browser>();
 let directory: string;
 let launch: string;
@@ -48,6 +56,15 @@ beforeAll(async () => {
       NodeFs.writeFile(NodePath.join(directory, `${name}.cpp`), notebook),
     ),
   );
+  // The example as people open it, whose results lie below a page of sliders and code.
+  const examples = await FileHost.examples(NodePath.join(directory, "x"), Cpp.examples);
+
+  for (const engine of ["chromium", "webkit"]) {
+    await NodeFs.copyFile(
+      NodePath.join(examples, "savings.cpp"),
+      NodePath.join(directory, `savings-${engine}.cpp`),
+    );
+  }
   const web = inject("web");
   const served = await Effect.runPromise(
     Effect.gen(function* () {
@@ -124,7 +141,7 @@ const look = (page: Playwright.Page) => {
     pot,
     point: page.getByRole("slider", { name: "Pot at year" }),
     field: page.getByRole("textbox", { name: "After ten years" }),
-    note: page.getByRole("status").filter({ hasText: "Each month" }),
+    note: page.getByRole("status").filter({ hasText: "Found" }),
     /** The number on screen and where the slider stands, near enough. */
     state: async () => [
       await pot.textContent(),
@@ -206,9 +223,7 @@ describe.each(["chromium", "webkit"])("in %s", (engine) => {
       await page.keyboard.type("1,000,000");
       await page.keyboard.press("Enter");
       await expect.poll(state).toEqual(["$240,000", 2000]);
-      await expect
-        .poll(() => note.textContent())
-        .toBe("The most Each month can reach is $240,000");
+      await expect.poll(() => note.textContent()).toBe("Found nothing above $240,000");
       await page
         .getByRole("combobox", { name: "Input to move" })
         .first()
@@ -301,6 +316,76 @@ describe.each(["chromium", "webkit"])("in %s", (engine) => {
           document.documentElement.style.colorScheme = "";
         });
       }
+    }));
+
+  it("opens a result at a tap, in a long notebook whose cell is not selected", async () => {
+    const context = await browsers.get(engine)?.newContext({
+      viewport: { width: 390, height: 844 },
+      hasTouch: true,
+      isMobile: true,
+    });
+    const page = await context?.newPage();
+
+    if (context === undefined || page === undefined) {
+      throw new Error(`No browser ${engine}`);
+    }
+    try {
+      page.setDefaultTimeout(10_000);
+      await page.goto(launch);
+      await page.getByRole("link", { name: `savings-${engine}` }).tap();
+      const pot = page.getByRole("spinbutton", { name: "After 30 years" });
+      const run = page.getByRole("button", { name: "Run document" }).first();
+      const order = () =>
+        page
+          .locator("article[data-cell]")
+          .evaluateAll((cells) => cells.map((cell) => cell.getAttribute("data-cell")));
+
+      await run.click();
+      await pot.waitFor();
+      const before = await order();
+
+      await pot.scrollIntoViewIfNeeded();
+      await pot.tap();
+      await expect
+        .poll(() =>
+          page.evaluate(() => document.activeElement?.getAttribute("aria-label")),
+        )
+        .toBe("After 30 years");
+      expect(await page.getByRole("menu").count()).toBe(0);
+      await page.keyboard.type("1m");
+      await page.keyboard.press("Enter");
+      await expect.poll(() => pot.textContent()).toBe("$1,000,000");
+      const point = page.getByRole("slider", { name: /^Savings at years/ });
+
+      await point.scrollIntoViewIfNeeded();
+      const box = await point.boundingBox();
+      await page.touchscreen.tap(
+        (box?.x ?? 0) + (box?.width ?? 0) / 2,
+        (box?.y ?? 0) + (box?.height ?? 0) / 2,
+      );
+      await expect
+        .poll(() => page.evaluate(() => document.activeElement?.getAttribute("role")))
+        .toBe("slider");
+      expect(await page.getByRole("menu").count()).toBe(0);
+      expect(await order()).toEqual(before);
+    } finally {
+      await context.close();
+    }
+  });
+
+  it("takes a drag back after the focus went elsewhere", () =>
+    visit(engine, "tab", async (page, { pot, state }) => {
+      const { x, y } = await middle(pot);
+
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.mouse.move(x + 100, y, { steps: 5 });
+      await expect.poll(state).toEqual(["$140,000", 1167]);
+      await page.keyboard.press("Tab");
+      await page.keyboard.press("Escape");
+      await expect.poll(state).toEqual(start);
+      await page.mouse.up();
+      expect(await state()).toEqual(start);
     }));
 
   it("leaves a slider alone that someone else moved meanwhile", () =>

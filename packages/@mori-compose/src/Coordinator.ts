@@ -1808,7 +1808,7 @@ export const make =
        * that passes through another engine on the way ends there.
        */
       const solve = Effect.fnUntraced(function* (question: Backend.Question) {
-        const { document, cellId, place, target, within, input } = question;
+        const { document, cellId, place, target, within, patience, input } = question;
         const analysis = yield* analyzer.hold(document);
         const kind = analysis.info.get(cellId)?.engine;
         const projection = projections.get(kind ?? "");
@@ -1854,6 +1854,7 @@ export const make =
               etag: Protocol.Schemas.Etag.make(etag),
               ...(place !== null && { place }),
               target,
+              time_ms: patience,
               ...(within !== null && { within }),
               ...(input !== null && { input }),
             });

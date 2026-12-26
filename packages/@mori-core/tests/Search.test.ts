@@ -39,6 +39,11 @@ const savings = (monthly: number) => {
   return Math.round(pot);
 };
 
+const wave = (x: number) => Number((100 * Math.sin(1.3 * x)).toFixed(2));
+const peak = (x: number) => (x === 71 ? 9 : 4);
+/** Flat around 50, and 10 from `left` below it and from `right` above it. */
+const bowl = (left: number, right: number) => (x: number) =>
+  x <= 50 - left || x >= 50 + right ? 10 : 0;
 const hill = (x: number) => 1000 - (x - 50) ** 2;
 const years = (monthly: number) => Math.ceil((1000 - monthly) / 100);
 
@@ -57,7 +62,11 @@ Vitest.it("keeps to the steps of an input", () => {
     1_000_000,
   );
 
-  Vitest.expect(answer).toMatchObject({ kind: "closest", input: 1000 });
+  Vitest.expect(answer).toMatchObject({
+    kind: "closest",
+    shown: "proven",
+    input: 1000,
+  });
   Vitest.expect(ask((x) => x * x, steps, 3, 49).answer).toMatchObject({
     kind: "found",
     input: 7,
@@ -66,11 +75,15 @@ Vitest.it("keeps to the steps of an input", () => {
 
 Vitest.it("stays on the side of a curve that the input is on", () => {
   Vitest.expect(ask(hill, steps, 40, 0).answer).toMatchObject({ kind: "closest" });
+  // The nearer of two inputs, 40 and 60, on either side.
+  Vitest.expect(ask(hill, steps, 52, 900).answer).toMatchObject({ input: 60 });
+  Vitest.expect(ask(hill, steps, 48, 900).answer).toMatchObject({ input: 40 });
   Vitest.expect(ask(hill, steps, 40, 900).answer).toMatchObject({ input: 40 });
   Vitest.expect(ask(hill, steps, 45, 900).answer).toMatchObject({ input: 40 });
   Vitest.expect(ask(hill, steps, 55, 900).answer).toMatchObject({ input: 60 });
   Vitest.expect(ask(hill, steps, 90, 5000).answer).toEqual({
     kind: "most",
+    shown: "proven",
     input: 50,
     result: 1000,
   });
@@ -97,11 +110,13 @@ Vitest.it("takes the nearest of the inputs that give a step", () => {
 Vitest.it("says how far the result goes", () => {
   Vitest.expect(ask((x) => x * 2, continuous, 1000, 9000).answer).toEqual({
     kind: "most",
+    shown: "tried",
     input: 2000,
     result: 4000,
   });
   Vitest.expect(ask((x) => x * 2 + 5, continuous, 1000, 1).answer).toEqual({
     kind: "least",
+    shown: "tried",
     input: 0,
     result: 5,
   });
@@ -110,26 +125,28 @@ Vitest.it("says how far the result goes", () => {
 Vitest.it("says when the input does nothing", () => {
   Vitest.expect(ask(() => 4, continuous, 1000, 5).answer).toEqual({
     kind: "unrelated",
+    shown: "tried",
   });
   Vitest.expect(ask(() => null, continuous, 1000, 5).answer).toEqual({ kind: "none" });
 });
 
-Vitest.it("answers the best it has when time runs out", () => {
+Vitest.it("says so when time runs out", () => {
   let runs = 0;
-  const { answer } = ask(
-    (x) => {
+  const answer = Search.search({
+    evaluate: (x) => {
       if (++runs > 5) {
         throw new Search.Spent();
       }
 
-      return x;
+      return { result: x < 1900 ? 0 : 9, within: 0 };
     },
-    continuous,
-    1000,
-    1500,
-  );
+    range: continuous,
+    from: 1000,
+    target: 9,
+  });
 
-  Vitest.expect(answer.kind).toBe("closest");
+  // Every result so far was the same, which says nothing about the others.
+  Vitest.expect(answer).toMatchObject({ kind: "most", shown: "rushed", input: 1000 });
 });
 
 Vitest.it("agrees with trying every input", () => {
@@ -157,4 +174,199 @@ Vitest.it("agrees with trying every input", () => {
       }
     }
   }
+});
+
+Vitest.it("goes on where a result jumps over the target", () => {
+  const pole = { min: 0, max: 10, step: 0.1, continuous: true };
+
+  Vitest.expect(ask((x) => 1 / (x - 5), pole, 1, 2).answer).toMatchObject({
+    kind: "found",
+    result: Vitest.expect.closeTo(2, 9),
+  });
+  Vitest.expect(
+    ask((x) => (x < 5 ? 0 : x < 7 ? 10 : 12 - x), pole, 1, 4).answer,
+  ).toMatchObject({ kind: "found", input: 8 });
+});
+
+Vitest.it("tries every step of a grid before it says how far results go", () => {
+  Vitest.expect(ask(wave, steps, 86, -13).answer).toMatchObject({ input: 75 });
+  Vitest.expect(ask(wave, steps, 86, 120).answer).toMatchObject({
+    kind: "most",
+    shown: "proven",
+    input: 93,
+  });
+  Vitest.expect(ask(peak, steps, 20, 9).answer).toMatchObject({
+    kind: "found",
+    input: 71,
+  });
+});
+
+Vitest.it("takes the nearer of two inputs on either side of a flat place", () => {
+  Vitest.expect(ask(bowl(16, 14), steps, 50, 10).answer).toMatchObject({ input: 64 });
+  Vitest.expect(ask(bowl(14, 16), steps, 50, 10).answer).toMatchObject({ input: 36 });
+});
+
+Vitest.it("claims nothing about a grid that is too large to try", () => {
+  const range = { min: 0, max: 50_000, step: 1, continuous: false };
+  const { answer, runs } = ask((x) => (x === 31_337 ? 9 : 4), range, 20, 9);
+
+  Vitest.expect(answer).toEqual({ kind: "unrelated", shown: "tried" });
+  Vitest.expect(runs).toBeLessThan(200);
+});
+
+/** Numbers from 0 to 1 that are the same for the same seed. */
+const random = (seed: number) => {
+  let state = seed;
+
+  return () => {
+    state = (Math.imul(state, 1_103_515_245) + 12_345) >>> 0;
+
+    return (state >>> 8) / 2 ** 24;
+  };
+};
+
+type Relation = (x: number) => number | null;
+
+/** A relation with turns, steps, poles, gaps or a lone peak, and rounded now and then. */
+const relation = (next: () => number, max: number): Relation => {
+  const [a, b, c] = [next() * 20 - 10, next() * max, 0.2 + next() * 3];
+  const kinds: ReadonlyArray<Relation> = [
+    (x) => a * x + b,
+    (x) => a * (x - b) ** 2,
+    (x) => 50 * Math.sin((c * x * 20) / max) + a * x,
+    (x) => Math.floor((x * c * 5) / max) * a,
+    (x) => 1 / (x - b),
+    (x) => (x < b ? a : a + 5 + x),
+    (x) => (Math.abs(x - b) < max / 8 ? null : a * x),
+    (x) => (Math.round((x / max) * 40) === Math.round(c * 10) ? 99 : a),
+    () => a,
+  ];
+  const curve = kinds[Math.floor(next() * kinds.length)] ?? (() => null);
+  const digits = [null, 0, 1][Math.floor(next() * 3)] ?? null;
+
+  return (x) => {
+    const y = curve(x);
+
+    return y === null || !Number.isFinite(y)
+      ? null
+      : digits === null
+        ? y
+        : Number(y.toFixed(digits));
+  };
+};
+
+/** Whether what {@link Search.say} says is so, given every result there is. */
+const isTrue = (said: string, results: ReadonlyArray<number | null>, text: number) => {
+  const all = results.flatMap((result) => result ?? []);
+
+  return said.startsWith("The most")
+    ? all.every((result) => result <= text)
+    : said.startsWith("The least")
+      ? all.every((result) => result >= text)
+      : said.includes("does not change")
+        ? results.every((result) => result === results[0])
+        : null;
+};
+
+Vitest.it("says only what is so, over random relations", () => {
+  const seen = new Map<string, number>();
+
+  for (let seed = 1; seed <= 6000; seed++) {
+    const next = random(seed);
+    const continuous = next() < 0.4;
+    const max = [10, 40, 100, 300][Math.floor(next() * 4)] ?? 10;
+    const range = { min: 0, max, step: continuous ? max / 100 : 1, continuous };
+    const curve = relation(next, max);
+    const count = continuous ? 4000 : max;
+    const results = Array.from({ length: count + 1 }, (_, at) =>
+      curve((at * max) / count),
+    );
+    const within = next() < 0.5 ? 0 : next();
+    const from = Math.round(next() * max);
+    const spread = results.flatMap((result) => result ?? []);
+    const target =
+      next() < 0.4
+        ? (spread[Math.floor(next() * spread.length)] ?? 1)
+        : (next() - 0.5) * 300;
+    const budget =
+      next() < 0.25 ? 1 + Math.floor(next() * 30) : Number.POSITIVE_INFINITY;
+    let runs = 0;
+    const answer = Search.search({
+      evaluate: (x) => {
+        if (++runs > budget) {
+          throw new Search.Spent();
+        }
+        const result = curve(x);
+
+        return result === null ? null : { result, within };
+      },
+      range,
+      from,
+      target,
+    });
+    const about = `seed ${seed}: ${JSON.stringify({ range, from, target, within, budget, answer })}`;
+    const off = (result: number | null) =>
+      result === null ? Number.POSITIVE_INFINITY : Math.abs(result - target);
+    const nearest = Math.min(...results.map(off));
+    const reach = Math.max(within, Math.abs(target) * 1e-14);
+
+    seen.set(
+      answer.kind + ("shown" in answer ? ` ${answer.shown}` : ""),
+      (seen.get(answer.kind + ("shown" in answer ? ` ${answer.shown}` : "")) ?? 0) + 1,
+    );
+    if (answer.kind === "none") {
+      Vitest.expect(curve(from) === null || budget < 2, about).toBe(true);
+      continue;
+    }
+    if (answer.kind !== "unrelated") {
+      Vitest.expect(curve(answer.input), about).toBe(answer.result);
+      Vitest.expect(answer.input >= 0 && answer.input <= max, about).toBe(true);
+      Vitest.expect(continuous || Number.isInteger(answer.input), about).toBe(true);
+      // The input never goes to a worse place than it is at.
+      Vitest.expect(off(answer.result), about).toBeLessThanOrEqual(
+        Math.max(off(curve(from)), reach),
+      );
+    }
+    if (answer.kind === "found") {
+      Vitest.expect(off(answer.result), about).toBeLessThanOrEqual(reach);
+      continue;
+    }
+    if (budget === Number.POSITIVE_INFINITY && !continuous) {
+      Vitest.expect(answer.shown, about).toBe("proven");
+      Vitest.expect(nearest, about).toBeGreaterThan(reach);
+      if (answer.kind !== "unrelated") {
+        Vitest.expect(off(answer.result), about).toBe(nearest);
+      }
+    }
+    const text = "result" in answer ? answer.result : (curve(from) ?? 0);
+    const said = Search.say(answer, "X", String(text));
+
+    if (answer.shown === "proven") {
+      Vitest.expect(
+        isTrue(said, results, text) ?? nearest === off(text),
+        `${said} ${about}`,
+      ).toBe(true);
+    } else {
+      Vitest.expect(said, about).toMatch(/^(Found no|Time ran out)/);
+    }
+    Vitest.expect(said.startsWith("Time ran out"), about).toBe(
+      answer.shown === "rushed",
+    );
+  }
+  // Every kind of answer came up, so none of the checks above was idle.
+  Vitest.expect([...seen.keys()].toSorted()).toEqual([
+    "closest proven",
+    "closest rushed",
+    "closest tried",
+    "found",
+    "least proven",
+    "least rushed",
+    "least tried",
+    "most proven",
+    "most rushed",
+    "most tried",
+    "none",
+    "unrelated proven",
+    "unrelated tried",
+  ]);
 });
