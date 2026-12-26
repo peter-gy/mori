@@ -77,6 +77,8 @@ interface Script {
   readonly launching?: (session: number) => void;
   /** Waits before a value a client committed is in the namespace. */
   readonly assigning?: Effect.Effect<void>;
+  /** Has the sessions try cells, each of which waits here until it is let on. */
+  readonly trying?: ReturnType<typeof gate>;
   /** Waits before the session has closed. */
   readonly closing?: (session: number) => Effect.Effect<void>;
   readonly spool?: Transfer.Spool;
@@ -141,10 +143,27 @@ const setup = Effect.fnUntraced(function* (
         forget: (names) =>
           Effect.sync(() => names.forEach((name) => namespace.delete(name))),
         read: () => Effect.succeed(null),
+        ...(script.trying && {
+          // The cell is done in the moment it is asked to stop, and does not hear of it.
+          interrupt: script.trying.open.pipe(Effect.asVoid),
+          trials: {
+            run: ({ label, outputs }) =>
+              Effect.andThen(
+                script.trying?.pass ?? Effect.void,
+                Effect.sync(() => {
+                  ran.push(`${session} tried ${label}`);
+
+                  return succeed(outputs);
+                }),
+              ),
+            keep: () => Effect.succeed(true),
+            undo: Effect.sync(() => void ran.push(`${session} took back`)),
+          },
+        }),
       };
     });
   const backend = Cells.backend(
-    engine,
+    { ...engine, reversible: script.trying !== undefined },
     {
       comment: "#",
       parse,
@@ -545,5 +564,40 @@ group("a live value", () => {
           depends_on: { pick: { update: 2 } },
         });
       }).pipe(Effect.scoped),
+  );
+});
+
+group("a trial", () => {
+  it.live("gives the runtime back when it ends as it is asked to stop", () =>
+    Effect.gen(function* () {
+      const trying = gate();
+      const { host, notebook, start, run, ran } = yield* setup(
+        { price: "price", tax: "tax" },
+        { trying },
+      );
+
+      yield* start;
+      const { cells } = yield* notebook.document;
+      const tried = yield* Effect.forkChild(
+        host.tryCell({
+          key: null,
+          notebookId: n1,
+          body: {
+            id: cellId("price"),
+            base_etag: cells.get("price")?.etag ?? Schemas.Etag.make("gone"),
+            code: "price cost",
+          },
+        }),
+      );
+
+      yield* trying.entered;
+      // Someone else runs a cell, for whom the trial makes way.
+      const { id } = yield* run("tax");
+      const done = yield* notebook.awaitRun(id).pipe(Effect.timeoutOption("5 seconds"));
+
+      expect(done).toMatchObject({ _tag: "Some" });
+      expect(yield* Fiber.join(tried)).toEqual({ kind: "stopped", again: true });
+      expect(ran).toEqual(["1 tried price", "1 took back", "1 tax"]);
+    }).pipe(Effect.scoped),
   );
 });
