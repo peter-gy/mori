@@ -1,5 +1,5 @@
 import { expect, it } from "@effect/vitest";
-import { Effect } from "effect";
+import { Effect, Fiber } from "effect";
 import type * as Cells from "../src/Cells.ts";
 import * as Ids from "../src/Ids.ts";
 import * as Worker from "../src/Worker.ts";
@@ -62,6 +62,7 @@ const run = Effect.fnUntraced(function* (source: string) {
     session
       .run({
         executionId: Ids.execution(),
+        id: "a",
         token: 1,
         code: "",
         cell,
@@ -69,6 +70,7 @@ const run = Effect.fnUntraced(function* (source: string) {
         inputs: [],
         outputs: [],
         track: [],
+        live: new Map(),
       })
       .pipe(Effect.tap(() => Effect.sync(() => told.push("done")))),
   );
@@ -147,4 +149,90 @@ it.live.each([
     expect(told.find((text) => text.startsWith("exit"))).toMatch(/^exit The worker/);
     expect(told).toContain("done");
   }).pipe(Effect.scoped),
+);
+
+/**
+ * A worker that copies a counter in two halves, over and over, and never ends. One that
+ * takes over says what it found, and then answers.
+ */
+const saving = new URL(
+  "data:text/javascript," +
+    encodeURIComponent(`
+      import { parentPort, workerData } from "node:worker_threads";
+      import * as Messages from ${JSON.stringify(new URL("../src/WorkerMessages.ts", import.meta.url).href)};
+      import * as Console from ${JSON.stringify(new URL("../src/Console.ts", import.meta.url).href)};
+      const post = (message) => parentPort.postMessage(message);
+      const write = Console.writer(workerData.console, () => post({ kind: "console" }));
+      const copy = new Int32Array(workerData.saved?.state ?? new SharedArrayBuffer(8));
+      const lock = new Int32Array(new SharedArrayBuffer(4));
+      const values = [];
+      const pause = (time) => { const end = performance.now() + time; while (performance.now() < end); };
+      parentPort.on("message", (request) => {
+        if (request.kind === "assign") values.push(request.text);
+        if (request.kind !== "run") return;
+        if (workerData.saved !== null) {
+          write({ executionId: request.executionId, budget: new Console.Budget() }, "stdout",
+            (copy[0] === copy[1] && copy[0] > 0 ? "whole" : "torn " + copy.join()) + " " + values.join());
+          post({ kind: "done", executionId: request.executionId, updated: [], result: { status: "cancelled" } });
+          return;
+        }
+        post({ kind: "saved", state: copy.buffer, lock: lock.buffer });
+        for (let turn = 1; ; turn++) {
+          Messages.save(lock, () => { copy[0] = turn; pause(0.3); copy[1] = turn; });
+        }
+      });
+      post({ kind: "ready" });
+    `),
+);
+
+it.live("continues from the whole copy a worker saved, whenever it is ended", () =>
+  Effect.gen(function* () {
+    for (let turn = 0; turn < 8; turn++) {
+      const told: Array<string> = [];
+      const execution = (): Cells.Execution<Cells.Cell> => ({
+        executionId: Ids.execution(),
+        id: "a",
+        token: 1,
+        code: "",
+        cell,
+        label: "a",
+        inputs: [],
+        outputs: [],
+        track: [],
+        live: new Map(),
+      });
+
+      yield* Effect.gen(function* () {
+        const session = yield* Worker.session({
+          url: saving,
+          grace: 5,
+          context: {
+            cells: new Map(),
+            console: (_id, _stream, text) => {
+              told.push(text);
+            },
+            reset: () => {
+              told.push("reset");
+            },
+            exit: (reason) => {
+              told.push(`exit ${reason}`);
+            },
+          },
+          compile: () => ({ source: "" }),
+        });
+        const endless = yield* Effect.forkChild(session.run(execution()));
+
+        yield* Effect.sleep(20 + turn * 0.1);
+        yield* session.interrupt ?? Effect.void;
+        // The supervisor has no worker for a moment, and what clients send then waits.
+        yield* Effect.sleep(6);
+        yield* session.assign("x", "kept", cell);
+        expect(yield* Fiber.join(endless)).toMatchObject({
+          result: { status: "cancelled" },
+        });
+        yield* session.run(execution());
+        expect(told.join("")).toBe("whole kept");
+      }).pipe(Effect.scoped);
+    }
+  }),
 );

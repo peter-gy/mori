@@ -159,6 +159,8 @@ async function spawn(url: URL, grace: number, handlers: Handlers): Promise<Super
   let timer: NodeJS.Timeout | undefined;
   let current: Launched | null = null;
   let saved: Saved | null = null;
+  /** What the worker was sent while it is busy, which it reads once its execution ends. */
+  let unread: Array<Request> = [];
   /** The last worker's replacement, which a stop waits for. */
   let replacing: Promise<void> = Promise.resolve();
 
@@ -166,6 +168,7 @@ async function spawn(url: URL, grace: number, handlers: Handlers): Promise<Super
     const waiting = pending;
 
     pending = null;
+    unread = [];
     clearTimeout(timer);
     timer = undefined;
     waiting?.resolve(done);
@@ -263,10 +266,18 @@ async function spawn(url: URL, grace: number, handlers: Handlers): Promise<Super
   /** What to send the next worker, while one takes over from a worker that ended. */
   let successor: { readonly requests: Array<Request> } | null = null;
 
-  /** Sends a request that no reply answers, once there is a worker to take it. */
+  /**
+   * Sends a request that no reply answers, once there is a worker to take it.
+   *
+   * A busy worker reads it after its execution. If that never ends, the next worker gets
+   * it instead.
+   */
   const tell = (request: Request) => {
     if (successor === null) {
       current?.worker.postMessage(request);
+      if (pending !== null) {
+        unread.push(request);
+      }
     } else {
       successor.requests.push(request);
     }
@@ -274,7 +285,7 @@ async function spawn(url: URL, grace: number, handlers: Handlers): Promise<Super
 
   /** Starts a worker from what the one before it saved, and then ends its execution. */
   const succeed = async (ended: Promise<number>, kept: Saved) => {
-    const { requests } = (successor = { requests: [] });
+    const { requests } = (successor = { requests: unread });
 
     try {
       await ended;
