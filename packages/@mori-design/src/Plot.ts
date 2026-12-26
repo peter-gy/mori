@@ -21,6 +21,9 @@ import * as Chart from "./Chart.ts";
 const { axis, grid, ink, muted } = Chart.light;
 const colors = Chart.light.series;
 
+/** The color of a series by its place. */
+const colorOf = (index: number) => colors[index % colors.length] ?? ink;
+
 const Options = Schema.Struct({
   x: Schema.String,
   y: Schema.Union([Schema.String, Schema.NonEmptyArray(Schema.String)]),
@@ -242,91 +245,110 @@ function frame(options: Options, series: number): Frame {
   return { width, height, left: 52, right: width - 16, top, bottom };
 }
 
-/**
- * A chart's SVG, whose root names what it is in `aria-roledescription`, such as
- * "bar chart", as screen readers and agents' overviews read it.
- */
-function svg(kind: string, options: Options, area: Frame, body: string): string {
-  const title =
-    options.title === undefined
-      ? ""
-      : '<text x="' +
-        area.left +
-        '" y="18" font-size="13" font-weight="600" fill="' +
-        ink +
-        '">' +
-        escape(options.title) +
-        "</text>";
-  const label = (text: string | undefined, at: string) =>
-    text === undefined
-      ? ""
-      : `<text ${at} font-size="11" fill="${muted}">${escape(text)}</text>`;
-  const labels =
-    label(
-      options.ylabel,
-      `x="${area.left}" y="${options.title === undefined ? 14 : 34}"`,
-    ) +
-    label(
-      options.xlabel,
-      `x="${(area.left + area.right) / 2}" y="${area.height - 8}" text-anchor="middle"`,
-    );
-
-  const drawing =
-    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ' +
-    area.width +
-    " " +
-    area.height +
-    '" width="' +
-    area.width +
-    '" height="' +
-    area.height +
-    '" role="img" aria-roledescription="' +
-    kind +
-    '" aria-label="' +
-    escape(options.title ?? "Chart") +
-    '" style="max-width:100%;height:auto;font-family:system-ui,-apple-system,sans-serif">' +
-    Chart.style +
-    title +
-    labels +
-    body +
-    "</svg>";
-
-  return drawing;
+/** One element of a drawing, whose colors are the light theme's. */
+export interface Shape {
+  readonly tag: "line" | "rect" | "text" | "polyline" | "circle";
+  readonly attributes: Readonly<Record<string, string | number>>;
+  /** What a text says. */
+  readonly text?: string;
+  /** What a pointer that rests on it learns. */
+  readonly title?: string;
 }
 
-function legend(options: Options, columns: ReadonlyArray<string>, area: Frame): string {
+const text = (
+  words: string,
+  attributes: Readonly<Record<string, string | number>>,
+): Shape => ({ tag: "text", attributes, text: words });
+
+/** The title and the names of the axes. */
+const captions = (options: Options, area: Frame): ReadonlyArray<Shape> => [
+  ...(options.title === undefined
+    ? []
+    : [
+        text(options.title, {
+          x: area.left,
+          y: 18,
+          "font-size": 13,
+          "font-weight": 600,
+          fill: ink,
+        }),
+      ]),
+  ...(options.ylabel === undefined
+    ? []
+    : [
+        text(options.ylabel, {
+          x: area.left,
+          y: options.title === undefined ? 14 : 34,
+          "font-size": 11,
+          fill: muted,
+        }),
+      ]),
+  ...(options.xlabel === undefined
+    ? []
+    : [
+        text(options.xlabel, {
+          x: (area.left + area.right) / 2,
+          y: area.height - 8,
+          "text-anchor": "middle",
+          "font-size": 11,
+          fill: muted,
+        }),
+      ]),
+];
+
+const written = (attributes: Shape["attributes"]) =>
+  Object.entries(attributes)
+    .map(([name, value]) => ` ${name}="${escape(String(value))}"`)
+    .join("");
+
+const element = ({ tag, attributes, text: words, title }: Shape) => {
+  const inside =
+    (words === undefined ? "" : escape(words)) +
+    (title === undefined ? "" : `<title>${escape(title)}</title>`);
+
+  return words === undefined && title === undefined
+    ? `<${tag}${written(attributes)}/>`
+    : `<${tag}${written(attributes)}>${inside}</${tag}>`;
+};
+
+/** A drawing as an SVG document, which brings the rules for the dark theme along. */
+export const toSvg = (drawn: Drawn): string =>
+  `<svg xmlns="http://www.w3.org/2000/svg"${written({
+    viewBox: `0 0 ${drawn.width} ${drawn.height}`,
+    width: drawn.width,
+    height: drawn.height,
+    role: "img",
+    "aria-roledescription": drawn.kind,
+    "aria-label": drawn.label,
+    style: "max-width:100%;height:auto;font-family:system-ui,-apple-system,sans-serif",
+  })}>${Chart.style}${drawn.shapes.map(element).join("")}</svg>`;
+
+function legend(
+  options: Options,
+  columns: ReadonlyArray<string>,
+  area: Frame,
+): ReadonlyArray<Shape> {
   if (columns.length < 2) {
-    return "";
+    return [];
   }
 
   let x = area.left;
   const y = area.top - 14;
 
-  return columns
-    .map((column, index) => {
-      const name = options.labels?.[column] ?? column;
-      const item =
-        '<rect x="' +
-        x +
-        '" y="' +
-        (y - 8) +
-        '" width="10" height="10" fill="' +
-        colors[index % colors.length] +
-        '"/><text x="' +
-        (x + 14) +
-        '" y="' +
-        y +
-        '" font-size="11" fill="' +
-        muted +
-        '">' +
-        escape(name) +
-        "</text>";
+  return columns.flatMap((column, index) => {
+    const name = options.labels?.[column] ?? column;
+    const at = x;
 
-      x += 26 + name.length * 6.5;
+    x += 26 + name.length * 6.5;
 
-      return item;
-    })
-    .join("");
+    return [
+      {
+        tag: "rect",
+        attributes: { x: at, y: y - 8, width: 10, height: 10, fill: colorOf(index) },
+      },
+      text(name, { x: at + 14, y, "font-size": 11, fill: muted }),
+    ] satisfies ReadonlyArray<Shape>;
+  });
 }
 
 /** Horizontal gridlines and value labels for the y scale. */
@@ -334,48 +356,39 @@ function yAxis(
   values: ReadonlyArray<number>,
   scale: (value: number) => number,
   area: Frame,
-) {
+): ReadonlyArray<Shape> {
   const labels = axisLabels(values);
 
-  return values
-    .map(
-      (value, index) =>
-        '<line x1="' +
-        area.left +
-        '" x2="' +
-        area.right +
-        '" y1="' +
-        scale(value) +
-        '" y2="' +
-        scale(value) +
-        '" stroke="' +
-        (value === 0 ? axis : grid) +
-        '" stroke-width="1"/><text x="' +
-        (area.left - 8) +
-        '" y="' +
-        (scale(value) + 4) +
-        '" font-size="11" text-anchor="end" fill="' +
-        muted +
-        '">' +
-        labels[index] +
-        "</text>",
-    )
-    .join("");
+  return values.flatMap((value, index) => [
+    {
+      tag: "line",
+      attributes: {
+        x1: area.left,
+        x2: area.right,
+        y1: scale(value),
+        y2: scale(value),
+        stroke: value === 0 ? axis : grid,
+        "stroke-width": 1,
+      },
+    },
+    text(labels[index] ?? "", {
+      x: area.left - 8,
+      y: scale(value) + 4,
+      "font-size": 11,
+      "text-anchor": "end",
+      fill: muted,
+    }),
+  ]);
 }
 
-function xLabel(text: string, at: number, area: Frame) {
-  return (
-    '<text x="' +
-    at +
-    '" y="' +
-    (area.bottom + 18) +
-    '" font-size="11" text-anchor="middle" fill="' +
-    muted +
-    '">' +
-    escape(text) +
-    "</text>"
-  );
-}
+const xLabel = (words: string, at: number, area: Frame) =>
+  text(words, {
+    x: at,
+    y: area.bottom + 18,
+    "font-size": 11,
+    "text-anchor": "middle",
+    fill: muted,
+  });
 
 const columnsOf = (options: Options) =>
   Predicate.isString(options.y) ? [options.y] : [...options.y];
@@ -384,9 +397,13 @@ function linear(low: number, high: number, from: number, to: number) {
   return (value: number) => from + ((value - low) / (high - low || 1)) * (to - from);
 }
 
-/** The marks of a chart in its SVG's own coordinates, and how its y axis measures. */
+/** A drawing in coordinates of its own, with its marks and how its y axis measures. */
 export interface Drawn {
-  readonly svg: string;
+  /** What it is, such as `line chart`, and what it is called. */
+  readonly kind: string;
+  readonly label: string;
+  /** What it is made of, in the order it is painted. */
+  readonly shapes: ReadonlyArray<Shape>;
   readonly width: number;
   readonly height: number;
   /** Where each series has each of its points, or null for a gap. */
@@ -445,7 +462,7 @@ export function chart(
 
 /** Bars per category, grouped when `y` names several columns. Bars start at zero. */
 export const bar = (rows: unknown, options: unknown): string =>
-  drawBars(rows, options).svg;
+  toSvg(drawBars(rows, options));
 
 function drawBars(rows: unknown, options: unknown): Drawn {
   const decoded = decode("bar", rows, options);
@@ -466,47 +483,29 @@ function drawBars(rows: unknown, options: unknown): Drawn {
   const every = Math.ceil(
     decoded.rows.length / Math.max(1, Math.floor((area.right - area.left) / 60)),
   );
-  const bars = decoded.rows
-    .map((row, index) => {
-      const start = area.left + index * band + gap / 2;
-      const rects = columns
-        .map((column, series) => {
-          const value = numberOf(row[column]) ?? 0;
-          const top = Math.min(y(value), y(0));
+  const bars = decoded.rows.flatMap((row, index): ReadonlyArray<Shape> => {
+    const start = area.left + index * band + gap / 2;
+    const name = textOf(row[decoded.options.x]);
 
-          return (
-            '<rect x="' +
-            (start + series * width) +
-            '" y="' +
-            top +
-            '" width="' +
-            Math.max(1, width - 1) +
-            '" height="' +
-            Math.abs(y(value) - y(0)) +
-            '" fill="' +
-            colors[series % colors.length] +
-            '"><title>' +
-            escape(textOf(row[decoded.options.x]) + ": " + formatNumber(value)) +
-            "</title></rect>"
-          );
-        })
-        .join("");
+    return [
+      ...columns.map((column, series): Shape => {
+        const value = numberOf(row[column]) ?? 0;
 
-      return (
-        rects +
-        (index % every === 0
-          ? xLabel(textOf(row[decoded.options.x]), start + (band - gap) / 2, area)
-          : "")
-      );
-    })
-    .join("");
-
-  const drawn = svg(
-    "bar chart",
-    decoded.options,
-    area,
-    yAxis(scaleTicks, y, area) + bars + legend(decoded.options, columns, area),
-  );
+        return {
+          tag: "rect",
+          attributes: {
+            x: start + series * width,
+            y: Math.min(y(value), y(0)),
+            width: Math.max(1, width - 1),
+            height: Math.abs(y(value) - y(0)),
+            fill: colorOf(series),
+          },
+          title: name + ": " + formatNumber(value),
+        };
+      }),
+      ...(index % every === 0 ? [xLabel(name, start + (band - gap) / 2, area)] : []),
+    ];
+  });
   const points = columns.map((column, series) =>
     decoded.rows.map((row, index) => {
       const value = numberOf(row[column]);
@@ -520,7 +519,20 @@ function drawBars(rows: unknown, options: unknown): Drawn {
     }),
   );
 
-  return { svg: drawn, width: area.width, height: area.height, points, axis };
+  return {
+    kind: "bar chart",
+    label: decoded.options.title ?? "Chart",
+    shapes: [
+      ...captions(decoded.options, area),
+      ...yAxis(scaleTicks, y, area),
+      ...bars,
+      ...legend(decoded.options, columns, area),
+    ],
+    width: area.width,
+    height: area.height,
+    points,
+    axis,
+  };
 }
 
 /** The x positions of rows: a linear scale when x is numeric, evenly spaced otherwise. */
@@ -538,22 +550,20 @@ function xScale(rows: Rows, key: string, area: Frame) {
       ? dateTicks(low, high, 6)
       : ticks(low, high, 6).filter((value) => value >= low && value <= high);
     const texts = isTime ? dateLabels(shown) : axisLabels(shown);
-    const labels = shown
-      .map((value, index) => xLabel(texts[index] ?? "", scale(value), area))
-      .join("");
+    const labels = shown.map((value, index) =>
+      xLabel(texts[index] ?? "", scale(value), area),
+    );
 
     return { at: (index: number) => scale(numbers[index] ?? low), labels };
   }
 
   const step = (area.right - area.left) / Math.max(1, rows.length - 1);
   const every = Math.ceil(rows.length / 8);
-  const labels = rows
-    .map((row, index) =>
-      index % every === 0
-        ? xLabel(textOf(row[key]), area.left + index * step, area)
-        : "",
-    )
-    .join("");
+  const labels = rows.flatMap((row, index) =>
+    index % every === 0
+      ? [xLabel(textOf(row[key]), area.left + index * step, area)]
+      : [],
+  );
 
   return { at: (index: number) => area.left + index * step, labels };
 }
@@ -587,53 +597,42 @@ function plot(kind: "line" | "scatter", rows: unknown, options: unknown): Drawn 
   const axis = axisOf(scaleTicks, extent, area);
   const y = linear(axis.low, axis.high, axis.bottom, axis.top);
   const x = xScale(decoded.rows, decoded.options.x, area);
-  const marks = columns
-    .map((column, series) => {
-      const color = colors[series % colors.length] ?? ink;
-      const points = decoded.rows.flatMap((row, index) => {
-        const value = numberOf(row[column]);
+  const marks = columns.flatMap((column, series): ReadonlyArray<Shape> => {
+    const color = colorOf(series);
+    const placed = decoded.rows.flatMap((row, index) => {
+      const value = numberOf(row[column]);
 
-        return value === null ? [] : [{ x: x.at(index), y: y(value), value }];
-      });
+      return value === null
+        ? []
+        : [{ x: x.at(index).toFixed(1), y: y(value).toFixed(1), value }];
+    });
 
-      if (kind === "line") {
-        return (
-          '<polyline fill="none" stroke="' +
-          color +
-          '" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" points="' +
-          points
-            .map((point) => point.x.toFixed(1) + "," + point.y.toFixed(1))
-            .join(" ") +
-          '"/>'
-        );
-      }
-
-      return points
-        .map(
-          (point) =>
-            '<circle cx="' +
-            point.x.toFixed(1) +
-            '" cy="' +
-            point.y.toFixed(1) +
-            '" r="3.5" fill="' +
-            color +
-            '" fill-opacity="0.75"><title>' +
-            formatNumber(point.value) +
-            "</title></circle>",
-        )
-        .join("");
-    })
-    .join("");
-
-  const drawn = svg(
-    kind === "line" ? "line chart" : "scatter plot",
-    decoded.options,
-    area,
-    yAxis(scaleTicks, y, area) +
-      x.labels +
-      marks +
-      legend(decoded.options, columns, area),
-  );
+    return kind === "line"
+      ? [
+          {
+            tag: "polyline",
+            attributes: {
+              fill: "none",
+              stroke: color,
+              "stroke-width": 2,
+              "stroke-linejoin": "round",
+              "stroke-linecap": "round",
+              points: placed.map((point) => point.x + "," + point.y).join(" "),
+            },
+          },
+        ]
+      : placed.map((point) => ({
+          tag: "circle",
+          attributes: {
+            cx: point.x,
+            cy: point.y,
+            r: 3.5,
+            fill: color,
+            "fill-opacity": 0.75,
+          },
+          title: formatNumber(point.value),
+        }));
+  });
   const points = columns.map((column) =>
     decoded.rows.map((row, index) => {
       const value = numberOf(row[column]);
@@ -642,13 +641,27 @@ function plot(kind: "line" | "scatter", rows: unknown, options: unknown): Drawn 
     }),
   );
 
-  return { svg: drawn, width: area.width, height: area.height, points, axis };
+  return {
+    kind: kind === "line" ? "line chart" : "scatter plot",
+    label: decoded.options.title ?? "Chart",
+    shapes: [
+      ...captions(decoded.options, area),
+      ...yAxis(scaleTicks, y, area),
+      ...x.labels,
+      ...marks,
+      ...legend(decoded.options, columns, area),
+    ],
+    width: area.width,
+    height: area.height,
+    points,
+    axis,
+  };
 }
 
 /** One line per `y` column across the rows, in row order. */
 export const line = (rows: unknown, options: unknown): string =>
-  drawLine(rows, options).svg;
+  toSvg(drawLine(rows, options));
 
 /** One point per row and `y` column. */
 export const scatter = (rows: unknown, options: unknown): string =>
-  drawPoints(rows, options).svg;
+  toSvg(drawPoints(rows, options));

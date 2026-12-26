@@ -10,6 +10,7 @@
  */
 import { Command, Component, Mount, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
+import { Icon } from "@mori/design";
 import * as Plot from "@mori/design/Plot";
 import * as Quantity from "@mori/protocol/Quantity";
 import * as Results from "@mori/protocol/Results";
@@ -410,18 +411,21 @@ export const ResultMover = Mover.make({
               "Moves ",
               bindings.length === 1
                 ? nameOf(input)
-                : h.select
-                    .attr("aria-label", "Input to move")
-                    .value(input.id)
-                    .on("change", ({ value }) => Message.Chose({ input: value }))
-                    .children(
-                      bindings.map((binding) =>
-                        h.option
-                          .key(binding.id)
-                          .attr("value", binding.id)
-                          .children(nameOf(binding)),
+                : h.span.class("result-choice").children(
+                    h.select
+                      .attr("aria-label", "Input to move")
+                      .value(input.id)
+                      .on("change", ({ value }) => Message.Chose({ input: value }))
+                      .children(
+                        bindings.map((binding) =>
+                          h.option
+                            .key(binding.id)
+                            .attr("value", binding.id)
+                            .children(nameOf(binding)),
+                        ),
                       ),
-                    ),
+                    Icon(h, "chevron-down", 12),
+                  ),
             ),
           h.p
             .class("result-note")
@@ -521,7 +525,7 @@ export const ResultMover = Mover.make({
             .attr("data-xlabel", part.xlabel === undefined ? undefined : "")
             .style({ maxWidth: `${drawn.width}px` })
             .children(
-              Parts.ChartImage(h, part, drawn),
+              Parts.ChartDrawing(h, part, drawn),
               h.div
                 .class("result-point")
                 .style({

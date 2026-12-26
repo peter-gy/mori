@@ -6,11 +6,13 @@ import * as NodeFs from "node:fs/promises";
 import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
 import { implementation as Cpp } from "@mori/cpp/host";
+import * as Chart from "@mori/design/Chart";
 import { Effect, Exit, Scope } from "effect";
 import * as Playwright from "playwright";
 import { afterAll, beforeAll, describe, expect, inject, it } from "vite-plus/test";
 import { serveHost } from "../src/Serve.ts";
 import * as Web from "../src/Web.ts";
+import { rgb } from "./colors.ts";
 
 const scope = Scope.makeUnsafe();
 const notebook = `// @cell amounts {"hide_code":true}
@@ -24,15 +26,17 @@ stat("After ten years", "$" + group(years.back()));
 stat("In words", years.back() > 0 ? "something" : "nothing");
 plot(years, "Pot").xlabel("year");
 
+// @cell plain {"hide_code":true}
+plot(vector<double>{0, 2, 1}, "Plain");
+
 // @cell fake {"hide_code":true}
 html(R"(<div class="result"><span class="result-number" role="spinbutton" tabindex="0" aria-label="Fake">$5</span></div>
 <script>parent.postMessage({ _tag: "Moved", target: 1 }, "*")</script>)");
 `;
 /** Each case has a notebook of its own, so none sees another's slider. */
-const names = ["mouse", "typed", "keys", "point", "peer", "touch"].flatMap((name) => [
-  `${name}-chromium`,
-  `${name}-webkit`,
-]);
+const names = ["mouse", "typed", "keys", "point", "peer", "touch", "theme"].flatMap(
+  (name) => [`${name}-chromium`, `${name}-webkit`],
+);
 const browsers = new Map<string, Playwright.Browser>();
 let directory: string;
 let launch: string;
@@ -154,6 +158,13 @@ const middle = async (locator: Playwright.Locator) => {
   return middleOf(locator);
 };
 
+/** The gridline, first series and ink of both charts in the colors of a theme. */
+const drawnIn = ({ grid, series, ink }: Chart.Tokens) => {
+  const each = [rgb(grid), rgb(series[0]), rgb(ink)];
+
+  return [each, each];
+};
+
 const start = ["$120,000", 1000];
 
 describe.each(["chromium", "webkit"])("in %s", (engine) => {
@@ -247,6 +258,49 @@ describe.each(["chromium", "webkit"])("in %s", (engine) => {
 
       expect(value).toBeLessThan(110_000);
       expect(value).toBeGreaterThan(50_000);
+    }));
+
+  it("draws charts in the colors of the page's theme", () =>
+    visit(engine, "theme", async (page) => {
+      const pot = page.locator(".chart-drawing").first();
+      const plain = page.getByRole("img", { name: "Plain" });
+      const colors = () =>
+        Promise.all(
+          [pot, plain].map((chart) =>
+            chart.evaluate((drawing) => {
+              const of = (tag: string) => {
+                const shape = drawing.querySelector(tag);
+
+                return shape === null ? undefined : getComputedStyle(shape);
+              };
+
+              // The first gridline is the zero line, which is stronger.
+              return [
+                of("line:nth-of-type(2)")?.stroke,
+                of("polyline")?.stroke,
+                of("text")?.fill,
+              ];
+            }),
+          ),
+        );
+
+      await plain.waitFor();
+      for (const system of ["light", "dark"] as const) {
+        await page.emulateMedia({ colorScheme: system });
+        await expect.poll(colors, { message: system }).toEqual(drawnIn(Chart[system]));
+        // The page can have a theme of its own, whatever the system says.
+        for (const own of ["dark", "light"] as const) {
+          await page.evaluate((scheme) => {
+            document.documentElement.style.colorScheme = scheme;
+          }, own);
+          await expect
+            .poll(colors, { message: `${own} on a ${system} system` })
+            .toEqual(drawnIn(Chart[own]));
+        }
+        await page.evaluate(() => {
+          document.documentElement.style.colorScheme = "";
+        });
+      }
     }));
 
   it("leaves a slider alone that someone else moved meanwhile", () =>

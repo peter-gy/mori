@@ -187,7 +187,7 @@ function part(item: Item): string {
     case "image":
       return `<div><img alt="Drawing" src="data:image/png;base64,${png(item)}" style="display:block;max-width:100%;height:auto"></div>`;
     case "plot":
-      return `<div>${Plot.chart(chartOf(item)).svg}</div>`;
+      return `<div>${Plot.toSvg(Plot.chart(chartOf(item)))}</div>`;
   }
 }
 
@@ -264,7 +264,10 @@ function media(shown: ReadonlyArray<Item>) {
       return { output: { mimetype: "image/png", data: png(only) } };
     case "plot":
       return {
-        output: { mimetype: "image/svg+xml", data: Plot.chart(chartOf(only)).svg },
+        output: {
+          mimetype: "image/svg+xml",
+          data: Plot.toSvg(Plot.chart(chartOf(only))),
+        },
       };
   }
 }

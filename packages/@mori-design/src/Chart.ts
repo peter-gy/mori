@@ -124,6 +124,18 @@ const pairs = (): ReadonlyArray<readonly [string, string]> => {
   ];
 };
 
+const inDark = new Map(pairs());
+
+/**
+ * A light value as a color that also has its dark one, for a drawing that is part of a
+ * page. It follows the page's `color-scheme`, also where that differs from the system's.
+ */
+export const adaptive = (color: string): string => {
+  const other = inDark.get(color);
+
+  return other === undefined ? color : `light-dark(${color}, ${other})`;
+};
+
 /**
  * The rules that turn the light values into the dark ones when the reader's theme is
  * dark, matching `fill` and `stroke` attributes by value. Values are lowercase
