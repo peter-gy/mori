@@ -1,0 +1,53 @@
+Headers: include what a notebook's words belong to
+
+diff --git a/src/driver/main.cpp b/src/driver/main.cpp
+index 96f6631010b422b92af1c909aa357abf0c593737..5c5605c2efe57e6760bbafe30296b17caa62e1bd 100644
+--- a/src/driver/main.cpp
++++ b/src/driver/main.cpp
+@@ -2956,6 +2956,18 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
+     LexResult lx;
+     PreludeSelection sel = prelude_selection(src, spliced_known ? &spliced : nullptr, cxx || mixed);
+     sel.all |= every_header;
++    // A notebook names no headers. It gets the ones that its words belong to.
++    if (Notebook::on && !sel.all)
++        for (usize i = 0; i < src.size();) {
++            usize from = i;
++            while (i < src.size() && (src[i] == '_' || std::isalnum(static_cast<unsigned char>(src[i])))) ++i;
++            if (i == from) {
++                ++i;
++                continue;
++            }
++            if (const char* h = std_header_of(StringView(src).substr(from, i - from)))
++                if (!contains(sel.headers, StringView(h))) sel.headers.push_back(h);
++        }
+     auto [img, img_size] = library_image();
+     const char* lib_from = Ftl::debug_env().libimage ? "image (FTLC_LIBIMAGE)" : "image (embedded)";
+     LibraryLoad load;
+diff --git a/src/front/diagnose.cpp b/src/front/diagnose.cpp
+index a0dbb1825a99afd62c6b0a76523de211c986d4b3..f4131a55112941cacc128e71ba33f7214f459e9a 100644
+--- a/src/front/diagnose.cpp
++++ b/src/front/diagnose.cpp
+@@ -527,7 +527,7 @@ void Parser::elem_copy_error(Type* cls) {
+     fatal(at, "call to deleted {} of '{}'", u.construct ? "copy constructor" : "copy assignment operator", c);
+ }
+ 
+-static const char* std_header_of(StringView name, Suggester* all = nullptr) {
++const char* std_header_of(StringView name, Suggester* all) {
+     //@names-reported
+     static const char* const table[][2] = {
+         {"vector", "vector"}, {"string", "string"}, {"to_string", "string"}, {"stoi", "string"}, {"stol", "string"},
+diff --git a/src/front/parser.h b/src/front/parser.h
+index 9719eec430b0f9f321fc7cfff762ee3464080348..6c4ad9ba2da2b79e78b7b9e28587d6ece43ae2a4 100644
+--- a/src/front/parser.h
++++ b/src/front/parser.h
+@@ -23,6 +23,10 @@ struct ParseSetup {
+ };
+ extern ParseSetup parse_setup;
+ 
++struct Suggester;
++// The standard header that declares `name`, or null.
++const char* std_header_of(StringView name, Suggester* all = nullptr);
++
+ void report_unused_functions(const Program& prog, const UnorderedSet<const Func*>& reached);
+ void report_inline_notes(const Program& prog, Vec<IR::InlineNote> notes);
+ 

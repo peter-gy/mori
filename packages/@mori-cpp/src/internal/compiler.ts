@@ -18,15 +18,25 @@ const compiler = new WebAssembly.Module(
 const encoder = new TextEncoder();
 const nothing = new Uint8Array();
 
-/** What every program starts with, so a cell needs no `#include` for the library. */
-const prologue = `#include <bits/stdc++.h>
-#include <ftl/debug.h>
-#include <mori.h>
-using namespace std;
-`;
+/** Headers every program starts with, which cost little and give names their usual meaning. */
+const common =
+  "algorithm array chrono cmath cstdint cstdio cstdlib cstring format functional iostream map numeric optional print set sstream string tuple unordered_map utility variant vector".split(
+    " ",
+  );
 
-const source = (units: ReadonlyArray<Messages.Unit>) =>
-  prologue +
+/**
+ * What a program starts with, so a cell needs no `#include` for the library. The compiler
+ * adds the headers of other names it knows. `everything` brings in all of them, which
+ * takes a few milliseconds more.
+ */
+const prologue = (everything: boolean) =>
+  (everything ? ["bits/stdc++.h"] : common)
+    .concat("ftl/debug.h", "mori.h")
+    .map((header) => `#include <${header}>\n`)
+    .join("") + "using namespace std;\n";
+
+const source = (units: ReadonlyArray<Messages.Unit>, everything: boolean) =>
+  prologue(everything) +
   units
     .map(({ id, version, code, given }) => {
       const name = JSON.stringify(id);
@@ -63,13 +73,14 @@ const stopped = (message: string): Messages.Refusal => ({
   diagnostics: [{ file: null, line: 0, col: 0, severity: "error", message, notes: [] }],
 });
 
-/** Compiles one program. */
-function compile(
+/** Compiles one program with the headers it seems to need, or with every one there is. */
+function attempt(
   units: ReadonlyArray<Messages.Unit>,
   state: Uint8Array,
+  everything: boolean,
 ): Messages.Outcome {
   const files = new Map([
-    ["/notebook.cpp", encoder.encode(source(units))],
+    ["/notebook.cpp", encoder.encode(source(units, everything))],
     ["/last", state],
   ]);
   const errors: Array<Uint8Array> = [];
@@ -131,6 +142,16 @@ function compile(
     facts: decodeFacts(text(files.get("/next.json"))),
     diagnostics,
   };
+}
+
+/**
+ * Compiles one program. One that fails could need a header nobody named, so it is tried
+ * again with all of them, and only what that says counts.
+ */
+function compile(units: ReadonlyArray<Messages.Unit>, state: Uint8Array) {
+  const outcome = attempt(units, state, false);
+
+  return outcome.kind === "built" ? outcome : attempt(units, state, true);
 }
 
 const port = NodeWorker.parentPort;
