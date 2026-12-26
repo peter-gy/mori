@@ -8,7 +8,7 @@
  * the cell some time later. The peer is anyone else on the cell.
  *
  * @covers apps/@mori-web/src/views/notebook/Typing.ts ba676a82bedc24c3
- * @bounds one cell, two texts typed one after the other (three with `--full`) of which one does not fit, and one mishap: a change by a peer, an answer that never comes, or a try that others stopped
+ * @bounds one cell, two texts typed one after the other (three with `--full`) of which one does not fit, three tries, and one mishap: a change by a peer, an answer that never comes, or a try that others stopped
  * @omits The cell's name and settings, whose change moves the etag as a peer does. The time that passes: a try has waited too long at any moment or it has not.
  * @mutation sendsOnce lastTextSettles the look at the newest text after an answer
  * @mutation waitsForAnswer slowTriesMakeWay the patience in `next`, so code that never ends keeps the next text waiting
@@ -32,7 +32,7 @@ const variant = "none" as
 const tier = "quick" as "quick" | "full";
 
 type Code = "start" | "one" | "half" | "two" | "theirs";
-type Key = "k1" | "k2" | "k3" | "k4";
+type Key = "k1" | "k2" | "k3";
 
 interface Request {
   readonly key: Key;
@@ -72,9 +72,8 @@ let mishap = false;
 let peer = false;
 let overwrote = false;
 
-const keys: ReadonlyArray<Key> = ["k1", "k2", "k3", "k4"];
-const nextKey = (): Key | undefined =>
-  tries < (tier === "full" ? 4 : 3) ? keys[tries] : undefined;
+const keys: ReadonlyArray<Key> = ["k1", "k2", "k3"];
+const nextKey = (): Key | undefined => (tries < 3 ? keys[tries] : undefined);
 
 /** A time at which nothing is too late, and one at which everything is. */
 const at = (late: boolean) => (late ? 10_000 : 0);

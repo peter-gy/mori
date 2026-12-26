@@ -432,8 +432,10 @@ export const CellContent = NotebookViewDef.fragment(
     const cancel = facts.cancellable ? active : undefined;
     const conflict = draft !== undefined && DraftEdits.conflicts(draft, cell);
     const mistake = typing?.mistake ?? null;
-    // Code that runs while it is typed says so by its result, until there is a mistake.
-    const dirty = draft !== undefined && (typing === undefined || mistake !== null);
+    const dirty = draft !== undefined;
+    // Code that runs while it is typed is broken most of the time, which is no news.
+    const runsTyped =
+      cell.reversible === true && operations.includes("mori.cell.try") && !conflict;
     const took =
       cell.startedAt !== null && cell.completedAt !== null
         ? duration(cell.completedAt - cell.startedAt)
@@ -544,7 +546,11 @@ export const CellContent = NotebookViewDef.fragment(
           .class("nb-flag")
           .attr("title", "Your next change stops it")
           .children("running…"),
-      dirty && !conflict && !sending && h.span.class("nb-flag").children("edited here"),
+      dirty &&
+        !conflict &&
+        !sending &&
+        !runsTyped &&
+        h.span.class("nb-flag").children("edited here"),
       conflict &&
         !sending &&
         h.span
@@ -860,7 +866,7 @@ export const CellContent = NotebookViewDef.fragment(
             .key("code")
             .class("md-code nb-code")
             .style(codeHeight(code))
-            .attr("data-draft", dirty ? "" : undefined)
+            .attr("data-draft", dirty && !runsTyped ? "" : undefined)
             .children(
               h.div.class("md-code-stack").children(
                 mistake !== null &&
@@ -898,7 +904,7 @@ export const CellContent = NotebookViewDef.fragment(
                     ({ ctrl, key, meta, shift }) =>
                       key === "Enter" && (ctrl || meta || shift)
                         ? NotebookViewMessage.PressedRunShortcut({ cell: cell.id })
-                        : key === "Escape" && draft !== undefined
+                        : key === "Escape" && dirty
                           ? NotebookViewMessage.PressedDiscardShortcut({
                               cell: cell.id,
                             })
