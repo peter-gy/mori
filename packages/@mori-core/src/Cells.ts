@@ -223,8 +223,8 @@ export interface Question {
     /** The JSON of the live values the cell declares, by name. */
     readonly live: ReadonlyMap<string, string>;
   }>;
-  /** The number among the ones the last cell shows. */
-  readonly place: Results.Place;
+  /** The number among the ones the last cell shows, or null for the first. */
+  readonly place: Results.Place | null;
   readonly target: number;
   /** How far from the target a result may lie, or null for what the result shows. */
   readonly within: number | null;

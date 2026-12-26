@@ -2444,7 +2444,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
             return yield* solve({
               document: current,
               cellId: asked.cell_id,
-              place: asked.place,
+              place: asked.place ?? null,
               target: asked.target,
               within: asked.within ?? null,
               input: asked.input ?? null,

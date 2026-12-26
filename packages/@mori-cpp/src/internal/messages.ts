@@ -156,7 +156,8 @@ export const Program = Schema.Struct({
 export const Question = Schema.Struct({
   /** The cells between the input and the result, in order. The last one shows it. */
   cells: Schema.Array(Schema.Struct({ cell: Schema.String, lives: Task.fields.lives })),
-  place: Results.Place,
+  /** The number that is meant, or null for the first one shown. */
+  place: Schema.NullOr(Results.Place),
   target: Schema.Number,
   /** How far from the target will do, or null for what the result shows. */
   within: Schema.NullOr(Schema.Number),

@@ -61,6 +61,7 @@ const reads = new Set([
   "mori.sql.sources",
   "mori.files.formats",
   "mori.output.read",
+  "mori.result.solve",
   "mori.relation.query",
   "mori.sql.selection",
   "mori.value.read",
@@ -140,7 +141,7 @@ describe("a tool's input", () => {
       expect(
         yield* mismatch("data_query", { ...target, table: {}, preview_sql: "" }),
       ).toContain(
-        "one `kind` of table, selection_sql, variable, schema, relation, draft",
+        "one `kind` of table, selection_sql, variable, schema, relation, input, draft",
       );
       expect(
         yield* mismatch("notebook_manage", { ...target, action: { kind: "rename" } }),

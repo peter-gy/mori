@@ -341,7 +341,8 @@ export const Rehearsed = Data.taggedEnum<Rehearsed>();
 export interface Question {
   readonly document: Document.State;
   readonly cellId: Protocol.CellId;
-  readonly place: Results.Place;
+  /** The number that is meant, or null for the first one shown. */
+  readonly place: Results.Place | null;
   readonly target: number;
   /** How far from the target will do, or null for what the result shows. */
   readonly within: number | null;

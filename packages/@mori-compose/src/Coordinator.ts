@@ -1852,7 +1852,7 @@ export const make =
           : yield* child.solve({
               cell_id: Protocol.Schemas.CellId.make(projection.cell(cellId)),
               etag: Protocol.Schemas.Etag.make(etag),
-              place,
+              ...(place !== null && { place }),
               target,
               ...(within !== null && { within }),
               ...(input !== null && { input }),
@@ -1971,7 +1971,7 @@ export const make =
                 ),
               )
           : undefined,
-        solve: options.engines.some(({ solves }) => solves)
+        solve: options.engines.some(({ engine }) => engine.solves)
           ? (question) =>
               solve(question).pipe(
                 Effect.scoped,

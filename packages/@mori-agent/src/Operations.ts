@@ -211,6 +211,8 @@ export const onNotebook = (client: NotebookClient) => ({
   ) => change((signal) => client.commitBinding(id, commit, { signal })),
   "mori.cell.try": (id: string, attempt: Parameters<NotebookClient["try"]>[1]) =>
     change((signal) => client.try(id, attempt, { signal })),
+  "mori.result.solve": (question: Parameters<NotebookClient["solve"]>[0]) =>
+    read(client.solve(question)),
   "mori.output.read": (...input: Parameters<NotebookClient["readOutput"]>) =>
     read(client.readOutput(...input)),
   "mori.value.read": (

@@ -793,8 +793,11 @@ function exported(request: typeof Messages.Export.Type): Messages.Result {
 const patience = 250;
 
 /** The number at a place among what the cell that ran last showed, and how fine it is. */
-function numberAt({ part, series, point }: Results.Place) {
-  const shown = Display.visible(said.shown)[part];
+function numberAt(place: Results.Place | null) {
+  const { part, series, point } = place ?? {};
+  const parts = Display.visible(said.shown);
+  const shown =
+    part === undefined ? parts.find(({ kind }) => kind === "stat") : parts[part];
 
   if (shown?.kind === "stat") {
     const { value, unit } = Quantity.read(shown.text) ?? {};
@@ -888,7 +891,9 @@ function solve(request: typeof Messages.Solve.Type): Messages.Result {
   const evaluate = (value: number) => {
     try {
       if (run(value)) {
-        return numberAt(place)?.value ?? null;
+        const read = numberAt(place);
+
+        return read && { result: read.value, within: within ?? read.within };
       }
     } catch (error) {
       if (
@@ -909,11 +914,7 @@ function solve(request: typeof Messages.Solve.Type): Messages.Result {
   current = { ...request, budget: new Console.Budget() };
   deadline = performance.now() + patience;
   try {
-    // The present input says how finely the result is shown, and what a run costs.
-    const now = evaluate(input.value);
-    const fine = numberAt(place)?.within ?? 0;
-
-    if (now === null) {
+    if (evaluate(input.value) === null) {
       return answer(
         failure === null
           ? { kind: "refused", reason: "no-number" }
@@ -925,7 +926,6 @@ function solve(request: typeof Messages.Solve.Type): Messages.Result {
       range: input,
       from: input.value,
       target,
-      within: within ?? fine,
     });
 
     if (found.kind === "none") {
@@ -938,7 +938,7 @@ function solve(request: typeof Messages.Solve.Type): Messages.Result {
     deadline = performance.now() + patience;
 
     return answer(
-      evaluate(found.input) === found.result
+      evaluate(found.input)?.result === found.result
         ? { ...found, text: numberAt(place)?.text ?? "" }
         : { kind: "refused", reason: "varies" },
     );

@@ -1125,10 +1125,9 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
       const { control, value } = held.binding;
       const name = held.binding.label ?? only;
       const cells = between(runtime, graph, only, cellId) ?? [];
-      const isCurrent = runtime.results.currency(document, graph);
 
       yield* free(runtime);
-      if (!cells.every(isCurrent) || current !== runtime) {
+      if (current !== runtime || !runtime.results.hold(document, graph, cells)) {
         return refuse("outdated", "This result is out of date. Run its cell again");
       }
       const solved = yield* session.solve({
