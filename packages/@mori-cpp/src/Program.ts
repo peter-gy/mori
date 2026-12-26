@@ -504,6 +504,15 @@ export function readings(
     parts.flatMap(({ id, cell }) => cell.macros.map((name) => [name, id] as const)),
   );
   const index = new Map(build?.facts.cells.map(({ id }, at) => [id, at]));
+  /**
+   * The one name that each import defines, by its place in the program. The type of its
+   * rows is part of the value, and no run ever binds the type by itself.
+   */
+  const imported = new Map(
+    parts.flatMap(({ id, cell }) =>
+      cell.form?.kind === "load" ? [[index.get(id), cell.form.name] as const] : [],
+    ),
+  );
 
   for (const { id, cell } of parts) {
     const at = index.get(id);
@@ -517,10 +526,22 @@ export function readings(
       continue;
     }
     const { facts } = build;
-    const named = facts.definitions.filter((definition) => definition.cell === at);
-    const defs = [...new Set([...cell.macros, ...named.map(({ name }) => name)])];
+    const own = imported.get(at);
+    const defs =
+      own === undefined
+        ? [
+            ...new Set([
+              ...cell.macros,
+              ...facts.definitions.flatMap((definition) =>
+                definition.cell === at ? [definition.name] : [],
+              ),
+            ]),
+          ]
+        : [own];
     const reads = new Set(
-      facts.uses.flatMap(([user, , name]) => (user === at ? [name] : [])),
+      facts.uses.flatMap(([user, from, name]) =>
+        user === at ? [imported.get(from) ?? name] : [],
+      ),
     );
 
     for (const name of cell.mentions) {
@@ -535,7 +556,7 @@ export function readings(
       );
 
       if (caller === at && provider !== undefined) {
-        reads.add(provider.name);
+        reads.add(imported.get(called) ?? provider.name);
       }
     }
     found.set(id, {

@@ -155,6 +155,47 @@ for (int i = 0; i < 250'000; i++) rows.push_back({i, i * 0.5, "row " + to_string
   }
 });
 
+it("reads a table of another engine on every run", async () => {
+  const { notebook, session, close } = await start({
+    rows: "%%sql\nSELECT i AS id, i * 1.5::DOUBLE AS x FROM range(1, 5) AS t(i)",
+    sum: "%%cpp\ndouble sum = 0;\nfor (auto& row : rows) sum += row.x;",
+    more: "%%cpp\ndouble more = sum + 1;",
+  });
+  const shows = (sum: string, more: string) =>
+    session.waitFor(
+      (state) =>
+        variable(state, "sum")?.preview === sum &&
+        variable(state, "more")?.preview === more,
+    );
+
+  try {
+    await notebook.run("rows", "sum", "more");
+    await shows("15", "16");
+    for (const again of [["rows", "sum", "more"], ["sum"], ["rows"], ["more"]]) {
+      expect((await notebook.run(...again)).state, again.join()).toMatchObject({
+        outcome: { kind: "succeeded" },
+      });
+      await shows("15", "16");
+    }
+    await Promise.all([notebook.run("rows"), notebook.run("sum", "more")]);
+    await shows("15", "16");
+    // A cell that reads the one with the table runs without the table.
+    await notebook.replace(
+      "sum",
+      "%%cpp\ndouble sum = 1;\nfor (auto& row : rows) sum += row.x;",
+    );
+    await notebook.run("sum");
+    await shows("16", "17");
+    await notebook.replace("more", "%%cpp\ndouble more = sum + 2;");
+    expect((await notebook.run("more")).state).toMatchObject({
+      outcome: { kind: "succeeded" },
+    });
+    await shows("16", "18");
+  } finally {
+    await close();
+  }
+});
+
 it("says why a pointer cannot leave C++", async () => {
   const { notebook, session, close } = await start({
     made: "%%cpp\nint x = 1;\nint* where = &x;",
