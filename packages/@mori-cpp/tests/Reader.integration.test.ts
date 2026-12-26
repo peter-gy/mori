@@ -5,7 +5,14 @@ import * as Reader from "../src/Reader.ts";
 import { snippets } from "./snippets.ts";
 
 Vitest.it("defines the names the compiler finds, cell by cell", async () => {
-  const cells = snippets.map((code, at) => ({
+  const declared = [
+    "inline constexpr array<int, 2> pair_of = {1, 2};",
+    "inline static vector<int> kept, also_kept;",
+    "consteval int early_one() { return 1; }",
+    "enum { nothing, something = (nothing + 1, 2) };",
+    "enum Colour { red, green = 4 };",
+  ];
+  const cells = [...snippets, ...declared].map((code, at) => ({
     id: `c${at}`,
     code,
     cell: Reader.read(code),
