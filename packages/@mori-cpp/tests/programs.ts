@@ -234,7 +234,7 @@ const pick = <A>(from: ReadonlyArray<A>, next: Next): A => {
 };
 
 /** A random cell for the slot `id`, which uses some of `below`. */
-export function cell(id: string, below: ReadonlyArray<Slot>, next: Next): Slot {
+function cell(id: string, below: ReadonlyArray<Slot>, next: Next): Slot {
   const plain = uses(String(1 + next(9)), true);
   const from = below.length > 0 && next(4) > 0 ? pick(below, next).use : plain;
   const value =
@@ -261,8 +261,9 @@ export function edited(slots: ReadonlyArray<Slot>, next: Next) {
   if (old === undefined) {
     throw new Error("The notebook has no cells");
   }
-  // Most edits only change a number, which nothing but the compiler notices.
-  const numbers = [...old.code.matchAll(/(?<![\w"])\d(?![\w"])/g)];
+  // Most edits only change a number, which nothing but the compiler notices. An index
+  // stays, since C++ says nothing about an element past the end.
+  const numbers = [...old.code.matchAll(/(?<![\w"[])\d(?![\w"])/g)];
   const tweak = next(3) > 0 ? numbers[next(Math.max(1, numbers.length))] : undefined;
   const changed =
     tweak === undefined

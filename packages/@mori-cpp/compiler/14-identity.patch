@@ -393,3 +393,55 @@ index ea2d7fda9c7e6c7e66c361826576fe308b6626d6..1b8e3cc4e9283e407b871f9fc3670932
  // The key of something called `name` that belongs to `cell`, or to the library for -1.
  String key(i32 cell, StringView name);
  // A number that tells apart what one owner declares under the same name, such as the lambdas of a function.
+diff --git a/src/rt/prelude/mori.hpp b/src/rt/prelude/mori.hpp
+index bf67efe1766d72f3e20e3cbbfc69d0b90e8b5151..e6e79489e970510ed12da2e0d34bc2dc86c3ecf7 100644
+--- a/src/rt/prelude/mori.hpp
++++ b/src/rt/prelude/mori.hpp
+@@ -24,6 +24,8 @@ template <class T> constexpr char __mori_number() {
+ }
+ template <class T> concept __mori_text_like = is_convertible_v<const T&, string_view> && !is_pointer_v<T>;
+ template <class T> concept __mori_range = is_array_v<T> || requires(const T& v) { v.begin(); v.end(); };
++// Something that hands out its elements while it is read, such as a generator or a filtered range.
++template <class T> concept __mori_lazy = !__mori_range<T> && requires(T& v) { v.begin(); v.end(); };
+ template <class T> concept __mori_mapped = requires { typename T::key_type; typename T::mapped_type; };
+ template <class T> concept __mori_tupled = requires { tuple_size<T>::value; } && !__mori_range<T>;
+ template <class T> concept __mori_smart = requires(const T& v) { v.get(); *v; static_cast<bool>(v); };
+@@ -72,15 +74,19 @@ template <unsigned long I, class R> void __mori_column(__mori_out& o, const R& r
+ template <class R, unsigned long... I> void __mori_columns(__mori_out& o, const R& rows, long all, long some, index_sequence<I...>) {
+   (__mori_column<I>(o, rows, all, some), ...);
+ }
+-template <class R> void __mori_list(__mori_out& o, const R& r) {
++template <class R> void __mori_list(__mori_out& o, R&& r) {
+   using T = remove_cvref_t<decltype(*std::begin(r))>;
++  using L = remove_cvref_t<R>;
+   long all = 0;
+   if constexpr (requires { r.size(); }) all = (long)r.size();
+-  else if constexpr (is_array_v<R>) all = (long)extent_v<R>;
+-  else for (auto it = std::begin(r); it != std::end(r) && all <= o.limit; ++it) ++all;
++  else if constexpr (is_array_v<L>) all = (long)extent_v<L>;
++  else {
++    for (auto it = std::begin(r); it != std::end(r) && all <= o.limit; ++it) ++all;
++    if (all > o.limit && o.limit >= 1'000'000) return o.refuse("range", "It has no end");
++  }
+   long some = all < o.limit ? all : o.limit;
+-  if constexpr (__mori_mapped<R>) {
+-    constexpr bool named = __mori_text_like<typename R::key_type>;
++  if constexpr (__mori_mapped<L>) {
++    constexpr bool named = __mori_text_like<typename L::key_type>;
+     o.tag(named ? '{' : 'M'), o.raw((double)all), o.raw((unsigned)some);
+     for (auto& [k, v] : r) {
+       if (some-- <= 0) break;
+@@ -142,6 +148,13 @@ template <class T> void __mori_give(__mori_out& o, const T& v) {
+   else if constexpr (__mori_tupled<T>) {
+     o.tag('['), o.raw((double)tuple_size_v<T>), o.raw((unsigned)tuple_size_v<T>);
+     __mori_items(o, v, make_index_sequence<tuple_size_v<T>>());
++  } else if constexpr (__mori_lazy<T>) {
++    // A generator gives each element once, so looking at it would take them away.
++    if constexpr (requires { typename T::promise_type; } || !is_copy_constructible_v<T>) o.refuse("range", "It gives its elements only once");
++    else {
++      T again = v;
++      __mori_list(o, again);
++    }
+   } else if constexpr (requires { &T::operator(); }) o.refuse("function", "A function exists only in C++");
+   else if constexpr (is_class_v<T> && is_aggregate_v<T>) {
+     constexpr unsigned long n = __builtin_ftl_fields(v);

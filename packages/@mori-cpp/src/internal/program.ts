@@ -267,10 +267,19 @@ function clear(from: Builds.Build, id: string) {
 const lock = new Int32Array(new SharedArrayBuffer(4));
 const size = new Int32Array(new SharedArrayBuffer(8));
 let copy = new SharedArrayBuffer(0);
+/** How many requests that nobody waits for this worker has received. */
+let seen = 0;
+/** Whether the copy lacks something the program or this worker did since. */
+let outdated = true;
 
-/** Copies the memory that a program can use, and leaves out its stack, which is empty now. */
+/**
+ * Copies the memory that a program can use, and leaves out its stack, which is empty now.
+ *
+ * A worker that is ended is followed by one that starts from the copy, so it has to be up
+ * to date before anything that can fail or take long, also a read.
+ */
 function save() {
-  if (build === null) {
+  if (build === null || !outdated) {
     return;
   }
   const { end, heap } = build.facts;
@@ -302,7 +311,9 @@ function save() {
       revisions: [...revisions],
     } satisfies typeof State.Type,
     lock: lock.buffer,
+    seen,
   });
+  outdated = false;
 }
 
 /** Where the stack ends and the variables begin. */
@@ -343,11 +354,13 @@ function drop(ids: ReadonlySet<string>) {
     }
     const made = build.facts.cells.find((cell) => cell.id === id);
 
-    live.delete(id);
     if (made === undefined) {
+      live.delete(id);
       continue;
     }
     save();
+    outdated = true;
+    live.delete(id);
     try {
       program?.call(BigInt(made.drop));
     } catch (error) {
@@ -362,13 +375,27 @@ function drop(ids: ReadonlySet<string>) {
 }
 
 /** Takes over a build: what is new gets its first bytes, and everything else stays. */
-function adopt(next: Builds.Build, nextVersions: ReadonlyMap<string, string>) {
+function adopt({
+  build: next,
+  serial: number,
+  versions: nextVersions,
+  missed,
+}: typeof Builds.Program.Type) {
   const { fresh, heap } = next.facts;
 
+  outdated = true;
   if (build === null) {
     memory = new WebAssembly.Memory({ initial: heap / page });
   }
+  for (const earlier of missed) {
+    if (earlier.serial > serial) {
+      for (const range of earlier.build.facts.fresh) {
+        write(earlier.build, range);
+      }
+    }
+  }
   build = next;
+  serial = number;
   versions = new Map(nextVersions);
   for (const range of fresh) {
     write(next, range);
@@ -438,7 +465,11 @@ const failed = (
 /** The most elements of a list that a preview needs. */
 const glance = 50;
 
-/** Reads the variable `name`, or gives null when no cell that ran defines it. */
+/**
+ * Reads the variable `name`, or gives null when no cell that ran defines it.
+ *
+ * Reading runs code of the program, which can fail or never end like any other.
+ */
 function variable(name: string, limit: number): Values.Value | null {
   const found = build?.facts.definitions.find((item) => item.name === name);
   const owner = found && build?.facts.cells[found.cell]?.id;
@@ -446,12 +477,14 @@ function variable(name: string, limit: number): Values.Value | null {
   if (found?.read === undefined || owner === undefined || !live.has(owner)) {
     return null;
   }
+  save();
   said.value = null;
   try {
     program?.read(BigInt(found.read), BigInt(limit));
   } catch (error) {
-    if (build !== null) {
-      program = instantiate(build);
+    restore({ memory: copy, size });
+    if (Predicate.isTagged(error, "Stopped")) {
+      throw error;
     }
 
     return { kind: "refused", what: "unreadable", reason: explain(error).message };
@@ -465,6 +498,7 @@ function fill(name: string, bytes: Uint8Array): void {
   const found = build?.facts.definitions.find((item) => item.name === name);
 
   if (found?.write !== undefined) {
+    outdated = true;
     offered = bytes;
     program?.write(BigInt(found.write));
   }
@@ -506,8 +540,7 @@ function evaluate(request: typeof Messages.Run.Type): Messages.Result {
     );
     forgotten.clear();
     if (next !== null) {
-      adopt(next.build, nextVersions);
-      ({ serial } = next);
+      adopt(next);
     }
     const cell = build?.facts.cells.find(({ id }) => id === task.cell);
     const version = versions.get(task.cell);
@@ -515,8 +548,10 @@ function evaluate(request: typeof Messages.Run.Type): Messages.Result {
     if (build === null || cell === undefined || version === undefined) {
       return failed("Error", "The program does not have this cell");
     }
+    outdated = true;
     clear(build, task.cell);
     save();
+    outdated = true;
     answers = new Map(
       task.lives.map(([label, , json]) => [label, Values.incoming(JSON.parse(json))]),
     );
@@ -528,6 +563,7 @@ function evaluate(request: typeof Messages.Run.Type): Messages.Result {
     }
     if (status !== 0) {
       restore({ memory: copy, size });
+      outdated = false;
 
       const thrown = lastThrown();
 
@@ -538,6 +574,9 @@ function evaluate(request: typeof Messages.Run.Type): Messages.Result {
           : failed(Values.className(thrown.type), thrown.what);
     }
     live.set(task.cell, { version });
+    for (const name of request.outputs) {
+      revisions.set(name, { executionId: request.executionId, update: 0 });
+    }
     const shownNow = Display.output(said.shown);
     const variables = request.outputs.flatMap((name) => {
       const definition = build?.facts.definitions.find((item) => item.name === name);
@@ -559,9 +598,7 @@ function evaluate(request: typeof Messages.Run.Type): Messages.Result {
           ];
     });
 
-    for (const { name } of variables) {
-      revisions.set(name, { executionId: request.executionId, update: 0 });
-    }
+    save();
 
     return { status: "succeeded", ...shownNow, variables };
   } catch (error) {
@@ -572,9 +609,9 @@ function evaluate(request: typeof Messages.Run.Type): Messages.Result {
         // A program that broke its own output has nothing more to say.
       }
     }
-    if (build !== null) {
-      restore({ memory: copy, size });
-    }
+    restore({ memory: copy, size });
+    live.delete(task.cell);
+    outdated = true;
     if (Predicate.isTagged(error, "Stopped")) {
       return { status: "cancelled" };
     }
@@ -605,16 +642,26 @@ function exported(request: typeof Messages.Export.Type): Messages.Result {
   if (halted(request)) {
     return { status: "cancelled" };
   }
-  const portable = serialized(request.name);
+  current = { ...request, budget: new Console.Budget() };
+  try {
+    const portable = serialized(request.name);
 
-  if (Result.isFailure(portable)) {
-    return refused(portable.failure);
+    if (Result.isFailure(portable)) {
+      return refused(portable.failure);
+    }
+    const encoded = Table.encode(portable.success, request.limit);
+
+    return Result.isSuccess(encoded)
+      ? { status: "succeeded", output: null, variables: [], ...encoded.success }
+      : refused(encoded.failure);
+  } catch (error) {
+    if (Predicate.isTagged(error, "Stopped")) {
+      return { status: "cancelled" };
+    }
+    throw error;
+  } finally {
+    current = null;
   }
-  const encoded = Table.encode(portable.success, request.limit);
-
-  return Result.isSuccess(encoded)
-    ? { status: "succeeded", output: null, variables: [], ...encoded.success }
-    : refused(encoded.failure);
 }
 
 function sample(
@@ -678,11 +725,13 @@ port?.on("message", (message: unknown) => {
       post({ kind: "sample", id: request.id, result: sample(request) });
       break;
     case "forget":
+      seen += 1;
       for (const name of request.names) {
         const found = build?.facts.definitions.find((item) => item.name === name);
         const owner = found && build?.facts.cells[found.cell]?.id;
 
         revisions.delete(name);
+        outdated = true;
         if (owner !== undefined) {
           forgotten.add(owner);
         }
@@ -695,6 +744,8 @@ port?.on("message", (message: unknown) => {
       done(exported(request));
       break;
     case "assign": {
+      seen += 1;
+      outdated = true;
       const revision = revisions.get(request.name);
 
       if (revision !== undefined) {

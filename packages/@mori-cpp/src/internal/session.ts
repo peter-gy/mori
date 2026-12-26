@@ -10,6 +10,7 @@
  */
 import type * as Cells from "@mori/core/Cells";
 import * as Worker from "@mori/core/Worker";
+import type * as Graph from "@mori/core/Graph";
 import * as Transfer from "@mori/core/Transfer";
 import { Effect, Result } from "effect";
 import * as Compiler from "../Compiler.ts";
@@ -19,6 +20,10 @@ import type { Task } from "./messages.ts";
 import * as Values from "./values.ts";
 
 const url = new URL("program.ts", import.meta.url);
+
+/** Whether an error says that the program has no room for its variables. */
+const isFull = ({ message }: Graph.Diagnostic) =>
+  message.includes("the variables of a notebook share");
 
 /** How long a cell may go on after an interrupt. Its values are saved, so not long. */
 const grace = 100;
@@ -60,6 +65,115 @@ const cancelled: Cells.Done = { updated: [], result: { status: "cancelled" } };
 const definitionOf = (of: Compiler.Build, name: string) =>
   of.facts.definitions.find((definition) => definition.name === name);
 
+/** The words of a C++ type or of code. */
+const words = (text: string) => text.match(/\w+/g) ?? [];
+
+/** A type whose values lead to code, which goes when its cell changes. */
+const leadsToCode = /\(|\bfunction</;
+
+/**
+ * The cells of `live` whose values are made of something that the `changed` cells define
+ * differently in `next`, also through a cell between them. A changed cell comes with the
+ * macros that it had or has.
+ */
+function staleValues(
+  last: Compiler.Build,
+  next: Compiler.Build,
+  changed: ReadonlyMap<string, ReadonlyArray<string>>,
+  live: ReadonlyArray<Program.Part>,
+): ReadonlyArray<string> {
+  const stale = new Set<string>();
+  /** Types, templates and constants that mean something else now. */
+  const shapes = new Set<string>();
+  const functions = new Set<string>();
+  /** Macros, which only the text of a cell mentions. */
+  const macros = new Set<string>();
+  const takeNames = (id: string) => {
+    for (const { facts } of [last, next]) {
+      for (const { cell, name, kind } of facts.definitions) {
+        if (facts.cells[cell]?.id === id && kind !== "variable") {
+          (kind === "function" ? functions : shapes).add(name);
+        }
+      }
+    }
+  };
+
+  for (const [id, names] of changed) {
+    takeNames(id);
+    names.forEach((name) => macros.add(name));
+  }
+  for (let more = true; more;) {
+    more = false;
+    for (const { id, cell } of live) {
+      if (stale.has(id) || changed.has(id)) {
+        continue;
+      }
+      const at = next.facts.cells.findIndex((known) => known.id === id);
+      const used = next.facts.uses.flatMap(([user, , name]) =>
+        user === at ? [name] : [],
+      );
+      const own = next.facts.definitions.flatMap((definition) =>
+        definition.cell === at && definition.type !== undefined
+          ? [definition.type]
+          : [],
+      );
+      const moved = used.some((name) => {
+        const [was, is] = [definitionOf(last, name), definitionOf(next, name)];
+
+        return was?.kind === "variable" && is?.type !== was.type;
+      });
+
+      if (
+        moved ||
+        used.some((name) => shapes.has(name)) ||
+        [...cell.mentions].some((name) => macros.has(name)) ||
+        own.some((type) =>
+          words(type).some(
+            (word) => shapes.has(word) && definitionOf(last, word) !== undefined,
+          ),
+        ) ||
+        (used.some((name) => functions.has(name)) &&
+          own.some((type) => leadsToCode.test(type)))
+      ) {
+        stale.add(id);
+        takeNames(id);
+        cell.macros.forEach((name) => macros.add(name));
+        more = true;
+      }
+    }
+  }
+
+  return [...stale];
+}
+
+/** The names of variables without a value that running the cell `id` would read. */
+function missing(
+  { facts }: Compiler.Build,
+  id: string,
+  has: (id: string) => boolean,
+): ReadonlyArray<string> {
+  const reached = new Set([facts.cells.findIndex((cell) => cell.id === id)]);
+  const names = new Set<string>();
+
+  for (const at of reached) {
+    for (const [user, owner, name] of facts.uses) {
+      if (user !== at) {
+        continue;
+      }
+      const variable = facts.definitions.some(
+        (definition) => definition.name === name && definition.kind === "variable",
+      );
+
+      if (variable && !has(facts.cells[owner]?.id ?? "")) {
+        names.add(name);
+      }
+      reached.add(owner);
+    }
+  }
+
+  return [...names];
+}
+
 /** Starts the worker of one runtime, which closing the scope stops. */
 export const launch = (context: Cells.Launch<Reader.Cell>) => {
   void Compiler.warm();
@@ -90,6 +204,11 @@ const start = (context: Cells.Launch<Reader.Cell>) =>
       let serial = 0;
       let last: { readonly serial: number; readonly of: Program.Assembly } | null =
         null;
+      /** Builds that the worker may not have taken over, since their run was cancelled. */
+      let missed: ReadonlyArray<{
+        readonly serial: number;
+        readonly build: Compiler.Build;
+      }> = [];
       /** The code of each cell whose values live. */
       const live = new Map<string, Program.Part>();
       let document: ReadonlyArray<Program.Part> = [];
@@ -104,7 +223,7 @@ const start = (context: Cells.Launch<Reader.Cell>) =>
           : Program.assemble(parts, adopted.build?.state ?? Compiler.nowhere);
       };
 
-      /** Live cells whose values are made of a type or a function that `next` changes. */
+      /** Live cells whose values `next` could no longer read, as after a type changed. */
       const outdated = (next: Compiler.Build): ReadonlyArray<string> => {
         const { build, units } = adopted;
 
@@ -112,18 +231,22 @@ const start = (context: Cells.Launch<Reader.Cell>) =>
           return [];
         }
         const before = new Map(units.map(({ id, version }) => [id, version]));
-        const after = new Map(planned.units.map(({ id, version }) => [id, version]));
+        const changed = new Map(
+          planned.units.flatMap(({ id, version }) =>
+            before.has(id) && before.get(id) !== version
+              ? [
+                  [
+                    id,
+                    [live.get(id), document.find((part) => part.id === id)].flatMap(
+                      (part) => part?.cell.macros ?? [],
+                    ),
+                  ] as const,
+                ]
+              : [],
+          ),
+        );
 
-        return next.facts.uses.flatMap(([user, owner, name]) => {
-          const from = next.facts.cells[owner]?.id ?? "";
-          const id = next.facts.cells[user]?.id ?? "";
-          const [was, is] = [definitionOf(build, name), definitionOf(next, name)];
-
-          return before.get(from) === after.get(from) ||
-            (is?.kind === "variable" && was?.type === is.type)
-            ? []
-            : [id];
-        });
+        return staleValues(build, next, changed, [...live.values()]);
       };
 
       /** The declarations of the values that other engines handed over, by name. */
@@ -138,13 +261,45 @@ const start = (context: Cells.Launch<Reader.Cell>) =>
         });
       /** The cells the current run evaluates. */
       let running: ReadonlySet<string> = new Set();
+      /**
+       * Starts the runtime over when only the places of earlier builds leave no room for the
+       * program. Texts keep their place for good, since a pointer to one can live on.
+       */
+      const renew = async (extra: ReadonlyArray<Program.Part>) => {
+        const full = [...planned.errors.values()].flat().some(isFull);
+
+        if (full && adopted.build !== null) {
+          const alone = await Program.assemble(
+            [...resolved(document), ...extra],
+            Compiler.nowhere,
+          );
+
+          if (![...alone.errors.values()].flat().some(isFull)) {
+            context.reset(
+              "The texts and variables of earlier versions of the cells filled the memory of the program, so it started over. Run the document again",
+            );
+          }
+        }
+      };
       const plan = async (extra: ReadonlyArray<Program.Part> = []) => {
         planned = await assemble([
-          ...resolved(document).map((part) =>
-            running.has(part.id) ? part : (live.get(part.id) ?? part),
-          ),
+          ...resolved(document).map((part) => {
+            const made = running.has(part.id) ? undefined : live.get(part.id);
+            // A name that another cell defines by now is no longer the old code's.
+            const taken =
+              made !== undefined &&
+              made.code !== part.code &&
+              document.some(
+                ({ id, cell }) =>
+                  id !== part.id &&
+                  cell.defs.some((name) => made.cell.defs.includes(name)),
+              );
+
+            return made === undefined || taken ? part : made;
+          }),
           ...extra,
         ]);
+        await renew(extra);
       };
 
       /** How often the session was interrupted. */
@@ -188,10 +343,39 @@ const start = (context: Cells.Launch<Reader.Cell>) =>
           last = { serial, of: planned };
         }
         const drop = outdated(build);
+        const absent = missing(
+          build,
+          id,
+          (owner) =>
+            owner === id ||
+            (live.has(owner) &&
+              !drop.includes(owner) &&
+              planned.units.some(
+                (unit) =>
+                  unit.id === owner &&
+                  unit.version === Program.unitOf(live.get(owner) ?? part).version,
+              )),
+        );
+
+        if (absent.length > 0) {
+          const message = `${absent.join(" and ")} lost ${absent.length > 1 ? "their values" : "its value"} because something ${absent.length > 1 ? "they are" : "it is"} made of changed. Run the cell that defines ${absent.length > 1 ? "them" : "it"} again`;
+
+          return {
+            updated: [],
+            result: {
+              status: "failed",
+              name: "No value",
+              message,
+              traceback: message,
+              range: null,
+            },
+          } satisfies Cells.Done;
+        }
         const program = {
           serial: last.serial,
           build,
           versions: planned.units.map((unit) => [unit.id, unit.version] as const),
+          missed,
         };
         const done = yield* worker.run({
           ...execution,
@@ -213,10 +397,24 @@ const start = (context: Cells.Launch<Reader.Cell>) =>
           },
         });
 
-        for (const gone of drop) {
-          live.delete(gone);
+        const versions = new Map(program.versions);
+
+        // What another version made went first, also when the run was cancelled after that.
+        for (const [gone, made] of live) {
+          if (
+            drop.includes(gone) ||
+            versions.get(gone) !== Program.unitOf(made).version
+          ) {
+            live.delete(gone);
+          }
         }
         adopted = planned;
+        missed =
+          done.result.status !== "cancelled"
+            ? []
+            : missed.some((earlier) => earlier.serial === program.serial)
+              ? missed
+              : [...missed, { serial: program.serial, build }];
         if (done.result.status === "succeeded" && id !== scratch) {
           live.set(id, part);
         } else {
@@ -292,6 +490,19 @@ const start = (context: Cells.Launch<Reader.Cell>) =>
 
       return {
         ...worker,
+        forget: (names) =>
+          Effect.suspend(() => {
+            for (const name of names) {
+              const { build } = adopted;
+              const owner = build && definitionOf(build, name)?.cell;
+              const id =
+                typeof owner === "number" ? build?.facts.cells[owner]?.id : null;
+
+              live.delete(id ?? "");
+            }
+
+            return worker.forget(names);
+          }),
         run,
         load,
         interrupt: Effect.suspend(() => {
