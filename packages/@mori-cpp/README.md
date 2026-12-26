@@ -46,13 +46,15 @@ A variable is read-only outside the cell that defines it. `total += 1` in anothe
 
 A cell that does not compile stops itself and the cells that need it. The others run.
 
+A cell can also hold a whole program. Its `main` runs as the last statement of the cell, and a return value other than zero fails the cell. The variables inside `main` stay there, so other cells read only what stands at the top level.
+
 ## What an edit keeps
 
 A new build takes over the memory of the last one, so pointers, virtual objects, `std::function` values, and containers of the cells that did not run stay as they are. A cell that runs again first destroys what it made. Its destructors run, and its variables and `static` locals start over.
 
 The memory is copied before each cell runs. When a cell throws, dereferences a null pointer, indexes past the end of a vector, calls `exit`, recurses without end, or is interrupted in an endless loop, the copy comes back and the other cells keep their values. The error names the line where the compiler knows it.
 
-A program has 2 GiB of memory, one thread, no files, and no input. `std::thread` throws `std::system_error`, and `std::cin` is at its end.
+A program has 2 GiB of memory, one thread, no processes, no files, and no input. `std::thread` throws `std::system_error`, `system` does not compile, and `std::cin` is at its end. The variables of a notebook share 55 MiB, while the elements of a `vector` have the rest.
 
 ## Live values
 
@@ -60,7 +62,7 @@ A program has 2 GiB of memory, one thread, no files, and no input. `std::thread`
 
 ## Outputs
 
-The last expression of a cell is its output, with or without a semicolon. Assignments, streams, and `void` show nothing. A vector of structs opens in the document's table viewer with one column per member.
+The last expression of a cell is its output, with or without a semicolon. Assignments, streams, `printf` and its relatives, and `void` show nothing. A vector of structs opens in the document's table viewer with one column per member.
 
 These functions add to the output in the order the cell calls them:
 
