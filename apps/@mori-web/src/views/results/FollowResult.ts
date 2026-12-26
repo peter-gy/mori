@@ -222,7 +222,7 @@ export const FollowNumber = Mount.makeStream(
           };
           hand.hold(event);
         });
-        hand.on("pointermove", (event) => {
+        const follow = (event: PointerEvent) => {
           const off = event.clientX - from.x;
 
           if (
@@ -231,7 +231,9 @@ export const FollowNumber = Mount.makeStream(
           ) {
             hand.move(onStep(from.value + off * from.step, from.step));
           }
-        });
+        };
+
+        hand.on("pointermove", follow);
         hand.on("pointerup", (event) => {
           if (hand.holds(event.pointerId)) {
             const moved = hand.isMoving();
@@ -373,7 +375,7 @@ export const FollowPoint = Mount.makeStream(
             start(event);
           }
         });
-        hand.on("pointermove", (event) => {
+        const follow = (event: PointerEvent) => {
           if (!hand.holds(event.pointerId)) {
             return;
           }
@@ -386,7 +388,9 @@ export const FollowPoint = Mount.makeStream(
               onStep(low + ((bottom - y) / (bottom - top)) * (high - low), step),
             );
           }
-        });
+        };
+
+        hand.on("pointermove", follow);
         hand.on("pointerup", (event) => {
           if (hand.holds(event.pointerId)) {
             hand.end(Gesture.Released());

@@ -15,13 +15,13 @@ import * as Snapshot from "@mori/view/Snapshot";
 import * as View from "@mori/view/View";
 import { Schema } from "effect";
 import { AsyncResult } from "effect/reactivity";
-import { CellOutputView } from "@mori/render/Media";
+import { CellOutputView, ResultParts } from "@mori/render/Media";
 import {
   SaveDecisionProvider,
   decide,
   overtaken,
 } from "../../components/SaveDecision.ts";
-import { ResultMover } from "./ResultMover.ts";
+import { ResultMover } from "./Mover.ts";
 import "./results.css";
 
 const PickerMessage = UiSchema.TaggedEnum({ Picked: { cell: Schema.String } });
@@ -104,6 +104,7 @@ const Output = Html.component({
         h.pre.class("results-error").attr("role", "status").children(error),
       output?.results !== undefined && inputs.length > 0
         ? ResultMover(h, {
+            fallback: () => ResultParts(h, output?.results?.parts ?? []),
             props: {
               target,
               cell: id,

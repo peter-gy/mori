@@ -23,6 +23,7 @@ import { Effect, Schema, Stream } from "effect";
 import type { Scope } from "effect";
 import * as Bundle from "@mori/protocol/Bundle";
 import * as Http from "@mori/protocol/Http";
+import type { Part } from "@mori/protocol/Results";
 import * as Json from "@mori/relations/Json";
 import type { Html } from "effect/ui/html";
 import { Markdown, MarkdownParser } from "effect/ui/html";
@@ -430,6 +431,13 @@ export const CellOutputView = <M>(
     : h.div.class("media-exchange").children(ExchangeView(h, exchange, zone), body);
 };
 
+/** The numbers, charts and media of an output that describes them as data. */
+export const ResultParts = <M>(
+  h: Html.H<M>,
+  parts: ReadonlyArray<Part>,
+  form: Form = "live",
+) => Parts.PartsView(h, parts, (part) => MediaView(h, part, form));
+
 /** What an output shows: its media, or the table it describes. */
 const OutputBody = <M>(
   h: Html.H<M>,
@@ -447,9 +455,7 @@ const OutputBody = <M>(
   if (data === null) {
     return cell.output.results === undefined
       ? MediaView(h, cell.output, form)
-      : Parts.PartsView(h, cell.output.results.parts, (part) =>
-          MediaView(h, part, form),
-        );
+      : ResultParts(h, cell.output.results.parts, form);
   }
   const props = { target, data, label: cell.label };
   // A rerun that returns the same columns updates the mounted grid, which keeps its

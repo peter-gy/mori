@@ -889,6 +889,8 @@ function solve(request: typeof Messages.Solve.Type): Messages.Result {
     return true;
   };
   const evaluate = (value: number) => {
+    // A short cell has no loop that would look at the time.
+    pause(context);
     try {
       if (run(value)) {
         const read = numberAt(place);
@@ -911,7 +913,9 @@ function solve(request: typeof Messages.Solve.Type): Messages.Result {
   };
 
   save();
-  current = { ...request, budget: new Console.Budget() };
+  const context: Context = { ...request, budget: new Console.Budget() };
+
+  current = context;
   deadline = performance.now() + patience;
   try {
     if (evaluate(input.value) === null) {
