@@ -159,11 +159,32 @@ jobs:
         if: matrix.suite != 'pure'
         run: uv sync --locked --no-dev --extra sql --python 3.13 --project "$MARIMO_CHECKOUT"
 
+      # WebKit needs some 200 MB of system packages. Ubuntu's mirror sometimes takes longer
+      # for them than a job may run, so they come from a cache when it has them.
+      - name: Cache the browsers' system packages
+        if: matrix.suite == 'browser'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cache/apt-packages
+          key: apt-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bun.lock') }}
+          restore-keys: apt-${{ runner.os }}-${{ runner.arch }}-
+
       # Every browser on an iPhone runs on WebKit.
       - name: Install Chromium and WebKit
         if: matrix.suite == 'browser'
         working-directory: apps/@mori-cli
-        run: bunx playwright install --with-deps chromium webkit
+        run: |
+          packages="$HOME/.cache/apt-packages"
+          mkdir -p "$packages/partial"
+          sudo tee /etc/apt/apt.conf.d/90-packages > /dev/null <<APT
+          Dir::Cache::Archives "$packages";
+          APT::Keep-Downloaded-Packages "true";
+          Acquire::Retries "3";
+          APT
+          bunx playwright install --with-deps chromium webkit
+          sudo rm -rf "$packages/partial" "$packages/lock"
+          sudo chown -R "$USER" "$packages"
+          echo "System packages: $(find "$packages" -name '*.deb' | wc -l), $(du -sh "$packages" | cut -f1)"
 
       # The renderer installs Playwright's headless shell into mori's cache on first
       # use. CI installs it there ahead of the tests, from a cache when it can.
