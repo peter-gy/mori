@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from uuid import uuid4
 
+import pytest
 from contract import problem
 from mori_fixtures import extension_path, ran, validate
 from test_host import notebook_path, require
@@ -28,10 +29,31 @@ def attempt(host, scratch, cell, code, base=None, key=None):
     )
 
 
-async def opened(host, scratch, program):
+async def first_cell(host, scratch, program):
+    """The first cell of a notebook that ran, and whether its code can be tried."""
     require(scratch, "mori.cell.try")
     await ran(host, scratch, program("value"))
-    return next(iter(cells(await snapshot(host, scratch)).values()))
+    frames = await snapshot(host, scratch)
+    cell = next(iter(cells(frames).values()))
+    syntax = next(
+        frame.message()["mori.syntax"] for frame in frames if frame.event == "mori.syntax"
+    )
+    return cell, syntax["cells"].get(cell["id"], {}).get("reversible", False)
+
+
+async def opened(host, scratch, program):
+    cell, reversible = await first_cell(host, scratch, program)
+    if not reversible:
+        pytest.skip("a run of this cell cannot be taken back")
+    return cell
+
+
+async def test_code_that_cannot_be_taken_back_is_refused(host, scratch, program):
+    cell, reversible = await first_cell(host, scratch, program)
+    if reversible:
+        pytest.skip("a run of this cell can be taken back")
+
+    problem(await attempt(host, scratch, cell, cell["code"] + "\n"), 400, "invalid-request")
 
 
 async def test_code_that_does_not_fit_changes_nothing(host, scratch, program):

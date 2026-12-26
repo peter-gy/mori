@@ -218,7 +218,8 @@ export const stale = <Error>(
  *
  * An etag that moved while the code stayed is a new name or new settings, and code this
  * page sent is its own, whether or not the answer that says so came. Anything else is
- * someone else's work, which the host refuses the next try for if it has not already.
+ * someone else's work, which the host refuses the next try for if it has not already. A
+ * text in conflict keeps up with it, so that its person can replace it.
  */
 export const seen = <Error>(
   lane: Lane<Error>,
@@ -243,9 +244,17 @@ export const seen = <Error>(
     };
   }
 
-  return lane.behind && out.length === 0
-    ? { ...lane, lost: null, behind: false, text: { ...text, base, conflict: true } }
-    : lane;
+  // A person who was told of a conflict replaces what the cell has by then.
+  if (text.conflict || (lane.behind && out.length === 0)) {
+    return {
+      ...lane,
+      lost: null,
+      behind: false,
+      text: { ...text, base, version, conflict: true },
+    };
+  }
+
+  return lane;
 };
 
 /** Whether the cell has the text, with nothing on its way. */

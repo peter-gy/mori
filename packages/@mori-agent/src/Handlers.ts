@@ -1308,13 +1308,29 @@ export const layer = Tools.toolkit.toLayer(
       });
 
     /** Replaces a cell's code if it works, and says why nothing changed if it does not. */
-    const tryCell = (notebook: Open, edit: Input<typeof Tools.Edit, "try">) =>
+    const tryCell = (notebook: Open, edit: Input<typeof Tools.Edit, "cells">) =>
       Effect.gen(function* () {
         const { opened } = notebook;
         const operations = yield* notebook.permit(Tools.jobOf(Tools.Edit, edit));
-        const { cell: id, code, base } = edit;
+        const [change, ...others] = edit.changes;
         let run: string | null = null;
 
+        if (
+          change?.kind !== "replace_cell" ||
+          change.cell.code === undefined ||
+          others.length > 0
+        ) {
+          return yield* Effect.fail(
+            Failure.local(
+              "This cannot be tried",
+              "`try` takes one `replace_cell` change with the cell's `code`.",
+              "Send that change alone, or leave out `try`.",
+            ),
+          );
+        }
+        const { id, code } = change.cell;
+
+        yield* allow(opened, "mori.cell.try");
         yield* ready(opened, operations);
         const { state, changes, sent, response, repeated } = yield* applyCells(
           notebook,
@@ -1356,13 +1372,7 @@ export const layer = Tools.toolkit.toLayer(
                     ),
               );
             }),
-          [
-            {
-              kind: "replace_cell",
-              cell: { id, code },
-              ...(base !== undefined && { base_etag: base }),
-            },
-          ],
+          [change],
         );
         yield* shown(opened, response.document);
         const saved = isSaved(opened, response.document);
@@ -1919,9 +1929,11 @@ export const layer = Tools.toolkit.toLayer(
           const { opened, permit } = notebook;
           switch (edit.kind) {
             case "cells":
-              return json(yield* editCells(notebook, edit));
-            case "try":
-              return json(yield* tryCell(notebook, edit));
+              return json(
+                yield* edit.try === true
+                  ? tryCell(notebook, edit)
+                  : editCells(notebook, edit),
+              );
             case "canvas":
               return json(yield* editCanvas(notebook, edit));
             case "guide": {

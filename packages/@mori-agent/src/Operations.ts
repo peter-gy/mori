@@ -260,7 +260,7 @@ const instead: Partial<Record<Id, string>> = {
     "Read the rows the cell shows with notebook_read (`cells`), or select fewer in a new cell.",
   "mori.relation.export": "Page the rows with data_query (`table`).",
   "mori.binding.commit": "Change the value in the cell's code with notebook_edit.",
-  "mori.cell.try": "Edit the cell with notebook_edit (`cells`) and `run`.",
+  "mori.cell.try": "Leave out `try`, and `run` the edit.",
 };
 
 /** Refuses an operation a notebook does not permit, before asking. */
