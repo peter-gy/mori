@@ -443,8 +443,8 @@ interface Resources {
 /** Someone's code for a cell on its way into the document. */
 interface Try {
   readonly cellId: Protocol.CellId;
-  /** Done once something else goes first. */
-  readonly stop: Deferred.Deferred<void>;
+  /** Done once it has to stop, with whether its client may send the code again. */
+  readonly stop: Deferred.Deferred<boolean>;
 }
 
 /** How long a try may keep others waiting who want to use the runtime. */
@@ -568,7 +568,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
 
     return slow === null
       ? Effect.void
-      : Deferred.succeed(slow.stop, undefined).pipe(
+      : Deferred.succeed(slow.stop, true).pipe(
           Effect.delay(courtesy),
           Effect.forkIn(scope),
           Effect.asVoid,
@@ -1876,7 +1876,6 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     requestId: string | null,
   ) {
     const { cellId } = own;
-    const stopped = { kind: "stopped" } as const;
     let left: ReadonlyArray<Protocol.CellId> = [];
     /** The document with the code, if the cell is still the one the client read. */
     const edited = Effect.gen(function* () {
@@ -1944,6 +1943,8 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       ),
       Effect.tapCause(() => resume),
     );
+    const again =
+      !(yield* Deferred.isDone(own.stop)) || (yield* Deferred.await(own.stop));
 
     trial = null;
     switch (rehearsed._tag) {
@@ -1956,9 +1957,10 @@ export const make = Effect.fnUntraced(function* (options: Options) {
           error: rehearsed.error,
         } as const;
       case "Stopped":
-        yield* resume;
+        // Whoever interrupts the runtime wants the cells that made room to stay as well.
+        yield* again ? resume : Effect.void;
 
-        return stopped;
+        return { kind: "stopped", again } as const;
       case "Fits":
         return yield* locked(
           Effect.gen(function* () {
@@ -1980,6 +1982,13 @@ export const make = Effect.fnUntraced(function* (options: Options) {
             return accepted(applied.cells, run.id);
           }),
         ).pipe(Effect.tapCause(() => Effect.andThen(rehearsed.drop, resume)));
+    }
+  });
+
+  /** Stops every try, since someone wants nothing to run. */
+  const haltTries = Effect.sync(() => {
+    for (const each of tries.values()) {
+      Deferred.doneUnsafe(each.stop, Exit.succeed(false));
     }
   });
 
@@ -2235,89 +2244,97 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     },
 
     stop: (requestId) =>
-      controlled(
-        decide(
-          Effect.gen(function* () {
-            // A runtime still preparing is not public yet, so the stop cancels the
-            // preparation and answers that there is no runtime.
-            if (yield* giveUp(Lifecycle.preparation(state), cancelled)) {
-              return yield* new Problems.NoRuntimeProblem({
-                detail: `Document ${notebookId} has no runtime. The stop cancelled the one being prepared.`,
-              });
-            }
+      Effect.andThen(
+        haltTries,
+        controlled(
+          decide(
+            Effect.gen(function* () {
+              // A runtime still preparing is not public yet, so the stop cancels the
+              // preparation and answers that there is no runtime.
+              if (yield* giveUp(Lifecycle.preparation(state), cancelled)) {
+                return yield* new Problems.NoRuntimeProblem({
+                  detail: `Document ${notebookId} has no runtime. The stop cancelled the one being prepared.`,
+                });
+              }
 
-            const live = yield* requireLive;
+              const live = yield* requireLive;
 
-            // The backend does not know a replacement that still prepares.
-            if (live._tag === "Starting" && live.owed) {
+              // The backend does not know a replacement that still prepares.
+              if (live._tag === "Starting" && live.owed) {
+                const { runtime: answer } = yield* advance(
+                  Lifecycle.withdraw(live, requestId, now()),
+                );
+
+                return { answer, stopping: false };
+              }
+              const stopping = live._tag === "Starting" || live._tag === "Ready";
               const { runtime: answer } = yield* advance(
-                Lifecycle.withdraw(live, requestId, now()),
+                Lifecycle.stop(live, requestId),
               );
 
-              return { answer, stopping: false };
-            }
-            const stopping = live._tag === "Starting" || live._tag === "Ready";
-            const { runtime: answer } = yield* advance(Lifecycle.stop(live, requestId));
+              if (!stopping) {
+                return { answer, stopping };
+              }
+              yield* apply(executions.cancelInputs(undefined, requestId));
+              yield* cancelPending(live);
 
-            if (!stopping) {
               return { answer, stopping };
-            }
-            yield* apply(executions.cancelInputs(undefined, requestId));
-            yield* cancelPending(live);
-
-            return { answer, stopping };
-          }),
-          (stopped) =>
-            stopped.stopping
-              ? engine
-                  .stop(stopped.answer.id)
-                  .pipe(Effect.catch((error) => faulted(stopped.answer.id, error)))
-              : Effect.void,
-        ).pipe(
-          Effect.flatMap(([stopped]) =>
-            stopped.stopping
-              ? answered(stopped.answer)
-              : Effect.succeed(stopped.answer),
+            }),
+            (stopped) =>
+              stopped.stopping
+                ? engine
+                    .stop(stopped.answer.id)
+                    .pipe(Effect.catch((error) => faulted(stopped.answer.id, error)))
+                : Effect.void,
+          ).pipe(
+            Effect.flatMap(([stopped]) =>
+              stopped.stopping
+                ? answered(stopped.answer)
+                : Effect.succeed(stopped.answer),
+            ),
           ),
         ),
       ),
 
     restart: (requestId) =>
-      controlled(
-        decide(
-          Effect.gen(function* () {
-            const live = yield* requireLive;
+      Effect.andThen(
+        haltTries,
+        controlled(
+          decide(
+            Effect.gen(function* () {
+              const live = yield* requireLive;
 
-            if (live._tag !== "Ready") {
-              return yield* new Problems.ConflictProblem({
-                detail: `The runtime is ${live.runtime.state.status}; only a ready one restarts`,
-              });
-            }
+              if (live._tag !== "Ready") {
+                return yield* new Problems.ConflictProblem({
+                  detail: `The runtime is ${live.runtime.state.status}; only a ready one restarts`,
+                });
+              }
 
-            const next = yield* reserveRuntime(yield* Scope.fork(scope));
-            yield* advance(Lifecycle.restart(live, next, requestId));
-            yield* apply(executions.cancelInputs(undefined, requestId));
-            yield* cancelPending(live);
+              const next = yield* reserveRuntime(yield* Scope.fork(scope));
+              yield* advance(Lifecycle.restart(live, next, requestId));
+              yield* apply(executions.cancelInputs(undefined, requestId));
+              yield* cancelPending(live);
 
-            return { stopping: live.runtime.id, next: next.runtime };
-          }),
-          // The replacement takes over once the old runtime has ended, and the answer
-          // is the replacement as the restart reserved it, `starting`.
-          ({ stopping }) =>
-            engine
-              .stop(stopping)
-              .pipe(Effect.catch((error) => faulted(stopping, error))),
-        ),
-      ).pipe(Effect.map(([{ next }]) => next)),
+              return { stopping: live.runtime.id, next: next.runtime };
+            }),
+            // The replacement takes over once the old runtime has ended, and the answer
+            // is the replacement as the restart reserved it, `starting`.
+            ({ stopping }) =>
+              engine
+                .stop(stopping)
+                .pipe(Effect.catch((error) => faulted(stopping, error))),
+          ),
+        ).pipe(Effect.map(([{ next }]) => next)),
+      ),
 
     tryCell: (cellId, typing, requestId) =>
       Effect.suspend(() => {
-        const own: Try = { cellId, stop: Deferred.makeUnsafe<void>() };
+        const own: Try = { cellId, stop: Deferred.makeUnsafe<boolean>() };
         const before = tries.get(cellId);
 
         tries.set(cellId, own);
         if (before !== undefined) {
-          Deferred.doneUnsafe(before.stop, Exit.void);
+          Deferred.doneUnsafe(before.stop, Exit.succeed(true));
         }
 
         return Effect.andThen(
@@ -2325,7 +2342,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
           trying.withPermits(1)(
             Effect.suspend(() => {
               if (tries.get(cellId) !== own) {
-                return Effect.succeed({ kind: "stopped" } as const);
+                return Effect.succeed<Trials.Tried>({ kind: "stopped", again: true });
               }
               trial = own;
 
@@ -2437,20 +2454,23 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       ),
 
     interrupt: (requestId) =>
-      controlled(
-        decide(
-          Effect.gen(function* () {
-            const live = yield* requireReady;
-            yield* apply(executions.cancelInputs(undefined, requestId));
-            yield* cancelPending(live);
+      Effect.andThen(
+        haltTries,
+        controlled(
+          decide(
+            Effect.gen(function* () {
+              const live = yield* requireReady;
+              yield* apply(executions.cancelInputs(undefined, requestId));
+              yield* cancelPending(live);
 
-            return live.runtime;
-          }),
-          // Runs accepted meanwhile wait for the control the interrupt holds, so it
-          // reaches only work handed over before it.
-          (live) =>
-            engine.interrupt.pipe(Effect.catch((error) => faulted(live.id, error))),
-        ).pipe(Effect.flatMap(([live]) => answered(live))),
+              return live.runtime;
+            }),
+            // Runs accepted meanwhile wait for the control the interrupt holds, so it
+            // reaches only work handed over before it.
+            (live) =>
+              engine.interrupt.pipe(Effect.catch((error) => faulted(live.id, error))),
+          ).pipe(Effect.flatMap(([live]) => answered(live))),
+        ),
       ),
 
     cancel: (runId, requestId) =>

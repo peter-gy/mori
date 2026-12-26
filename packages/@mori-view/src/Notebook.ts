@@ -933,23 +933,29 @@ export class Reply extends Command.Service<Reply>()("@mori/view/Notebook/Reply",
 
 /** What came of trying code while someone types it. */
 export const Tried = Schema.TaggedUnion({
-  /** The document has the code, and the cell runs with it. */
-  Accepted: { accepted: Accepted },
+  /** The document has the code, which `changed` it unless the cell had the code already. */
+  Accepted: { accepted: Accepted, changed: Schema.Boolean },
   /** The code does not fit, for a reason in `cell`, which can be another one. */
   Refused: {
     cell: Schema.String,
     message: Schema.String,
     range: Schema.NullOr(Protocol.Schemas.Range),
   },
-  /** Something else went first. */
+  /** Something else went first. The code can go out again. */
   Stopped: {},
+  /** Someone stopped the code or the runtime. It waits until someone changes or runs it. */
+  Halted: { message: Schema.String },
 });
 export type Tried = typeof Tried.Type;
 
 const triedOf = (tried: typeof Trials.Tried.Encoded): Tried => {
   switch (tried.kind) {
     case "accepted":
-      return { _tag: "Accepted", accepted: acceptedOf(tried.edit) };
+      return {
+        _tag: "Accepted",
+        accepted: acceptedOf(tried.edit),
+        changed: tried.run_id !== null,
+      };
     case "refused":
       return {
         _tag: "Refused",
@@ -958,14 +964,20 @@ const triedOf = (tried: typeof Trials.Tried.Encoded): Tried => {
         range: tried.error.range,
       };
     case "stopped":
-      return { _tag: "Stopped" };
+      return tried.again
+        ? { _tag: "Stopped" }
+        : {
+            _tag: "Halted",
+            message: "This was stopped. It runs again with your next change",
+          };
   }
 };
 
 /**
  * Tries code in a cell, which becomes an edit and a run once it fits.
  *
- * A notebook without a runtime gets one first, as for {@link Run}. A cell that someone
+ * A notebook that never had a runtime gets one first, as for {@link Run}. One whose
+ * runtime ended keeps it that way, since typing asks for nothing. A cell that someone
  * changed since `base` fails with a `412` {@link OperationFailed}.
  */
 export class Try extends Command.Service<Try>()("@mori/view/Notebook/Try", {
@@ -985,16 +997,29 @@ export class Try extends Command.Service<Try>()("@mori/view/Notebook/Try", {
       const gateway = yield* Gateway.Service;
       const sessions = yield* Sessions;
 
-      return ({ target, cell, code, base, key }) =>
-        runWithRuntime(
-          sessions,
-          target,
-          "mori.cell.try",
-          () => (signal) =>
-            Clients.of(gateway, target.host)
-              .notebook(target.notebook)
-              .try(cell, { base_etag: base, code }, { signal, key }),
-        ).pipe(Effect.map(triedOf));
+      return Effect.fnUntraced(function* ({ target, cell, code, base, key }) {
+        const open = yield* RcMap.getOption(sessions, target);
+        const { runtime } = Option.getOrUndefined(open)?.state ?? {};
+
+        if (runtime?.state.status === "ended") {
+          return {
+            _tag: "Halted",
+            message: "The runtime is stopped. Run the cell to start it",
+          } satisfies Tried;
+        }
+
+        return triedOf(
+          yield* runWithRuntime(
+            sessions,
+            target,
+            "mori.cell.try",
+            () => (signal) =>
+              Clients.of(gateway, target.host)
+                .notebook(target.notebook)
+                .try(cell, { base_etag: base, code }, { signal, key }),
+          ),
+        );
+      }, Effect.scoped);
     }),
   ).pipe(Layer.provide(Sessions.layer));
 }

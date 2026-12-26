@@ -32,6 +32,9 @@ const cases = [
   "undone",
   "shared",
   "renamed",
+  "interrupted",
+  "stopped",
+  "peer",
   "reloaded",
   "phone",
   "saved",
@@ -385,6 +388,64 @@ describe.each(Object.keys(engines))("in %s", (engine) => {
         .toBe("66");
     } finally {
       await page.close();
+    }
+  });
+
+  it.each(["Interrupt", "Stop runtime"])("rests after %s", async (what) => {
+    const { page, twice, place } = await open(
+      what === "Interrupt" ? "interrupted" : "stopped",
+    );
+    const tries: Array<string> = [];
+
+    try {
+      await place("rate = 3;");
+      await page.keyboard.type(" for (;;) {}", { delay: 30 });
+      await page.getByText("running…").waitFor();
+      page.on("request", (request) => {
+        if (/\/(try|runtime|start)$/.test(new URL(request.url()).pathname)) {
+          tries.push(new URL(request.url()).pathname);
+        }
+      });
+      await page.getByRole("button", { name: "Runtime", exact: true }).click();
+      await page.getByRole("menuitem", { name: new RegExp(`^${what}`) }).click();
+      await expect.poll(() => mistake(page).innerText()).toContain("stopped");
+      await page.waitForTimeout(1500);
+      // Nobody typed, so nothing goes out and no runtime comes back.
+      expect(tries.filter((path) => path.endsWith("/try"))).toEqual([]);
+      expect(await twice.innerText()).toBe("6");
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("never replaces someone else's code or settings unseen", async () => {
+    const { page, editor, place } = await open("peer");
+    const other = await open("peer");
+
+    try {
+      // A peer's edit reaches the host while a key of mine and ⌘↵ are on their way.
+      await other.place("rate = 3");
+      await place("rate = 3");
+      await other.page.keyboard.type("7");
+      await page.keyboard.type("5");
+      await page.keyboard.press("ControlOrMeta+Enter");
+      await expect
+        .poll(async () => {
+          const [mine, theirs] = await Promise.all([
+            editor.inputValue(),
+            other.editor.inputValue(),
+          ]);
+          const told = await Promise.all(
+            [page, other.page].map((each) =>
+              each.getByText("Someone else changed this code.").count(),
+            ),
+          );
+
+          return mine === theirs || told[0] + told[1] === 1;
+        })
+        .toBe(true);
+    } finally {
+      await Promise.all([page.close(), other.page.close()]);
     }
   });
 

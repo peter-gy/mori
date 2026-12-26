@@ -282,8 +282,7 @@ export const typingOf = (
     return { mistake: null, running };
   }
   const { code, error } = mistake;
-  const other =
-    error.cell === cell.id ? undefined : Snapshot.cell(snapshot, error.cell);
+  const other = error.cell === cell ? undefined : Snapshot.cell(snapshot, error.cell);
 
   return {
     running,
@@ -933,6 +932,17 @@ export const CellContent = NotebookViewDef.fragment(
                 )
                 .children("Use theirs"),
             ),
+        showsCode &&
+          dirty &&
+          typing === undefined &&
+          cell.reversible === true &&
+          !conflict &&
+          !sending &&
+          h.p
+            .key("unrun")
+            .class("nb-mistake")
+            .attr("role", "status")
+            .children("This code has not run. The result is from the version before."),
         showsCode &&
           mistake !== null &&
           !conflict &&

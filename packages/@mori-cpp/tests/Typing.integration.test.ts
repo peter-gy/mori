@@ -121,6 +121,39 @@ Vitest.it("stops code that never ends for the next key", async () => {
   }
 });
 
+Vitest.it.each(["interrupt", "stop"] as const)(
+  "ends a try for good when someone asks for %s",
+  async (what) => {
+    const { living } = await notebook({ rate: "int rate = 3;", twice: "rate * 2" });
+    const endless = living.type("rate", "int rate = 3; for (;;) {}");
+
+    await NodeTimers.setTimeout(150);
+    const start = performance.now();
+
+    await living.client[what]();
+    Vitest.expect(await endless).toEqual({ kind: "stopped", again: false });
+    Vitest.expect(performance.now() - start).toBeLessThan(2000);
+    Vitest.expect(await shown(living, "twice")).toEqual(["succeeded 6"]);
+  },
+);
+
+Vitest.it("closes at once beside a cell that never ends", async () => {
+  const served = await open(implementation, {
+    "notebook.cpp": file({ rate: "int rate = 3;" }),
+  });
+  const living = await served.notebook("notebook.cpp");
+
+  await living.start();
+  const endless = living.type("rate", "int rate = 3; for (;;) {}").catch(() => null);
+
+  await NodeTimers.setTimeout(150);
+  const start = performance.now();
+
+  await served.close();
+  Vitest.expect(performance.now() - start).toBeLessThan(3000);
+  await endless;
+});
+
 Vitest.it(
   "stops code that never ends though nobody types on",
   { timeout: 20_000 },
