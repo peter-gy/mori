@@ -1248,6 +1248,49 @@ describe("mori mcp drives every host type", () => {
     }
   }, 120_000);
 
+  it("keeps a C++ cell's new code only if it works", async () => {
+    const session = await mcp();
+    const notebook = { host: "mori-cpp", notebook: "savings.cpp" };
+    const attempt = (code: string) => ({
+      ...notebook,
+      edit: {
+        kind: "cells",
+        try: true,
+        changes: [{ kind: "replace_cell", cell: { id: "monthly", code } }],
+      },
+    });
+
+    try {
+      await session.call(Schema.Json, "notebook_read", {
+        ...notebook,
+        view: { kind: "cells", cells: ["monthly"] },
+      });
+      const refused = await session.fail(
+        "notebook_edit",
+        attempt("double monthly = ;"),
+      );
+
+      expect(refused.problem.title).toBe("The code does not work");
+      expect(refused.next).toContain("Nothing changed");
+      const broken = await session.fail(
+        "notebook_edit",
+        attempt("double monthly = 5;"),
+      );
+
+      expect(broken.problem.detail).toContain("could not run with it");
+      const edited = await session.call(
+        Schema.Struct({ undo: Schema.Json, run: Schema.Json }),
+        "notebook_edit",
+        attempt("double monthly = 5, rate = 6;"),
+      );
+
+      expect(edited.undo).not.toBeNull();
+      expect(edited.run).not.toBeNull();
+    } finally {
+      await session.close();
+    }
+  }, 60_000);
+
   it("refuses to replace a cell it has not read", async () => {
     const session = await mcp();
     try {

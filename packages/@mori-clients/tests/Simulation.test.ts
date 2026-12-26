@@ -59,6 +59,7 @@ const actions = weighted<World.Action>({
   show: 1,
   reply: 5,
   commit: 2,
+  type: 5,
   emit: 5,
   configure: 2,
   read: 2,

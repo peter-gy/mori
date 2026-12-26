@@ -434,8 +434,7 @@ export const CellContent = NotebookViewDef.fragment(
     const mistake = typing?.mistake ?? null;
     const dirty = draft !== undefined;
     // Code that runs while it is typed is broken most of the time, which is no news.
-    const runsTyped =
-      cell.reversible === true && operations.includes("mori.cell.try") && !conflict;
+    const runsTyped = typing !== undefined && !conflict;
     const took =
       cell.startedAt !== null && cell.completedAt !== null
         ? duration(cell.completedAt - cell.startedAt)
