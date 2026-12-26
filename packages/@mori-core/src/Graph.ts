@@ -53,6 +53,8 @@ export type Range = NonNullable<Diagnostic["range"]>;
 export type Live = {
   readonly kind: "live";
   readonly name: string;
+  /** What the author calls it, for clients to show. */
+  readonly label?: string | undefined;
 } & (
   | {
       readonly value: Schema.Json;

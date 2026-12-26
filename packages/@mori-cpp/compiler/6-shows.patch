@@ -1,0 +1,109 @@
+Shows: results, charts and text among a cell's output
+
+diff --git a/src/rt/os/wasi.c b/src/rt/os/wasi.c
+index febf20363236fa0642ecd1f9a2c1b9e3f746b0d0..50fdfd8186c27e0085f4fca232389361ec87c015 100644
+--- a/src/rt/os/wasi.c
++++ b/src/rt/os/wasi.c
+@@ -54,7 +54,8 @@ __FTL_WASI(sched_yield) uint32_t __wasi_sched_yield(void);
+ 
+ #define __MORI(name) __attribute__((import_module("mori"), import_name(#name)))
+ __MORI(failed) void __mori_host_failed(uint32_t type, uint32_t type_size, uint32_t what, uint32_t what_size);
+-__MORI(shown) void __mori_host_shown(uint32_t bytes, uint32_t size);
++__MORI(shown) uint32_t __mori_host_shown(uint32_t bytes, uint32_t size);
++__MORI(note) void __mori_host_note(uint32_t item, uint32_t bytes, uint32_t size);
+ __MORI(value) void __mori_host_value(uint32_t bytes, uint32_t size);
+ __MORI(size) uint32_t __mori_host_size(uint32_t name, uint32_t size);
+ __MORI(fetch) void __mori_host_fetch(uint32_t into);
+@@ -63,7 +64,8 @@ __MORI(no_function) void __mori_host_no_function(uint32_t number);
+ void __mori_failed(const char* type, long type_size, const char* what, long what_size) {
+   __mori_host_failed((uint32_t)(uintptr_t)type, (uint32_t)type_size, (uint32_t)(uintptr_t)what, (uint32_t)what_size);
+ }
+-void __mori_shown(const char* bytes, long size) { __mori_host_shown((uint32_t)(uintptr_t)bytes, (uint32_t)size); }
++long __mori_shown(const char* bytes, long size) { return __mori_host_shown((uint32_t)(uintptr_t)bytes, (uint32_t)size); }
++void __mori_note(long item, const char* bytes, long size) { __mori_host_note((uint32_t)item, (uint32_t)(uintptr_t)bytes, (uint32_t)size); }
+ void __mori_value(const char* bytes, long size) { __mori_host_value((uint32_t)(uintptr_t)bytes, (uint32_t)size); }
+ long __mori_size(const char* name, long size) { return __mori_host_size((uint32_t)(uintptr_t)name, (uint32_t)size); }
+ void __mori_fetch(char* into) { __mori_host_fetch((uint32_t)(uintptr_t)into); }
+diff --git a/src/rt/prelude/mori.hpp b/src/rt/prelude/mori.hpp
+index 8e08ee802ccf61cab95dd888fb976905e6034f9c..0f9fb30f03a4fda61aced62de50a0620801fb285 100644
+--- a/src/rt/prelude/mori.hpp
++++ b/src/rt/prelude/mori.hpp
+@@ -258,11 +258,75 @@ inline int __mori_read(void (*f)(), long limit) {
+ }
+ inline int __mori_write(void (*f)()) { return __mori_call(f); }
+ template <class T> void __mori_put(const T& v) { __mori_give(__mori_sink, v); }
++// What a cell shows, in the order it does: a word for the kind of thing, then the thing.
++inline long __mori_display(const __mori_out& o) { return __mori_shown(o.bytes.data(), (long)o.bytes.size()); }
++inline long __mori_display(string_view kind, string_view text) {
++  __mori_out o;
++  o.text(kind), o.text(text);
++  return __mori_display(o);
++}
++// A number with its thousands apart, such as 1,004,515.
++inline string group(double value, int digits = 0) {
++  string s = format("{:.{}f}", value, digits);
++  size_t end = s.find('.');
++  if (end == string::npos) end = s.size();
++  if (!isfinite(value)) return s;
++  size_t first = s[0] == '-' ? 1 : 0;
++  for (size_t at = end; at > first + 3;) s.insert(at -= 3, ",");
++  return s;
++}
++// One result with its name, in large type.
++template <class T> void stat(string_view label, const T& value) {
++  __mori_out o;
++  o.text("stat"), o.text(label);
++  if constexpr (__mori_text_like<T>) o.text(string_view(value));
++  else o.text(format("{}", value));
++  __mori_display(o);
++}
++inline void md(string_view text) { __mori_display("md", text); }
++inline void html(string_view text) { __mori_display("html", text); }
++inline void svg(string_view text) { __mori_display("svg", text); }
++// A chart. What follows `plot(...)` with a dot changes the chart just made.
++struct __mori_plot {
++  long __item;
++  const __mori_plot& __say(string_view what, string_view text) const {
++    __mori_out o;
++    o.text(what), o.text(text);
++    __mori_note(__item, o.bytes.data(), (long)o.bytes.size());
++    return *this;
++  }
++  const __mori_plot& xlabel(string_view text) const { return __say("xlabel", text); }
++  const __mori_plot& ylabel(string_view text) const { return __say("ylabel", text); }
++  const __mori_plot& title(string_view text) const { return __say("title", text); }
++  const __mori_plot& bars() const { return __say("mark", "bar"); }
++  const __mori_plot& points() const { return __say("mark", "scatter"); }
++  template <class Y> const __mori_plot& add(const Y& ys, string_view name = "") const {
++    __mori_out o;
++    o.limit = 100000;
++    o.text("series"), o.text(name), __mori_list(o, ys);
++    __mori_note(__item, o.bytes.data(), (long)o.bytes.size());
++    return *this;
++  }
++};
++template <class X, class Y> requires __mori_range<X> && __mori_range<Y> && (!__mori_text_like<Y>)
++__mori_plot plot(const X& xs, const Y& ys, string_view name = "") {
++  __mori_out o;
++  o.limit = 100000;
++  o.text("plot"), o.text(name), __mori_list(o, ys), __mori_list(o, xs);
++  return {__mori_display(o)};
++}
++template <class Y> requires __mori_range<Y>
++__mori_plot plot(const Y& ys, string_view name = "") {
++  __mori_out o;
++  o.limit = 100000;
++  o.text("plot"), o.text(name), __mori_list(o, ys), o.tag('0');
++  return {__mori_display(o)};
++}
+ template <class T> void __mori_show(const T& v) {
+-  if constexpr (!is_base_of_v<ios_base, T>) {
++  if constexpr (!is_base_of_v<ios_base, T> && !is_same_v<T, __mori_plot>) {
+     __mori_out o;
+     o.limit = 1000;
+-    __mori_give(o, v);
+-    __mori_shown(o.bytes.data(), (long)o.bytes.size());
++    o.text("value"), __mori_give(o, v);
++    __mori_display(o);
+   }
+ }

@@ -228,7 +228,7 @@ jobs:
       - name: Run host conformance
         if: matrix.suite == 'conformance'
         run: |
-          for engine in sql compose js lua malloy hurl r; do
+          for engine in sql compose js cpp lua malloy hurl r; do
             echo "::group::$engine"
             python3 scripts/conformance.py "$engine"
             echo "::endgroup::"

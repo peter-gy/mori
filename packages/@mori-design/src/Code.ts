@@ -37,6 +37,7 @@ import type { Lines } from "./highlighter.ts";
 
 /** The languages mori colors. */
 export const Language = Schema.Literals([
+  "cpp",
   "hurl",
   "javascript",
   "lua",
@@ -60,6 +61,7 @@ export function languageOf(language: string): Language {
     case "typescript":
     case "typescriptreact":
       return "javascript";
+    case "cpp":
     case "hurl":
     case "lua":
     case "malloy":

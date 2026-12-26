@@ -1891,18 +1891,19 @@ export const make =
         start: (runtimeId, prepared) =>
           Effect.gen(function* () {
             const forwarded = new Map<string, Forwarded>();
-            const declared: Array<Pick<Bindings.Binding, "id" | "value" | "control">> =
-              [];
+            const declared: Array<Bindings.Declaration> = [];
 
             for (const { child, runtime: started } of prepared.children) {
               for (const binding of child.bindings ? yield* child.bindings : []) {
                 if (binding.runtime_id === started.id && !forwarded.has(binding.id)) {
                   forwarded.set(binding.id, { child, runtime: started.id });
-                  declared.push({
-                    id: binding.id,
-                    value: binding.value,
-                    control: binding.control,
-                  });
+                  const {
+                    runtime_id: _runtime,
+                    revision: _revision,
+                    ...declaration
+                  } = binding;
+
+                  declared.push(declaration);
                 }
               }
             }

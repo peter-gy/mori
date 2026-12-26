@@ -8,7 +8,7 @@
  */
 import * as NodeFs from "node:fs";
 import * as NodeWorker from "node:worker_threads";
-import { Schema } from "effect";
+import { Predicate, Schema } from "effect";
 import * as Messages from "./messages.ts";
 import * as Wasi from "./wasi.ts";
 
@@ -39,8 +39,24 @@ const source = (units: ReadonlyArray<Messages.Unit>) =>
 const decodeDiagnostic = Schema.decodeUnknownOption(
   Schema.fromJsonString(Messages.Diagnostic),
 );
+const decodeExports = Schema.decodeUnknownSync(
+  Schema.Struct({
+    _start: Schema.declare((value): value is () => void => typeof value === "function"),
+    memory: Schema.instanceOf(WebAssembly.Memory),
+  }),
+);
 const decodeFacts = Schema.decodeUnknownSync(Schema.fromJsonString(Messages.Facts));
 const text = (bytes: Uint8Array | undefined) => new TextDecoder().decode(bytes);
+
+/**
+ * The compiler's words under the name of this engine. It is a changed version of FTLC, whose
+ * name and address its own messages carry.
+ */
+const plainly = (message: string) =>
+  message
+    .replace(/^ftlc: /, "")
+    .replaceAll(/\bFTLC's\b/g, "this compiler's")
+    .replaceAll(/\bFTLC\b/g, "this compiler");
 
 const stopped = (message: string): Messages.Refusal => ({
   kind: "refused",
@@ -57,7 +73,6 @@ function compile(
     ["/last", state],
   ]);
   const errors: Array<Uint8Array> = [];
-  let memory: WebAssembly.Memory | undefined;
   const wasi = Wasi.make(
     {
       args: [
@@ -75,45 +90,37 @@ function compile(
       files,
       write: (_stream, bytes) => errors.push(bytes),
     },
-    () => {
-      if (memory === undefined) {
-        throw new Error("The compiler has no memory yet");
-      }
-
-      return memory;
-    },
+    () => memory,
   );
-  const { exports } = new WebAssembly.Instance(
+  const instance = new WebAssembly.Instance(
     compiler,
     Wasi.link(compiler, { wasi_snapshot_preview1: wasi }),
   );
+  const { _start: start, memory } = decodeExports(instance.exports);
   let code = 0;
 
-  if (!(exports.memory instanceof WebAssembly.Memory)) {
-    throw new Error("The compiler exports no memory");
-  }
-  memory = exports.memory;
-
   try {
-    (exports._start as () => void)();
+    start();
   } catch (error) {
-    if (!(error instanceof Wasi.Exit)) {
+    if (!Predicate.isTagged(error, "Exit") || !Predicate.hasProperty(error, "code")) {
       return stopped(`The C++ compiler stopped on this program (${String(error)})`);
     }
-    ({ code } = error);
+    code = Number(error.code);
   }
 
   const lines = text(Buffer.concat(errors)).split("\n");
   const diagnostics = lines.flatMap((line) => {
     const read = decodeDiagnostic(line);
 
-    return read._tag === "Some" ? [read.value] : [];
+    return read._tag === "Some"
+      ? [{ ...read.value, message: plainly(read.value.message) }]
+      : [];
   });
 
   if (code !== 0) {
     return diagnostics.some(({ severity }) => severity === "error")
       ? { kind: "refused", diagnostics }
-      : stopped(`The C++ compiler stopped on this program: ${lines[0] ?? ""}`);
+      : stopped(`The C++ compiler stopped on this program: ${plainly(lines[0] ?? "")}`);
   }
 
   return {

@@ -14,7 +14,9 @@ import * as Transfer from "@mori/core/Transfer";
 import { Effect, Result } from "effect";
 import * as Compiler from "../Compiler.ts";
 import * as Program from "../Program.ts";
-import type * as Reader from "../Reader.ts";
+import * as Reader from "../Reader.ts";
+import type { Task } from "./messages.ts";
+import * as Values from "./values.ts";
 
 const url = new URL("program.ts", import.meta.url);
 
@@ -40,6 +42,21 @@ const same = (
 
     return other?.id === id && other.version === version;
   });
+
+/** An import whose data cannot become a C++ value. */
+const refusal = (message: string): Cells.Done => ({
+  updated: [],
+  result: {
+    status: "failed",
+    name: "TransferError",
+    message,
+    traceback: "TransferError: " + message,
+    range: null,
+  },
+});
+
+const definitionOf = (of: Compiler.Build, name: string) =>
+  of.facts.definitions.find((definition) => definition.name === name);
 
 /** Starts the worker of one runtime, which closing the scope stops. */
 export const launch = (context: Cells.Launch<Reader.Cell>) =>
@@ -89,13 +106,11 @@ export const launch = (context: Cells.Launch<Reader.Cell>) =>
         }
         const before = new Map(units.map(({ id, version }) => [id, version]));
         const after = new Map(planned.units.map(({ id, version }) => [id, version]));
-        const typed = (of: Compiler.Build, name: string) =>
-          of.facts.definitions.find((definition) => definition.name === name);
 
         return next.facts.uses.flatMap(([user, owner, name]) => {
           const from = next.facts.cells[owner]?.id ?? "";
           const id = next.facts.cells[user]?.id ?? "";
-          const [was, is] = [typed(build, name), typed(next, name)];
+          const [was, is] = [definitionOf(build, name), definitionOf(next, name)];
 
           return before.get(from) === after.get(from) ||
             (is?.kind === "variable" && was?.type === is.type)
@@ -195,7 +210,11 @@ export const launch = (context: Cells.Launch<Reader.Cell>) =>
       const run = Effect.fnUntraced(function* (
         execution: Cells.Execution<Reader.Cell>,
       ) {
-        const part = {
+        // The part as the document has it. The compiler's reading of the same code could
+        // put the cells in another order, which would be another program.
+        const part = document.find(
+          ({ id, code }) => id === execution.id && code === execution.code,
+        ) ?? {
           id: execution.id ?? scratch,
           code: execution.code,
           cell: execution.cell,
@@ -207,17 +226,6 @@ export const launch = (context: Cells.Launch<Reader.Cell>) =>
         }
 
         return yield* evaluate(part, execution);
-      });
-
-      const refusal = (message: string): Cells.Done => ({
-        updated: [],
-        result: {
-          status: "failed",
-          name: "TransferError",
-          message,
-          traceback: "TransferError: " + message,
-          range: null,
-        },
       });
 
       /** Declares an import with the type of its data and fills it. */

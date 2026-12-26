@@ -85,6 +85,10 @@ const Value = Schema.Json;
 /** A binding's current value and the identity a client must echo when committing. */
 export const Binding = Schema.Struct({
   id: Id,
+  label: Schema.optionalKey(Schema.NonEmptyString).annotateKey({
+    description:
+      "What the author calls the value, such as `Each month`. Clients show the id without it.",
+  }),
   runtime_id: RuntimeId.annotateKey({
     description: "The runtime that holds the value. A commit names it.",
   }),
@@ -101,6 +105,9 @@ export const Binding = Schema.Struct({
   .check(Schema.makeFilter((binding) => accepts(binding.control, binding.value)))
   .annotate({ identifier: "MoriBinding" });
 export type Binding = typeof Binding.Type;
+
+/** What an engine declares of a binding. The host adds the runtime and the revision. */
+export type Declaration = Pick<Binding, "id" | "label" | "value" | "control">;
 
 /** Replaces a value if the binding still belongs to this runtime and revision. */
 export const Commit = Schema.Struct({

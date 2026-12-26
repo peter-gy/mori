@@ -39,7 +39,7 @@ const noticesPlugin: Vite.Plugin = {
     );
     const notices = [
       [
-        "Python, JavaScript, R, DuckDB and SQLite marks by Devicon",
+        "Python, JavaScript, C++, R, DuckDB and SQLite marks by Devicon",
         "./src/logos/LICENSE-devicon",
       ],
       [

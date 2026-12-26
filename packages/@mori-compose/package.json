@@ -10,6 +10,7 @@
     "@marimo-team/client": "file:../../vendor/client",
     "@mori/clients": "workspace:*",
     "@mori/core": "workspace:*",
+    "@mori/cpp": "workspace:*",
     "@mori/hurl": "workspace:*",
     "@mori/js": "workspace:*",
     "@mori/lua": "workspace:*",

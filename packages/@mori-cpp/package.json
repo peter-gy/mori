@@ -11,6 +11,7 @@
     "@mori/design": "workspace:*",
     "@mori/protocol": "workspace:*",
     "@mori/relations": "workspace:*",
-    "effect": "4.2.1"
+    "effect": "4.2.1",
+    "marked": "18.3.0"
   }
 }

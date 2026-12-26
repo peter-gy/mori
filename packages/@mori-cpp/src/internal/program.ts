@@ -16,10 +16,10 @@ import * as NodeWorker from "node:worker_threads";
 import * as Console from "@mori/core/Console";
 import * as Messages from "@mori/core/WorkerMessages";
 import * as Table from "@mori/core/Table";
-import { present as presentTable } from "@mori/relations/Html";
-import { Result, Schema } from "effect";
+import { Data, Predicate, Result, Schema } from "effect";
 import * as Builds from "./messages.ts";
 import { Task } from "./messages.ts";
+import * as Display from "./display.ts";
 import * as Values from "./values.ts";
 import * as Wasi from "./wasi.ts";
 
@@ -63,16 +63,11 @@ interface Program {
 }
 
 /** The program did something that C++ leaves undefined, at a place the compiler knows. */
-class Failure extends Error {
+class Fault extends Data.TaggedError("Fault")<{
+  readonly message: string;
   readonly cell: string | null;
   readonly line: number | null;
-
-  constructor(message: string, cell: string | null = null, line: number | null = null) {
-    super(message);
-    this.cell = cell;
-    this.line = line;
-  }
-}
+}> {}
 
 const decoder = new TextDecoder();
 
@@ -85,10 +80,16 @@ const live = new Map<string, Live>();
 /** Cells whose names the runtime took back. Their values go when the next cell runs. */
 const forgotten = new Set<string>();
 const revisions = new Map<string, { executionId: string; update: number }>();
-/** What the running cell reported: the value it showed, or what it threw. */
-let shown: Values.Value | null = null;
-let value: Values.Value | null = null;
-let thrown: { readonly type: string; readonly what: string } | null = null;
+/** What the running cell reported: the things it showed, and what it threw. */
+interface Report {
+  shown: Array<Display.Item>;
+  thrown: { readonly type: string; readonly what: string } | null;
+  value: Values.Value | null;
+}
+
+const said: Report = { shown: [], thrown: null, value: null };
+/** What the cell that just ran threw. The program fills it in while it runs. */
+const lastThrown = () => said.thrown;
 
 /** The execution that runs, which its output belongs to. */
 interface Context extends Console.Execution {
@@ -104,7 +105,11 @@ const halted = ({ run, epoch }: Pick<Context, "run" | "epoch">) =>
   cancelled.has(run);
 
 /** Thrown through a program that prints after it was asked to stop. */
-class Stopped extends Error {}
+class Stopped extends Data.TaggedError("Stopped") {}
+
+/** A copy of a piece of the program's memory. */
+const taken = (at: number, size: number) =>
+  new Uint8Array(memory.buffer).slice(at >>> 0, (at >>> 0) + (size >>> 0));
 
 const text = (at: number, size: number) =>
   decoder.decode(
@@ -150,18 +155,16 @@ const host = {
   fetch: (into: number) => {
     new Uint8Array(memory.buffer).set(offered, into >>> 0);
   },
-  shown: (at: number, size: number) => {
-    shown = Values.read(
-      new Uint8Array(memory.buffer).slice(at >>> 0, (at >>> 0) + size),
-    );
+  shown: (at: number, size: number) =>
+    said.shown.push(Display.read(taken(at, size))) - 1,
+  note: (item: number, at: number, size: number) => {
+    Display.note(said.shown[item], taken(at, size));
   },
   value: (at: number, size: number) => {
-    value = Values.read(
-      new Uint8Array(memory.buffer).slice(at >>> 0, (at >>> 0) + size),
-    );
+    said.value = Values.read(taken(at, size));
   },
   failed: (typeAt: number, typeSize: number, at: number, size: number) => {
-    thrown = { type: text(typeAt, typeSize), what: text(at, size) };
+    said.thrown = { type: text(typeAt, typeSize), what: text(at, size) };
   },
   fault: (at: number, size: number) => {
     const {
@@ -172,18 +175,21 @@ const host = {
       text(at, size),
     )?.groups ?? {};
 
-    throw new Failure(
-      Values.fault(what),
+    throw new Fault({
+      message: Values.fault(what),
       cell,
-      line === undefined ? null : Number(line),
-    );
+      line: line === undefined ? null : Number(line),
+    });
   },
   no_function: (number: number) => {
-    throw new Failure(
-      number === 0
-        ? "The cell called a null function pointer"
-        : "The cell called a function that no longer exists, because the cell that defined it has changed",
-    );
+    throw new Fault({
+      message:
+        number === 0
+          ? "The cell called a null function pointer"
+          : "The cell called a function that no longer exists, because the cell that defined it has changed",
+      cell: null,
+      line: null,
+    });
   },
 };
 
@@ -314,7 +320,7 @@ function drop(ids: ReadonlySet<string>) {
     } catch (error) {
       // A destructor that fails is not called again. What it left behind stays in the heap.
       restore({ memory: copy, size });
-      if (error instanceof Stopped) {
+      if (Predicate.isTagged(error, "Stopped")) {
         throw error;
       }
     }
@@ -337,45 +343,51 @@ function adopt(next: Builds.Build, nextVersions: ReadonlyMap<string, string>) {
   program = instantiate(next);
 }
 
+const isFault = Schema.is(Schema.instanceOf(Fault));
+const isExit = Schema.is(Schema.instanceOf(Wasi.Exit));
+
+/** What the engine's own errors mean, by a pattern each JavaScript engine's text matches. */
+const causes = [
+  [
+    /stack|recursion/i,
+    "Stack overflow",
+    "The cell called functions too deeply, as endless recursion does",
+  ],
+  [
+    /out of bounds|out-of-bounds/i,
+    "Invalid memory access",
+    "The cell read or wrote memory that the program does not have",
+  ],
+  [
+    /divi(?:de|sion) by zero/i,
+    "Division by zero",
+    "The cell divided a whole number by zero",
+  ],
+  [/unreachable/i, "Aborted", "The cell ended the program, as abort() does"],
+] as const;
+
+/** What the runtime's own exit code for a failed allocation is. */
+const outOfMemory = 134;
+
 /** What a program that ended by itself did, in words for the person who wrote it. */
-function explain(error: unknown): { readonly name: string; readonly message: string } {
-  if (error instanceof Failure) {
-    return { name: "Runtime error", message: error.message };
-  }
-  if (error instanceof Wasi.Exit && error.code === 134) {
-    return {
-      name: "Out of memory",
-      message: "The cell needs more memory than the 2 GiB a program can have",
-    };
-  }
-  if (error instanceof Wasi.Exit) {
-    return { name: "Exit", message: error.message };
-  }
-  const message = error instanceof Error ? error.message : String(error);
+function explain(error: unknown) {
+  const message = Predicate.isError(error) ? error.message : String(error);
 
-  if (error instanceof RangeError || /stack|recursion/i.test(message)) {
-    return {
-      name: "Stack overflow",
-      message: "The cell called functions too deeply, as endless recursion does",
-    };
+  if (isFault(error)) {
+    return { name: "Runtime error", message };
   }
-  if (/out of bounds|out-of-bounds/i.test(message)) {
-    return {
-      name: "Invalid memory access",
-      message: "The cell read or wrote memory that the program does not have",
-    };
+  if (isExit(error)) {
+    return error.code === outOfMemory
+      ? {
+          name: "Out of memory",
+          message: "The cell needs more memory than the 2 GiB a program can have",
+        }
+      : { name: "Exit", message };
   }
-  if (/divide by zero|division by zero/i.test(message)) {
-    return {
-      name: "Division by zero",
-      message: "The cell divided a whole number by zero",
-    };
-  }
-  if (/unreachable/i.test(message)) {
-    return { name: "Aborted", message: "The cell ended the program, as abort() does" };
-  }
+  const [, name = "Error", meaning = message] =
+    causes.find(([pattern]) => pattern.test(message)) ?? [];
 
-  return { name: "Error", message };
+  return { name, message: meaning };
 }
 
 const failed = (
@@ -401,7 +413,7 @@ function variable(name: string, limit: number): Values.Value | null {
   if (found?.read === undefined || owner === undefined || !live.has(owner)) {
     return null;
   }
-  value = null;
+  said.value = null;
   try {
     program?.read(BigInt(found.read), BigInt(limit));
   } catch (error) {
@@ -412,7 +424,7 @@ function variable(name: string, limit: number): Values.Value | null {
     return { kind: "refused", what: "unreadable", reason: explain(error).message };
   }
 
-  return value;
+  return said.value;
 }
 
 /** Puts `bytes` into the variable `name`, which its cell declared for that. */
@@ -423,20 +435,6 @@ function fill(name: string, bytes: Uint8Array): void {
     offered = bytes;
     program?.write(BigInt(found.write));
   }
-}
-
-/** What a cell shows: a table that can be paged, or text. */
-function present(from: Values.Value | null) {
-  if (from === null) {
-    return { output: null };
-  }
-  if (from.kind === "table") {
-    return presentTable(Values.columns(from), from.rows);
-  }
-
-  return {
-    output: { mimetype: "text/plain", data: Values.describe(from, 10_000) },
-  };
 }
 
 const decodeTask = Schema.decodeUnknownSync(Schema.fromJsonString(Task));
@@ -460,8 +458,8 @@ function evaluate(request: typeof Messages.Run.Type): Messages.Result {
   const nextVersions = next === null ? versions : new Map(next.versions);
 
   current = context;
-  shown = null;
-  thrown = null;
+  said.shown = [];
+  said.thrown = null;
   try {
     drop(
       new Set([
@@ -498,17 +496,14 @@ function evaluate(request: typeof Messages.Run.Type): Messages.Result {
     if (status !== 0) {
       restore({ memory: copy, size });
 
-      return failed(
-        thrown === null || thrown.type === ""
-          ? "Exception"
-          : Values.className(thrown.type),
-        thrown === null || thrown.type === ""
-          ? "The cell threw a value of a type that cannot be shown"
-          : thrown.what,
-      );
+      const thrown = lastThrown();
+
+      return thrown === null || thrown.type === ""
+        ? failed("Exception", "The cell threw a value of a type that cannot be shown")
+        : failed(Values.className(thrown.type), thrown.what);
     }
     live.set(task.cell, { version });
-    const shownNow = present(shown);
+    const shownNow = Display.output(said.shown);
     const variables = request.outputs.flatMap((name) => {
       const definition = build?.facts.definitions.find((item) => item.name === name);
 
@@ -535,7 +530,7 @@ function evaluate(request: typeof Messages.Run.Type): Messages.Result {
 
     return { status: "succeeded", ...shownNow, variables };
   } catch (error) {
-    if (!(error instanceof Stopped)) {
+    if (!Predicate.isTagged(error, "Stopped")) {
       try {
         program?.flush();
       } catch {
@@ -545,13 +540,12 @@ function evaluate(request: typeof Messages.Run.Type): Messages.Result {
     if (build !== null) {
       restore({ memory: copy, size });
     }
-    if (error instanceof Stopped) {
+    if (Predicate.isTagged(error, "Stopped")) {
       return { status: "cancelled" };
     }
     const { name, message } = explain(error);
     // A function of another cell can fail here, and its line means nothing in this one.
-    const here =
-      error instanceof Failure && error.cell === task.cell ? error.line : null;
+    const here = isFault(error) && error.cell === task.cell ? error.line : null;
 
     return failed(name, message, here);
   } finally {

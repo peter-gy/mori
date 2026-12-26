@@ -1,0 +1,159 @@
+/** What stays and what goes when cells run again, change, or never end. */
+import * as Vitest from "@effect/vitest";
+import type { Notebook } from "@mori/core/testing/Served";
+import { cellFile, open, result, until } from "@mori/core/testing/Served";
+import { Effect } from "effect";
+import * as Compiler from "../src/Compiler.ts";
+import { implementation } from "../src/host.ts";
+
+const file = cellFile("//");
+
+const start = async (cells: Readonly<Record<string, string>>) => {
+  const served = await open(implementation, { "notebook.cpp": file(cells) });
+  const notebook = await served.notebook("notebook.cpp");
+
+  await notebook.start();
+
+  return { ...served, notebook };
+};
+
+const shown = async (notebook: Notebook, id: string) =>
+  result(await notebook.state(), id).output?.data;
+
+Vitest.describe("the memory of a C++ notebook", () => {
+  Vitest.it("ends an endless loop and keeps every other value", async () => {
+    const { host, notebook, close } = await start({
+      made: 'map<string, int> ages = {{"ada", 36}};\nint* age = &ages["ada"];',
+      loop: "volatile int spin = 0;\nwhile (true) spin = spin + 1;",
+      look: "*age + 1",
+    });
+
+    try {
+      await notebook.run("made", "look");
+      const runtime = (await notebook.runtime())?.id;
+      const made = result(await notebook.state(), "made").execution?.id;
+      const looping = notebook.run("loop");
+      const handle = await Effect.runPromise(host.notebook(notebook.id));
+
+      await until(
+        async () => (await notebook.state()).execution?.id !== undefined || true,
+      );
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      await Effect.runPromise(handle.interrupt("stop"));
+      Vitest.expect((await looping).state).toMatchObject({
+        outcome: { kind: "cancelled" },
+      });
+      await notebook.replace("look", "*age + 2");
+      await notebook.run("look");
+      Vitest.expect(await shown(notebook, "look")).toBe("38");
+      // The runtime went on, and nothing ran again for it.
+      Vitest.expect((await notebook.runtime())?.id).toBe(runtime);
+      Vitest.expect(result(await notebook.state(), "made").execution?.id).toBe(made);
+    } finally {
+      await close();
+    }
+  });
+
+  Vitest.it("compiles nothing for a step of a slider", async () => {
+    const { host, notebook, close } = await start({
+      both: 'auto side = slider("Side", 0, 100);\nside * side',
+      reads: "side + 1",
+    });
+
+    try {
+      await notebook.run("both", "reads");
+      Vitest.expect(await shown(notebook, "both")).toBe("2500");
+      const runtime = await notebook.runtime();
+      const before = Compiler.compiled();
+
+      for (const [revision, value] of [10, 20, 30].entries()) {
+        await Effect.runPromise(
+          host.commitBinding({
+            key: `step-${value}`,
+            notebookId: notebook.id,
+            body: { id: "side", runtime_id: runtime?.id ?? "", revision, value },
+          }),
+        );
+        // The cell that declares the slider also reads it, so it runs again too.
+        await until(
+          async () =>
+            (await shown(notebook, "both")) === String(value * value) &&
+            (await shown(notebook, "reads")) === String(value + 1),
+        );
+      }
+      Vitest.expect(Compiler.compiled()).toBe(before);
+    } finally {
+      await close();
+    }
+  });
+
+  Vitest.it("destroys what a cell made before it runs again", async () => {
+    const { notebook, close } = await start({
+      live: "int alive = 0;\nint* count = &alive;",
+      made: `struct Counted { int* n; Counted(int* n) : n(n) { ++*n; } ~Counted() { --*n; } };
+vector<unique_ptr<Counted>> many;
+for (int i = 0; i < 1000; i++) many.push_back(make_unique<Counted>(count));
+string text(1'000'000, 'x');`,
+      left: "tuple{alive, many.size()}",
+    });
+
+    try {
+      await notebook.run("live", "made", "left");
+      for (let turn = 0; turn < 20; turn++) {
+        await notebook.run("made");
+      }
+      await notebook.run("left");
+      Vitest.expect(await shown(notebook, "left")).toBe("{1000, 1000}");
+    } finally {
+      await close();
+    }
+  });
+
+  Vitest.it("follows a type that another cell changes", async () => {
+    const { notebook, close } = await start({
+      // The order on the page is not the order of the program.
+      sum: "p.x + 1",
+      point: "Point p{2};",
+      type: "struct Point { int x; };",
+      macro: "#define TWICE(v) ((v) * 2)",
+      uses: "TWICE(p.x)",
+    });
+
+    try {
+      await notebook.run("type", "macro");
+      Vitest.expect(await shown(notebook, "sum")).toBe("3");
+      Vitest.expect(await shown(notebook, "uses")).toBe("4");
+
+      await notebook.replace("type", "struct Point { double x; double y = 5; };");
+      await notebook.run("type");
+      const state = await notebook.state();
+
+      Vitest.expect(result(state, "point").variables).toMatchObject([
+        { name: "p", type: "Point", preview: "{.x = 2, .y = 5}" },
+      ]);
+      Vitest.expect(result(state, "sum").output?.data).toBe("3");
+    } finally {
+      await close();
+    }
+  });
+
+  Vitest.it("leaves the others alone when one cell does not compile", async () => {
+    const { notebook, close } = await start({
+      base: "int x = 5;",
+      broken: "int y = x +;",
+      needs: "y + 1",
+      fine: "x + 1",
+    });
+
+    try {
+      await notebook.run("base", "broken", "fine");
+      const state = await notebook.state();
+
+      Vitest.expect(result(state, "fine").output?.data).toBe("6");
+      Vitest.expect(result(state, "broken").outcome).toMatchObject({ kind: "failed" });
+      Vitest.expect(result(state, "needs").outcome).toMatchObject({ kind: "skipped" });
+    } finally {
+      await close();
+    }
+  });
+});

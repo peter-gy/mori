@@ -18,6 +18,7 @@
     "@mori/clients": "workspace:*",
     "@mori/compose": "workspace:*",
     "@mori/core": "workspace:*",
+    "@mori/cpp": "workspace:*",
     "@mori/gateway": "workspace:*",
     "@mori/hurl": "workspace:*",
     "@mori/js": "workspace:*",
