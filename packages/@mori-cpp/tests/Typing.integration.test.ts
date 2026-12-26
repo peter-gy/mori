@@ -6,6 +6,7 @@ import type { Notebook } from "@mori/core/testing/Served";
 import * as Protocol from "@mori/core/Protocol";
 import { Effect } from "effect";
 import { implementation } from "../src/host.ts";
+import { random } from "./snippets.ts";
 
 const file = cellFile("//");
 
@@ -252,3 +253,53 @@ Vitest.it("ends the run of an earlier key and does not lose its readers", async 
     { timeout: 20_000 },
   );
 });
+
+Vitest.it.each([1, 3, 7])(
+  "answers everything when tries, edits and runs come at once, seed %i",
+  { timeout: 40_000 },
+  async (seed) => {
+    const next = random(seed);
+    const { living } = await notebook({
+      rate: "double rate = 3;\nrate",
+      twice: "rate * 2",
+    });
+    const asked: Array<Promise<unknown>> = [];
+    const log: Array<string> = [];
+    /** Asks for something, which has to come to an end one way or another. */
+    const ask = (what: string, answer: Promise<unknown>) => {
+      log.push(what);
+      asked.push(
+        Promise.race([
+          answer.catch(() => null),
+          NodeTimers.setTimeout(8000).then(() => {
+            throw new Error(
+              `No answer to "${what}" after ${log.slice(-12).join(", ")}`,
+            );
+          }),
+        ]),
+      );
+    };
+
+    for (let turn = 0; turn < 120; turn++) {
+      const value = next(50);
+      const code = `double rate = ${value}${next(3) === 0 ? " oh" : ""};\nrate`;
+
+      switch (next(5)) {
+        case 0:
+          ask("run twice", living.run("twice"));
+          break;
+        case 1:
+          ask(
+            `edit and run ${code}`,
+            living.replace("rate", code).then(() => living.run("rate")),
+          );
+          break;
+        default:
+          ask(`try ${code}`, living.press("rate", code));
+      }
+      await NodeTimers.setTimeout(next(3) * next(40));
+    }
+    await Promise.all(asked);
+    Vitest.expect(log).toHaveLength(120);
+  },
+);

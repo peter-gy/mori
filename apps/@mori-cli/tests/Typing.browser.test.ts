@@ -258,7 +258,7 @@ describe.each(Object.keys(engines))("in %s", (engine) => {
   });
 
   it("runs a cell as it is when someone asks right after a key", async () => {
-    const { page, cell, twice, place } = await open("forced");
+    const { page, cell, editor, twice, place } = await open("forced");
 
     try {
       await place("rate = 3");
@@ -266,6 +266,8 @@ describe.each(Object.keys(engines))("in %s", (engine) => {
       await page.keyboard.press("ControlOrMeta+Enter");
       await expect.poll(() => twice.innerText()).toBe("70");
       await expect.poll(() => page.getByText("changed elsewhere").count()).toBe(0);
+      // The cell takes no typing while its code goes out whole.
+      await expect.poll(() => editor.isEditable()).toBe(true);
       await page.keyboard.type(" oh");
       await page.keyboard.press("ControlOrMeta+Enter");
       await cell("rate").locator(".nb-error").waitFor();
@@ -294,7 +296,9 @@ describe.each(Object.keys(engines))("in %s", (engine) => {
   });
 
   it("overwrites nobody when two people type in one cell", async () => {
-    const [mine, theirs] = await Promise.all([open("shared"), open("shared")]);
+    // The first one runs the notebook, and the second one finds it run.
+    const mine = await open("shared");
+    const theirs = await open("shared");
 
     try {
       await mine.place("rate = 3");

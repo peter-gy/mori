@@ -8,15 +8,16 @@
  * otherwise evaluates the cell again.
  *
  * @covers packages/@mori-core/src/internal/cells.ts#free 345b1e76a625b05a
- * @covers packages/@mori-core/src/internal/cells.ts#giveUp 2bb122dbf488c9b7
+ * @covers packages/@mori-core/src/internal/cells.ts#giveUp ccf3668f1a1a55e6
  * @covers packages/@mori-core/src/internal/cells.ts#takeOver 27134f28925f1d37
- * @covers packages/@mori-core/src/internal/cells.ts#attempt 69a4e4a739ec44cc
+ * @covers packages/@mori-core/src/internal/cells.ts#attempt 090f0362fc149d9a
  * @covers packages/@mori-core/src/internal/cells.ts#rehearse d5f2726fb97f234f
  * @covers packages/@mori-core/src/internal/cells.ts#assign 784a236c501af7ba
  * @bounds one cell that reads one slider, two moves of it, two trials
  * @omits how the session tries a cell, which `WorkerTrial` checks, and what a client reads meanwhile, which waits as a move of the slider does
  * @mutation assignsDuringTrial movedValueStays the wait in `assign`, so a trial that is taken back takes the slider's value with it
  * @mutation waitsForTrial movedValueArrives the end of a trial that keeps others waiting, so one that never ends stops the slider for good
+ * @mutation trustsTheStop movedValueArrives the second look in `giveUp`, so a cell that ends as it is asked to stop holds the namespace for good
  * @mutation takesAnyTrial trialShowsItsOwnValues the comparison in `takeOver`, so a cell shows what came of a value that has changed
  * @mutation keepsNothing codeRunsOnce the trial, so the run evaluates the cell a second time
  * @module
@@ -26,6 +27,7 @@ const variant = "none" as
   | "assignsDuringTrial"
   | "waitsForTrial"
   | "takesAnyTrial"
+  | "trustsTheStop"
   | "keepsNothing";
 
 type Value = 0 | 1 | 2;
@@ -39,6 +41,8 @@ let held: Value = 0;
 let waits = false;
 /** The trial, with the value it ran with. A trial taken back restores that value. */
 let trial: "none" | "running" | "done" = "none";
+/** Whether the running cell was asked to stop, which it can be too late to hear. */
+let stopping = false;
 let triedWith: Value = 0;
 let trials = 0;
 /** Whether the run of the code that was tried waits, and whether its readers' run does. */
@@ -73,6 +77,7 @@ export const begin = () => {
   if (trial === "none" && !queued && !stale && trials < 2) {
     trials += 1;
     trial = "running";
+    stopping = false;
     triedWith = held;
   }
 };
@@ -82,7 +87,7 @@ const takeBack = () => {
   held = triedWith;
 };
 
-/** The cell ends by itself, which one that loops forever never does. */
+/** The cell ends by itself, which one that loops forever never does. It may have been asked to. */
 export const finish = (fits: boolean) => {
   if (trial !== "running") {
     return;
@@ -94,16 +99,28 @@ export const finish = (fits: boolean) => {
   }
 };
 
-/** `free` loses patience, and `giveUp` ends or takes back the trial. @fair */
+/** The session lets go of a cell that was asked to stop. @fair */
+export const stopped = () => {
+  if (trial === "running" && stopping) {
+    takeBack();
+  }
+};
+
+/** `free` loses patience, and `giveUp` asks the cell to stop, or takes back what it did. @fair */
 export const giveUp = () => {
-  if (waits && trial !== "none" && variant !== "waitsForTrial") {
+  if (!waits || variant === "waitsForTrial") {
+    return;
+  }
+  if (trial === "running") {
+    stopping = true;
+  } else if (trial === "done" && !(stopping && variant === "trustsTheStop")) {
     takeBack();
   }
 };
 
 /** The notebook takes the code of a trial that fits, and queues its run. @fair */
 export const accept = () => {
-  if (trial === "done" && !queued && code < trials) {
+  if (trial === "done" && !stopping && !queued && code < trials) {
     code = trials;
     queued = true;
   }
@@ -111,7 +128,7 @@ export const accept = () => {
 
 /** The notebook finds that someone changed the cell, and drops the trial. */
 export const drop = () => {
-  if (trial === "done" && !queued) {
+  if (trial === "done" && !stopping && !queued) {
     takeBack();
   }
 };

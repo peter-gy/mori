@@ -381,7 +381,7 @@ export const seen = <Error, Settings>(
   ) {
     return {
       ...lane,
-      lost: [],
+      lost: lane.lost.filter((each) => each !== code),
       behind: false,
       theirs: null,
       // The answer that says so can come later or never.

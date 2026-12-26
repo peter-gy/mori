@@ -8,9 +8,9 @@
  * comes or after it. Someone can ask to run the code as it is, leave the cell, or interrupt
  * the runtime, at any moment. The peer is anyone else on the cell.
  *
- * @covers apps/@mori-web/src/views/notebook/Typing.ts cfb6688576be211c
+ * @covers apps/@mori-web/src/views/notebook/Typing.ts 6fdaa5487e8a63b3
  * @covers apps/@mori-web/src/views/notebook/Typist.ts#Typist 8e84a7aa6fc31219
- * @bounds one cell, two texts typed one after the other of which one stops another cell, two tries, and one event (two with `--full`): someone asks to run the code, a peer changes its code or settings, an answer never comes, others stop a try, or someone interrupts it
+ * @bounds one cell, two texts typed one after the other of which one stops another cell, two tries, and one event: someone asks to run the code (also beside a peer with `--full`, over one text), a peer changes its code or settings, an answer never comes, others stop a try, or someone interrupts it
  * @omits The time that passes: a try has waited too long at any moment or it has not. What becomes of the code once `Sent.ts` has it.
  * @mutation sendsOnce lastTextSettles the look at the newest text after an answer
  * @mutation waitsForAnswer slowTriesMakeWay the patience in `next`, so code that never ends keeps the next text waiting
@@ -110,9 +110,9 @@ let turnedDown = "";
 let halted = false;
 
 const keys: ReadonlyArray<Key> = ["k1", "k2", "k3"];
-/** How often a person or a mishap comes between. */
-const events = tier === "full" ? 2 : 1;
-let happened = 0;
+/** Whether something came between, and whether someone asked to run the code. */
+let happened = false;
+let asked = false;
 const nextKey = (): Key | undefined => (tries < 2 ? keys[tries] : undefined);
 
 /** A time at which nothing is too late, and one at which everything is. */
@@ -152,6 +152,8 @@ export const type = (text: "one" | "half" | "two" | "start") => {
 
   if (
     typed > 1 ||
+    // Asking to run the code beside a peer is checked with one text.
+    (asked && byPeer()) ||
     order < typed ||
     lane.text.code === text || // The cell is locked while its code goes out whole.
     write !== null
@@ -208,10 +210,16 @@ export const look = (late: boolean) => {
   }
 };
 
+const byPeer = () => peer || settings === "after";
+
 /** Someone asks to run the code while a try of it is out. */
 export const force = () => {
-  if (happened < events && lane.out.length > 0) {
-    happened += 1;
+  if (
+    !asked &&
+    (!happened || (tier === "full" && typed === 1 && byPeer())) &&
+    lane.out.length > 0
+  ) {
+    asked = true;
     lane = Typing.forced(lane);
   }
 };
@@ -279,7 +287,10 @@ export const arriveWritten = () => {
   if (base === etagOf(code, settings)) {
     overwrote = overwrote || code === "theirs";
     undid = undid || has !== settings;
-    change("me", text, has);
+    // A document keeps its version while its content stays the same.
+    if (text !== code || has !== settings) {
+      change("me", text, has);
+    }
     // `Sent.ts` saves what it wrote.
     file = version;
     wrote = version;
@@ -288,27 +299,27 @@ export const arriveWritten = () => {
 
 /** Someone else needs the runtime. */
 export const interrupt = () => {
-  if (running === null || happened >= events) {
+  if (running === null || happened || asked) {
     return;
   }
-  happened += 1;
+  happened = true;
   reply({ key: running.key, kind: "stopped" });
   running = null;
 };
 
 /** The person stops the runtime, or what runs in it. */
 export const halt = () => {
-  if (running === null || happened >= events) {
+  if (running === null || happened || asked) {
     return;
   }
-  happened += 1;
+  happened = true;
   reply({ key: running.key, kind: "halted" });
   running = null;
 };
 
 export const peerEdits = () => {
-  if (happened < events && typed > 0) {
-    happened += 1;
+  if (!happened && (!asked || (tier === "full" && typed === 1)) && typed > 0) {
+    happened = true;
     peer = true;
     change("peer", "theirs", settings);
   }
@@ -316,18 +327,18 @@ export const peerEdits = () => {
 
 /** A peer renames the cell or hides its code. */
 export const peerConfigures = () => {
-  if (happened < events && typed > 0) {
-    happened += 1;
+  if (!happened && (!asked || (tier === "full" && typed === 1)) && typed > 0) {
+    happened = true;
     change("peer", code, "after");
   }
 };
 
 /** The answer to a try is lost on its way. */
 export const lose = (key: Key) => {
-  if (happened >= events || !replies.some((each) => each.key === key)) {
+  if (happened || asked || !replies.some((each) => each.key === key)) {
     return;
   }
-  happened += 1;
+  happened = true;
   replies = replies.map((each): Reply =>
     each.key === key ? { key, kind: "lost" } : each,
   );

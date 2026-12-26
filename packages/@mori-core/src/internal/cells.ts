@@ -64,6 +64,8 @@ interface Trial {
   result: Cells.Result | null;
   /** How long that took, in milliseconds. */
   took: number;
+  /** Done once the session let go of it, whatever came of it. */
+  readonly ended: Deferred.Deferred<void>;
   /** Done once a run took it over or it was taken back. */
   readonly settled: Deferred.Deferred<void>;
 }
@@ -260,9 +262,14 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
           return Effect.void;
         }
         if (trial.result === null) {
+          // It can succeed in the moment it is asked to stop, and waits to be taken back
+          // then.
           return Effect.andThen(
             runtime.session?.interrupt ?? Effect.void,
-            Deferred.await(trial.settled),
+            Effect.andThen(
+              Deferred.await(trial.ended),
+              Effect.suspend(() => giveUp(runtime, trial)),
+            ),
           );
         }
 
@@ -873,6 +880,7 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
         console: [],
         result: null,
         took: 0,
+        ended: Deferred.makeUnsafe<void>(),
         settled: Deferred.makeUnsafe<void>(),
       };
 
@@ -892,9 +900,19 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
         )
         .pipe(
           Effect.onExit((exit) =>
-            Exit.isSuccess(exit) && exit.value.result.status === "succeeded"
-              ? Effect.void
-              : settle(runtime, trial),
+            Effect.suspend(() => {
+              // Whoever gives up the trial looks at it in the same step.
+              if (Exit.isSuccess(exit) && exit.value.result.status === "succeeded") {
+                trial.result = exit.value.result;
+                trial.took = performance.now() - began;
+                Deferred.doneUnsafe(trial.ended, Exit.void);
+
+                return Effect.void;
+              }
+              Deferred.doneUnsafe(trial.ended, Exit.void);
+
+              return settle(runtime, trial);
+            }),
           ),
         );
 
@@ -914,9 +932,6 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
             },
           });
         case "succeeded":
-          trial.result = result;
-          trial.took = performance.now() - began;
-
           return Backend.Rehearsed.Fits({ drop: giveUp(runtime, trial) });
       }
     });
