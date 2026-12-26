@@ -2904,6 +2904,8 @@ it("manages a notebook from the launcher and workspace menus", async () => {
       .getByText(/app settings/)
       .waitFor();
     await dialog.getByRole("button", { name: "Cancel" }).click();
+    // It keeps its form until it has left, and the next dialog has one of its own.
+    await dialog.waitFor({ state: "hidden" });
     expect(await NodeFs.readdir(files)).not.toContain("named-settings-copy.js");
 
     await host
