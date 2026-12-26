@@ -30,8 +30,8 @@ const Options = Schema.Struct({
   ylabel: Schema.optionalKey(Schema.String),
   width: Schema.optionalKey(Schema.Number),
   height: Schema.optionalKey(Schema.Number),
-  /** The values between which the y axis runs, instead of the ones that fit. */
-  domain: Schema.optionalKey(Schema.Tuple([Schema.Finite, Schema.Finite])),
+  /** The least and the greatest value that the y axis has to show, instead of its own. */
+  extent: Schema.optionalKey(Schema.Tuple([Schema.Finite, Schema.Finite])),
   /** Labels for the series, by column name. */
   labels: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
 });
@@ -399,6 +399,8 @@ export interface Drawn {
     readonly high: number;
     readonly bottom: number;
     readonly top: number;
+    /** The least and the greatest value it was made for, which make the same axis again. */
+    readonly extent: readonly [number, number];
   };
 }
 
@@ -415,10 +417,10 @@ export interface Data {
   readonly ylabel?: string;
 }
 
-/** Draws a chart from data, on the y axis `domain` when one is given. */
+/** Draws a chart from data, on the y axis that `extent` makes when it is given. */
 export function chart(
   { mark, x, series, title, xlabel, ylabel }: Data,
-  domain?: readonly [number, number],
+  extent?: readonly [number, number],
 ): Drawn {
   const [first, ...rest] = series.map((_, at) => `y${at}`);
 
@@ -436,7 +438,7 @@ export function chart(
       ...(title !== undefined && { title }),
       ...(xlabel !== undefined && { xlabel }),
       ...(ylabel !== undefined && { ylabel }),
-      ...(domain !== undefined && { domain }),
+      ...(extent !== undefined && { extent }),
     },
   );
 }
@@ -452,10 +454,11 @@ function drawBars(rows: unknown, options: unknown): Drawn {
   const values = decoded.rows.flatMap((row) =>
     columns.flatMap((column) => numberOf(row[column]) ?? []),
   );
-  const scaleTicks = ticks(
-    ...(decoded.options.domain ?? [Math.min(0, ...values), Math.max(0, ...values)]),
-  );
-  const axis = axisOf(scaleTicks, area);
+  const extent =
+    decoded.options.extent ??
+    ([Math.min(0, ...values), Math.max(0, ...values)] as const);
+  const scaleTicks = ticks(...extent);
+  const axis = axisOf(scaleTicks, extent, area);
   const y = linear(axis.low, axis.high, axis.bottom, axis.top);
   const band = (area.right - area.left) / Math.max(1, decoded.rows.length);
   const gap = Math.min(12, band * 0.2);
@@ -555,8 +558,13 @@ function xScale(rows: Rows, key: string, area: Frame) {
   return { at: (index: number) => area.left + index * step, labels };
 }
 
-/** The ends of a y axis that shows `values`. */
-const axisOf = (values: ReadonlyArray<number>, { bottom, top }: Frame) => ({
+/** The y axis whose ticks are `values`. */
+const axisOf = (
+  values: ReadonlyArray<number>,
+  extent: readonly [number, number],
+  { bottom, top }: Frame,
+) => ({
+  extent,
   low: values[0] ?? 0,
   high: values.at(-1) ?? 1,
   bottom,
@@ -573,10 +581,10 @@ function plot(kind: "line" | "scatter", rows: unknown, options: unknown): Drawn 
   const values = decoded.rows.flatMap((row) =>
     columns.flatMap((column) => numberOf(row[column]) ?? []),
   );
-  const scaleTicks = ticks(
-    ...(decoded.options.domain ?? [Math.min(...values), Math.max(...values)]),
-  );
-  const axis = axisOf(scaleTicks, area);
+  const extent =
+    decoded.options.extent ?? ([Math.min(...values), Math.max(...values)] as const);
+  const scaleTicks = ticks(...extent);
+  const axis = axisOf(scaleTicks, extent, area);
   const y = linear(axis.low, axis.high, axis.bottom, axis.top);
   const x = xScale(decoded.rows, decoded.options.x, area);
   const marks = columns
