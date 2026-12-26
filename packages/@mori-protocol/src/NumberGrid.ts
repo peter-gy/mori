@@ -41,6 +41,18 @@ function stepsOf(value: number, origin: number, step: number) {
   return [below, below + 1n].find((count) => pointAt(origin, step, count) === value);
 }
 
+/** The value a whole number of positive steps above the origin. */
+export const at = (origin: number, step: number, count: number) =>
+  pointAt(origin, step, BigInt(count));
+
+/** How many whole steps fit between two finite bounds. */
+export function count(min: number, max: number, step: number) {
+  const below = stepsTo(max, min, step);
+
+  // The point just past a bound can round to the bound itself.
+  return Number(pointAt(min, step, below + 1n) <= max ? below + 1n : below);
+}
+
 /**
  * Whether a finite value is an integer number of positive steps from the origin.
  *
