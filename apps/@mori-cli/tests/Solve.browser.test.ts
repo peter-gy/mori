@@ -99,9 +99,12 @@ const visit = async (
 
     await page.goto(launch);
     await page.getByRole("link", { name: new RegExp(`${name}-${engine}`) }).click();
-    await page.getByRole("article").first().waitFor({ state: "attached" });
-    if ((await look(page).pot.count()) === 0) {
-      await page.getByRole("button", { name: "Run document" }).first().click();
+    const run = page.getByRole("button", { name: "Run document" }).first();
+
+    // Someone else may have run it already.
+    await look(page).pot.or(run).first().waitFor();
+    if (await run.isVisible()) {
+      await run.click();
     }
     await look(page).pot.waitFor();
     await show(page, look(page));

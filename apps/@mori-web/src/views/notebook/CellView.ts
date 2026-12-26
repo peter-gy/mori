@@ -14,7 +14,7 @@
  */
 import { Equal, Struct } from "effect";
 import { View as UiView } from "effect/ui";
-import type { Component } from "effect/ui";
+import { Component } from "effect/ui";
 import { Menu } from "effect/ui/kit";
 import type { ContextMenuParts } from "effect/ui/kit";
 import * as Popup from "@mori/design/Popup";
@@ -38,7 +38,6 @@ import {
 import { Reveal } from "../../components/Reveal.ts";
 import { duration, explain, skippedText, statusText } from "@mori/render/Result";
 import { BindingEditor } from "../inputs/BindingEditor.ts";
-import { ResultMover } from "../results/Mover.ts";
 import { InputPrompt } from "../inputs/InputPrompt.ts";
 import { SourceParameter } from "../inputs/SourceParameter.ts";
 import { ScratchResult } from "../database/ScratchResult.ts";
@@ -184,6 +183,11 @@ const stateText = (cell: Snapshot.Cell) =>
     : cell.status === "outdated" && cell.reason !== null
       ? `outdated · ${cell.detail !== null && explain(cell.detail).via.length > 0 ? "upstream" : cell.reason}`
       : statusText(cell);
+
+/** Lets a person move results. It loads once a cell shows some that can be moved. */
+const ResultMover = Component.lazy("ResultMover", () =>
+  import("../results/ResultMover.ts").then((module) => module.ResultMover),
+);
 
 /** What every cell of a notebook draws from alike. */
 export interface NotebookProps {

@@ -29,3 +29,9 @@
   line-height: 1.15;
   overflow-wrap: anywhere;
 }
+
+/* The room of a chart whose drawing has not loaded. */
+.part-chart {
+  max-width: 640px;
+  aspect-ratio: 640 / 300;
+}

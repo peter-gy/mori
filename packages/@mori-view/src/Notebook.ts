@@ -38,7 +38,6 @@ import type { Problem, Result as Answer } from "@mori/clients/Client";
 import type { StaleBindingProblem } from "@mori/protocol/Bindings";
 import { Commit } from "@mori/protocol/Bindings";
 import * as Canvas from "@mori/protocol/Canvas";
-import * as Results from "@mori/protocol/Results";
 import * as Protocol from "@mori/protocol/Schemas";
 import * as Sql from "@mori/protocol/Sql";
 import type * as Trials from "@mori/protocol/Trials";
@@ -368,7 +367,11 @@ const lasting = Effect.map(
 
 type NotebookProblem = Problem | StaleBindingProblem;
 
-const failure = (operation: string, problem: NotebookProblem, status: number) => {
+export const failure = (
+  operation: string,
+  problem: NotebookProblem,
+  status: number,
+) => {
   const stale = problem._tag === "PreconditionFailedProblem";
 
   const data = {
@@ -1272,39 +1275,6 @@ export class CommitBinding extends Command.Service<CommitBinding>()(
   ).pipe(Layer.provide(Keys.layer));
 }
 
-/** Asks which value of an input gives a result. Nothing in the notebook changes. */
-export class Solve extends Command.Service<Solve>()("@mori/view/Notebook/Solve", {
-  args: { target: Target, question: Schema.toEncoded(Results.Solve) },
-  success: Results.Solved,
-  error: OperationFailed,
-}) {
-  static readonly layer = this.toLayer(
-    Effect.gen(function* () {
-      const gateway = yield* Gateway.Service;
-
-      return ({ target, question }) =>
-        Clients.of(gateway, target.host)
-          .notebook(target.notebook)
-          .solve(question)
-          .pipe(
-            Effect.mapError((error) =>
-              Schema.is(Protocol.Schemas.Problem)(error)
-                ? failure("mori.result.solve", error, error.status)
-                : new OperationFailed({
-                    operation: "mori.result.solve",
-                    status: 0,
-                    title: "The host did not answer",
-                    cell: null,
-                    detail: null,
-                    current: null,
-                    decisions: [],
-                  }),
-            ),
-          );
-    }),
-  );
-}
-
 /** Downloads the full text of one retained output preview. */
 export class DownloadOutput extends Command.Service<DownloadOutput>()(
   "@mori/view/Notebook/DownloadOutput",
@@ -1375,7 +1345,6 @@ export const layer: Layer.Layer<
   | Control
   | Cancel
   | CommitBinding
-  | Solve
   | DownloadOutput,
   never,
   Gateway.Service
@@ -1396,6 +1365,5 @@ export const layer: Layer.Layer<
   Control.layer,
   Cancel.layer,
   CommitBinding.layer,
-  Solve.layer,
   DownloadOutput.layer,
 );

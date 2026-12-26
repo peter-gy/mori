@@ -22,65 +22,54 @@ const kind = <const Kind extends string>(name: Kind, description: string) =>
   Schema.Literal(name).annotateKey({ description });
 const Index = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 
-/** One result under its name. */
+// These describe metadata, which no route carries, so their words stay out of the schemas
+// that every page loads.
+
 const NumberPart = Schema.Struct({
-  kind: kind("number", "One result under its name."),
-  label: Schema.String.annotateKey({ description: "What the author calls it." }),
-  text: Schema.String.annotateKey({
-    description: "The result as the program wrote it, such as `$1,004,515`.",
-  }),
-}).annotate({
-  identifier: "MoriResultNumber",
-  description: "One result under its name.",
+  kind: Schema.Literal("number"),
+  /** What the author calls the result. */
+  label: Schema.String,
+  /** The result as the program wrote it, such as `$1,004,515`. */
+  text: Schema.String,
 });
 
-const Series = Schema.Struct({
-  name: Schema.String,
-  values: Schema.Array(Schema.NullOr(Schema.Finite)).annotateKey({
-    description: "One value for each `x`, or null for a gap.",
-  }),
-}).annotate({ identifier: "MoriResultSeries", description: "One series of a chart." });
-
-const ChartPart = Schema.Struct({
-  kind: kind("chart", "A chart of one or more series."),
+/** A chart as data. */
+export const Chart = Schema.Struct({
+  kind: Schema.Literal("chart"),
   mark: Schema.Literals(["line", "bar", "scatter"]),
   x: Schema.Array(Schema.Union([Schema.Finite, Schema.String])),
-  series: Schema.Array(Series),
+  series: Schema.Array(
+    Schema.Struct({
+      name: Schema.String,
+      /** One value for each `x`, or null for a gap. */
+      values: Schema.Array(Schema.NullOr(Schema.Finite)),
+    }),
+  ),
   title: Schema.optionalKey(Schema.String),
   xlabel: Schema.optionalKey(Schema.String),
   ylabel: Schema.optionalKey(Schema.String),
-}).annotate({
-  identifier: "MoriResultChart",
-  description: "A chart of one or more series.",
 });
-export type Chart = typeof ChartPart.Type;
+export type Chart = typeof Chart.Type;
 
 const MediaPart = Schema.Struct({
-  kind: kind("media", "Anything else, as media."),
+  kind: Schema.Literal("media"),
   mimetype: Schema.String,
   data: Schema.String,
-}).annotate({ identifier: "MoriResultMedia", description: "Anything else, as media." });
-
-/** One of the things an output shows, tagged on `kind`. */
-export const Part = Schema.Union([NumberPart, ChartPart, MediaPart]).annotate({
-  identifier: "MoriResultPart",
-  description: "One of the things an output shows, tagged on `kind`.",
 });
+
+/** One of the things an output shows, tagged on `kind`: a result, a chart, or other media. */
+export const Part = Schema.Union([NumberPart, Chart, MediaPart]);
 export type Part = typeof Part.Type;
 
 /** What an output shows, and the inputs that lead to it. */
 export const Results = Schema.Struct({
-  parts: Schema.Array(Part).annotateKey({
-    description: "What the output shows, in order.",
-  }),
-  inputs: Schema.Array(Schema.String).annotateKey({
-    description:
-      "The bindings with a number that `mori.result.solve` can move for this output. Empty when there is none.",
-  }),
-}).annotate({
-  identifier: "MoriResults",
-  description:
-    "The `mori.results` metadata of an output's mimebundle: what it shows, as data.",
+  /** What the output shows, in order. */
+  parts: Schema.Array(Part),
+  /**
+   * The bindings with a number that `mori.result.solve` can move for this output. Empty when
+   * there is none.
+   */
+  inputs: Schema.Array(Schema.String),
 });
 export type Results = typeof Results.Type;
 
@@ -137,11 +126,11 @@ export const Solve = Schema.Struct({
     Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)),
   ).annotateKey({
     description:
-      "How far from the target the result may lie. Left out, it is what the result shows: half of its last digit, or a two-thousandth of a chart's value.",
+      "How far from the target will do. Defaults to half of the last digit shown, or a two-thousandth of a chart's value.",
   }),
   input: Schema.optionalKey(Schema.String).annotateKey({
     description:
-      "The binding to find a value for. Left out, it is the one that leads to the result, if there is just one.",
+      "The binding to find a value for. Defaults to the only one that leads to the result.",
   }),
 }).annotate({
   identifier: "MoriSolve",
@@ -175,7 +164,7 @@ const Found = Schema.Struct({
 const Nearest = Schema.Struct({
   kind: Schema.Literals(["closest", "most", "least"]).annotateKey({
     description:
-      "`most` and `least` when the target lies beyond every result, and `closest` when the results jump over it or time ran out.",
+      "`most` and `least` when the target is out of reach, `closest` when results jump over it or time ran out.",
   }),
   ...point,
   message: Message,
@@ -205,7 +194,7 @@ export const Reason = Schema.Literals([
 ]).annotate({
   identifier: "MoriSolveReason",
   description:
-    "`outdated` when a cell on the way has no current result, `no-number` when the place holds none, `no-input` when the input does not lead there, `several-inputs` when the request has to name one, `fails` when a cell throws, `too-long` when one run of the cells takes too long, and `varies` when the same input gives another result each time.",
+    "`outdated` when a cell on the way has no current result, `no-number` when the place holds none, `no-input` when the input does not lead there, `several-inputs` when the request has to name one, `fails` when a cell throws, `too-long` when one run takes too long, and `varies` when each run differs.",
 });
 export type Reason = typeof Reason.Type;
 
@@ -257,7 +246,7 @@ const solve = HttpApiEndpoint.post("solve", "/solve", {
   .annotate(OpenApi.Summary, "Find the input that gives a result")
   .annotate(
     OpenApi.Description,
-    "Runs the cells between an input and a result with other values of the input, and answers the value nearest to the present one that gives the target. Nobody sees those runs, and nothing changes. Commit the value with `mori.binding.commit` to apply it. A later question for the same notebook stops this one.",
+    "Tries values of the input where nobody sees it, and answers the one nearest to the present that gives the target. Nothing changes until a client commits it with `mori.binding.commit`. A later question for the notebook stops one that has not begun.",
   );
 
 export default defineHostExtension({
