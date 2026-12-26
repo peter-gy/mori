@@ -328,6 +328,7 @@ export const demo = (
           launchKey,
           publicOrigins:
             config.publicOrigins.length > 0 ? config.publicOrigins : undefined,
+          signIn: Option.getOrUndefined(config.signIn),
           hosts,
           discover: !config.noDiscovery,
         });

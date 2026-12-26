@@ -32,11 +32,20 @@ import { AppRoute } from "./routes.ts";
 import { Frame, Room } from "./components/Frame.ts";
 import { StandOver } from "./components/Gate.ts";
 import { pause } from "./components/idle.ts";
+import * as SignIn from "./components/SignIn.ts";
 
 export const AppMessage = UiSchema.TaggedEnum({
   ChangedRoute: { route: AppRoute },
   SucceededAuthenticate: { canRegisterHosts: Schema.Boolean },
-  FailedAuthenticate: { reason: Schema.String, session: Schema.Boolean },
+  FailedAuthenticate: {
+    reason: Schema.String,
+    session: Schema.Boolean,
+    /** Where this browser gets a session, or null when it needs a launch link. */
+    signIn: Schema.NullOr(Schema.String),
+  },
+  ClickedSignIn: {},
+  /** The tab did not leave to sign in, or came back without a session. */
+  StayedOut: {},
   RequestedAuthentication: {},
   /** Time passed since the gateway did not answer. */
   Waited: {},
@@ -103,6 +112,7 @@ export class Authenticate extends Command.Service<Authenticate>()("web/Authentic
             Effect.match({
               onSuccess: (access) => {
                 pending = null;
+                SignIn.forget();
                 return AppMessage.SucceededAuthenticate(access);
               },
               onFailure: (error) => {
@@ -114,6 +124,10 @@ export class Authenticate extends Command.Service<Authenticate>()("web/Authentic
                 return AppMessage.FailedAuthenticate({
                   reason: error.message,
                   session,
+                  signIn:
+                    error._tag === "@mori/view/SessionRequired"
+                      ? (error.signIn ?? null)
+                      : null,
                 });
               },
             }),
@@ -131,6 +145,9 @@ const LauncherPage = Component.lazy("LauncherPage", () =>
 const trackKeyboard = VirtualKeyboard.TrackKeyboard().pipe(
   Mount.map(() => Component.noop),
 );
+
+const leave = (path: string, asked: boolean) =>
+  SignIn.Leave.make({ path, asked }).pipe(Command.map(() => AppMessage.StayedOut()));
 
 const Session = Schema.Literals(["checking", "ready", "required", "unreachable"]);
 
@@ -164,6 +181,8 @@ const root = <R, Services>(
       /** Whether there has been a session, since when the gate stands over the app. */
       opened: Schema.Boolean,
       reason: Schema.String,
+      /** Where this browser gets a session, or null when it needs a launch link. */
+      signIn: Schema.NullOr(Schema.String),
       /** How many checks in a row the gateway did not answer. */
       unanswered: Schema.Number,
       /** What was wrong with the link a person pasted last, or an empty string. */
@@ -180,6 +199,7 @@ const root = <R, Services>(
         session: "checking",
         opened: false,
         reason: "",
+        signIn: null,
         unanswered: 0,
         refused: "",
         canRegisterHosts: false,
@@ -197,15 +217,28 @@ const root = <R, Services>(
           refused: "",
           canRegisterHosts,
         }),
-      FailedAuthenticate: ($, { reason, session }) =>
+      FailedAuthenticate: ($, { reason, session, signIn }) => {
         // Documents wait by themselves for a gateway that does not answer.
-        $.model.session === "ready" && !session
-          ? $.model
-          : $.evolve({
-              session: session ? "required" : "unreachable",
-              reason,
-              unanswered: (count) => (session ? 0 : count + 1),
-            }),
+        if ($.model.session === "ready" && !session) {
+          return $.model;
+        }
+        const failed = $.evolve({
+          session: session ? "required" : "unreachable",
+          reason,
+          signIn,
+          unanswered: (count) => (session ? 0 : count + 1),
+        });
+        // A page that was open stays, and whoever works in it signs in when ready.
+        return signIn === null || $.model.opened
+          ? failed
+          : failed.evolve({ session: "checking" }).run(leave(signIn, false));
+      },
+      ClickedSignIn: ($) =>
+        $.model.signIn === null ? $.model : $.run(leave($.model.signIn, true)),
+      StayedOut: ($) =>
+        $.model.session === "checking" && $.model.signIn !== null
+          ? $.evolve({ session: "required" })
+          : $.model,
       // The refusal can be for a request from before the present session, so it is checked.
       EndedSession: ($) =>
         $.model.session === "ready" ? $.run(Authenticate.make({ key: null })) : $.model,
@@ -248,58 +281,68 @@ const root = <R, Services>(
           model.session === "checking"
             ? h.p.class("md-caption").children("Connecting to the gateway…")
             : h.div.class("gate-body").children(
-                h.h1
-                  .class("md-heading")
-                  .children(
-                    model.session === "required"
-                      ? "Open mori from its launch link"
-                      : "The gateway is not answering",
-                  ),
-                h.p
-                  .class("md-body")
-                  .children(
-                    model.session === "required"
-                      ? "Open the link printed by mori web --print-launch-link to start a session in this browser."
-                      : model.reason,
-                  ),
-                model.session === "required" &&
-                  h.pre
-                    .class("gate-command")
-                    .children("bun apps/@mori-cli/src/main.ts web --print-launch-link"),
-                model.session === "required"
-                  ? h.form
-                      .class("gate-link")
-                      .on("submit", ({ entries }) =>
-                        AppMessage.SubmittedLink({
-                          link: String(
-                            entries.find(([name]) => name === "link")?.[1] ?? "",
+                ...(model.session === "unreachable"
+                  ? [
+                      h.h1.class("md-heading").children("The gateway is not answering"),
+                      h.p.class("md-body").children(model.reason),
+                      Button(h, { variant: "primary" })
+                        .on("click", AppMessage.RequestedAuthentication())
+                        .children(Icon(h, "restart"), "Check again"),
+                    ]
+                  : model.signIn !== null
+                    ? [
+                        h.h1
+                          .class("md-heading")
+                          .children(
+                            model.opened ? "Your session has ended" : "Sign in to mori",
                           ),
-                        }),
-                      )
-                      .children(
-                        h.label.class("md-field").children(
-                          h.span
-                            .class("md-field-label")
-                            .children("Or paste the link here"),
-                          h.input.class("md-input").attrs({
-                            name: "link",
-                            type: "password",
-                            required: "",
-                            autocomplete: "off",
-                          }),
-                        ),
-                        Button(h, { variant: "secondary" })
-                          .attr("type", "submit")
-                          .children("Open"),
-                        model.refused !== "" &&
-                          h.p
-                            .class("form-error")
-                            .attr("role", "alert")
-                            .children(model.refused),
-                      )
-                  : Button(h, { variant: "secondary" })
-                      .on("click", AppMessage.RequestedAuthentication())
-                      .children(Icon(h, "restart"), "Check again"),
+                        Button(h, { variant: "primary" })
+                          .on("click", AppMessage.ClickedSignIn())
+                          .children("Sign in"),
+                      ]
+                    : [
+                        h.h1
+                          .class("md-heading")
+                          .children("Open mori from its launch link"),
+                        h.p
+                          .class("md-body")
+                          .children("Run this command and open the link it prints."),
+                        h.pre
+                          .class("gate-command")
+                          .children(
+                            "bun apps/@mori-cli/src/main.ts web --print-launch-link",
+                          ),
+                        h.form
+                          .class("gate-link")
+                          .on("submit", ({ entries }) =>
+                            AppMessage.SubmittedLink({
+                              link: String(
+                                entries.find(([name]) => name === "link")?.[1] ?? "",
+                              ),
+                            }),
+                          )
+                          .children(
+                            h.label.class("md-field").children(
+                              h.span
+                                .class("md-field-label")
+                                .children("Or paste the link here"),
+                              h.input.class("md-input").attrs({
+                                name: "link",
+                                type: "password",
+                                required: "",
+                                autocomplete: "off",
+                              }),
+                            ),
+                            Button(h, { variant: "primary" })
+                              .attr("type", "submit")
+                              .children("Open"),
+                            model.refused !== "" &&
+                              h.p
+                                .class("form-error")
+                                .attr("role", "alert")
+                                .children(model.refused),
+                          ),
+                      ]),
               ),
         );
       if (!model.opened) {

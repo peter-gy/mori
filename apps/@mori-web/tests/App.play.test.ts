@@ -564,7 +564,11 @@ const unanswered = () => {
           gateway.checks += 1;
           return gateway.up
             ? App.AppMessage.SucceededAuthenticate({ canRegisterHosts: true })
-            : App.AppMessage.FailedAuthenticate({ reason: "Down", session: false });
+            : App.AppMessage.FailedAuthenticate({
+                reason: "Down",
+                session: false,
+                signIn: null,
+              });
         }),
       ),
     ),
