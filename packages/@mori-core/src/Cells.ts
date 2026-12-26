@@ -120,9 +120,18 @@ export interface Done {
   readonly updated: ReadonlyArray<Variable>;
 }
 
+/** A cell of a document with its reading. */
+export interface Part<C extends Cell> {
+  readonly id: string;
+  readonly code: string;
+  readonly cell: C;
+}
+
 /** One execution of a cell's code, or of scratch code. */
 export interface Execution<C extends Cell> {
   readonly executionId: Protocol.ExecutionId;
+  /** The cell, or null for scratch code. */
+  readonly id: string | null;
   /**
    * The run the execution belongs to, which {@link Session.cancel} names. The engine
    * stops the execution at the next {@link Session.interrupt} after the call.
@@ -175,6 +184,23 @@ export interface Export {
 export interface Session<C extends Cell> {
   /** The engine version clients show as `marimo_version`, or undefined. */
   readonly version?: string | undefined;
+  /**
+   * Reads all cells of a document together, as {@link Spec.refine} does, with what only
+   * the runtime knows.
+   */
+  readonly refine?:
+    | ((document: ReadonlyArray<Part<C>>) => Effect.Effect<ReadonlyMap<string, C>>)
+    | undefined;
+  /**
+   * Hears which cells of `document` a run is about to evaluate, in order, before the
+   * first of them. An engine that compiles cells together does it once here.
+   */
+  readonly plan?:
+    | ((
+        document: ReadonlyArray<Part<C>>,
+        cells: ReadonlyArray<string>,
+      ) => Effect.Effect<void>)
+    | undefined;
   /** Evaluates an execution. Answers `cancelled` when the engine stopped it. */
   readonly run: (execution: Execution<C>) => Effect.Effect<Done>;
   readonly load: (load: Load<C>) => Effect.Effect<Done>;
@@ -232,6 +258,15 @@ export interface Spec<C extends Cell> {
   readonly comment: string;
   /** Reads one cell's code. It must depend on the code alone. */
   readonly parse: (code: string) => C;
+  /**
+   * Reads all cells of a document together and answers better readings by cell id, for a
+   * language whose cells only make sense together, such as one with types. A cell it
+   * leaves out keeps the reading {@link Spec.parse} gave. A runtime that has a
+   * {@link Session.refine} of its own is asked instead.
+   */
+  readonly refine?:
+    | ((document: ReadonlyArray<Part<C>>) => Effect.Effect<ReadonlyMap<string, C>>)
+    | undefined;
   /**
    * Describes one cell's code for clients. Defaults to the engine's language with no
    * parameters.
@@ -330,6 +365,7 @@ function backendOf<C extends Cell>(
       provided: spec.provided ?? (() => false),
       isPrivate: spec.isPrivate ?? ((name: string) => name.startsWith("_")),
     },
+    refine: spec.refine,
     launch: spec.launch,
     fingerprint,
     onCellChange: run.onCellChange,

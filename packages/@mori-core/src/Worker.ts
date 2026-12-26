@@ -10,9 +10,14 @@
  * worker reads while code runs. An interrupt or a cancellation first asks the worker to
  * stop through it and through a message, so a busy loop ends and the namespace
  * survives. Code the worker cannot reach, such as one long call into a library, keeps
- * it busy. When the execution has not ended {@link grace} milliseconds after the
+ * it busy. When the execution has not ended {@link Options.grace} milliseconds after the
  * request, the supervisor terminates the worker and reports a reset, since the runtime
  * lost its namespace with it, and the document replaces the runtime with a fresh one.
+ *
+ * A worker that keeps its namespace in shared memory loses nothing. It sends `saved` with
+ * what a worker needs to continue, and the supervisor starts the next worker with that.
+ * The execution ends `cancelled`, with the namespace as it was before it.
+ *
  * A worker that sends a message outside {@link Reply} is terminated, which ends the
  * runtime as if the worker had exited.
  *
@@ -45,7 +50,7 @@ import * as Backend from "./Backend.ts";
 import * as Cells from "./Cells.ts";
 import * as Console from "./Console.ts";
 import type { ReadResult } from "./Value.ts";
-import { Reply } from "./WorkerMessages.ts";
+import { lock, Reply } from "./WorkerMessages.ts";
 import type {
   Export,
   Load,
@@ -57,8 +62,8 @@ import type {
   WorkerData,
 } from "./WorkerMessages.ts";
 
-/** How long an interrupted execution has to end before its worker is replaced. */
-const grace = 1000;
+/** How long an interrupted execution has to end before its worker is replaced, unless an engine says. */
+const patience = 1000;
 
 /** What the supervisor tells its runtime about. */
 interface Handlers {
@@ -126,8 +131,14 @@ interface Launched {
   readonly console: Console.Reader;
 }
 
+/** What a worker saved last, and the lock that says who may touch it. */
+interface Saved {
+  readonly state: unknown;
+  readonly lock: Int32Array;
+}
+
 /** Starts the worker at `url` and resolves once it is ready to evaluate. */
-async function spawn(url: URL, handlers: Handlers): Promise<Supervisor> {
+async function spawn(url: URL, grace: number, handlers: Handlers): Promise<Supervisor> {
   // Neither Node.js nor Bun follows the `TZ` of a worker's own environment.
   process.env.TZ = "UTC";
   let pending: {
@@ -147,6 +158,9 @@ async function spawn(url: URL, handlers: Handlers): Promise<Supervisor> {
   /** Runs from the first request to stop the pending execution until it ends. */
   let timer: NodeJS.Timeout | undefined;
   let current: Launched | null = null;
+  let saved: Saved | null = null;
+  /** The last worker's replacement, which a stop waits for. */
+  let replacing: Promise<void> = Promise.resolve();
 
   const settle = (done: Done) => {
     const waiting = pending;
@@ -162,6 +176,7 @@ async function spawn(url: URL, handlers: Handlers): Promise<Supervisor> {
       const shared: WorkerData = {
         signals: new SharedArrayBuffer(2 * Int32Array.BYTES_PER_ELEMENT),
         console: Console.allocate(),
+        saved: saved && { state: saved.state },
       };
       const worker = new NodeWorker.Worker(url, { workerData: shared });
       let ready = false;
@@ -207,6 +222,9 @@ async function spawn(url: URL, handlers: Handlers): Promise<Supervisor> {
               console: text,
             });
             break;
+          case "saved":
+            saved = { state: reply.state, lock: new Int32Array(reply.lock) };
+            break;
           case "done":
             if (
               pending?.executionId === reply.executionId &&
@@ -242,21 +260,77 @@ async function spawn(url: URL, handlers: Handlers): Promise<Supervisor> {
 
   current = first;
 
+  /** What to send the next worker, while one takes over from a worker that ended. */
+  let successor: { readonly requests: Array<Request> } | null = null;
+
+  /** Sends a request that no reply answers, once there is a worker to take it. */
+  const tell = (request: Request) => {
+    if (successor === null) {
+      current?.worker.postMessage(request);
+    } else {
+      successor.requests.push(request);
+    }
+  };
+
+  /** Starts a worker from what the one before it saved, and then ends its execution. */
+  const succeed = async (ended: Promise<number>, kept: Saved) => {
+    const { requests } = (successor = { requests: [] });
+
+    try {
+      await ended;
+      Atomics.store(kept.lock, 0, lock.free);
+      const next = await launch();
+
+      successor = null;
+      if (stopping) {
+        await next.worker.terminate();
+        return;
+      }
+      current = next;
+      for (const request of requests) {
+        next.worker.postMessage(request);
+      }
+      settle(cancelled);
+    } catch (error) {
+      successor = null;
+      settle(cancelled);
+      if (!stopping) {
+        handlers.exit(message(error));
+      }
+    }
+  };
+
   /**
-   * Ends a worker that ignored an interrupt. The supervisor has no worker after it,
-   * and the runtime it served has lost its namespace.
+   * Ends a worker that ignored an interrupt. Another continues from what it saved. When
+   * it saved nothing, the supervisor has no worker after it, and the runtime it served
+   * has lost its namespace.
    */
   const terminate = (stuck: Launched) => {
     if (current !== stuck) {
       return;
     }
+    const kept = saved;
+
+    // The worker is saving its namespace, which takes it a moment.
+    if (
+      kept !== null &&
+      Atomics.compareExchange(kept.lock, 0, lock.free, lock.ended) !== lock.free
+    ) {
+      timer = setTimeout(() => terminate(stuck), 1);
+      return;
+    }
 
     current = null;
     closeReaders();
-    void stuck.worker.terminate();
+    const ended = stuck.worker.terminate();
+
     stuck.console.drain();
-    handlers.reset();
-    settle(cancelled);
+    if (kept === null) {
+      handlers.reset();
+      settle(cancelled);
+    } else {
+      replacing = succeed(ended, kept);
+    }
   };
 
   /**
@@ -316,15 +390,10 @@ async function spawn(url: URL, handlers: Handlers): Promise<Supervisor> {
       return promise;
     },
     forget: (names) => {
-      current?.worker.postMessage({ kind: "forget", names } satisfies Request);
+      tell({ kind: "forget", names });
     },
     assign: (name, text, float) => {
-      current?.worker.postMessage({
-        kind: "assign",
-        name,
-        text,
-        float,
-      } satisfies Request);
+      tell({ kind: "assign", name, text, float });
     },
     interrupt: () => {
       const launched = current;
@@ -363,6 +432,7 @@ async function spawn(url: URL, handlers: Handlers): Promise<Supervisor> {
       launched?.console.drain();
       settle(cancelled);
       await launched?.worker.terminate();
+      await replacing;
     },
   };
 }
@@ -372,6 +442,8 @@ export interface Compiled {
   readonly source: string;
   /** Names the worker supplies itself, which the source receives before its inputs. */
   readonly provide?: ReadonlyArray<string> | undefined;
+  /** What the source needs beside its text, such as a compiled program. */
+  readonly payload?: unknown;
 }
 
 /** How {@link session} runs one engine's cells in its worker. */
@@ -381,6 +453,11 @@ export interface Options<C extends Cells.Cell> {
   readonly context: Cells.Launch<C>;
   /** The source the worker evaluates for an execution, or null for a cell that cannot run. */
   readonly compile: (execution: Cells.Execution<C>) => Compiled | null;
+  /**
+   * How many milliseconds an interrupted execution has to end before its worker is
+   * replaced. Defaults to a second.
+   */
+  readonly grace?: number | undefined;
   /**
    * Whether a whole number committed to the live value `cell` declares binds as a
    * floating-point number. Defaults to never.
@@ -418,7 +495,7 @@ export const session = <C extends Cells.Cell>(
   return Effect.acquireRelease(
     Effect.tryPromise({
       try: () =>
-        spawn(options.url, {
+        spawn(options.url, options.grace ?? patience, {
           console: context.console,
           reset: () =>
             context.reset(
@@ -439,18 +516,21 @@ export const session = <C extends Cells.Cell>(
           return Effect.succeed({ result: { status: "cancelled" }, updated: [] });
         }
 
+        const { payload } = compiled;
+        const request: Execution = {
+          kind: "run",
+          executionId: execution.executionId,
+          run: execution.token,
+          source: compiled.source,
+          label: execution.label,
+          provide: compiled.provide ?? [],
+          inputs: execution.inputs,
+          outputs: execution.outputs,
+          track: execution.track,
+        };
+
         return Effect.promise(() =>
-          worker.run({
-            kind: "run",
-            executionId: execution.executionId,
-            run: execution.token,
-            source: compiled.source,
-            label: execution.label,
-            provide: compiled.provide ?? [],
-            inputs: execution.inputs,
-            outputs: execution.outputs,
-            track: execution.track,
-          }),
+          worker.run(payload === undefined ? request : { ...request, payload }),
         ).pipe(Effect.map(done(execution.code)));
       },
       load: ({ executionId, token, name, cell, text }) =>
