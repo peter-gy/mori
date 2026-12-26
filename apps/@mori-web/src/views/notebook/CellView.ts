@@ -31,13 +31,14 @@ import { LinkedSource } from "../../components/LinkedSource.ts";
 import { delayOf } from "../../components/Afterglow.ts";
 import {
   CellOutputView,
+  ResultParts,
   ConsoleEntryView,
   WaitingOutputView,
 } from "@mori/render/Media";
 import { Reveal } from "../../components/Reveal.ts";
 import { duration, explain, skippedText, statusText } from "@mori/render/Result";
 import { BindingEditor } from "../inputs/BindingEditor.ts";
-import { ResultMover } from "../results/ResultMover.ts";
+import { ResultMover } from "../results/Mover.ts";
 import { InputPrompt } from "../inputs/InputPrompt.ts";
 import { SourceParameter } from "../inputs/SourceParameter.ts";
 import { ScratchResult } from "../database/ScratchResult.ts";
@@ -716,6 +717,7 @@ export const CellContent = NotebookViewDef.fragment(
               (props.near ? null : WaitingOutputView(h, cell, operations)) ??
                 (cell.output?.results !== undefined && props.inputs.length > 0
                   ? ResultMover(h, {
+                      fallback: () => ResultParts(h, cell.output?.results?.parts ?? []),
                       key: "results",
                       props: {
                         target,
