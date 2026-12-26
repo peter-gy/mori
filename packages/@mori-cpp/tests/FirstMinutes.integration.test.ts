@@ -69,6 +69,44 @@ const cases = {
   ],
   "input that nobody types": ["int n = 3;\ncin >> n;\ncin.eof()", { output: "true" }],
   exit: ["exit(1);", { error: ["Exit", /exit\(1\)/] }],
+  "a program with a main": [
+    "#include <bits/stdc++.h>\nusing namespace std;\nint twice(int n) { return n * 2; }\nint main() {\n  cout << twice(21);\n  return 0;\n}",
+    { console: "42" },
+  ],
+  "a main that ends by itself": [
+    'int main(int argc, char** argv) { cout << argc << " " << argv[0]; }',
+    { console: "1 notebook" },
+  ],
+  "a main that fails": [
+    'int main() { cout << "so far"; return 3; }',
+    { console: "so far", error: ["Exit", /^main returned 3$/] },
+  ],
+  "printf, whose value nobody wants": [
+    String.raw`printf("%d\n", 42);`,
+    { console: "42\n" },
+  ],
+  "puts without a semicolon": ['puts("hi")', { console: "hi\n" }],
+  "a failed assertion": [
+    "int check(int n) {\n  assert(n > 0);\n  return n;\n}\ncheck(0)",
+    { error: ["Runtime error", /^Assertion failed: n > 0$/, 2] },
+  ],
+  "a second thread": [
+    "thread t([] {});",
+    {
+      error: [
+        "system_error",
+        /^A notebook has one thread, and this would start another$/,
+      ],
+    },
+  ],
+  "an object of the library": [
+    "auto f = async(launch::deferred, [] { return 4; });\nf",
+    {},
+  ],
+  "a call to the system": [
+    'int x = 1;\nsystem("ls");',
+    { error: [null, /cannot call system/, 2] },
+  ],
   "a header in a cell": [
     '#include <regex>\nregex_match("aab", regex("a+b"))',
     { output: "true" },

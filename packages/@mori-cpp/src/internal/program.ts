@@ -194,7 +194,10 @@ const host = {
     said.value = Values.read(taken(at, size));
   },
   failed: (typeAt: number, typeSize: number, at: number, size: number) => {
-    said.thrown = { type: text(typeAt, typeSize), what: text(at, size) };
+    // The library adds what the error's number means, which says less.
+    const what = text(at, size).replace(/^(A notebook has one thread.*): .*$/, "$1");
+
+    said.thrown = { type: text(typeAt, typeSize), what };
   },
   fault: (at: number, size: number) => {
     const {
@@ -530,7 +533,9 @@ function evaluate(request: typeof Messages.Run.Type): Messages.Result {
 
       return thrown === null || thrown.type === ""
         ? failed("Exception", "The cell threw a value of a type that cannot be shown")
-        : failed(Values.className(thrown.type), thrown.what);
+        : thrown.type.includes("__mori_exit")
+          ? failed("Exit", thrown.what)
+          : failed(Values.className(thrown.type), thrown.what);
     }
     live.set(task.cell, { version });
     const shownNow = Display.output(said.shown);

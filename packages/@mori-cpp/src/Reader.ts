@@ -77,6 +77,10 @@ function broken(code: string, at: number, message: string): Graph.Diagnostic {
   };
 }
 
+/** The names that mark the cells of a program and serve its output. */
+const reserved = /\b__mori_/;
+const belongs = "Names that start with __mori_ belong to the engine";
+
 /** Splits code into tokens, and finds the first thing that does not end. */
 function scan(code: string) {
   const tokens: Array<Token> = [];
@@ -104,6 +108,9 @@ function scan(code: string) {
       const token: Token = { kind: "directive", text: line, at };
 
       tokens.push(token);
+      if (reserved.test(line)) {
+        fail(at, belongs);
+      }
       if (/^#\s*if/.test(line)) {
         conditions.push(token);
       } else if (/^#\s*endif/.test(line) && conditions.pop() === undefined) {
@@ -124,6 +131,9 @@ function scan(code: string) {
     const token: Token = { kind, text, at };
 
     tokens.push(token);
+    if (kind === "name" && reserved.test(text)) {
+      fail(at, belongs);
+    }
     if (kind !== "mark") {
       continue;
     }
@@ -205,7 +215,13 @@ function angled(tokens: ReadonlyArray<Token>, start: number): number {
 function declared(tokens: ReadonlyArray<Token>): Map<string, Token> {
   const names = new Map<string, Token>();
   const add = (token: Token | undefined) => {
-    if (token?.kind === "name" && !keywords.has(token.text) && !names.has(token.text)) {
+    // Each cell can hold a program with a `main` of its own.
+    if (
+      token?.kind === "name" &&
+      token.text !== "main" &&
+      !keywords.has(token.text) &&
+      !names.has(token.text)
+    ) {
       names.set(token.text, token);
     }
   };
@@ -372,14 +388,18 @@ function inner(tokens: ReadonlyArray<Token>): Set<string> {
     const typed =
       before !== undefined &&
       ((before.kind === "name" &&
-        (types.has(before.text) || !keywords.has(before.text))) ||
+        (types.has(before.text) ||
+          before.text === "typename" ||
+          !keywords.has(before.text))) ||
         [">", "*", "&", "&&", "..."].includes(before.text));
 
     if (
       kind === "name" &&
       typed &&
       !keywords.has(text) &&
-      [",", ")", ";", "=", "{", "[", ":", "("].includes(tokens[at + 1]?.text ?? "")
+      ([",", ")", ";", "=", "{", "[", ":", "("].includes(tokens[at + 1]?.text ?? "") ||
+        // The last parameter of a template, but not the type in `vector<const Row>`.
+        (tokens[at + 1]?.text === ">" && !types.has(before.text)))
     ) {
       // `a * b;` looks like a declaration as well, so an operator needs a type before it.
       const type = tokens[at - 2];
