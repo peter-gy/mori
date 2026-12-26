@@ -263,6 +263,8 @@ interface Typed {
     /** The offsets of the mistake in the code, or null when it lies elsewhere. */
     readonly at: { readonly start: number; readonly end: number } | null;
   } | null;
+  /** Whether the code still runs though typing rests. */
+  readonly running: boolean;
 }
 
 /** What {@link CellProps} takes of someone's typing in a cell. */
@@ -273,16 +275,18 @@ export const typingOf = (
   if (entry === undefined) {
     return undefined;
   }
-  const { cell, mistake, lane } = entry;
+  const { cell, mistake, lane, resting } = entry;
+  const running = resting && lane.out.length > 0;
 
   if (mistake === null) {
-    return { mistake: null };
+    return { mistake: null, running };
   }
   const { code, error } = mistake;
   const other =
     error.cell === cell.id ? undefined : Snapshot.cell(snapshot, error.cell);
 
   return {
+    running,
     mistake: {
       message:
         other === undefined
@@ -535,6 +539,11 @@ export const CellContent = NotebookViewDef.fragment(
             "Your code is on its way to the document, and can change once it is there",
           )
           .children("sending…"),
+      typing?.running === true &&
+        h.span
+          .class("nb-flag")
+          .attr("title", "Your next change stops it")
+          .children("running…"),
       dirty && !conflict && !sending && h.span.class("nb-flag").children("edited here"),
       conflict &&
         !sending &&

@@ -121,6 +121,19 @@ Vitest.it("stops code that never ends for the next key", async () => {
   }
 });
 
+Vitest.it(
+  "stops code that never ends though nobody types on",
+  { timeout: 20_000 },
+  async () => {
+    const { living } = await notebook({ rate: "int rate = 3;", twice: "rate * 2" });
+
+    Vitest.expect(await living.type("rate", "int rate = 3; for (;;) {}")).toMatchObject(
+      { kind: "refused", error: { kind: "too-long" } },
+    );
+    Vitest.expect(await shown(living, "twice")).toEqual(["succeeded 6"]);
+  },
+);
+
 Vitest.it("stops code that never ends in an empty program", async () => {
   const { living } = await notebook({ first: "" });
   const runtime = (await living.runtime())?.id;
