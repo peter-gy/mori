@@ -389,3 +389,67 @@ Vitest.it(
     });
   },
 );
+
+Vitest.it("does not take 1 for 0.5, however few digits it has", async () => {
+  for (const shown of ["1 / (x - 5)", 'format("{}", 1 / (x - 5))']) {
+    const living = await relation('"X", 0, 10, 1', `stat("y", ${shown});`);
+
+    Vitest.expect(await living.solve("code", 0.5), shown).toMatchObject({
+      kind: "found",
+      value: 7,
+      text: "0.5",
+    });
+    Vitest.expect(await living.solve("code", 2), shown).toMatchObject({
+      kind: "found",
+      value: 5.5,
+      text: "2",
+    });
+  }
+});
+
+/** The same relation in C++ and here, for a slider from 0 to 20. */
+const relations = [
+  ["1 / (x - 5)", (x: number) => 1 / (x - 5)],
+  ["x / 4", (x: number) => x / 4],
+  ["x * x / 8 - 3", (x: number) => (x * x) / 8 - 3],
+  ["floor(x * 1.5) / 2", (x: number) => Math.floor(x * 1.5) / 2],
+  ["40 / (x + 1)", (x: number) => 40 / (x + 1)],
+] as const;
+
+Vitest.it.each([
+  ["a number", (y: string) => y, null],
+  ["its shortest text", (y: string) => `format("{}", ${y})`, null],
+  ["a rounded text", (y: string) => `format("{:.1f}", ${y})`, 0.05],
+] as const)("finds only what is so, shown as %s", async (_name, shown, rounding) => {
+  const parts = relations.map(([code]) => `stat("y", ${shown(code)});`);
+
+  for (const slider of ['"X", 0, 20, 1', '"X", 0, 20, 1, 1']) {
+    const living = await relation(slider, parts.join(" "));
+    let found = 0;
+
+    for (const [part, [code, raw]] of relations.entries()) {
+      for (const target of [-0.5, 0.1, 0.5, 1, 1.25, 2, 2.4, 2.5, 5, 10, 13.3]) {
+        const solved = await living.solve("code", target, {
+          place: { part },
+          time_ms: 1000,
+        });
+        const about = `${code} from ${slider} to ${target}: ${JSON.stringify(solved)}`;
+
+        if (solved.kind !== "found") {
+          // A grid is small enough to try, so here nothing can have been missed.
+          if (slider.endsWith(", 1, 1") && rounding === null) {
+            for (let x = 0; x <= 20; x++) {
+              Vitest.expect(raw(x), about).not.toBe(target);
+            }
+          }
+          continue;
+        }
+        found += 1;
+        Vitest.expect(Math.abs(raw(solved.value) - target), about).toBeLessThanOrEqual(
+          (rounding ?? 0) + Math.abs(target) * 1e-11,
+        );
+      }
+    }
+    Vitest.expect(found).toBeGreaterThan(8);
+  }
+});

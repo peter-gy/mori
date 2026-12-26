@@ -789,7 +789,11 @@ function exported(request: typeof Messages.Export.Type): Messages.Result {
   }
 }
 
-/** The number at a place among what the cell that ran last showed, and how fine it is. */
+/**
+ * The number at a place among what the cell that ran last showed, with its text.
+ *
+ * A number that the program gave counts itself. Of a text only what it reads is known.
+ */
 function numberAt(place: Results.Place | null) {
   const { part, series, point } = place ?? {};
   const parts = Display.visible(said.shown);
@@ -797,27 +801,19 @@ function numberAt(place: Results.Place | null) {
     part === undefined ? parts.find(({ kind }) => kind === "stat") : parts[part];
 
   if (shown?.kind === "stat") {
-    const { value, unit } = Quantity.read(shown.text) ?? {};
+    const value = shown.number ?? Quantity.read(shown.text)?.value;
 
-    return value === undefined || unit === undefined
-      ? null
-      : { value, within: unit / 2, text: shown.text };
+    return value === undefined ? null : { value, text: shown.text };
   }
-  if (shown?.kind !== "plot" || series === undefined || point === undefined) {
-    return null;
-  }
-  const value = Display.numberOf(shown, series, point);
-  const reach = Display.numbersOf(shown, series).reduce(
-    (most, other) => Math.max(most, Math.abs(other)),
-    0,
-  );
+  const value =
+    shown?.kind === "plot" && series !== undefined && point !== undefined
+      ? Display.numberOf(shown, series, point)
+      : null;
 
   return value === null
     ? null
     : {
         value,
-        // A chart shows no digits. Its number is exact as far as its series has any.
-        within: 1e-9 * reach,
         text: value.toLocaleString("en-US", { maximumSignificantDigits: 6 }),
       };
 }
@@ -862,6 +858,12 @@ function solve(request: typeof Messages.Solve.Type): Messages.Result {
   const from = build;
   const inSlice = slice.some(({ id }) => id === known[holder.cell]?.id);
   let failure: string | null = null;
+  /**
+   * How far from the target a result may be and still be the target. It comes from the
+   * last digits of floating-point numbers alone, never from the digits of a text: `1` is
+   * not 0.5, however few digits it has.
+   */
+  let exact = Math.abs(target) * 1e-12;
 
   /** Shows what the cells show for `value`, or answers false when one of them fails. */
   const run = (value: number) => {
@@ -899,7 +901,7 @@ function solve(request: typeof Messages.Solve.Type): Messages.Result {
       if (run(value)) {
         const read = numberAt(place);
 
-        return read && { result: read.value, within: within ?? read.within };
+        return read && { result: read.value, within: within ?? exact };
       }
     } catch (error) {
       if (
@@ -922,7 +924,11 @@ function solve(request: typeof Messages.Solve.Type): Messages.Result {
   current = context;
   deadline = performance.now() + patience;
   try {
-    if (evaluate(input.value) === null) {
+    const now = evaluate(input.value);
+
+    // Beside zero, what the result is made of says how fine it can be.
+    exact ||= Math.abs(now?.result ?? 0) * 1e-12;
+    if (now === null) {
       return answer(
         failure === null
           ? { kind: "refused", reason: "no-number" }

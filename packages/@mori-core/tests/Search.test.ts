@@ -223,9 +223,9 @@ Vitest.it("takes the value that a person would pick", () => {
   const kelvin = { min: 250, max: 400, step: 1, continuous: true };
   const hundred = { min: 0, max: 100, step: 1, continuous: true };
 
-  Vitest.expect(input(to(1), kelvin, 300, 350, 0.05)).toBe(350);
-  Vitest.expect(input((x) => to(1)(2 * x), hundred, 20, 100, 0.05)).toBe(50);
-  Vitest.expect(input(to(1), hundred, 5, 20, 0.05)).toBe(20);
+  Vitest.expect(input(to(1), kelvin, 300, 350, 1e-9)).toBe(350);
+  Vitest.expect(input((x) => to(1)(2 * x), hundred, 20, 100, 1e-9)).toBe(50);
+  Vitest.expect(input(to(1), hundred, 5, 20, 1e-9)).toBe(20);
   // Without rounding the nearest result is the target itself.
   Vitest.expect(input((x) => 3 * x, hundred, 20, 90, 1e-7)).toBe(30);
   Vitest.expect(input((x) => 3 * x, hundred, 20, 90, 0.5)).toBe(30);
@@ -297,8 +297,7 @@ const relation = (next: () => number, max: number) => {
         : Number(y.toFixed(digits));
   };
 
-  // What a text with so many digits can tell apart, or a number with all of its own.
-  return { curve: rounded, within: digits === null ? 1e-7 : 10 ** -digits / 2 };
+  return rounded;
 };
 /** Whether what {@link Search.say} says is so, given every result there is. */
 const isTrue = (said: string, results: ReadonlyArray<number | null>, text: number) => {
@@ -321,9 +320,8 @@ Vitest.it("says only what is so, over random relations", () => {
     const continuous = next() < 0.4;
     const max = [10, 40, 100, 300][Math.floor(next() * 4)] ?? 10;
     const range = { min: 0, max, step: continuous ? max / 100 : 1, continuous };
-    const { curve, within: shown } = relation(next, max);
+    const curve = relation(next, max);
     const rough = next() < 0.3;
-    const within = rough ? next() : shown;
     const count = continuous ? 4000 : max;
     const results = Array.from({ length: count + 1 }, (_, at) =>
       curve((at * max) / count),
@@ -334,6 +332,9 @@ Vitest.it("says only what is so, over random relations", () => {
       next() < 0.4
         ? (spread[Math.floor(next() * spread.length)] ?? 1)
         : (next() - 0.5) * 300;
+    // As the C++ engine has it: a result is the target or it is not, but for the last
+    // digits of floating-point numbers.
+    const within = rough ? next() : Math.abs(target) * 1e-12;
     const budget =
       next() < 0.25 ? 1 + Math.floor(next() * 30) : Number.POSITIVE_INFINITY;
     let runs = 0;

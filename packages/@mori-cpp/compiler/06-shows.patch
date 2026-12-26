@@ -28,7 +28,7 @@ diff --git a/src/rt/prelude/mori.hpp b/src/rt/prelude/mori.hpp
 index 8e08ee802ccf61cab95dd888fb976905e6034f9c..0f9fb30f03a4fda61aced62de50a0620801fb285 100644
 --- a/src/rt/prelude/mori.hpp
 +++ b/src/rt/prelude/mori.hpp
-@@ -258,11 +258,75 @@ inline int __mori_read(void (*f)(), long limit) {
+@@ -258,11 +258,77 @@ inline int __mori_read(void (*f)(), long limit) {
  }
  inline int __mori_write(void (*f)()) { return __mori_call(f); }
  template <class T> void __mori_put(const T& v) { __mori_give(__mori_sink, v); }
@@ -55,6 +55,8 @@ index 8e08ee802ccf61cab95dd888fb976905e6034f9c..0f9fb30f03a4fda61aced62de50a0620
 +  o.text("stat"), o.text(label);
 +  if constexpr (__mori_text_like<T>) o.text(string_view(value));
 +  else o.text(format("{}", value));
++  if constexpr (is_arithmetic_v<T>) __mori_give(o, value);
++  else o.tag('0');
 +  __mori_display(o);
 +}
 +inline void md(string_view text) { __mori_display("md", text); }

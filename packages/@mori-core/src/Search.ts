@@ -188,7 +188,7 @@ export function search({
   /** A stretch this short is not worth halving once its end gives the target. */
   const fine = range.continuous ? range.step / 1000 : 1;
   /** A stretch this short is one place. Beside zero, halving would go on for long. */
-  const dust = range.continuous ? range.step * 1e-13 : 1;
+  const dust = range.continuous ? range.step * 1e-17 : 1;
   /** From one place to the next, when places are tried one by one. */
   const pace = range.continuous ? range.step : 1;
   const known = new Map<number, Reading | null>();
