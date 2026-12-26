@@ -430,6 +430,30 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
       tables.completed(cell.id, executionId);
     };
 
+    /** Puts the value of `live` where the namespace holds `name`, and says so. */
+    const assign = Effect.fnUntraced(function* (
+      runtime: Runtime<C>,
+      name: string,
+      { binding: { value }, cell }: Live<C>,
+    ) {
+      // The namespace changes before the revision does, so a cell that runs in between
+      // can look outdated, and none looks current with the earlier value.
+      yield* runtime.session?.assign(name, JSON.stringify(value), cell) ?? Effect.void;
+
+      if (!runtime.results.update(name)) {
+        return false;
+      }
+      report(
+        Backend.Event.VariableUpdated({
+          runtimeId: runtime.id,
+          name,
+          preview: typeof value === "string" ? value : JSON.stringify(value),
+        }),
+      );
+
+      return true;
+    });
+
     /** Evaluates a cell whose start the run reported. */
     const evaluate = Effect.fnUntraced(function* (
       cell: Document.Cell,
@@ -458,6 +482,7 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
       const { form } = parsed;
       const running = runtime.session;
       let result: Cells.Result;
+      let changed: ReadonlyArray<Graph.Declared> = [];
 
       if (running === null) {
         result = cancelledRun.result;
@@ -465,34 +490,30 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
         const lives = parsed.lives ?? [];
         const texts = () =>
           new Map(lives.map((live) => [live.name, liveText(runtime, live)] as const));
-        let held: ReadonlyMap<string, string>;
-        let changed: ReadonlyArray<Graph.Declared>;
+        const held = texts();
 
+        ({ result } = yield* running.run({
+          executionId,
+          id: cell.id,
+          token,
+          code: cell.code,
+          cell: parsed,
+          label: label(cell),
+          inputs: refs.filter((name) => results.revision(name) !== undefined),
+          outputs: parsed.defs,
+          track: [],
+          live: held,
+        }));
         // A client can commit another value while the code runs, which no name holds yet.
-        // Code that only declares it runs once more. Code that reads it runs again as an
-        // execution of its own, since it may have printed.
-        do {
-          held = texts();
-          ({ result } = yield* running.run({
-            executionId,
-            id: cell.id,
-            token,
-            code: cell.code,
-            cell: parsed,
-            label: label(cell),
-            inputs: refs.filter((name) => results.revision(name) !== undefined),
-            outputs: parsed.defs,
-            track: [],
-            live: held,
-          }));
-          const now = texts();
+        // Code that only declares it gets the value once its names are bound. Code that
+        // reads it runs again as an execution of its own.
+        const now = texts();
 
-          changed =
-            result.status === "succeeded"
-              ? lives.filter(({ name }) => now.get(name) !== held.get(name))
-              : [];
-        } while (changed.length > 0 && changed.every(({ read }) => !read));
-        const [late] = changed;
+        changed =
+          result.status === "succeeded"
+            ? lives.filter(({ name }) => now.get(name) !== held.get(name))
+            : [];
+        const late = changed.find(({ read }) => read);
 
         if (late !== undefined && options.onCellChange === "autorun") {
           forkDetach(rerun(runtime, late.name));
@@ -524,6 +545,13 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
           for (const variable of result.variables) {
             results.bind(variable.name, cell, executionId);
             report(Backend.Event.VariableBound({ executionId, ...variable }));
+          }
+          for (const { name, read } of changed) {
+            const live = runtime.live.get(name);
+
+            if (!read && live !== undefined) {
+              yield* assign(runtime, name, live);
+            }
           }
 
           results.succeed(cell, dependsOn);
@@ -899,20 +927,14 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
           if (session === null || results.revision(id) === undefined) {
             return;
           }
-          // The namespace changes before the revision does, so a cell that runs in
-          // between can look outdated, and none looks current with the earlier value.
-          yield* session.assign(id, JSON.stringify(value), held.cell);
-
-          if (!results.update(id)) {
+          if (
+            !(yield* assign(runtime, id, {
+              ...held,
+              binding: { ...held.binding, value },
+            }))
+          ) {
             return;
           }
-          report(
-            Backend.Event.VariableUpdated({
-              runtimeId: runtime.id,
-              name: id,
-              preview: typeof value === "string" ? value : JSON.stringify(value),
-            }),
-          );
 
           // Under `lazy`, an owner such as a composite host runs the readers itself.
           if (options.onCellChange === "autorun") {

@@ -152,7 +152,8 @@ it.live.each([
 );
 
 /**
- * A worker that copies a counter in two halves, over and over, and never ends. One that
+ * A worker that copies a counter in two halves, and is asked to end while it is in the
+ * middle of a copy. It goes on for a moment, as one does that no one can reach. One that
  * takes over says what it found, and then answers.
  */
 const saving = new URL(
@@ -163,76 +164,76 @@ const saving = new URL(
       import * as Console from ${JSON.stringify(new URL("../src/Console.ts", import.meta.url).href)};
       const post = (message) => parentPort.postMessage(message);
       const write = Console.writer(workerData.console, () => post({ kind: "console" }));
+      const say = (request, text) => write({ executionId: request.executionId, budget: new Console.Budget() }, "stdout", text);
       const copy = new Int32Array(workerData.saved?.state ?? new SharedArrayBuffer(8));
       const lock = new Int32Array(new SharedArrayBuffer(4));
+      const signals = new Int32Array(workerData.signals);
       const values = [];
-      const pause = (time) => { const end = performance.now() + time; while (performance.now() < end); };
+      const pause = (time) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, time);
       parentPort.on("message", (request) => {
         if (request.kind === "assign") values.push(request.text);
         if (request.kind !== "run") return;
         if (workerData.saved !== null) {
-          write({ executionId: request.executionId, budget: new Console.Budget() }, "stdout",
-            (copy[0] === copy[1] && copy[0] > 0 ? "whole" : "torn " + copy.join()) + " " + values.join());
+          say(request, (copy[0] === copy[1] && copy[0] > 0 ? "whole" : "torn " + copy.join()) + " " + values.join());
           post({ kind: "done", executionId: request.executionId, updated: [], result: { status: "cancelled" } });
           return;
         }
-        post({ kind: "saved", state: copy.buffer, lock: lock.buffer });
-        for (let turn = 1; ; turn++) {
-          Messages.save(lock, () => { copy[0] = turn; pause(0.3); copy[1] = turn; });
-        }
+        post({ kind: "saved", state: copy.buffer, lock: lock.buffer, seen: 0 });
+        const change = (turn, middle) => Messages.save(lock, () => { copy[0] = turn; middle(); copy[1] = turn; });
+        change(1, () => {});
+        change(2, () => {
+          say(request, "half ");
+          while (Atomics.load(signals, 0) === request.epoch) pause(1);
+          // The supervisor loses patience after 5 ms, and finds the lock taken.
+          pause(40);
+        });
+        for (let turn = 3; ; turn++) change(turn, () => {});
       });
       post({ kind: "ready" });
     `),
 );
 
-it.live("continues from the whole copy a worker saved, whenever it is ended", () =>
+it.live("continues from the whole copy that a worker saved", () =>
   Effect.gen(function* () {
-    for (let turn = 0; turn < 8; turn++) {
-      const told: Array<string> = [];
-      const execution = (): Cells.Execution<Cells.Cell> => ({
-        executionId: Ids.execution(),
-        id: "a",
-        token: 1,
-        code: "",
-        cell,
-        label: "a",
-        inputs: [],
-        outputs: [],
-        track: [],
-        live: new Map(),
-      });
+    const told: Array<string> = [];
+    const execution = (): Cells.Execution<Cells.Cell> => ({
+      executionId: Ids.execution(),
+      id: "a",
+      token: 1,
+      code: "",
+      cell,
+      label: "a",
+      inputs: [],
+      outputs: [],
+      track: [],
+      live: new Map(),
+    });
+    const session = yield* Worker.session({
+      url: saving,
+      grace: 5,
+      context: {
+        cells: new Map(),
+        console: (_id, _stream, text) => {
+          told.push(text);
+        },
+        reset: () => {
+          told.push("reset");
+        },
+        exit: (reason) => {
+          told.push(`exit ${reason}`);
+        },
+      },
+      compile: () => ({ source: "" }),
+    });
+    const endless = yield* Effect.forkChild(session.run(execution()));
 
-      yield* Effect.gen(function* () {
-        const session = yield* Worker.session({
-          url: saving,
-          grace: 5,
-          context: {
-            cells: new Map(),
-            console: (_id, _stream, text) => {
-              told.push(text);
-            },
-            reset: () => {
-              told.push("reset");
-            },
-            exit: (reason) => {
-              told.push(`exit ${reason}`);
-            },
-          },
-          compile: () => ({ source: "" }),
-        });
-        const endless = yield* Effect.forkChild(session.run(execution()));
-
-        yield* Effect.sleep(20 + turn * 0.1);
-        yield* session.interrupt ?? Effect.void;
-        // The supervisor has no worker for a moment, and what clients send then waits.
-        yield* Effect.sleep(6);
-        yield* session.assign("x", "kept", cell);
-        expect(yield* Fiber.join(endless)).toMatchObject({
-          result: { status: "cancelled" },
-        });
-        yield* session.run(execution());
-        expect(told.join("")).toBe("whole kept");
-      }).pipe(Effect.scoped);
-    }
-  }),
+    yield* Effect.promise(() => until(() => told.length > 0));
+    yield* session.interrupt ?? Effect.void;
+    yield* session.assign("x", "kept", cell);
+    expect(yield* Fiber.join(endless)).toMatchObject({
+      result: { status: "cancelled" },
+    });
+    yield* session.run(execution());
+    expect(told.join("")).toBe("half whole kept");
+  }).pipe(Effect.scoped),
 );
