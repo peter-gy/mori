@@ -863,20 +863,20 @@ export const CellContent = NotebookViewDef.fragment(
             .attr("data-draft", dirty ? "" : undefined)
             .children(
               h.div.class("md-code-stack").children(
-                CodeTokens(h, {
-                  key: `${cell.id}:${language}`,
-                  props: { code, language },
-                }),
                 mistake !== null &&
                   mistake.at !== null &&
                   h.pre
                     .key("mistake")
-                    .class("nb-mistake-at")
+                    .class("md-code-tokens nb-mistake-at")
                     .attr("aria-hidden", "true")
                     .children(
                       code.slice(0, mistake.at.start),
                       h.mark.children(code.slice(mistake.at.start, mistake.at.end)),
                     ),
+                CodeTokens(h, {
+                  key: `${cell.id}:${language}`,
+                  props: { code, language },
+                }),
                 h.textarea
                   .class("md-code-input")
                   .attrs({
@@ -912,7 +912,7 @@ export const CellContent = NotebookViewDef.fragment(
           h.p
             .key("mistake")
             .class("nb-mistake")
-            .attr("role", "status")
+            .attrs({ role: "status", title: mistake.message })
             .children(mistake.message),
         livePreview !== null &&
           livePreview.code === code &&

@@ -941,7 +941,7 @@
   white-space: nowrap;
 }
 
-.save-state[data-saved] .save-state-text {
+.save-state:is([data-saved], [data-saving]) .save-state-text {
   color: var(--ink-muted);
 }
 
@@ -1398,7 +1398,7 @@
   }
 
   .ws-controls .ticker,
-  .save-state[data-saved],
+  .save-state:is([data-saved], [data-saving]),
   .ws-status > :not(.md-dot) {
     display: none;
   }

@@ -1160,13 +1160,7 @@
 /* A mistake in code that runs while it is typed */
 
 .nb-mistake-at {
-  grid-area: 1 / 1;
-  margin: 0;
-  padding: 10px 14px;
-  font: inherit;
-  white-space: pre;
   color: transparent;
-  pointer-events: none;
 }
 
 .nb-mistake-at mark {
@@ -1177,9 +1171,25 @@
   text-underline-offset: 3px;
 }
 
+/* It lies in the gap below the cell, so nothing moves when it comes or goes. */
 .nb-mistake {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  right: 0;
   margin: 0;
+  overflow: hidden;
   color: var(--tone-failed);
   font-size: var(--text-caption);
-  overflow-wrap: anywhere;
+  line-height: 20px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+/* Code reaches both edges of a phone, and its mistake starts where the code does. */
+.nb[data-compact] .nb-mistake {
+  top: 100%;
+  left: 14px;
+  right: 14px;
 }

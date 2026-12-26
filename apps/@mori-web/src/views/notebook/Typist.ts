@@ -27,6 +27,8 @@ import * as Typing from "./Typing.ts";
 const calm = 600;
 /** How long typing rests before the document is saved, in milliseconds. */
 const settled = 1200;
+/** How long the page takes at most to show that the document is saved, in milliseconds. */
+const told = 1000;
 
 /** Why a cell's code does not run. */
 export const Mistake = Schema.Struct({
@@ -78,6 +80,8 @@ const Entry = Schema.Struct({
   resting: Schema.Boolean,
   /** The document that has the cell's code and is not saved, or null. */
   unsaved: Schema.NullOr(Schema.String),
+  /** The document whose save was asked for last, or null. */
+  saving: Schema.NullOr(Schema.String),
   /** Whether someone asked to run the code whatever comes of the tries. */
   forced: Schema.Boolean,
   saves: Schema.Boolean,
@@ -124,6 +128,8 @@ export const TypistMessage = UiSchema.TaggedEnum({
   Woke: { slot: Schema.String },
   Rested: { slot: Schema.String, typed: Schema.Number },
   Settled: { slot: Schema.String, typed: Schema.Number },
+  /** The save of a document has had its time. */
+  Saved: { slot: Schema.String, document: Schema.String },
   Answered: { slot: Schema.String, key: Schema.String, tried: Notebook.Tried },
   Failed: {
     slot: Schema.String,
@@ -243,12 +249,18 @@ export const Typist = Html.component({
     const save = (slot: string, entry: Entry) => {
       const { target, cell, unsaved: document, saves } = entry;
 
-      return !saves || document === null
+      return !saves || document === null || document === entry.saving
         ? $.model
-        : put(slot, { ...entry, unsaved: null }).send(
-            Sent.Sent,
-            Sent.SentMessage.AskedSave({ target, label: cell.label, document }),
-          );
+        : put(slot, { ...entry, saving: document })
+            .run(
+              Wait.make({ for: told }).pipe(
+                Command.map(() => TypistMessage.Saved({ slot, document })),
+              ),
+            )
+            .send(
+              Sent.Sent,
+              Sent.SentMessage.AskedSave({ target, label: cell.label, document }),
+            );
     };
 
     return TypistMessage.match(message, {
@@ -270,6 +282,7 @@ export const Typist = Html.component({
           mistake: before?.mistake ?? null,
           resting: false,
           unsaved: before?.unsaved ?? null,
+          saving: before?.saving ?? null,
           forced: false,
           saves,
         };
@@ -298,6 +311,13 @@ export const Typist = Html.component({
         const entry = lanes.get(slot);
 
         return entry?.typed === typed ? save(slot, entry) : $.model;
+      },
+      Saved: ({ slot, document }) => {
+        const entry = lanes.get(slot);
+
+        return entry?.unsaved === document
+          ? put(slot, { ...entry, unsaved: null })
+          : $.model;
       },
       Left: ({ target, cell }) => {
         const slot = slotOf(target, cell);
@@ -456,3 +476,15 @@ export const Typist = Html.component({
 /** The typing in a cell, or undefined while nobody typed in it. */
 export const of = (lanes: Lanes, target: Notebook.Target, cell: string) =>
   lanes.get(slotOf(target, cell));
+
+/** Whether typing in the notebook goes on, or ended with code that is about to be saved. */
+export const willSave = (lanes: Lanes, { host, notebook }: Notebook.Target) =>
+  lanes
+    .values()
+    .some(
+      ({ target, saves, unsaved, lane }) =>
+        saves &&
+        (unsaved !== null || lane.out.length > 0) &&
+        target.host === host &&
+        target.notebook === notebook,
+    );
