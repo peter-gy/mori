@@ -12,7 +12,7 @@
  * The first two steps run on two engines, and the third runs on the first engine and
  * reads from the second.
  *
- * @covers packages/@mori-compose/src/Coordinator.ts#make.orchestrate 4b4359fbf5fee39a
+ * @covers packages/@mori-compose/src/Coordinator.ts#make.orchestrate 1f56bf39a0ee8c98
  * @covers packages/@mori-compose/src/Coordinator.ts#make.work b4ab3919dac3c926
  * @covers packages/@mori-compose/src/Plan.ts#ordered 677aa70cdfffa639
  * @bounds three steps on two engines, one cancellation

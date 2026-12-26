@@ -1153,7 +1153,7 @@ export const layer = Tools.toolkit.toLayer(
      */
     const applyCells = (
       notebook: Open,
-      operations: Pick<Operations.NotebookOperations, "notebook.edit">,
+      send: Operations.NotebookOperations["notebook.edit"],
       asked: ReadonlyArray<CellEdit.Change>,
     ) =>
       Effect.gen(function* () {
@@ -1185,7 +1185,7 @@ export const layer = Tools.toolkit.toLayer(
             return yield* Effect.fail(invalid(planned.failure, yield* reads.unkept));
           }
           const sent = planned.success.changes;
-          const outcome = yield* Effect.result(operations["notebook.edit"](sent));
+          const outcome = yield* Effect.result(send(sent));
           if (Result.isSuccess(outcome)) {
             const { data: response, requestId } = outcome.success;
             yield* reads.update(key, (known) =>
@@ -1228,7 +1228,7 @@ export const layer = Tools.toolkit.toLayer(
           }
         }
         const { state, changes, sent, response, requestId, repeated } =
-          yield* applyCells(notebook, operations, edit.changes);
+          yield* applyCells(notebook, operations["notebook.edit"], edit.changes);
         const touched = sent.flatMap((change) =>
           change.kind === "set_order"
             ? []
@@ -1302,6 +1302,82 @@ export const layer = Tools.toolkit.toLayer(
             lost.length > 0
               ? "The host withholds the code of the cells in `lost`, so `undo` cannot put it back. Tell the person."
               : null,
+            toSave(saved),
+          ),
+        };
+      });
+
+    /** Replaces a cell's code if it works, and says why nothing changed if it does not. */
+    const tryCell = (notebook: Open, edit: Input<typeof Tools.Edit, "try">) =>
+      Effect.gen(function* () {
+        const { opened } = notebook;
+        const operations = yield* notebook.permit(Tools.jobOf(Tools.Edit, edit));
+        const { cell: id, code, base } = edit;
+        let run: string | null = null;
+
+        yield* ready(opened, operations);
+        const { state, changes, sent, response, repeated } = yield* applyCells(
+          notebook,
+          (planned) =>
+            Effect.gen(function* () {
+              const etag = planned.flatMap((change) =>
+                change.kind === "replace_cell" ? [change.base_etag] : [],
+              )[0];
+              const { data, requestId } = yield* operations["mori.cell.try"](id, {
+                base_etag: etag ?? "",
+                code,
+              });
+
+              if (data.kind === "accepted") {
+                run = data.run_id;
+
+                return { data: data.edit, requestId };
+              }
+              const other =
+                data.kind === "refused" && data.cell_id !== id
+                  ? `Cell ${data.cell_id} could not run with it. `
+                  : "";
+              const place =
+                data.kind === "refused" && data.error.range !== null
+                  ? ` (line ${data.error.range.start.line + 1})`
+                  : "";
+
+              return yield* Effect.fail(
+                data.kind === "stopped"
+                  ? Failure.local(
+                      "The code did not get to run",
+                      "Someone else needed the runtime.",
+                      "Nothing changed. Call again.",
+                    )
+                  : Failure.local(
+                      "The code does not work",
+                      other + data.error.message + place,
+                      "Nothing changed. Mend the code and call again.",
+                    ),
+              );
+            }),
+          [
+            {
+              kind: "replace_cell",
+              cell: { id, code },
+              ...(base !== undefined && { base_etag: base }),
+            },
+          ],
+        );
+        yield* shown(opened, response.document);
+        const saved = isSaved(opened, response.document);
+        const undone =
+          repeated.size > 0 ? [] : Undo.cells(state, changes, sent, response);
+        const result =
+          run === null ? { run: null, next: null } : yield* Runs.finished(opened, run);
+
+        return {
+          undo: undone.length === 0 ? null : { kind: "cells", changes: undone },
+          saved,
+          ...result,
+          next: advice(
+            repeated.size > 0 ? alreadyThere : null,
+            result.next,
             toSave(saved),
           ),
         };
@@ -1844,6 +1920,8 @@ export const layer = Tools.toolkit.toLayer(
           switch (edit.kind) {
             case "cells":
               return json(yield* editCells(notebook, edit));
+            case "try":
+              return json(yield* tryCell(notebook, edit));
             case "canvas":
               return json(yield* editCanvas(notebook, edit));
             case "guide": {

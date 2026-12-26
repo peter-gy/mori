@@ -10,7 +10,7 @@
  *
  * @covers packages/@mori-clients/src/internal/already.ts d00b0f46bbf6d924
  * @covers packages/@mori-clients/src/Edit.ts#compile a54f7e0f0779078e
- * @covers packages/@mori-agent/src/Handlers.ts#applyCells a455b5e59b0e43b6
+ * @covers packages/@mori-agent/src/Handlers.ts#applyCells f9d43646783322c5
  * @bounds one new cell, sent twice, and one change by a person
  * @omits an agent that leaves the id out, whose second edit makes a second cell, as the
  *   tool's input says

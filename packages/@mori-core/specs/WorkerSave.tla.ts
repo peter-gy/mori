@@ -10,10 +10,11 @@
  * gone. What a client sends without waiting for an answer is kept until a copy has it, and
  * the next worker is told again.
  *
- * @covers packages/@mori-core/src/Worker.ts#spawn 776280fae8551a0b
+ * @covers packages/@mori-core/src/Worker.ts#spawn 8e16d8ea6f18591e
  * @covers packages/@mori-core/src/WorkerMessages.ts#save a30162b70371ac70
  * @bounds a copy of two parts, one cell and one export, one replacement, one value a client commits at any moment
  * @omits when the supervisor loses patience, which `WorkerStop` checks, a worker that saved nothing, whose end costs the namespace, and that messages of an ended worker arrive before it counts as gone, as Node.js and Bun do it
+ * @omits a trial and its second copy, which `WorkerTrial` checks
  * @mutation reportsBeforeCopy successorHasWhatEnded a cell is reported before the copy has its values
  * @mutation endsWithoutLock successorReadsAWholeCopy the supervisor ends a worker whatever the lock says
  * @mutation writesWithoutLock successorReadsAWholeCopy the worker writes its copy without asking

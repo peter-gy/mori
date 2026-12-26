@@ -335,6 +335,12 @@ export const Edit = Schema.Union([
     access(["notebook.edit"], ["runtime.run", "runtime.start"]),
   ),
   variant(
+    "try",
+    "Replaces a cell's code and runs it, but only if it works and breaks no other cell.",
+    { cell: text("Its id."), code: Schema.String, base },
+    access(["mori.cell.try"], ["runtime.start"]),
+  ),
+  variant(
     "canvas",
     "Arranges cells and frames for everyone.",
     { patch: Inputs.Patch, base },
