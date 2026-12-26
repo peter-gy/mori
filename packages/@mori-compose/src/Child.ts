@@ -22,6 +22,7 @@ import type * as Host from "@mori/core/Host";
 import * as Protocol from "@mori/core/Protocol";
 import type * as Bindings from "@mori/protocol/Bindings";
 import type * as Relations from "@mori/protocol/Relations";
+import type * as Results from "@mori/protocol/Results";
 import type * as Sql from "@mori/protocol/Sql";
 import { Features } from "@mori/sql/host";
 import type { Scope } from "effect";
@@ -153,6 +154,13 @@ export interface Child {
     cell: Protocol.CellInput,
     admit: Effect.Effect<void>,
   ) => Effect.Effect<Backend.Rehearsed, ChildError>;
+  /**
+   * Finds the value of a live number that gives a result of a child's cell. Undefined for
+   * a child whose engine cannot.
+   */
+  readonly solve?: (
+    question: Results.Solve,
+  ) => Effect.Effect<Results.Solved, ChildError>;
   /** The child's runtime when one has not ended. */
   readonly live: Effect.Effect<Protocol.Runtime | null>;
   /**
@@ -687,6 +695,9 @@ const embedded = Effect.fnUntraced(function* (
       rehearse: (cell, admit) =>
         handle.rehearse(cell, admit).pipe(Effect.mapError(refused)),
     }),
+    ...(operations.includes("mori.result.solve") && {
+      solve: (question) => handle.solve(question).pipe(Effect.mapError(refused)),
+    }),
     edit: (changes) =>
       host
         .edit({ key: null, notebookId, body: { changes } })
@@ -780,6 +791,7 @@ export const traced = (child: Child, engine: string): Child => {
     readValue,
     commitBinding,
     rehearse,
+    solve,
   } = child;
 
   return {
@@ -818,6 +830,10 @@ export const traced = (child: Child, engine: string): Child => {
     ...(rehearse && {
       rehearse: (cell, admit) =>
         rehearse(cell, admit).pipe(span("rehearse", { cell_id: cell.id })),
+    }),
+    ...(solve && {
+      solve: (question) =>
+        solve(question).pipe(span("solve", { cell_id: question.cell_id })),
     }),
     edit: (changes) => child.edit(changes).pipe(span("edit")),
     start: child.start.pipe(span("start")),

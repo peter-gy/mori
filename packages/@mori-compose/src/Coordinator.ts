@@ -45,6 +45,7 @@ import * as Backend from "@mori/core/Backend";
 import * as Ids from "@mori/core/Ids";
 import * as Protocol from "@mori/core/Protocol";
 import * as Trace from "@mori/core/Trace";
+import type { Solved } from "@mori/protocol/Results";
 import type * as Bindings from "@mori/protocol/Bindings";
 import { Features } from "@mori/sql/host";
 import {
@@ -1802,6 +1803,62 @@ export const make =
         });
       });
 
+      /**
+       * Asks the child that runs a cell, which knows the inputs of its own engine. A value
+       * that passes through another engine on the way ends there.
+       */
+      const solve = Effect.fnUntraced(function* (question: Backend.Question) {
+        const { document, cellId, place, target, within, input } = question;
+        const analysis = yield* analyzer.hold(document);
+        const kind = analysis.info.get(cellId)?.engine;
+        const projection = projections.get(kind ?? "");
+        const child = projection?.running();
+        const outdated: Solved = {
+          kind: "refused",
+          reason: "outdated",
+          message: "This result is out of date. Run its cell again",
+          inputs: [],
+        };
+
+        if (projection === undefined || live() === null) {
+          return outdated;
+        }
+        if (child?.solve === undefined) {
+          return {
+            ...outdated,
+            reason: "no-input",
+            message: "No input leads to this result",
+          } satisfies Solved;
+        }
+        const held = yield* child.document;
+        const etagOf = (id: string) => {
+          const cell = held.cells.get(projection.cell(id));
+
+          return cell?.code === analysis.info.get(id)?.parsed.body
+            ? cell?.etag
+            : undefined;
+        };
+        const etag = etagOf(cellId);
+        // The cells on the way run as the child has them, so those have to be current too.
+        const stale = [...document.cells.values()].some(
+          ({ id }) =>
+            analysis.info.get(id)?.engine === kind &&
+            held.cells.has(projection.cell(id)) &&
+            etagOf(id) === undefined,
+        );
+
+        return etag === undefined || stale
+          ? outdated
+          : yield* child.solve({
+              cell_id: Protocol.Schemas.CellId.make(projection.cell(cellId)),
+              etag: Protocol.Schemas.Etag.make(etag),
+              place,
+              target,
+              ...(within !== null && { within }),
+              ...(input !== null && { input }),
+            });
+      });
+
       const backend: Backend.Backend<Prepared> = {
         queryRelation: (executionId, revision, query) =>
           Effect.suspend(() => {
@@ -1908,6 +1965,15 @@ export const make =
         )
           ? (rehearsal) =>
               rehearse(rehearsal).pipe(
+                Effect.scoped,
+                Effect.mapError(
+                  (error) => new Backend.BackendError({ message: error.message }),
+                ),
+              )
+          : undefined,
+        solve: options.engines.some(({ solves }) => solves)
+          ? (question) =>
+              solve(question).pipe(
                 Effect.scoped,
                 Effect.mapError(
                   (error) => new Backend.BackendError({ message: error.message }),
