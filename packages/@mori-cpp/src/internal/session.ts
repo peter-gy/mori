@@ -74,6 +74,7 @@ export const launch = (context: Cells.Launch<Reader.Cell>) =>
       /** The program the worker has, and its number. */
       let adopted: Program.Assembly = {
         build: null,
+        asked: [],
         units: [],
         errors: new Map(),
         skipped: new Set(),
@@ -88,11 +89,9 @@ export const launch = (context: Cells.Launch<Reader.Cell>) =>
 
       const assemble = async (parts: ReadonlyArray<Program.Part>) => {
         // The same program again needs no compiler, and keeps the worker's build.
-        const units = Program.order(parts).map(({ id, code }) =>
-          Compiler.unit(id, code),
-        );
+        const asked = Program.membersOf(parts).map(Program.unitOf);
 
-        return adopted.build !== null && same(units, adopted.units)
+        return adopted.build !== null && same(asked, adopted.asked)
           ? adopted
           : Program.assemble(parts, adopted.build?.state ?? Compiler.nowhere);
       };

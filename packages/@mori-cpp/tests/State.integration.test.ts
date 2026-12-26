@@ -36,9 +36,10 @@ Vitest.describe("the memory of a C++ notebook", () => {
       const handle = await Effect.runPromise(host.notebook(notebook.id));
 
       await until(
-        async () => (await notebook.state()).execution?.id !== undefined || true,
+        async () => result(await notebook.state(), "loop").execution !== undefined,
       );
-      await new Promise((resolve) => setTimeout(resolve, 300));
+      // Long enough that the loop runs in the worker.
+      await Effect.runPromise(Effect.sleep("300 millis"));
       await Effect.runPromise(handle.interrupt("stop"));
       Vitest.expect((await looping).state).toMatchObject({
         outcome: { kind: "cancelled" },
@@ -64,6 +65,10 @@ Vitest.describe("the memory of a C++ notebook", () => {
       await notebook.run("both", "reads");
       Vitest.expect(await shown(notebook, "both")).toBe("2500");
       const runtime = await notebook.runtime();
+
+      if (runtime === null) {
+        throw new Error("The notebook has no runtime");
+      }
       const before = Compiler.compiled();
 
       for (const [revision, value] of [10, 20, 30].entries()) {
@@ -71,7 +76,7 @@ Vitest.describe("the memory of a C++ notebook", () => {
           host.commitBinding({
             key: `step-${value}`,
             notebookId: notebook.id,
-            body: { id: "side", runtime_id: runtime?.id ?? "", revision, value },
+            body: { id: "side", runtime_id: runtime.id, revision, value },
           }),
         );
         // The cell that declares the slider also reads it, so it runs again too.
