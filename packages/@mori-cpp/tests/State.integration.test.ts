@@ -388,4 +388,38 @@ string text(1'000'000, 'x');`,
       await close();
     }
   });
+
+  Vitest.it.each([
+    ["vector", "vector<double> big(500'000, step);"],
+    ["string", "string big(4'000'000, char(64 + step));"],
+    [
+      "struct",
+      "struct Held { vector<double> rows; }; Held big{vector<double>(500'000)};",
+    ],
+  ])("puts a new %s where the one it replaced was", async (_, code) => {
+    const { notebook, close } = await start({
+      step: "int step = 1;",
+      big: `${code} step;`,
+      where: "(long)&big + 0 * step; (long)*(long*)&big / 65536",
+    });
+    const places = new Set<string>();
+
+    try {
+      await notebook.run("step", "big", "where");
+      for (let turn = 2; turn < 12; turn++) {
+        // Typing and running take the same way out.
+        if (turn % 2 === 0) {
+          await notebook.type("step", `int step = ${turn};`);
+        } else {
+          await notebook.replace("step", `int step = ${turn};`);
+          await notebook.run("step");
+        }
+        places.add(String(await shown(notebook, "where")));
+      }
+      // The heap keeps two free blocks at hand, so a text can go back and forth.
+      Vitest.expect(places.size).toBeLessThanOrEqual(2);
+    } finally {
+      await close();
+    }
+  });
 });

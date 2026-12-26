@@ -32,7 +32,7 @@ index 56d6d385b5fa8987e0b4fb5a3dd731ba0b721946..48af0f4962e393d723c1c7cea3e61989
      if (Func* f = runtime_func(HookId::rt_tls_init); f && !f->body)
          f->body = mk_stmt(StmtKind::Block, {});
 diff --git a/src/front/parser_impl.h b/src/front/parser_impl.h
-index 56b58b31e7476754ed6e0e149ef47a9255c0bda3..b5dfe68003e78df72c1ca9fe5424a8a91ef43b6e 100644
+index 54b8945a59a7bf7e637ddfd4c3a6c35399c57127..bda5e74927a2c47b00ba65f5ea605e0a0d436f59 100644
 --- a/src/front/parser_impl.h
 +++ b/src/front/parser_impl.h
 @@ -644,6 +644,7 @@ class Parser {

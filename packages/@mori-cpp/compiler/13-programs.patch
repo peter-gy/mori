@@ -117,7 +117,7 @@ index 0a7baa03c6dc90da7ccfa118c679ea76caa3cdc9..95c66586d04dcdfbbe092e929cc0a8b9
          swap(name, ("__mori_" + String(name)).c_str(), false);
      for (Notebook::Definition& d : Notebook::definitions) {
 diff --git a/src/front/parser_impl.h b/src/front/parser_impl.h
-index b5dfe68003e78df72c1ca9fe5424a8a91ef43b6e..2c32ceb607bd793a09398a745665a45df104d613 100644
+index bda5e74927a2c47b00ba65f5ea605e0a0d436f59..f6517540fd3f7bec7d036b5492c39c2495b8b37c 100644
 --- a/src/front/parser_impl.h
 +++ b/src/front/parser_impl.h
 @@ -650,6 +650,10 @@ class Parser {
@@ -131,7 +131,7 @@ index b5dfe68003e78df72c1ca9fe5424a8a91ef43b6e..2c32ceb607bd793a09398a745665a45d
      void name_cell_use(u32 sym) const;
      void define_cell_drops();
      void guard_library_inits();
-@@ -4921,7 +4925,11 @@ class Parser {
+@@ -4922,7 +4926,11 @@ class Parser {
      UnorderedMap<usize, Pair<Func*, Vec<Expr*>>> trial_memo_;
      Pair<usize, usize> trial_span_{SIZE_MAX, 0};
  
