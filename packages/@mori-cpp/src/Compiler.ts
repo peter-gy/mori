@@ -20,14 +20,7 @@ import * as NodeWorker from "node:worker_threads";
 import { Schema } from "effect";
 import * as Messages from "./internal/messages.ts";
 
-export type {
-  Build,
-  Diagnostic,
-  Facts,
-  Outcome,
-  Refusal,
-  Unit,
-} from "./internal/messages.ts";
+export type { Build, Diagnostic, Unit } from "./internal/messages.ts";
 
 /** The places of a program that no build came before. */
 export const nowhere = new Uint8Array();

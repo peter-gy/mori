@@ -1854,6 +1854,7 @@ describe("mori demo", () => {
     const origin = run.match[1] ?? "";
     expect(await records(run.stateDir)).toEqual([
       "mori-compose",
+      "mori-cpp",
       "mori-hurl",
       "mori-js",
       "mori-lua",
@@ -1873,6 +1874,7 @@ describe("mori demo", () => {
     expect(await hosts.json()).toMatchObject([
       { id: "sql", engine: "sql", source: "managed" },
       { id: "js", engine: "js", source: "managed" },
+      { id: "cpp", engine: "cpp", source: "managed" },
       { id: "lua", engine: "lua", source: "managed" },
       { id: "malloy", engine: "malloy", source: "managed" },
       { id: "hurl", engine: "hurl", source: "managed" },
@@ -1881,6 +1883,8 @@ describe("mori demo", () => {
     ]);
     const files = await NodeFs.readdir(NodePath.join(run.cwd, "examples", "js"));
     expect(files.toSorted()).toEqual(["automata.js", "orbits.js", "pricing.js"]);
+    const cpp = await NodeFs.readdir(NodePath.join(run.cwd, "examples", "cpp"));
+    expect(cpp.toSorted()).toEqual(["julia.cpp", "savings.cpp"]);
     const lua = await NodeFs.readdir(NodePath.join(run.cwd, "examples", "lua"));
     expect(lua.toSorted()).toEqual(["automata.lua", "physics.lua"]);
     const hurl = await NodeFs.readdir(NodePath.join(run.cwd, "examples", "hurl"));

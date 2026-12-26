@@ -1,0 +1,94 @@
+# @mori/cpp
+
+Serve a directory of C++ documents to any marimo host client. The cells of a document form one C++23 program that compiles as you edit it, in about 50 milliseconds for a small notebook, and keeps the values of the cells you did not touch. [Host protocol](../../vendor/host-protocol/README.md) · [Serving a document](../@mori-core/README.md)
+
+```ts
+import * as FileHost from "@mori/core/FileHost";
+import * as Http from "@mori/core/Http";
+import { implementation } from "@mori/cpp/host";
+
+await FileHost.examples("notebooks", implementation.examples);
+const app = Http.toWebHandler(implementation.host({ root: "notebooks" }), {
+  token: "secret",
+});
+```
+
+Mount the handler with `Http.nodeListener` or `Bun.serve` and call `dispose()` when the server closes, or run `mori serve cpp notebooks`. `FileHost.examples` writes `savings.cpp`, which saves money under two sliders, and `julia.cpp`, which draws a fractal while you drag, into an empty directory.
+
+## Notebook files
+
+A document is a C++ file whose cells start at `// @cell` lines. A marker may name its cell and carry the cell's settings as JSON.
+
+```cpp
+// @cell monthly
+auto monthly = slider("Each month", 0, 2000);
+
+// @cell savings
+double pot = 0;
+vector<double> years;
+for (int m = 1; m <= 360; m++) {
+  pot = pot * 1.005 + monthly;
+  if (m % 12 == 0) years.push_back(pot);
+}
+stat("After 30 years", "$" + group(pot));
+plot(years, "Savings").xlabel("years");
+```
+
+Files are found, created, renamed, moved, saved, and deleted as in [@mori/js](../@mori-js/README.md#notebook-files).
+
+## Cells
+
+Declarations and statements stand side by side at the top level of a cell. Variables, functions, types, templates, concepts, and macros are shared with every other cell. The standard library is included and `using namespace std` is in effect, and a cell may add an `#include` of its own for a standard header.
+
+The compiler tells which cell uses what, so the order on the page is free and an edit runs the cells that need it. Two cells that define the same name get an error, also when they overload a function.
+
+A variable is read-only outside the cell that defines it. `total += 1` in another cell does not compile, because the result would depend on how often that cell ran. A cell that changes a variable of another through a function it calls gets a warning that names both.
+
+A cell that does not compile stops itself and the cells that need it. The others run.
+
+## What an edit keeps
+
+A new build takes over the memory of the last one, so pointers, virtual objects, `std::function` values, and containers of the cells that did not run stay as they are. A cell that runs again first destroys what it made. Its destructors run, and its variables and `static` locals start over.
+
+The memory is copied before each cell runs. When a cell throws, dereferences a null pointer, indexes past the end of a vector, calls `exit`, recurses without end, or is interrupted in an endless loop, the copy comes back and the other cells keep their values. The error names the line where the compiler knows it.
+
+A program has 2 GiB of memory, one thread, no files, and no input. `std::thread` throws `std::system_error`, and `std::cin` is at its end.
+
+## Live values
+
+`slider(label, min, max, start, step)` gives a `double`, `toggle(label, start)` a `bool`, and `input(label, start)` a `string`. Without a start, a slider stands in the middle. The arguments are literals, since a client shows the control before any cell runs. Moving a slider runs the cells that read it and compiles nothing.
+
+## Outputs
+
+The last expression of a cell is its output, with or without a semicolon. Assignments, streams, and `void` show nothing. A vector of structs opens in the document's table viewer with one column per member.
+
+These functions add to the output in the order the cell calls them:
+
+| Function                               | Shows                                                                                                                                        |
+| -------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `stat(label, value)`                   | One result in large type                                                                                                                     |
+| `plot(ys, name)`, `plot(xs, ys, name)` | A line chart. `.add(ys, name)` adds a series, `.bars()` and `.points()` change the marks, and `.xlabel`, `.ylabel`, and `.title` name things |
+| `image(width, height, pixel)`          | A picture whose color at `(x, y)` the function `pixel` gives, as `rgb(r, g, b)` or `shade(t)` for a scale from 0 to 1                        |
+| `md(text)`, `html(text)`, `svg(text)`  | Markdown, HTML, or a drawing                                                                                                                 |
+
+`group(1004515)` writes `1,004,515`. `print`, `printf`, and `cout` write to the console.
+
+## Values in other engines
+
+In a [composite document](../@mori-compose/README.md) a `%%cpp` cell reads what other engines define. A table arrives as a `vector` of structs with one member per column. Characters that C++ has no names for become `_`, so `unit price` is `unit_price`, and a column with missing values holds `optional`. Every number arrives as a `double`, because as a whole number `total / count` would drop its fraction.
+
+```text
+%%cpp
+double total = 0;
+for (auto& row : sales) total += row.units;
+```
+
+Numbers, texts, containers, and structs leave C++ as JSON, and a vector of structs as an Arrow table. Pointers, functions, streams, and classes with private members have no value elsewhere, so reading one from another engine fails with the reason.
+
+## The compiler
+
+The engine compiles with a changed version of [FTLC](https://github.com/rysana-os/ftlc), a C++ compiler by Rysana under the MIT license, built as one WebAssembly file that needs no C++ toolchain. The changes are the patches in [compiler](compiler), and `pixi run setup` builds the file from pinned sources. Building works on Apple silicon and on x64 and arm64 Linux.
+
+It differs from GCC in some places. `std::sort` may leave equal elements in another order, seeded distributions give other numbers, `sizeof` of library types differs, and `std::wregex` is missing.
+
+The mathematical functions are those of the JavaScript engine that runs the notebook, so the last digit of `sin` or `pow` can differ between Bun and Node.js.
