@@ -4,7 +4,7 @@ import type { Notebook } from "@mori/core/testing/Served";
 import { cellFile, open, result } from "@mori/core/testing/Served";
 import { implementation } from "../src/host.ts";
 import * as Programs from "./programs.ts";
-import { random } from "./snippets.ts";
+import { random, typed } from "./snippets.ts";
 
 /** What each cell of a notebook shows, with what a client reads of its variables. */
 const shown = async (notebook: Notebook, ids: ReadonlyArray<string>) => {
@@ -32,6 +32,8 @@ const shown = async (notebook: Notebook, ids: ReadonlyArray<string>) => {
 
 /** How many edits a seed makes. `MORI_CPP_EDITS` plays longer sequences. */
 const edits = Number(process.env["MORI_CPP_EDITS"] ?? 12);
+/** How many states of the code on the way from one text to another are tried. */
+const keys = 6;
 const [first = 1, last = first] = (process.env["MORI_CPP_SEEDS"] ?? "1-4")
   .split("-")
   .map(Number);
@@ -66,8 +68,8 @@ Vitest.it.each(seeds)(
       await Promise.all([living.start(), fresh.start()]);
       await living.run(...ids);
       const steps = [slots.map(({ id, code }) => `[${id}]\n${code}`).join("\n")];
-
-      for (let turn = 0; turn <= edits; turn++) {
+      /** Compares the two, and answers what the notebook shows. */
+      const compare = async () => {
         await fresh.run(...ids);
         const [is, should] = await Promise.all([shown(living, ids), shown(fresh, ids)]);
 
@@ -78,9 +80,38 @@ Vitest.it.each(seeds)(
           known.map((id) => [id, is[id]]),
           steps.join("\n\n"),
         ).toEqual(known.map((id) => [id, should[id]]));
+
+        return is;
+      };
+      /** Types a cell's code, whose broken states must leave everything as it was. */
+      const type = async (id: string, from: string, code: string) => {
+        let before = await shown(living, ids);
+
+        for (const text of typed(from, code, next, keys)) {
+          const tried = await living.type(id, text);
+
+          steps.push(`type [${id}] ${tried.kind}\n${text}`);
+          if (tried.kind === "accepted") {
+            await Promise.all([fresh.replace(id, text), fresh.restart()]);
+            before = await compare();
+          } else {
+            Vitest.expect(await shown(living, ids), steps.join("\n\n")).toEqual(before);
+          }
+        }
+      };
+
+      for (let turn = 0; turn <= edits; turn++) {
+        const is = await compare();
         const after = Programs.edited(slots, next);
         const changed = after.filter(({ code }, at) => code !== slots[at]?.code);
 
+        if (turn % 3 === 0) {
+          for (const { id, code } of changed) {
+            const cell = slots.find((slot) => slot.id === id);
+
+            await type(id, cell?.code ?? "", code);
+          }
+        }
         slots = after;
         for (const { id, code } of changed) {
           await Promise.all([living.replace(id, code), fresh.replace(id, code)]);

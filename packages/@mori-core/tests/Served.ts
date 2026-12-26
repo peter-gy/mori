@@ -209,10 +209,9 @@ export interface Notebook {
   readonly add: (id: string, code: string) => Promise<void>;
   /** Replaces a cell's code, keeping the name test files give it, which is its id. */
   readonly replace: (id: string, code: string) => Promise<void>;
-  /**
-   * Tries `code` in a cell as a client does while someone types it. Its answer comes once
-   * the run of code that fits has completed.
-   */
+  /** Tries `code` in a cell as a client does while someone types it. */
+  readonly press: (id: string, code: string) => Promise<Trials.Tried>;
+  /** Tries `code` in a cell, and waits for the run of code that fits. */
   readonly type: (id: string, code: string) => Promise<Trials.Tried>;
   readonly state: () => Promise<State>;
 }
@@ -395,9 +394,26 @@ export async function attach(
     return run;
   };
 
+  const press = async (cell: string, code: string) => {
+    const { cells } = await Effect.runPromise(handle.document);
+
+    return Effect.runPromise(
+      host.tryCell({
+        key: null,
+        notebookId: Protocol.Schemas.NotebookId.make(id),
+        body: {
+          id: Protocol.Schemas.CellId.make(cell),
+          base_etag: cells.get(cell)?.etag ?? Protocol.Schemas.Etag.make("gone"),
+          code,
+        },
+      }),
+    );
+  };
+
   return {
     id,
     client: notebook,
+    press,
     start: async () => {
       const runtime = data(await notebook.start());
 
@@ -428,15 +444,7 @@ export async function attach(
       );
     },
     type: async (cell, code) => {
-      const cellId = Protocol.Schemas.CellId.make(cell);
-      const { cells } = await Effect.runPromise(handle.document);
-      const tried = await Effect.runPromise(
-        host.tryCell({
-          key: null,
-          notebookId: Protocol.Schemas.NotebookId.make(id),
-          body: { id: cellId, base_etag: cells.get(cell)?.etag ?? "", code },
-        }),
-      );
+      const tried = await press(cell, code);
 
       if (tried.kind === "accepted" && tried.run_id !== null) {
         await finish(tried.run_id);
