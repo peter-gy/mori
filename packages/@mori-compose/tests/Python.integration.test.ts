@@ -180,6 +180,54 @@ _TypedTable()`,
     }
   }, 120_000);
 
+  it("runs a Python cell once for each run, with the values of that run", async () => {
+    const s = await open(
+      {
+        "again.mori": document({
+          plan: "%%js\nconst plan = 5;",
+          walk: "%%python\nwalk = 90",
+          staffing: "%%python\nstaffing = walk + plan",
+          verdict: "%%js\nconst verdict = staffing;",
+        }),
+      },
+      engines(),
+    );
+
+    try {
+      const notebook = await s.notebook("again.mori");
+      const stream = follow(notebook.client);
+      const all = ["plan", "walk", "staffing", "verdict"];
+
+      try {
+        await until(() => stream.state.ready);
+        await notebook.start();
+        for (const [plan, verdict] of [
+          [5, "95"],
+          [5, "95"],
+          [7, "97"],
+        ] as const) {
+          await notebook.replace("plan", `%%js\nconst plan = ${plan};`);
+          expect((await notebook.run(...all)).state).toMatchObject({
+            outcome: { kind: "succeeded" },
+          });
+          await until(
+            () => latest(stream.state, "verdict").variables[0]?.preview === verdict,
+          );
+        }
+        // The kernel would run the reader of `walk` by itself, before `plan` is there.
+        expect(
+          [...stream.state.executions.values()].filter(
+            (execution) => execution.cell_id === "staffing",
+          ),
+        ).toHaveLength(1);
+      } finally {
+        stream.close();
+      }
+    } finally {
+      await s.close();
+    }
+  }, 60_000);
+
   it("runs a cell without a marker as Python", async () => {
     const s = await open(
       {

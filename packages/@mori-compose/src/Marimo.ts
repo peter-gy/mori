@@ -78,6 +78,8 @@ export interface ServeOptions {
    * shared one, where every local client discovers it.
    */
   readonly state?: string | undefined;
+  /** marimo settings that win over the person's own, as `MARIMO_<PATH>` variables. */
+  readonly settings?: Readonly<Record<string, string>> | undefined;
 }
 
 /** A running `marimo edit`. */
@@ -187,6 +189,7 @@ const spawned = Effect.fnUntraced(function* (options: ServeOptions) {
             // A clock time without a zone reads as the same moment on every server.
             TZ: "UTC",
             ...(options.state !== undefined && { XDG_STATE_HOME: options.state }),
+            ...options.settings,
           },
         },
       );
@@ -252,11 +255,17 @@ interface Generation {
   readonly scope: Scope.Closeable;
 }
 
-/** marimo's own runtime settings for the private root, which make every run lazy. */
-const pyproject = `[tool.marimo.runtime]
-on_cell_change = "lazy"
-auto_instantiate = false
-`;
+/**
+ * marimo's own runtime settings for a private process, which make every run lazy.
+ *
+ * The composite decides what runs. A kernel that ran the readers of a cell by itself would
+ * do so before the composite gave them the values of other engines. A project file would
+ * only count in the folder mori was started from, so the settings go in the environment.
+ */
+const settings = {
+  MARIMO_RUNTIME_ON_CELL_CHANGE: "lazy",
+  MARIMO_RUNTIME_AUTO_INSTANTIATE: "false",
+};
 
 const config = {
   column: null,
@@ -1090,7 +1099,6 @@ export const engine = Effect.fnUntraced(function* (options: EngineOptions) {
     yield* Effect.acquireRelease(
       Effect.promise(async () => {
         await NodeFs.mkdir(notebooks, { recursive: true, mode: 0o700 });
-        await NodeFs.writeFile(NodePath.join(notebooks, "pyproject.toml"), pyproject);
       }),
       () => Effect.promise(() => NodeFs.rm(root, { recursive: true, force: true })),
     );
@@ -1099,6 +1107,7 @@ export const engine = Effect.fnUntraced(function* (options: EngineOptions) {
       checkout: options.checkout,
       notebooks,
       state: NodePath.join(root, "state"),
+      settings,
     }).pipe(Effect.mapError((error) => unavailable(error.message)));
     const client = yield* connect(server);
     const projectId = yield* Effect.scoped(
