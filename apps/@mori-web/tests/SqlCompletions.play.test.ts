@@ -22,6 +22,7 @@ import {
 } from "../src/views/notebook/Drafts.ts";
 import { DraftTabs } from "../src/views/notebook/DraftTabs.ts";
 import { KeepWork, Sent } from "../src/views/notebook/Sent.ts";
+import { Typist } from "../src/views/notebook/Typist.ts";
 import { tab } from "./browser.ts";
 import { NotebookView } from "../src/views/notebook/NotebookView.ts";
 import { forecast } from "./notebooks.ts";
@@ -98,7 +99,14 @@ const Workspace = Html.component({
           SaveDecisionProvider(h, {
             props: {},
             view: () =>
-              Sent(h, { props: {}, view: () => NotebookView(h, { props: h.props }) }),
+              Sent(h, {
+                props: {},
+                view: () =>
+                  Typist(h, {
+                    props: {},
+                    view: () => NotebookView(h, { props: h.props }),
+                  }),
+              }),
           }),
       }),
   })

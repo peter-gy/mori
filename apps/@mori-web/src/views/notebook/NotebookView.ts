@@ -313,19 +313,18 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
       return step.send(Sent.Sent, runCell(cell));
     }
 
-    return step
-      .send(
-        Sent.Sent,
-        Sent.SentMessage.SentCode({
-          target,
-          cell: id,
-          label: labelOf(found),
-          whole: { code: draft.code, name: cell.name, config: cell.config },
-          base: { name: DraftEdits.baseOf(draft, cell), version: cell.version },
-          save: permits("notebook.save"),
-        }),
-      )
-      .send(Typist.Typist, handOver(id));
+    const sent = step.send(
+      Sent.Sent,
+      Sent.SentMessage.SentCode({
+        target,
+        cell: id,
+        label: labelOf(found),
+        whole: { code: draft.code, name: cell.name, config: cell.config },
+        base: { name: DraftEdits.baseOf(draft, cell), version: cell.version },
+        save: permits("notebook.save"),
+      }),
+    );
+    return typing(id) === undefined ? sent : sent.send(Typist.Typist, handOver(id));
   };
 
   const cancelRun = (run: string) =>
@@ -589,11 +588,12 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
     ClickedCell: ({ cell }) => toggle(cell),
     FocusedCode: ({ cell }) => $.evolve({ focused: cell }),
     // Focus that moves to another cell's code arrives there first or after.
-    BlurredCode: ({ cell }) =>
-      ($.model.focused === cell ? $.evolve({ focused: null }) : $).send(
-        Typist.Typist,
-        Typist.TypistMessage.Left({ target, cell }),
-      ),
+    BlurredCode: ({ cell }) => {
+      const step = $.model.focused === cell ? $.evolve({ focused: null }) : $;
+      return typing(cell) === undefined
+        ? step
+        : step.send(Typist.Typist, Typist.TypistMessage.Left({ target, cell }));
+    },
     SelectedProducer: ({ cell }) => $.emit(View.Events.Selected({ cell })),
     UpdatedDraft: ({ cell, code }) => {
       const found = Snapshot.cell(snapshot, cell);
@@ -719,13 +719,19 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
     CancelledRun: ({ run }) => cancelRun(run),
     CollapsedCell: () => $.evolve({ expanded: null }),
     PressedRun: ({ cell }) => run(cell),
-    PressedDiscardShortcut: ({ cell }) =>
-      isSending(cell) || !drafts.has(cell)
-        ? $.model
-        : isTrying(cell)
-          ? // The code goes back to what the page last had, over whatever comes of the try.
-            $.send(Typist.Typist, Typist.TypistMessage.Discarded({ target, cell }))
-          : $.send(Drafts.Drafts, drop([cell])).send(Typist.Typist, handOver(cell)),
+    PressedDiscardShortcut: ({ cell }) => {
+      if (isSending(cell) || !drafts.has(cell)) {
+        return $.model;
+      }
+      // While a try is out, the code goes back over whatever comes of it.
+      if (isTrying(cell)) {
+        return $.send(Typist.Typist, Typist.TypistMessage.Discarded({ target, cell }));
+      }
+      const dropped = $.send(Drafts.Drafts, drop([cell]));
+      return typing(cell) === undefined
+        ? dropped
+        : dropped.send(Typist.Typist, handOver(cell));
+    },
     RequestedOpenCellMenu: ({ cell }) =>
       $.model.lifted === null ? $.evolve({ menu: cell, context: null }) : $.model,
     RequestedCloseCellMenu: () => $.evolve({ menu: null }),
