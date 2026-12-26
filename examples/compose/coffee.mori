@@ -68,12 +68,12 @@ source: sales is today extend {
 # %% {"id":"hourly","name":"hourly","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":43}
 %%malloy
 query: hourly is sales -> by_clock
-# %% {"id":"by_kind","name":"by_kind","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":109}
+# %% {"id":"by_kind","name":"by_kind","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":115}
 %%malloy
 query: by_kind is sales -> {
   group_by: clock, menu.kind
   aggregate: cups_sold
-  order_by: clock
+  order_by: clock, kind
 }
 # %% {"id":"rushes","name":"rushes","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":126}
 %%malloy
