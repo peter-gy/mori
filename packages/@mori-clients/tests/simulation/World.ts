@@ -92,6 +92,7 @@ export type Action =
   | "configure"
   | "read"
   | "editFromRead"
+  | "type"
   | "again"
   | "open"
   | "close"
@@ -1090,6 +1091,7 @@ export class World {
       case "stop":
       case "interrupt":
       case "commit":
+      case "type":
         return stopped ? "start" : action;
       case "look":
         return stopped ? "start" : state.executions.size > 0 ? action : "run";
@@ -1231,6 +1233,47 @@ export class World {
               `edit ${target} of v${read.state.document?.version} to ${JSON.stringify(code)}`,
             ),
             code,
+          );
+        }
+        break;
+      }
+      case "type": {
+        const held = cell === undefined ? undefined : state.cells.get(cell);
+
+        if (held !== undefined) {
+          const code = this.#code(b);
+          const { id, etag, name, config } = held;
+          const what = say(`type ${JSON.stringify(code)} into ${id}`);
+
+          this.#ask(
+            person,
+            what,
+            (signal) => {
+              // The run of code that works, and one of the cells that made room for it.
+              this.#runs += 2;
+
+              return notebook.try(id, { base_etag: etag, code }, { signal });
+            },
+            taken(what, (tried, requestId) =>
+              tried.kind === "accepted"
+                ? [
+                    ...(code.startsWith("fail") ? ["it works, though it fails"] : []),
+                    ...Promises.edited(
+                      history,
+                      { requestId, version: tried.edit.document.version },
+                      [
+                        {
+                          kind: "replace_cell",
+                          base_etag: etag,
+                          cell: { id, code, name, config },
+                        },
+                      ],
+                    ),
+                  ]
+                : history.revisions.some(({ key }) => key !== null && key === requestId)
+                  ? [`it was ${tried.kind}, and the document has it`]
+                  : [],
+            ),
           );
         }
         break;

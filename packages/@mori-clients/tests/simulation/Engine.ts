@@ -261,6 +261,38 @@ export const make = Effect.fnUntraced(function* (
 
         return engine.replyInput(inputId, value);
       }),
+    // Any cell can be tried, and one that fails does not fit.
+    syntax: {
+      language: "text",
+      describe: () => ({
+        language: "text",
+        parameters: [],
+        sql: null,
+        manual: false,
+        reversible: true,
+      }),
+    },
+    rehearse: ({ document, cellId, admit }) =>
+      Effect.gen(function* () {
+        yield* Effect.sleep(delay);
+        if (document.cells.get(cellId)?.code.startsWith("fail") === true) {
+          return Backend.Rehearsed.Refused({
+            cellId,
+            error: {
+              source: "simulation",
+              kind: "failure",
+              severity: "error",
+              message: "It fails",
+              range: null,
+              related: [],
+            },
+          });
+        }
+        yield* admit;
+        yield* Effect.sleep(delay);
+
+        return Backend.Rehearsed.Fits({ drop: Effect.void });
+      }),
     commitBinding: (_id, value) =>
       Effect.andThen(
         Effect.sleep(delay),

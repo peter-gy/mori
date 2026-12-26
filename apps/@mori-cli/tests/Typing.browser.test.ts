@@ -32,6 +32,7 @@ const cases = [
   "undone",
   "shared",
   "renamed",
+  "reloaded",
   "phone",
   "saved",
 ];
@@ -382,6 +383,27 @@ describe.each(Object.keys(engines))("in %s", (engine) => {
       await expect
         .poll(() => page.locator(".nb-cell").nth(1).locator(".nb-output").innerText())
         .toBe("66");
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("marks broken code that a reload brought back", async () => {
+    const { page, editor, twice, place } = await open("reloaded");
+
+    try {
+      await place("rate = 3");
+      await page.keyboard.type(" +", { delay: 80 });
+      await mistake(page).waitFor();
+      expect(await page.getByText("edited here").count()).toBe(0);
+      await page.reload();
+      await page.getByText("edited here").waitFor();
+      expect(await editor.inputValue()).toBe("double rate = 3 +;\nrate");
+      expect(await twice.innerText()).toBe("6");
+      await place("rate = 3 +");
+      await page.keyboard.type(" 1");
+      await expect.poll(() => twice.innerText()).toBe("8");
+      expect(await page.getByText("edited here").count()).toBe(0);
     } finally {
       await page.close();
     }
