@@ -168,13 +168,9 @@ group("a file a program writes faster than a person answers", () => {
           );
         }),
       );
-      yield* writes;
-      const program = yield* Effect.andThen(Effect.sleep(5), writes).pipe(
-        Effect.forever,
-        Effect.forkChild,
-      );
+      /** Answers once the program has written a version that nobody was asked about. */
       const answer = (decision?: { readonly file: string }) =>
-        Effect.andThen(Effect.sleep(40), Effect.flip(write(id, "mine", decision)));
+        Effect.andThen(writes, Effect.flip(write(id, "mine", decision)));
       const any = { id: "overwrite-any", label: "Save over whatever is there, unseen" };
 
       const first = yield* answer();
@@ -190,6 +186,10 @@ group("a file a program writes faster than a person answers", () => {
         ),
         decisions: [{ options: expect.arrayContaining([any]) }],
       });
+
+      // The save goes through wherever the writes land, also in the middle of it.
+      yield* writes;
+      const program = yield* Effect.forkChild(Effect.forever(writes));
 
       yield* write(id, "mine", { file: any.id });
       yield* Fiber.interrupt(program);
