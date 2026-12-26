@@ -31,7 +31,13 @@ interface Drawing {
 /** One thing a cell showed. */
 export type Item =
   | { readonly kind: "value"; readonly value: Values.Value }
-  | { readonly kind: "stat"; readonly label: string; readonly text: string }
+  | {
+      readonly kind: "stat";
+      readonly label: string;
+      readonly text: string;
+      /** The number that the program gave, or null when it gave a text. */
+      readonly number: number | null;
+    }
   | { readonly kind: "md" | "html" | "svg"; readonly text: string }
   | {
       readonly kind: "image";
@@ -40,6 +46,13 @@ export type Item =
       readonly pixels: Uint8Array;
     }
   | Drawing;
+
+const numberOrNull = (value: Values.Value) =>
+  value.kind === "plain" &&
+  (typeof value.value === "number" || typeof value.value === "bigint") &&
+  Number.isFinite(Number(value.value))
+    ? Number(value.value)
+    : null;
 
 /** Reads an item as the program wrote it. */
 export function read(bytes: Uint8Array): Item {
@@ -50,7 +63,12 @@ export function read(bytes: Uint8Array): Item {
     case "value":
       return { kind, value: from.value() };
     case "stat":
-      return { kind, label: from.text(), text: from.text() };
+      return {
+        kind,
+        label: from.text(),
+        text: from.text(),
+        number: numberOrNull(from.value()),
+      };
     case "md":
     case "html":
     case "svg":
@@ -100,15 +118,6 @@ const items = (value: Values.Value): ReadonlyArray<unknown> =>
     : value.kind === "list"
       ? value.items.map((item) => (item.kind === "plain" ? item.value : null))
       : [];
-
-/** The numbers of one series of a chart. */
-export const numbersOf = ({ series }: Drawing, at: number): ReadonlyArray<number> => {
-  const values = series[at]?.values;
-
-  return (values === undefined ? [] : items(values)).filter(
-    (value): value is number => typeof value === "number" && Number.isFinite(value),
-  );
-};
 
 /** The number of one point of a chart, or null when it has none there. */
 export function numberOf(
