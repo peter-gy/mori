@@ -1,7 +1,13 @@
-/** Vendor marimo's host protocol and client from one pinned GitHub revision. @module */
+/**
+ * Vendor marimo's host protocol and client from one pinned GitHub revision, and build the
+ * C++ compiler.
+ *
+ * @module
+ */
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFs from "node:fs/promises";
 import * as NodePath from "node:path";
+import * as Cpp from "./cpp.ts";
 import * as Marimo from "./marimo.ts";
 
 // CI reuses the committed lockfile instead of resolving dependencies again.
@@ -151,6 +157,7 @@ run(
   Marimo.root,
 );
 process.stdout.write(`Prepared marimo ${revision}\n`);
+await Cpp.prepare();
 
 // pixi.toml pins Bun, Node, uv, Hurl, and R. Outside `pixi run`, the tools on PATH
 // may be other versions or missing, and the Hurl and R hosts stay off without theirs.

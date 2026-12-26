@@ -1,0 +1,1540 @@
+Notebook: cells, stable places and numbers, facts
+
+diff --git a/src/driver/main.cpp b/src/driver/main.cpp
+index c505fbec0ce5916651e9024e546c4b1d30b775f3..96f6631010b422b92af1c909aa357abf0c593737 100644
+--- a/src/driver/main.cpp
++++ b/src/driver/main.cpp
+@@ -1009,6 +1009,12 @@ Options parse_args(int argc, char** argv) {
+             if (Ftl::target_os_unix)
+                 option_error("'%s' is a WebAssembly option: this ftlc does not write WebAssembly", a.c_str());
+             o.reactor = a.ends_with("reactor");
++        } else if (a.starts_with("--notebook=")) {
++            String files = a.substr(11);
++            usize comma = files.find(',');
++            if (comma == String::npos) option_error("'--notebook' takes the files of the last state and of the report");
++            Ftl::Notebook::open(files.substr(0, comma).c_str(), files.substr(comma + 1).c_str());
++            o.reactor = true;
+         } else if (Ftl::target_os_windows && (a == "-mwindows" || a == "-mconsole"))
+             Ftl::Backend::windows_gui = a == "-mwindows";
+         else if (a == "-fx87-long-double" || a == "-fno-x87-long-double")
+@@ -3252,6 +3258,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
+         exe.memo_all = !memo.disk.empty() || pack;
+     }
+     if (facts) IR::Facts::on = true, IR::Facts::begin(mod);
++    if (Notebook::on) IR::note_cell_effects(mod);
+     IR::optimize(mod, opt.opt_level, opt.emit_ir ? nullptr : &exe);
+     if (exe.memo_on && memo.verify)
+         std::fprintf(stderr, "ftlc: runtime memo: %zu functions verified\n", memo.hits.load());
+@@ -3315,6 +3322,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
+     String exe_bytes;
+     if (cache_session) Ftl::output_copy = &exe_bytes;
+     exe.write(opt.output.c_str());
++    if (Notebook::on) IR::report_cells(mod), Notebook::close();
+     Ftl::output_copy = nullptr;
+     if (cache_session) cache_session->wrote('x', opt.output, std::move(exe_bytes));
+     {
+diff --git a/src/front/ast.h b/src/front/ast.h
+index 86a01934cb3491f1353d443f23cef2b10319dff1..bfcdcecc2cb82298fde298a24c9771aa0e0e5323 100644
+--- a/src/front/ast.h
++++ b/src/front/ast.h
+@@ -412,6 +412,7 @@ void gxx_anon(String& s, const char* as = "{anonymous}");
+ }
+ 
+ struct Var {
++    i32 cell = -1;  // the notebook cell that owns it
+     u32 name;
+     i32 id = -1;
+     u32 dflt_pos = 0;
+diff --git a/src/front/cells.cpp b/src/front/cells.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..016a19615d9472e16685d3c5d36fb4e379c48388
+--- /dev/null
++++ b/src/front/cells.cpp
+@@ -0,0 +1,213 @@
++// MIT License, see LICENSE
++// Changes for mori, not part of the original compiler.
++
++#include "front/parser_impl.h"
++#include "notebook.h"
++
++namespace Ftl {
++
++// `__mori_cell("id", "version");` starts a cell and `__mori_cell();` ends the last one. Between them the top level
++// takes statements as well as declarations. They become the body of the cell's own function, together with the
++// initializers of its variables, so running a cell is one call.
++i32 Parser::current_cell() const {
++    usize at = Notebook::on ? user_tok_pos() : 0;
++    return Notebook::on && at >= user_start_ ? Notebook::cell_at(at) : -1;
++}
++
++bool Parser::cell_marker() {
++    if (!is(Tok::Ident) || peek().sym != sym_cell_) return false;
++    SrcLoc loc = next().loc();
++    expect(Tok::LParen);
++    if (cell_code_.empty()) library_init_ = global_init_;
++    if (is(Tok::StrLit)) {
++        Notebook::Cell cell;
++        cell.id = lx_.strings[next().ival];
++        expect(Tok::Comma);
++        cell.version = lx_.strings[expect(Tok::StrLit).ival];
++        Func* run = internal_func(interner().intern("cell " + cell.id), void_type, {});
++        run->loc = run->def_loc = loc;
++        run->body = mk_stmt(StmtKind::Block, loc);
++        run->user_def = true;
++        cell.from = pos_;
++        cell.line = loc.line;
++        cell.entry = "cell " + cell.id;
++        Notebook::cells.push_back(std::move(cell));
++        cell_code_.push_back({run, nullptr});
++        global_init_ = run;
++    } else {
++        global_init_ = library_init_;
++        Notebook::ended = pos_;
++    }
++    expect(Tok::RParen);
++    expect(Tok::Semi);
++    return true;
++}
++
++// A statement at the top level of a cell. The last one shows its value when it is an expression that has one, with
++// or without a semicolon.
++bool Parser::cell_statement() {
++    if (cell_code_.empty() || Notebook::ended || depth() != 0 || class_body_depth_ != 0) return false;
++    switch (peek().kind) {
++        case Tok::KwTemplate: case Tok::KwUsing: case Tok::KwNamespace: case Tok::KwExtern: case Tok::KwInline:
++        case Tok::KwTypedef: return false;
++        default: break;
++    }
++    if (starts_decl()) return false;
++    Override in_cell(fn_, global_init_);
++    auto marks_end = [&](usize k) { return toks_[k].kind == Tok::Eof || (toks_[k].kind == Tok::Ident && toks_[k].sym == sym_cell_); };
++    usize end = pos_;
++    bool stores = false;  // a value that is only written needs no output
++    while (!marks_end(end) && toks_[end].kind != Tok::Semi) {
++        stores |= is_assign_or_incdec(toks_[end].kind);
++        end = opens(toks_[end].kind) ? closer(end) + 1 : end + 1;
++    }
++    bool semi = toks_[end].kind == Tok::Semi;
++    Tok first = peek().kind;
++    bool plain = first != Tok::KwIf && first != Tok::KwFor && first != Tok::KwWhile && first != Tok::KwDo
++        && first != Tok::KwSwitch && first != Tok::KwReturn && first != Tok::KwBreak && first != Tok::KwContinue
++        && first != Tok::KwGoto && first != Tok::LBrace && !is_ident(S_try);
++    if (!plain || !marks_end(semi ? end + 1 : end)) {
++        global_init_->body->list().push_back(statement());
++        return true;
++    }
++    SrcLoc loc = peek().loc();
++    usize temporaries = temps_.size();
++    Expr* e = expression();
++    if (semi) expect(Tok::Semi);
++    else if (!marks_end(pos_)) fatal(peek().loc(), "expected ';'");
++    const Expr* last = e;
++    while (last->kind == ExprKind::Comma) last = last->b;
++    if (last->ty->kind != TypeKind::Void && (!semi || !stores)) e = lib_call("__mori_show", {e}, loc);
++    if (Expr* t = flush_temps(temporaries)) e = comma(e, t);
++    global_init_->body->list().push_back(expr_stmt(e, loc));
++    return true;
++}
++
++// The lambdas of one function, the static locals and other things without a name of their own are told apart by who
++// declares them. Counting them over the whole program would rename them whenever an earlier cell changes.
++String Parser::hidden_name(StringView base, int& counter) {
++    if (!Notebook::on) return String(base) + std::to_string(counter++);
++    usize at = user_tok_pos();
++    i32 cell = current_cell();
++    String owner;
++    if (fn_ && fn_ != library_init_) owner = String(interner().name(fn_->name)) + " " + sig_key(fn_->ty);
++    else if (cell < 0) owner = "line " + std::to_string(toks_[at].loc().line);
++    return Notebook::hidden(cell, owner, base);
++}
++
++void Parser::note_cell_definition(u32 sym, EntryKind kind, void* p, SrcLoc loc) {
++    if (depth() != 0 || class_body_depth_ != 0 || cur_ns_ != 0 || in_runtime()) return;
++    usize at = user_tok_pos();
++    i32 cell = current_cell();
++    if (cell < 0) return;
++    if (sym >= cell_of_name_.size()) cell_of_name_.resize(sym + 64, -1);
++    if (cell_of_name_[sym] >= 0) return;
++    cell_of_name_[sym] = cell;
++    if (kind == EntryKind::Var) static_cast<Var*>(p)->cell = cell;
++    const char* what = "variable";
++    switch (kind) {
++        case EntryKind::Var: break;
++        case EntryKind::Func: what = "function"; break;
++        case EntryKind::Type: what = "type"; break;
++        case EntryKind::EnumConst: what = "constant"; break;
++        case EntryKind::Template: what = "template"; break;
++        case EntryKind::Namespace: what = "namespace"; break;
++    }
++    if (kind == EntryKind::Type || kind == EntryKind::Template) Notebook::own_type(interner().name(sym), cell);
++    if (!loc.line) loc = toks_[at].loc();
++    Notebook::definitions.push_back({cell, sym, what, loc.line, loc.col, kind == EntryKind::Var ? p : nullptr});
++}
++
++void Parser::name_cell_use(u32 sym) const {
++    if (sym >= cell_of_name_.size() || cell_of_name_[sym] < 0) return;
++    i32 cell = current_cell(), owner = cell_of_name_[sym];
++    if (cell < 0 || cell == owner) return;
++    if (used_names_.insert(u64(u32(cell)) << 32 | sym).second) Notebook::uses.push_back({cell, owner, sym});
++}
++
++// A build can bring in a part of the library that no earlier one had, such as std::cout, so each object of the
++// library is set up once, when it is first there. The mark lives in the notebook's memory like the object.
++static const Var* first_global(const Expr* e) {
++    if (!e) return nullptr;
++    if (e->kind == ExprKind::Var) return e->var->global ? e->var : nullptr;
++    if (e->kind == ExprKind::Call || e->kind == ExprKind::InitList)
++        for (const Expr* a : e->args())
++            if (const Var* v = first_global(a)) return v;
++    if (e->kind == ExprKind::Call || e->kind == ExprKind::InitList) return nullptr;
++    if (const Var* v = first_global(e->a)) return v;
++    return first_global(e->b);
++}
++
++void Parser::guard_library_inits() {
++    if (!library_init_) return;
++    Vec<Stmt*>& list = library_init_->body->list();
++    Override in_init(fn_, library_init_);
++    UnorderedMap<const Var*, int> steps;
++    for (Stmt*& s : list) {
++        if (s->kind == StmtKind::Empty) continue;
++        const Var* g = s->kind == StmtKind::Expr ? first_global(s->expr) : nullptr;
++        if (!g) fatal(s->loc, "internal: the library sets something up that a notebook cannot repeat");
++        Var* done = new_global(String(interner().name(g->name)) + ".ready" + std::to_string(steps[g]++), int_type);
++        Stmt* once = mk_stmt(StmtKind::If, s->loc);
++        once->expr = bin(ExprKind::Eq, int_type, var_ref(done, s->loc), int_lit(0, int_type, s->loc));
++        once->body = block_of({expr_stmt(assign(var_ref(done, s->loc), int_lit(1, int_type, s->loc)), s->loc), s}, s->loc);
++        s = once;
++    }
++}
++
++// Each cell gets a function that destroys what its last run made, the newest first, as the end of a program would.
++void Parser::define_cell_drops() {
++    global_init_ = library_init_;
++    for (usize c = 0; c < cell_code_.size(); ++c) {
++        SrcLoc loc = cell_code_[c].run->loc;
++        Vec<StaticObj> made;
++        for (const StaticObj& o : static_objs_)
++            if ((o.obj->cell >= 0 || !o.obj->loc.line ? o.obj->cell : Notebook::cell_at_line(o.obj->loc.line)) == i32(c)) made.push_back(o);
++        Func* drop = internal_func(interner().intern("drop " + Notebook::cells[c].id), void_type, {});
++        drop->loc = loc;
++        Override in_drop(fn_, drop);
++        Stmt* body = mk_stmt(StmtKind::Block, loc);
++        if (!made.empty()) {
++            Var* newest = new_temp(long_type, loc);
++            Var* which = new_temp(long_type, loc);
++            auto number = [&](usize v) { return int_lit(i64(v), long_type, loc); };
++            Stmt* each = mk_stmt(StmtKind::Block, loc);
++            each->list().push_back(expr_stmt(comma(assign(var_ref(newest, loc), number(0)), assign(var_ref(which, loc), number(0))), loc));
++            for (usize k = 0; k < made.size(); ++k) {
++                Stmt* s = mk_stmt(StmtKind::If, loc);
++                s->expr = bin(ExprKind::Gt, int_type, var_ref(made[k].seq, loc), var_ref(newest, loc));
++                s->body = expr_stmt(comma(assign(var_ref(newest, loc), var_ref(made[k].seq, loc)), assign(var_ref(which, loc), number(k + 1))), loc);
++                each->list().push_back(s);
++            }
++            for (usize k = 0; k < made.size(); ++k) {
++                Stmt* s = mk_stmt(StmtKind::If, loc);
++                s->expr = bin(ExprKind::Eq, int_type, var_ref(which, loc), number(k + 1));
++                s->body = block_of({expr_stmt(assign(var_ref(made[k].seq, loc), number(0)), loc), destroy_var(made[k].obj)}, loc);
++                each->list().push_back(s);
++            }
++            Stmt* loop = mk_stmt(StmtKind::DoWhile, loc);
++            loop->body = each;
++            loop->expr = bin(ExprKind::Ne, int_type, var_ref(which, loc), number(0));
++            body->list().push_back(loop);
++        }
++        drop->body = body;
++        cell_code_[c].drop = drop;
++        for (Func* f : {cell_code_[c].run, drop}) {
++            use(f);
++            if (!contains(prog_.roots, f)) prog_.roots.push_back(f);
++        }
++        Notebook::cells[c].run = func_id(cell_code_[c].run, cell_code_[c].run->ty);
++        Notebook::cells[c].drop = func_id(drop, drop->ty);
++    }
++    static_objs_.clear();
++    for (const char* name : {"__mori_call"})
++        if (const Entry* e = lookup(interner().intern(name)); e && e->kind == EntryKind::Func) {
++            Func* f = static_cast<Func*>(e->p);
++            use(f);
++            prog_.host_names[f][2] = interner().intern(name + 7) + 1;
++            if (!contains(prog_.roots, f)) prog_.roots.push_back(f);
++        } else fatal("a notebook starts with '#include <mori.h>'");
++    drain_lazy();
++}
++
++}
+diff --git a/src/front/parse_decls.cpp b/src/front/parse_decls.cpp
+index b1fa54aa51e0edeb4c4ca9138fd07ef9083db9b3..3f50fb2b3319bf499b98d0a938fb0fc0049323dd 100644
+--- a/src/front/parse_decls.cpp
++++ b/src/front/parse_decls.cpp
+@@ -5518,6 +5518,7 @@ void Parser::top_level() {
+             return;
+         }
+     }
++    if (Notebook::on && pos_ >= user_start_ && (cell_marker() || cell_statement())) return;
+     if (is(Tok::Ident) && pos_ >= user_start_) {
+         u32 sym = peek().sym;
+         if ((sym == sym_imported_ || sym == sym_import_) && import_decl()) return;
+@@ -6922,7 +6923,8 @@ void Parser::static_dtor_only(Var* g, usize n_objs, SrcLoc loc, bool lazy, bool
+ 
+ void Parser::to_static(Var* v, Func* f, const String& prefix) {
+     std::erase(f->locals, v), std::erase(temps_, v);
+-    v->name = interner().intern(prefix + "." + std::to_string(static_counter_++));
++    v->name = interner().intern(hidden_name(prefix + ".", static_counter_));
++    v->cell = current_cell();
+     v->global = true, v->is_temp = false, v->data.assign(v->ty->size, 0);
+     prog_.globals.push_back(v);
+ }
+diff --git a/src/front/parse_stmts.cpp b/src/front/parse_stmts.cpp
+index bd8d7f264f9107035fe9e7703a55dc1179e676c5..528ba86e55042c293a722c7a89e6408315456e58 100644
+--- a/src/front/parse_stmts.cpp
++++ b/src/front/parse_stmts.cpp
+@@ -1443,7 +1443,7 @@ void Parser::bind_names(Var* obj, const Vec<u32>& names, Vec<Stmt*>& out, SrcLoc
+     auto add_local = [&](u32 name, Type* ty, SrcLoc at) {
+         if (!global) return Parser::add_local(name, ty, at);
+         String gn(interner().name(name));
+-        if (depth()) gn += "." + std::to_string(static_counter_++);
++        if (depth()) gn = hidden_name(gn + ".", static_counter_);
+         Var* g = new_global(gn, ty);
+         g->tls = obj->tls;
+         declare(name, EntryKind::Var, g, 0, at);
+@@ -1625,7 +1625,7 @@ u32 Parser::anon_union_name(const DeclSpec& ds) {
+     if (!cxx() || !is(Tok::Semi) || ds.is_typedef || !ds.ty || !ds.ty->is_struct() || !ds.ty->sd->is_union
+         || interner().name(ds.ty->sd->name) != "__anon_struct" || in_runtime())
+         return 0;
+-    return interner().intern("__anon_union." + std::to_string(hidden_counter_++));
++    return interner().intern(hidden_name("__anon_union.", hidden_counter_));
+ }
+ 
+ void Parser::bind_anon_union(Var* v, SrcLoc loc) {
+@@ -1730,7 +1730,7 @@ Stmt* Parser::local_decl() {
+                 bind_names(hv, names, group->list(), loc);
+                 return group;
+             }
+-            Var* done = new_global("__sb.once." + std::to_string(static_counter_++), int_type);
++            Var* done = new_global(hidden_name("__sb.once.", static_counter_), int_type);
+             done->tls = hv->tls;
+             Stmt* once = mk_stmt(StmtKind::If, loc);
+             once->expr = bin(ExprKind::Eq, int_type, var_ref(done, loc), int_lit(0, int_type, loc));
+@@ -1903,7 +1903,7 @@ Stmt* Parser::local_decl() {
+             bool again = fs && fs->first;
+             Var* g = again ? fs->first : arena().make<Var>();
+             if (fs) fs->first = g, g->relocs.clear();
+-            String uname = String(interner().name(name)) + "." + std::to_string(static_counter_++);
++            String uname = hidden_name(String(interner().name(name)) + ".", static_counter_);
+             g->name = interner().intern(uname);
+             g->ty = ty, g->loc = dloc;
+             g->global = true;
+diff --git a/src/front/parser.cpp b/src/front/parser.cpp
+index d4c9fed5bab2a976390444e73b2c39df495ea55a..56d6d385b5fa8987e0b4fb5a3dd731ba0b721946 100644
+--- a/src/front/parser.cpp
++++ b/src/front/parser.cpp
+@@ -132,6 +132,7 @@ Program Parser::run() {
+         if (!ls.var->referenced) ls.fn->body->list()[ls.index] = mk_stmt(StmtKind::Empty, ls.var->loc);
+     for (auto [g, c] : constinit_later_)
+         if (g->referenced) constinit_dynamic(g, c, g->loc);
++    if (Notebook::on) guard_library_inits(), define_cell_drops();
+     wrap_main_for_statics();
+     if (Func* f = runtime_func(HookId::rt_tls_init); f && !f->body)
+         f->body = mk_stmt(StmtKind::Block, {});
+@@ -1398,7 +1399,7 @@ void Parser::end_translation_unit() {
+             if (Func* d = full_dtor(static_objs_[statics_unit_start_].obj->ty->elem())) use(d);
+         more = lazy_queue_.size() > queued;
+         for (usize k = fid_unit_start_; k < func_by_id_.size(); ++k)
+-            if (Func* f = func_by_id_[k]; !f->body && !f->queued && f->lazy && !f->runtime)
++            if (Func* f = func_by_id_[k]; f && !f->body && !f->queued && f->lazy && !f->runtime)
+                 f->queued = more = true, lazy_queue_.push_back(f);
+         if (more) drain_lazy();
+     }
+diff --git a/src/front/parser_impl.h b/src/front/parser_impl.h
+index 51301dbeaab79500309878b440f9aaa8312bf4dc..56b58b31e7476754ed6e0e149ef47a9255c0bda3 100644
+--- a/src/front/parser_impl.h
++++ b/src/front/parser_impl.h
+@@ -639,6 +639,19 @@ class Parser {
+     UnorderedMap<Stmt*, Type*> bigint_switch_ty_;
+     UnorderedMap<Stmt*, Expr*> wide_case_;
+     int static_counter_ = 0;
++    struct CellCode { Func* run; Func* drop; };
++    Vec<CellCode> cell_code_;
++    Func* library_init_ = nullptr;
++    String hidden_name(StringView base, int& counter);
++    i32 current_cell() const;
++    bool cell_marker();
++    void note_cell_definition(u32 sym, EntryKind kind, void* p, SrcLoc loc);
++    Vec<i32> cell_of_name_;
++    mutable UnorderedSet<u64> used_names_;
++    bool cell_statement();
++    void name_cell_use(u32 sym) const;
++    void define_cell_drops();
++    void guard_library_inits();
+     int hidden_counter_ = 0;
+     struct FnStatic {
+         Func* fn;
+@@ -685,6 +698,11 @@ class Parser {
+     UnorderedMap<Func*, Function<void()>> late_lambdas_;
+     UnorderedMap<Func*, Vec<Pair<u32, TArg>>> lambda_dflt_bindings_;
+     Vec<Type*> poly_classes_;
++    UnorderedMap<i64, Type*> class_by_id_;
++    Type* class_of_id(i64 id) const {
++        auto it = class_by_id_.find(id);
++        return it == class_by_id_.end() ? nullptr : it->second;
++    }
+     usize poly_unit_start_ = 0;
+     bool unit_member_defs_ = false;
+     UnorderedSet<const Func*> unit_end_made_;
+@@ -2354,6 +2372,7 @@ class Parser {
+         g->global = true;
+         g->data.assign(ty->size, 0);
+         prog_.globals.push_back(g);
++        g->cell = current_cell();
+         return g;
+     }
+     Stmt* static_local(u32 name, Type* ty, SrcLoc loc, const DeclSpec& ds, u8& dcv, Type*& auto_first);
+@@ -5240,6 +5259,7 @@ class Parser {
+     u32 sym_export_ = interner().intern("export"), sym_ftl_alignas_ = interner().intern("__ftl_alignas");
+     u32 sym_likely_mark_ = interner().intern("__ftl_likely"), sym_tu_end_ = interner().intern("__ftl_tu_end");
+     u32 sym_unlikely_mark_ = interner().intern("__ftl_unlikely"), sym_imported_ = interner().intern("__ftlimp");
++    u32 sym_cell_ = interner().intern("__mori_cell");
+     u32 sym_import_ = interner().intern("__import"), sym_import_kw_ = interner().intern("import");
+     u32 sym_integer_pack_ = interner().intern("__integer_pack"), sym_local_label_ = interner().intern("__label__");
+     u32 sym_load_ = interner().intern("__load"), sym_load_lax_ = interner().intern("__load_lax");
+diff --git a/src/front/parser_state.cpp b/src/front/parser_state.cpp
+index 72cb8da456df962ba6a82b7ad815452706315bf1..f2ce39755b3373c461c463a973d2982a1c82aa07 100644
+--- a/src/front/parser_state.cpp
++++ b/src/front/parser_state.cpp
+@@ -901,6 +901,8 @@ bool Parser::class_scoped(u32 sym, EntryKind kind, void* p) const {
+ void Parser::declare_checked(u32 sym, EntryKind kind, void* p, i64 value, SrcLoc loc) {
+     if (view_on_) [[unlikely]]
+         note_decl(sym, kind, p, loc);
++    if (Notebook::on && !cell_code_.empty()) [[unlikely]]
++        note_cell_definition(sym, kind, p, loc);
+     if (kind == EntryKind::Func || kind == EntryKind::Template) note_overload_decl(sym);
+     if (sym >= table_.size()) table_.resize(sym + 64);
+     forget_lookup(sym);
+@@ -1034,7 +1036,10 @@ void Parser::declare_checked(u32 sym, EntryKind kind, void* p, i64 value, SrcLoc
+ }
+ 
+ const Entry* Parser::lookup(u32 sym) const {
+-    if (const Entry* e = lookup_scopes(sym)) return e;
++    if (const Entry* e = lookup_scopes(sym)) {
++        if (Notebook::on && e->depth == 0 && !e->rt) name_cell_use(sym);
++        return e;
++    }
+     if (sym && sym == hook(HookId::lib_map_btree) && const_cast<Parser*>(this)->demand_hook(HookId::lib_map_btree))
+         return lookup_scopes(sym);
+     return cxx() ? base_class_name(sym) : nullptr;
+diff --git a/src/front/preprocess.cpp b/src/front/preprocess.cpp
+index f7b3c81bca52d9dd8c4f2e148b75f2de23f2727e..06116516cfdb9ef305f63490becde50b0148ba42 100644
+--- a/src/front/preprocess.cpp
++++ b/src/front/preprocess.cpp
+@@ -396,7 +396,7 @@ bool builtin_header(StringView name, bool cxx, bool angled) {
+ #endif
+     if (known_system_header(name)) return true;
+     if (!cxx) return false;
+-    static constexpr StringView names[] = {"bits/stdc++.h", "cxxabi.h", "ftl/debug.h", "ftl/sha256.h",
++    static constexpr StringView names[] = {"bits/stdc++.h", "cxxabi.h", "ftl/debug.h", "ftl/sha256.h", "mori.h",
+                                         "experimental/iterator", "experimental/propagate_const",
+                                         "experimental/type_traits", "experimental/utility"};
+     return any_of(names, [&](StringView h) { return name == h; });
+diff --git a/src/front/sema_classes.cpp b/src/front/sema_classes.cpp
+index 6cebc9268a0a2504e66837c78838af4a905a4ffe..1d0b8043d95fb40c21d00f0a38a9f1e818e9722f 100644
+--- a/src/front/sema_classes.cpp
++++ b/src/front/sema_classes.cpp
+@@ -4427,7 +4427,8 @@ void Parser::finish_class(Type* st) {
+                               Types::display(st));
+                 }
+         poly_classes_.push_back(st);
+-        sd->class_id = i32(poly_classes_.size());
++        sd->class_id = Notebook::on ? 1 + i32(Notebook::number(Notebook::Kind::Class, Notebook::key(current_cell(), type_key(st)))) : i32(poly_classes_.size());
++        class_by_id_[sd->class_id] = st;
+         assign_sub_ids(st);
+     }
+     for (Func* m : sd->methods) {
+@@ -4512,7 +4513,10 @@ void Parser::assign_sub_ids(Type* c) {
+     }
+     if (words.empty()) return;
+     sd->poly_repeat = true;
+-    for (u32 w : words) sub_ids_.push_back({c, w, -i32(sub_ids_.size()) - 2});
++    for (u32 w : words) {
++        i32 n = Notebook::on ? i32(Notebook::number(Notebook::Kind::Subobject, Notebook::key(current_cell(), type_key(c)) + " at " + std::to_string(w))) : i32(sub_ids_.size());
++        sub_ids_.push_back({c, w, -n - 2});
++    }
+ }
+ 
+ i32 Parser::word_class_id(Type* cls, u32 word) {
+@@ -8281,8 +8285,7 @@ void Parser::list_poly_bases() {
+ Vec<Type*> Parser::poly_family(Type* t) {
+     list_poly_bases();
+     Vec<Type*> r;
+-    if (i32 id = t->sd->class_id; id > 0 && usize(id) <= poly_classes_.size() && poly_classes_[id - 1]->sd == t->sd)
+-        r.push_back(poly_classes_[id - 1]);
++    if (Type* own = class_of_id(t->sd->class_id); own && own->sd == t->sd) r.push_back(own);
+     if (auto it = poly_bases_.find(t->sd); it != poly_bases_.end())
+         r.insert(r.end(), it->second.derived.begin(), it->second.derived.end());
+     return r;
+@@ -8484,7 +8487,7 @@ Expr* Parser::static_ref_init(Var* g, Expr* init, SrcLoc loc) {
+                 && is_base_of(bt, Types::unqual(init->ty), nullptr)
+             ? Types::unqual(init->ty)
+             : bt;
+-        Var* t = new_global(String(interner().name(g->name)) + ".ref" + std::to_string(static_counter_++), tt);
++        Var* t = new_global(hidden_name(String(interner().name(g->name)) + ".ref", static_counter_), tt);
+         t->tls = g->tls;
+         Expr* c = tt->is_class()                                                  ? init_object(t, init, loc)
+             : tt->kind == TypeKind::Array && init->kind == ExprKind::InitList ? class_array_init(var_ref(t, loc), init, loc)
+@@ -8524,7 +8527,7 @@ void Parser::flex_storage(Var* g, Type* ty, Expr* init) {
+ Stmt* Parser::static_local(u32 name, Type* ty, SrcLoc loc, const DeclSpec& ds, u8& dcv, Type*& auto_first) {
+     bool is_const = ds.is_const || ds.is_constexpr, tls = ds.is_tls;
+     bool no_ptr_int = exchange(ce_no_ptr_int_, false);
+-    String uname = String(interner().name(name)) + "." + std::to_string(static_counter_++);
++    String uname = hidden_name(String(interner().name(name)) + ".", static_counter_);
+     Pair<Var*, Var*>* fs = field_static();
+     Var* g = fs && fs->first ? fs->first : new_global(uname, ty);
+     g->loc = loc;
+diff --git a/src/front/sema_consteval.cpp b/src/front/sema_consteval.cpp
+index ab2dd240f73c9aa6a98fecf33408526dcf4212c2..a63fb450642c306c11fbb2312de2ab0a8cf4b071 100644
+--- a/src/front/sema_consteval.cpp
++++ b/src/front/sema_consteval.cpp
+@@ -1747,9 +1747,9 @@ struct ConstEval {
+         i64& self = vals[f->hidden - 1];
+         i64 cid = load(self + base->sd->cid_offset, Types::int_type);
+         if (!ok) return nullptr;
+-        bool known = cid >= 1 && u64(cid) <= p->poly_classes_.size();
+-        if (cid < -1 || (known && p->poly_classes_[cid - 1]->sd->poly_repeat)) [[unlikely]] {
+-            Type* c = known ? p->poly_classes_[cid - 1] : nullptr;
++        Type* known = p->class_of_id(cid);
++        if (cid < -1 || (known && known->sd->poly_repeat)) [[unlikely]] {
++            Type* c = known;
+             for (const Parser::SubId& s : p->sub_ids_)
+                 if (s.id == cid) c = s.cls;
+             if (!c || (c->sd != base->sd && !p->is_base_of(base, c, nullptr))) return nullptr;
+@@ -1765,8 +1765,8 @@ struct ConstEval {
+                 }
+             return nullptr;
+         }
+-        if (cid < 1 || u64(cid) > p->poly_classes_.size()) return nullptr;
+-        Type* c = p->poly_classes_[cid - 1];
++        Type* c = known;
++        if (!c) return nullptr;
+         if (c->sd->class_id != cid || (c->sd != base->sd && !p->is_base_of(base, c, nullptr))) return nullptr;
+         Func* impl = p->final_overrider(c, f);
+         if (!impl || impl->is_pure) return nullptr;
+diff --git a/src/front/sema_exceptions.cpp b/src/front/sema_exceptions.cpp
+index a2ae25edf08ce17b6a715c8eb8f11098938b8282..aaf0f8229647f542290718fa4e11ddb2775c88a3 100644
+--- a/src/front/sema_exceptions.cpp
++++ b/src/front/sema_exceptions.cpp
+@@ -86,7 +86,12 @@ bool Parser::catchable_base(Type* base, Type* derived) {
+ 
+ int Parser::exc_type_id(Type* t) {
+     auto [it, added] = exc_type_ids_.try_emplace(type_key(t), int(exc_types_.size()) + 1);
+-    if (added) exc_types_.push_back(t);
++    if (added && Notebook::on) {
++        it->second = 1 + int(Notebook::number(Notebook::Kind::Exception, Notebook::key(-1, it->first)));
++        // The table goes by number, so a type that no longer exists leaves a slot that nothing throws.
++        if (exc_types_.size() < usize(it->second)) exc_types_.resize(usize(it->second), Types::char_type);
++        exc_types_[usize(it->second) - 1] = t;
++    } else if (added) exc_types_.push_back(t);
+     return it->second;
+ }
+ 
+diff --git a/src/front/sema_exprs.cpp b/src/front/sema_exprs.cpp
+index d27bb818df41c6d650f22575dace599bc5b605ff..e888f169e244a27cd026171a4776edb83a7aa7e4 100644
+--- a/src/front/sema_exprs.cpp
++++ b/src/front/sema_exprs.cpp
+@@ -110,6 +110,8 @@ Expr* Parser::var_ref(Var* v, SrcLoc loc) {
+     v->referenced |= !unevaluated() && !in_requires_;
+     if (v->unused_cand) v->dflt_pos = u32(pos_ - 1);
+     if (v->ty->kind == TypeKind::Ref) return ref_var_use(v, loc);
++    if (Notebook::on && v->cell >= 0 && v->ty->kind != TypeKind::Func)
++        if (i32 here = current_cell(); here >= 0 && here != v->cell) return var_node(v, Types::qual(v->ty, v->cv | Type::cv_const), loc);
+     if (u8 cv = cxx() && v->ty->kind != TypeKind::Func && !v->ty->vla
+             ? u8(((v->cv & Var::obj_const) ? Type::cv_const : 0) | ((v->cv & Var::obj_vol) ? Type::cv_volatile : 0))
+             : 0)
+diff --git a/src/front/sema_funcptr.cpp b/src/front/sema_funcptr.cpp
+index 2c6ba4689c8e9b6542d1cf7aa31a9afd7fb52c09..fb27309bd9e9c18b58f235bd686109c1d8093900 100644
+--- a/src/front/sema_funcptr.cpp
++++ b/src/front/sema_funcptr.cpp
+@@ -99,8 +99,16 @@ i64 Parser::func_id(Func* f, Type* sig) {
+         if (auto it = c_view_first_.find(f); it != c_view_first_.end()) f = it->second;
+     i64& id = func_ids_[f];
+     if (!id) {
+-        id = first_func_id + i64(func_by_id_.size());
+-        func_by_id_.push_back(f);
++        usize at = func_by_id_.size();
++        if (Notebook::on) {
++            i32 cell = f->loc.line ? Notebook::cell_at_line(f->loc.line) : -1;
++            at = usize(Notebook::number(Notebook::Kind::Function, Notebook::key(cell, String(interner().name(f->name)) + " " + sig_key(f->ty))));
++            if (func_by_id_.size() <= at) func_by_id_.resize(at + 1, nullptr);
++            func_by_id_[at] = f;
++        } else {
++            func_by_id_.push_back(f);
++        }
++        id = first_func_id + i64(at);
+         addr_taken_[sig_key(view != f ? visible_func_type(f) : sig)].push_back(f);
+     }
+     i64 r = id;
+@@ -1216,7 +1224,8 @@ Expr* Parser::assign_function(Expr* obj, Expr* c, SrcLoc loc, Expr* made) {
+         bool inline_bits = inline_callable(cls);
+         i64& cid = callable_ids_[cls->sd];
+         if (!cid) {
+-            cid = 2 * i64(callable_ids_.size()) + !inline_bits;
++            i64 n = Notebook::on ? 1 + Notebook::number(Notebook::Kind::Callable, Notebook::key(current_cell(), type_key(cls))) : i64(callable_ids_.size());
++            cid = 2 * n + !inline_bits;
+             callables_.push_back(cls);
+         }
+         if (is_rvalue(c)) c->xvalue = true;
+@@ -1658,11 +1667,12 @@ bool Parser::build_fn_dispatchers() {
+             }
+             if (!cands_checked)
+                 for (FpCand& c : fp_cands_)
+-                    if (c.ty != c.f->ty) fp_cands_epoch_ += c.ty != nullptr, c.vt = visible_func_type(c.f), c.ty = c.f->ty;
++                    if (c.f && c.ty != c.f->ty) fp_cands_epoch_ += c.ty != nullptr, c.vt = visible_func_type(c.f), c.ty = c.f->ty;
+             cands_checked = true;
+             if (info.open_epoch != fp_cands_epoch_) info.open_fns.clear(), info.open_scanned = 0, info.open_epoch = fp_cands_epoch_;
+             for (; info.open_scanned < fp_cands_.size(); ++info.open_scanned) {
+                 Func* f = fp_cands_[info.open_scanned].f;
++                if (!f) continue;
+                 Type* vt = fp_cands_[info.open_scanned].vt;
+                 if (vt->variadic || (f->cls && !f->is_static)) continue;
+                 usize n = vt->params.size(), m = info.fty->params.size();
+@@ -1865,6 +1875,7 @@ bool Parser::build_fn_dispatchers() {
+         bool wide = (open || (data_other && info.fty->variadic)) && !info.noproto && !info.wrapper && !(open ? fp_wide_fns_ : fp_data_fns_).empty()
+             && fp_words(info.fty);
+         auto no_function = [&](Stmt* to) {
++            if (Notebook::on) to->list().push_back(expr_stmt(rt_call("__mori_no_function", {var_node(fn_->params[d->fp_id], long_type, loc)}, loc), loc));
+             if (raw_fn && !wide) return returned(to, fp_raw_call(raw_fn, fn_, info.fty->base, loc));
+             if (wide) {
+                 if (raw_fn) to->list().push_back(fp_raw_test(raw_fn, fn_, info.fty->base, loc));
+diff --git a/src/front/sema_lambdas.cpp b/src/front/sema_lambdas.cpp
+index c8752b17304f92596fb88f2f4e71af2303569098..181d6f4f93bcac4cdb1661f338e2d490512ef615 100644
+--- a/src/front/sema_lambdas.cpp
++++ b/src/front/sema_lambdas.cpp
+@@ -226,7 +226,7 @@ Expr* Parser::lambda_expr(SrcLoc loc) {
+     Type* st = arena().make<Type>();
+     st->kind = TypeKind::Struct;
+     st->sd = arena().make<StructDef>();
+-    st->sd->name = interner().intern("__lambda" + std::to_string(lambda_counter_++));
++    st->sd->name = interner().intern(hidden_name("__lambda", lambda_counter_));
+     st->sd->is_closure = true;
+     if (!is(Tok::RBrack)) st->sd->sm.deleted |= SmMoveAssign | SmCtor;
+     st->sd->closure_of = fn_;
+diff --git a/src/front/sema_templates.cpp b/src/front/sema_templates.cpp
+index da0e1bce3bd19ed3955c48993dcc062549d67b3d..73980480c6822077616084e6c4208ffcd208a05f 100644
+--- a/src/front/sema_templates.cpp
++++ b/src/front/sema_templates.cpp
+@@ -4250,7 +4250,7 @@ Type* Parser::guide_type(TemplateDef* g, const Vec<TArg>& bound, bool params) {
+ }
+ 
+ Var* Parser::nttp_global(Type* ty, Var* to, i64 off) {
+-    Var* g = new_var(interner().intern("__nttp" + std::to_string(nttp_counter_++)), ty);
++    Var* g = new_var(interner().intern(hidden_name("__nttp", nttp_counter_)), ty);
+     g->global = g->is_const = true;
+     if (to) {
+         g->has_init = true, g->data.assign(target_ptr_size, 0), g->relocs.push_back({0, -1, to, off});
+diff --git a/src/ir/cells.cpp b/src/ir/cells.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..809be0f55792af1e7a5ed1050356ca24db8a8efd
+--- /dev/null
++++ b/src/ir/cells.cpp
+@@ -0,0 +1,142 @@
++// MIT License, see LICENSE
++// Changes for mori, not part of the original compiler.
++
++#include "ir/ir.h"
++#include "notebook.h"
++#include "plugin/plugin.h"
++#include "support/diag.h"
++
++namespace Ftl::IR {
++
++namespace {
++
++// What a function may change: globals of cells, and what its parameters point at.
++struct Changes {
++    UnorderedSet<i32> globals;
++    u64 params = 0;
++    Vec<const Function*> callees;
++};
++
++struct Root { i32 global = -1, param = -1; };
++
++struct CellEffect { i32 cell; i32 global; const Function* through; };
++Vec<CellEffect> cell_effects;
++Vec<Pair<i32, i32>> cell_calls;
++
++// Follows an address back to the variable or the parameter it starts from. An address loaded from memory leads
++// elsewhere, so what a variable merely points at does not count as the variable.
++Root root_of(const Inst* a, const UnorderedMap<const Inst*, const Inst*>& kept, int depth = 0) {
++    if (depth > 16) return {};
++    switch (a->op) {
++        case Op::GlobalAddr: return {i32(a->imm), -1};
++        case Op::Arg: return {-1, i32(a->imm)};
++        case Op::Add: return root_of(a->ops[0], kept, depth + 1);
++        case Op::Load:
++            if (auto it = kept.find(a->ops[0]); it != kept.end() && it->second) return root_of(it->second, kept, depth + 1);
++            return {};
++        default: return {};
++    }
++}
++
++}
++
++void note_cell_effects(const Module& m) {
++    UnorderedMap<const Function*, Changes> all;
++    struct Pass { const Function* from; const Function* to; u32 arg; Root root; };
++    Vec<Pass> passes;
++    for (const Function* f : m.funcs) {
++        Changes& c = all[f];
++        // A slot of the stack that is written once stands for what it holds, such as a parameter.
++        UnorderedMap<const Inst*, const Inst*> kept;
++        for (const Inst* i : insts_of(*f))
++            if (i->op == Op::Store && i->ops[0]->op == Op::Alloca)
++                if (auto [it, first] = kept.try_emplace(i->ops[0], i->ops[1]); !first) it->second = nullptr;
++        auto change = [&](Root r) {
++            if (r.global >= 0 && m.globals[usize(r.global)].cell >= 0) c.globals.insert(r.global);
++            if (r.param >= 0 && r.param < 64) c.params |= u64{1} << r.param;
++        };
++        for (const Inst* i : insts_of(*f)) {
++            if (i->op == Op::Store) change(root_of(i->ops[0], kept));
++            if (i->op != Op::Call || !i->callee) continue;
++            c.callees.push_back(i->callee);
++            for (usize k = 0; k < i->ops.size() && k < 64; ++k)
++                if (Root r = root_of(i->ops[k], kept); r.global >= 0 || r.param >= 0) passes.push_back({f, i->callee, u32(k), r});
++        }
++    }
++    for (bool more = true; more;) {
++        more = false;
++        for (const Pass& p : passes) {
++            auto to = all.find(p.to);
++            if (to == all.end() || !(to->second.params >> p.arg & 1)) continue;
++            Changes& c = all[p.from];
++            if (p.root.global >= 0 && m.globals[usize(p.root.global)].cell >= 0) more |= c.globals.insert(p.root.global).second;
++            if (p.root.param >= 0 && p.root.param < 64 && !(c.params >> p.root.param & 1)) c.params |= u64{1} << p.root.param, more = true;
++        }
++    }
++    UnorderedMap<StringView, i32> runs;
++    for (usize c = 0; c < Notebook::cells.size(); ++c) runs[Notebook::cells[c].entry] = i32(c);
++    for (const Function* f : m.funcs) {
++        auto at = runs.find(f->name);
++        if (at == runs.end()) continue;
++        i32 cell = at->second;
++        UnorderedSet<const Function*> seen{f};
++        Vec<const Function*> work{f};
++        UnorderedSet<i32> changed, called;
++        while (!work.empty()) {
++            const Function* x = take_back(work);
++            if (x->cell >= 0 && x->cell != cell && called.insert(x->cell).second) cell_calls.push_back({cell, x->cell});
++            auto c = all.find(x);
++            if (c == all.end()) continue;
++            for (i32 g : c->second.globals)
++                if (m.globals[usize(g)].cell != cell && changed.insert(g).second) cell_effects.push_back({cell, g, x});
++            for (const Function* next : c->second.callees)
++                if (seen.insert(next).second) work.push_back(next);
++        }
++    }
++}
++
++void report_cells(const Module& m) {
++    using Plugin::json_string;
++    String& out = Notebook::report.facts;
++    auto name = [](u32 sym) { return json_string(interner().name(sym)); };
++    auto numbers = [&](InitList<i64> list) {
++        out += "[";
++        for (const i64* v = list.begin(); v != list.end(); ++v) out += (v == list.begin() ? "" : ",") + std::to_string(*v);
++        out += "]";
++    };
++    bool first = true;
++    auto open = [&](const char* key) { out += String(out.empty() ? "{" : ",") + "\"" + key + "\":[", first = true; };
++    auto item = [&] { out += exchange(first, false) ? "" : ","; };
++    open("cells");
++    for (const Notebook::Cell& c : Notebook::cells)
++        item(), out += "{\"id\":" + json_string(c.id) + ",\"run\":" + std::to_string(c.run) + ",\"drop\":" + std::to_string(c.drop) + "}";
++    out += "]";
++    open("definitions");
++    for (const Notebook::Definition& d : Notebook::definitions) {
++        const char* file = nullptr;
++        u32 line = d.line;
++        diag_line_file(d.line, &file, &line, true);
++        item(), out += "{\"cell\":" + std::to_string(d.cell) + ",\"name\":" + name(d.name) + ",\"kind\":\"" + d.kind + "\",\"line\":" + std::to_string(line) + ",\"column\":" + std::to_string(d.col) + "}";
++    }
++    out += "]";
++    open("uses");
++    for (const Notebook::Use& u : Notebook::uses) item(), out += "[" + std::to_string(u.cell) + "," + std::to_string(u.owner) + "," + name(u.name) + "]";
++    out += "]";
++    open("calls");
++    for (auto [cell, owner] : cell_calls) item(), numbers({cell, owner});
++    out += "]";
++    open("changes");
++    for (const CellEffect& e : cell_effects) {
++        const Global& g = m.globals[usize(e.global)];
++        item(), out += "[" + std::to_string(e.cell) + "," + std::to_string(g.cell) + "," + json_string(g.name) + "," + json_string(e.through->name) + "]";
++    }
++    out += "]";
++    for (auto [key, list] : {Pair<const char*, const Vec<Notebook::Range>*>{"fresh", &Notebook::report.fresh}, {"variables", &Notebook::report.variables}}) {
++        open(key);
++        for (const Notebook::Range& r : *list) item(), numbers({i64(r.at), i64(r.size), r.data, r.cell});
++        out += "]";
++    }
++    out += ",\"end\":" + std::to_string(Notebook::places_end()) + ",\"heap\":" + std::to_string(Notebook::base + Notebook::arena) + "}";
++}
++
++}
+diff --git a/src/ir/ir.h b/src/ir/ir.h
+index 87fe3a87040d69f0b0b24541681084fd06487aa7..93930e189b784e245d39a5dd2bd34e0fb2804751 100644
+--- a/src/ir/ir.h
++++ b/src/ir/ir.h
+@@ -505,6 +505,7 @@ struct Function {
+     };
+     Vec<ArgPiece> arg_pieces;
+     Vec<Function*> fnptr_table;
++    i32 cell = -1;
+     Vec<Vec<u8>> local_consts;
+     Vec<i32> local_const_globals;
+     Vec<u32> lines;
+@@ -742,6 +743,7 @@ struct Global {
+     bool tls = false;
+     bool lazy_guard = false;
+     bool readonly = false;
++    i32 cell = -1;
+     struct Reloc {
+         u32 offset;
+         i32 string_index;
+diff --git a/src/ir/lower.cpp b/src/ir/lower.cpp
+index 70dd176c59eef4462429a8855324b4806c80e0fb..4327362c38227d539229fe1485e1ae5825783669 100644
+--- a/src/ir/lower.cpp
++++ b/src/ir/lower.cpp
+@@ -381,6 +381,7 @@ class Lowerer {
+             gl.zero = g->relocs.empty()
+                 && (!g->has_init || std::all_of(gl.data.begin(), gl.data.end(), [](u8 b) { return b == 0; }));
+             gl.tls = g->tls;
++            if (Notebook::on) gl.cell = g->cell >= 0 || !g->loc.line ? g->cell : Notebook::cell_at_line(g->loc.line);
+             gl.lazy_guard = g->lazy_guard;
+             gl.readonly = g->ro_image && !g->tls && !g->lazy_guard && !has_mutable(g->ty);
+             mod.lazy_guards |= g->lazy_guard;
+@@ -659,6 +660,7 @@ class Lowerer {
+     Function* make_ir_function(Func* f) {
+         Function* irf = arena().make<Function>();
+         irf->name = String(interner().name(f->name));
++        if (Notebook::on && f->loc.line) irf->cell = Notebook::cell_at_line(f->loc.line);
+         irf->ret_ty = f->ty->base->is_aggregate() ? Ty::None : abi_ty(f->ty->base);
+         irf->ret_bool = f->ty->base->kind == TypeKind::Bool;
+         for (Type* p : f->ty->params) irf->params.push_back(abi_ty(p));
+diff --git a/src/ir/lower.h b/src/ir/lower.h
+index 25c144436a310920498e818be5116c2652a5a308..cea03a6ca0ae17d45fa83de59fa5b97a50bcf9d8 100644
+--- a/src/ir/lower.h
++++ b/src/ir/lower.h
+@@ -29,4 +29,8 @@ struct LowerOptions {
+ 
+ [[nodiscard]] Module lower(Program& prog, const LowerOptions& opts);
+ 
++// Notes which cells change a variable of another cell through the functions they call, before calls are inlined.
++void note_cell_effects(const Module& m);
++void report_cells(const Module& m);
++
+ }
+diff --git a/src/notebook.cpp b/src/notebook.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..cce86d250a80bb7b8ea4aeb8339fbad43f2a86ca
+--- /dev/null
++++ b/src/notebook.cpp
+@@ -0,0 +1,205 @@
++// MIT License, see LICENSE
++// Changes for mori, not part of the original compiler.
++
++#include "notebook.h"
++
++#include <algorithm>
++#include <cstdio>
++
++namespace Ftl::Notebook {
++
++bool on = false;
++Vec<Cell> cells;
++Vec<Use> uses;
++Vec<Definition> definitions;
++Report report;
++usize ended = 0;
++
++namespace {
++
++struct Place { u64 at, size; bool writable, used; };
++String report_path;
++UnorderedMap<String, Place> places;
++UnorderedMap<String, Pair<i64, bool>> numbers[usize(Kind::Count)];
++UnorderedMap<String, i32> types;
++UnorderedMap<String, int> counted;
++Vec<Pair<u64, u64>> gaps;  // places of variables that no longer exist
++u64 end_of_places = base;
++constexpr usize kinds = usize(Kind::Count);
++i64 next_number[kinds] = {};
++
++bool word(char c) { return c == '_' || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || u8(c) >= 0x80; }
++
++String read_all(const char* path) {
++    String text;
++    if (std::FILE* f = std::fopen(path, "rb")) {
++        char part[65536];
++        while (usize n = std::fread(part, 1, sizeof part, f)) text.append(part, n);
++        std::fclose(f);
++    }
++    return text;
++}
++
++void write_all(const String& path, const void* data, usize n) {
++    std::FILE* f = std::fopen(path.c_str(), "wb");
++    if (!f || std::fwrite(data, 1, n, f) != n || std::fclose(f) != 0) fatal("cannot write '{}'", path);
++}
++
++struct Reader {
++    const String& text;
++    usize at = 0;
++    u64 number() {
++        u64 v = 0;
++        for (; at < text.size() && text[at] != ' '; ++at) {
++            if (text[at] < '0' || text[at] > '9') fatal("the notebook's state is damaged");
++            v = v * 10 + u64(text[at] - '0');
++        }
++        ++at;
++        return v;
++    }
++    String name() {
++        u64 n = number();
++        if (at + n > text.size()) fatal("the notebook's state is damaged");
++        at += n;
++        return text.substr(at - n, n);
++    }
++    bool more() const { return at < text.size(); }
++};
++
++}
++
++// The state is a list of numbers and length-prefixed keys: the first free address, the gaps, the places, and for each
++// kind the first free number with the numbers in use.
++void open(const char* state, const char* report_file) {
++    on = true;
++    report_path = report_file;
++    String text = read_all(state);
++    if (text.empty()) return;
++    Reader r{text};
++    end_of_places = r.number();
++    for (u64 n = r.number(); n > 0; --n) {
++        u64 at = r.number();
++        gaps.push_back({at, r.number()});
++    }
++    for (u64 n = r.number(); n > 0; --n) {
++        u64 at = r.number(), size = r.number();
++        bool writable = r.number() != 0;
++        places.emplace(r.name(), Place{at, size, writable, false});
++    }
++    for (usize kind = 0; kind < kinds; ++kind) {
++        next_number[kind] = i64(r.number());
++        for (u64 n = r.number(); n > 0; --n) {
++            i64 k = i64(r.number());
++            numbers[kind].emplace(r.name(), Pair<i64, bool>{k, false});
++        }
++    }
++}
++
++i32 cell_at(usize pos) {
++    if (ended && pos >= ended) return -1;
++    i32 k = i32(cells.size()) - 1;
++    while (k >= 0 && cells[usize(k)].from > pos) --k;
++    return k;
++}
++
++i32 cell_at_line(u32 line) {
++    i32 k = i32(cells.size()) - 1;
++    while (k >= 0 && cells[usize(k)].line > line) --k;
++    return k;
++}
++
++void own_type(StringView name, i32 cell) { types[String(name)] = cell; }
++
++String key(i32 cell, StringView name) {
++    String k;
++    if (cell >= 0) k += cells[usize(cell)].id + "@" + cells[usize(cell)].version + " ";
++    for (usize i = 0; i < name.size();) {
++        if (!word(name[i])) {
++            k += name[i++];
++            continue;
++        }
++        usize from = i;
++        while (i < name.size() && word(name[i])) ++i;
++        String w(name.substr(from, i - from));
++        k += w;
++        bool nested = from >= 2 && name[from - 1] == ':' && name[from - 2] == ':';
++        if (auto t = types.find(w); t != types.end() && !nested) k += "@" + cells[usize(t->second)].version;
++    }
++    return k;
++}
++
++String hidden(i32 cell, StringView owner, StringView base) {
++    String full = key(cell, owner) + "|" + String(base);
++    int n = counted[full]++;
++    char tag[48];
++    std::snprintf(tag, sizeof tag, "{%016llx %d}", static_cast<unsigned long long>(fnv1a(full)), n);
++    return String(base) + tag;
++}
++
++i64 number(Kind kind, const String& name) {
++    static constexpr const char* what[kinds] = {"functions", "classes", "parts of a class", "exception types", "callables"};
++    auto& known = numbers[usize(kind)];
++    auto it = known.find(name);
++    if (it == known.end()) it = known.emplace(name, Pair<i64, bool>{next_number[usize(kind)]++, false}).first;
++    if (exchange(it->second.second, true)) fatal("internal: two {} of the notebook are both '{}'", what[usize(kind)], name);
++    return it->second.first;
++}
++
++u64 place(const String& name, u64 size, u64 align, bool writable, bool& fresh) {
++    auto it = places.find(name);
++    fresh = it == places.end();
++    if (!fresh) {
++        if (exchange(it->second.used, true)) fatal("internal: two variables of the notebook are both '{}'", name);
++        return it->second.at;
++    }
++    auto up = [&](u64 at) { return (at + align - 1) / align * align; };
++    if (writable)
++        for (usize k = 0; k < gaps.size(); ++k) {
++            auto [at, room] = gaps[k];
++            u64 a = up(at);
++            if (a + size > at + room) continue;
++            gaps.erase(gaps.begin() + isize(k));
++            if (a > at) gaps.push_back({at, a - at});
++            if (a + size < at + room) gaps.push_back({a + size, at + room - a - size});
++            places.emplace(name, Place{a, size, writable, true});
++            return a;
++        }
++    u64 at = up(end_of_places);
++    end_of_places = at + size;
++    places.emplace(name, Place{at, size, writable, true});
++    return at;
++}
++u64 places_end() { return end_of_places; }
++
++// What this build no longer has is forgotten. Its function numbers are never given out again, and its strings stay
++// in memory, since a copy of a pointer to one can live on. Only the room of its variables is used again.
++void close() {
++    constexpr u64 worth = 64;
++    String kept, open_gaps;
++    u64 n_kept = 0, n_gaps = 0;
++    auto put = [](String& out, u64 v) { out += std::to_string(v), out += ' '; };
++    for (auto& [name, p] : places) {
++        if (!p.used) {
++            if (p.writable && p.size >= worth) gaps.push_back({p.at, p.size});
++            continue;
++        }
++        ++n_kept;
++        put(kept, p.at), put(kept, p.size), put(kept, p.writable), put(kept, name.size()), kept += name;
++    }
++    for (auto [at, size] : gaps) ++n_gaps, put(open_gaps, at), put(open_gaps, size);
++    String state;
++    put(state, end_of_places);
++    put(state, n_gaps), state += open_gaps;
++    put(state, n_kept), state += kept;
++    for (usize kind = 0; kind < kinds; ++kind) {
++        put(state, u64(next_number[kind]));
++        put(state, u64(std::ranges::count_if(numbers[kind], [](const auto& n) { return n.second.second; })));
++        for (auto& [name, n] : numbers[kind])
++            if (n.second) put(state, u64(n.first)), put(state, name.size()), state += name;
++    }
++    write_all(report_path + ".state", state.data(), state.size());
++    write_all(report_path + ".image", report.image.data(), report.image.size());
++    write_all(report_path + ".json", report.facts.data(), report.facts.size());
++}
++
++}
+diff --git a/src/notebook.h b/src/notebook.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..b298aa2e96b6b704347665915508684eb1056fab
+--- /dev/null
++++ b/src/notebook.h
+@@ -0,0 +1,82 @@
++// MIT License, see LICENSE
++// Changes for mori, not part of the original compiler.
++
++#pragma once
++
++#include "support/common.h"
++
++// A notebook is one program whose cells run one at a time in memory that outlives each build of the program.
++// Values in that memory hold addresses and function numbers, so every global, string and function keeps its place
++// from build to build. A place belongs to a key: what the thing is called, its type, and the version of the cell
++// it comes from. A key never depends on how many things came before it, since an edit elsewhere changes that.
++namespace Ftl::Notebook {
++
++struct Cell {
++    String id;
++    String version;       // changes with the cell's code
++    String entry;         // the name of the function that runs it
++    usize from = 0;       // the first token of its code
++    u32 line = 0;         // the line of its marker
++    i64 run = 0;          // the number of the function that runs its code
++    i64 drop = 0;         // the number of the function that destroys what it made
++};
++
++struct Use {
++    i32 cell;             // the cell that names something
++    i32 owner;            // the cell that declares it
++    u32 name;
++    bool operator==(const Use&) const = default;
++};
++
++struct Definition {
++    i32 cell;
++    u32 name;
++    const char* kind;     // "variable", "function", "type", "template", "constant" or "namespace"
++    u32 line, col;
++    const void* variable; // the variable it names, or null
++};
++
++struct Range {
++    u64 at, size;
++    i64 data;             // where its first bytes are in the image, or -1 when they are zero
++    i32 cell;             // the cell that owns it, or -1
++};
++
++extern bool on;
++extern Vec<Cell> cells;
++extern Vec<Use> uses;
++extern Vec<Definition> definitions;
++
++// Reads the places an earlier build gave out, and turns the notebook on.
++void open(const char* state, const char* report);
++
++extern usize ended;       // the first token after the last cell, or 0
++
++i32 cell_at(usize pos);
++i32 cell_at_line(u32 line);
++// A type or a template that a cell declares, whose name then carries the cell's version in every key.
++void own_type(StringView name, i32 cell);
++// The key of something called `name` that belongs to `cell`, or to the library for -1.
++String key(i32 cell, StringView name);
++// A number that tells apart what one owner declares under the same name, such as the lambdas of a function.
++String hidden(i32 cell, StringView owner, StringView base);
++
++// What a value in memory can hold the number of. Each kind counts from zero on its own.
++enum class Kind : u8 { Function, Class, Subobject, Exception, Callable, Count };
++i64 number(Kind kind, const String& key);
++u64 place(const String& key, u64 size, u64 align, bool writable, bool& fresh);
++u64 places_end();
++
++// Where the program's variables may live, below its heap.
++constexpr u64 arena = (u64{64} << 20) - (8 << 20) - (64 << 10), base = (8 << 20) + (64 << 10);
++
++struct Report {
++    Vec<Range> fresh;     // what this build placed for the first time
++    Vec<Range> variables; // what cells own and a run of the cell resets
++    Vec<u8> image;
++    String facts;         // one JSON object
++};
++extern Report report;
++void close();
++
++}
+diff --git a/src/os/wasi/wasm.cpp b/src/os/wasi/wasm.cpp
+index 2908f7f6e52997c42c68c6210e1a6483948967cd..b6e711d1679c9db1de92b4010177cf92bbee6e10 100644
+--- a/src/os/wasi/wasm.cpp
++++ b/src/os/wasi/wasm.cpp
+@@ -3,6 +3,7 @@
+ 
+ #include "arch/wasm/eh.h"
+ #include "arch/wasm/wasm.h"
++#include "notebook.h"
+ 
+ namespace Ftl::Backend {
+ 
+@@ -45,6 +46,84 @@ Pair<StringView, StringView> host_import(StringView name) {
+     return {};
+ }
+ 
++// Gives every variable, constant and string of a notebook the address it had in earlier builds, or a new one. What the
++// module needs in memory goes into the report, since only the notebook knows which of it is already there.
++static void place_notebook(Image& img, Module& m, const Vec<u8>& glob_live, const Vec<u8>& str_live, Vec<u64>& str_addr, Vec<u64>& glob_addr) {
++    Notebook::Report& report = Notebook::report;
++    auto digest = [](const void* p, usize n) { return hash128(StringView(static_cast<const char*>(p), n)).hex(); };
++    auto keep = [&](u64 at, u64 size, const Vec<u8>* bytes, i32 cell, bool fresh) {
++        if (!fresh && cell < 0) return;
++        i64 data = -1;
++        if (bytes) data = i64(report.image.size()), report.image.insert(report.image.end(), bytes->begin(), bytes->end());
++        if (fresh) report.fresh.push_back({at, size, data, cell});
++        if (cell >= 0) report.variables.push_back({at, size, data, cell});
++    };
++    UnorderedMap<String, u64> shared;
++    auto constant = [&](const String& key, u64 size, u64 align, bool& fresh) {
++        auto [it, first] = shared.try_emplace(key);
++        fresh = false;
++        if (first) it->second = Notebook::place(key, size, align, false, fresh);
++        return it->second;
++    };
++    for (usize i = 0; i < m.strings.size(); ++i) {
++        if (!str_live[i]) continue;
++        bool fresh;
++        Vec<u8> bytes(m.strings[i].begin(), m.strings[i].end());
++        bytes.push_back(0);
++        str_addr[i] = constant("string " + digest(bytes.data(), bytes.size()), bytes.size(), 1, fresh);
++        if (fresh) keep(str_addr[i], bytes.size(), &bytes, -1, true);
++    }
++    Vec<u8> fixed(m.globals.size(), 0), first(m.globals.size(), 0);
++    for (usize i = 0; i < m.globals.size(); ++i) fixed[i] = m.globals[i].readonly && !m.globals[i].zero;
++    for (i32 g : m.const_pool) fixed[g] = 1;
++    auto size_of = [](const Global& g) { return g.zero ? u64{g.size} : max<u64>(g.size, g.data.size()); };
++    for (usize i = 0; i < m.globals.size(); ++i) {
++        const Global& g = m.globals[i];
++        if (!glob_live[i]) continue;
++        bool fresh;
++        if (i32(i) == img.tcb) {
++            glob_addr[i] = Notebook::place("thread", 64, 64, true, fresh);
++        } else if (fixed[i]) {
++            String key = "constant " + std::to_string(g.align) + " " + digest(g.data.data(), g.data.size());
++            for (auto& r : g.relocs) {
++                key += " " + std::to_string(r.offset) + "+" + std::to_string(r.addend) + ":";
++                if (r.global_index < 0) {
++                    key += digest(m.strings[r.string_index].data(), m.strings[r.string_index].size());
++                } else {
++                    const Global& to = m.globals[r.global_index];
++                    key += Notebook::key(to.cell, to.name) + digest(to.data.data(), to.data.size());
++                }
++            }
++            glob_addr[i] = constant(key, size_of(g), max<u32>(g.align, 1), fresh);
++        } else {
++            glob_addr[i] = Notebook::place("variable " + std::to_string(size_of(g)) + " " + Notebook::key(g.cell, g.name), size_of(g), max<u32>(g.align, 1), true, fresh);
++        }
++        first[i] = fresh;
++    }
++    if (Notebook::places_end() > stack_top + Notebook::arena)
++        fatal("the notebook's global variables need more than {} MiB: allocate large ones, as std::vector does", Notebook::arena >> 20);
++    for (usize i = 0; i < m.globals.size(); ++i) {
++        const Global& g = m.globals[i];
++        if (!glob_live[i]) continue;
++        i32 cell = fixed[i] ? -1 : g.cell;
++        if (i32(i) == img.tcb) {
++            Vec<u8> bytes(64, 0);
++            std::memcpy(bytes.data(), &glob_addr[i], target_ptr_size);
++            keep(glob_addr[i], 64, &bytes, -1, first[i]);
++        } else if (g.zero) {
++            keep(glob_addr[i], g.size, nullptr, cell, first[i]);
++        } else if (first[i] || cell >= 0) {
++            Vec<u8> bytes = g.data;
++            bytes.resize(size_of(g), 0);
++            for (auto& r : g.relocs) {
++                u64 v = (r.global_index >= 0 ? glob_addr[r.global_index] : str_addr[r.string_index]) + u64(r.addend);
++                std::memcpy(bytes.data() + r.offset, &v, target_ptr_size);
++            }
++            keep(glob_addr[i], bytes.size(), &bytes, cell, first[i]);
++        }
++    }
++}
++
+ void write_module(const char* path, Image& img, Module& m) {
+     Vec<u8> glob_live(m.globals.size(), 0), str_live(m.strings.size(), 0);
+     Vec<i32> work;
+@@ -71,66 +150,72 @@ void write_module(const char* path, Image& img, Module& m) {
+     auto align_to = [&](u32 al) {
+         while ((base + data.size()) % al) data.push_back(0);
+     };
+-    UnorderedMap<StringView, u64> pooled;
+-    for (usize i = 0; i < m.strings.size(); ++i) {
+-        if (!str_live[i]) continue;
+-        auto [it, fresh] = pooled.emplace(StringView(m.strings[i]), base + data.size());
+-        str_addr[i] = it->second;
+-        if (!fresh) continue;
+-        data.insert(data.end(), m.strings[i].begin(), m.strings[i].end());
+-        data.push_back(0);
+-    }
+-    Vec<u8> ro_glob(m.globals.size(), 0);
+-    for (usize i = 0; i < m.globals.size(); ++i) ro_glob[i] = m.globals[i].readonly && !m.globals[i].zero;
+-    for (i32 g : m.const_pool) ro_glob[g] = 1;
+-    for (bool read_only : {true, false})
++    u64 tcb_addr = 0, heap_base = 0;
++    if (Notebook::on) {
++        place_notebook(img, m, glob_live, str_live, str_addr, glob_addr);
++        tcb_addr = glob_addr[img.tcb], heap_base = stack_top + Notebook::arena;
++    } else {
++        UnorderedMap<StringView, u64> pooled;
++        for (usize i = 0; i < m.strings.size(); ++i) {
++            if (!str_live[i]) continue;
++            auto [it, fresh] = pooled.emplace(StringView(m.strings[i]), base + data.size());
++            str_addr[i] = it->second;
++            if (!fresh) continue;
++            data.insert(data.end(), m.strings[i].begin(), m.strings[i].end());
++            data.push_back(0);
++        }
++        Vec<u8> ro_glob(m.globals.size(), 0);
++        for (usize i = 0; i < m.globals.size(); ++i) ro_glob[i] = m.globals[i].readonly && !m.globals[i].zero;
++        for (i32 g : m.const_pool) ro_glob[g] = 1;
++        for (bool read_only : {true, false})
++            for (usize i = 0; i < m.globals.size(); ++i) {
++                auto& g = m.globals[i];
++                bool here = !g.zero && !g.tls && glob_live[i] && i32(i) != img.tcb && ro_glob[i] == read_only;
++                if (!here) continue;
++                align_to(g.align);
++                glob_addr[i] = base + data.size();
++                data.insert(data.end(), g.data.begin(), g.data.end());
++            }
++        u32 tls_align = 64;
++        for (usize i = 0; i < m.globals.size(); ++i)
++            if (m.globals[i].tls && glob_live[i]) tls_align = max(tls_align, m.globals[i].align);
++        align_to(tls_align);
+         for (usize i = 0; i < m.globals.size(); ++i) {
+             auto& g = m.globals[i];
+-            bool here = !g.zero && !g.tls && glob_live[i] && i32(i) != img.tcb && ro_glob[i] == read_only;
+-            if (!here) continue;
++            if (!g.tls || !glob_live[i]) continue;
+             align_to(g.align);
+             glob_addr[i] = base + data.size();
+-            data.insert(data.end(), g.data.begin(), g.data.end());
++            if (g.zero) data.resize(data.size() + g.size, 0);
++            else data.insert(data.end(), g.data.begin(), g.data.end());
+         }
+-    u32 tls_align = 64;
+-    for (usize i = 0; i < m.globals.size(); ++i)
+-        if (m.globals[i].tls && glob_live[i]) tls_align = max(tls_align, m.globals[i].align);
+-    align_to(tls_align);
+-    for (usize i = 0; i < m.globals.size(); ++i) {
+-        auto& g = m.globals[i];
+-        if (!g.tls || !glob_live[i]) continue;
+-        align_to(g.align);
+-        glob_addr[i] = base + data.size();
+-        if (g.zero) data.resize(data.size() + g.size, 0);
+-        else data.insert(data.end(), g.data.begin(), g.data.end());
+-    }
+-    align_to(tls_align);
+-    u64 tcb_addr = base + data.size();
+-    glob_addr[img.tcb] = tcb_addr;
+-    data.resize(data.size() + 64, 0);
+-    std::memcpy(data.data() + (tcb_addr - base), &tcb_addr, target_ptr_size);
+-    u64 bss = base + data.size();
+-    for (int big = 0; big < 2; ++big)
++        align_to(tls_align);
++        tcb_addr = base + data.size();
++        glob_addr[img.tcb] = tcb_addr;
++        data.resize(data.size() + 64, 0);
++        std::memcpy(data.data() + (tcb_addr - base), &tcb_addr, target_ptr_size);
++        u64 bss = base + data.size();
++        for (int big = 0; big < 2; ++big)
++            for (usize i = 0; i < m.globals.size(); ++i) {
++                auto& g = m.globals[i];
++                if (!g.zero || g.tls || !glob_live[i] || (g.size >= (1u << 20)) != (big == 1)) continue;
++                u64 al = g.align;
++                bss = (bss + al - 1) / al * al;
++                glob_addr[i] = bss;
++                bss += g.size;
++            }
++        heap_base = (bss + os_info.max_page - 1) & ~u64{os_info.max_page - 1};
++        u64 limit = target_ptr_size == 4 ? (u64{1} << 31) - 1 : u64{1} << 32;
++        if (heap_base > limit)
++            fatal("static data too large: WASI needs it below {}", target_ptr_size == 4 ? "2 GiB" : "4 GiB");
+         for (usize i = 0; i < m.globals.size(); ++i) {
+-            auto& g = m.globals[i];
+-            if (!g.zero || g.tls || !glob_live[i] || (g.size >= (1u << 20)) != (big == 1)) continue;
+-            u64 al = g.align;
+-            bss = (bss + al - 1) / al * al;
+-            glob_addr[i] = bss;
+-            bss += g.size;
+-        }
+-    u64 heap_base = (bss + os_info.max_page - 1) & ~u64{os_info.max_page - 1};
+-    u64 limit = target_ptr_size == 4 ? (u64{1} << 31) - 1 : u64{1} << 32;
+-    if (heap_base > limit)
+-        fatal("static data too large: WASI needs it below {}", target_ptr_size == 4 ? "2 GiB" : "4 GiB");
+-    for (usize i = 0; i < m.globals.size(); ++i) {
+-        const auto& g = m.globals[i];
+-        if (g.zero || !glob_live[i] || i32(i) == img.tcb) continue;
+-        for (auto& r : g.relocs) {
+-            u64 v = (r.global_index >= 0 ? glob_addr[r.global_index]
+-                                         : str_addr[r.string_index])
+-                + u64(r.addend);
+-            std::memcpy(data.data() + (glob_addr[i] - base) + r.offset, &v, target_ptr_size);
++            const auto& g = m.globals[i];
++            if (g.zero || !glob_live[i] || i32(i) == img.tcb) continue;
++            for (auto& r : g.relocs) {
++                u64 v = (r.global_index >= 0 ? glob_addr[r.global_index]
++                                             : str_addr[r.string_index])
++                    + u64(r.addend);
++                std::memcpy(data.data() + (glob_addr[i] - base) + r.offset, &v, target_ptr_size);
++            }
+         }
+     }
+ 
+@@ -225,7 +310,13 @@ void write_module(const char* path, Image& img, Module& m) {
+     for (const Sig& s : types) put_sig(sec, s);
+     put_section(out, 1, sec);
+     sec.clear();
+-    put_uleb(sec, imports.size());
++    put_uleb(sec, imports.size() + Notebook::on);
++    if (Notebook::on) {
++        put_name(sec, "mori");
++        put_name(sec, memory_export);
++        sec.insert(sec.end(), {0x02, 0x00});
++        put_uleb(sec, heap_base / os_info.max_page);
++    }
+     for (usize k = 0; k < imports.size(); ++k) {
+         auto [module, name] = import_of(imports[k]);
+         put_name(sec, module);
+@@ -250,12 +341,14 @@ void write_module(const char* path, Image& img, Module& m) {
+     if (m.max_memory && m.max_memory < heap_base)
+         fatal("-Wl,--max-memory=%llu: the program needs %llu bytes before it allocates any",
+               (unsigned long long)m.max_memory, (unsigned long long)heap_base);
+-    put_uleb(sec, 1);
+-    sec.push_back(u8((addr_type == ValType::I64 ? 0x04 : 0x00) | (m.max_memory ? 0x01 : 0x00)));
+-    put_uleb(sec, heap_base / os_info.max_page);
+-    if (m.max_memory) put_uleb(sec, m.max_memory / os_info.max_page);
+-    put_section(out, 5, sec);
+-    sec.clear();
++    if (!Notebook::on) {
++        put_uleb(sec, 1);
++        sec.push_back(u8((addr_type == ValType::I64 ? 0x04 : 0x00) | (m.max_memory ? 0x01 : 0x00)));
++        put_uleb(sec, heap_base / os_info.max_page);
++        if (m.max_memory) put_uleb(sec, m.max_memory / os_info.max_page);
++        put_section(out, 5, sec);
++        sec.clear();
++    }
+     if (jumps) {
+         put_uleb(sec, 1);
+         sec.push_back(Eh::TagAttribute);
+@@ -271,7 +364,7 @@ void write_module(const char* path, Image& img, Module& m) {
+     }
+     put_section(out, 6, sec);
+     sec.clear();
+-    put_uleb(sec, 2 + m.host_exports.size());
++    put_uleb(sec, 1 + !Notebook::on + m.host_exports.size());
+     put_name(sec, m.reactor ? reactor_export : entry_export);
+     sec.push_back(0x00);
+     put_uleb(sec, imports.size());
+@@ -280,9 +373,11 @@ void write_module(const char* path, Image& img, Module& m) {
+         sec.push_back(0x00);
+         put_uleb(sec, index.at(f));
+     }
+-    put_name(sec, memory_export);
+-    sec.push_back(0x02);
+-    put_uleb(sec, 0);
++    if (!Notebook::on) {
++        put_name(sec, memory_export);
++        sec.push_back(0x02);
++        put_uleb(sec, 0);
++    }
+     put_section(out, 7, sec);
+     sec.clear();
+     if (table_size) {
+diff --git a/src/rt/os/wasi.c b/src/rt/os/wasi.c
+index e79bf42b5173eb5bcebdfecd803e83ee0e65c325..b64ee68f02c6759c64ee6a82299ebcfde5e7f1a6 100644
+--- a/src/rt/os/wasi.c
++++ b/src/rt/os/wasi.c
+@@ -52,6 +52,19 @@ __FTL_WASI(proc_exit) _Noreturn void __wasi_proc_exit(uint32_t code);
+ __FTL_WASI(random_get) uint32_t __wasi_random_get(uint32_t buf, uint32_t len);
+ __FTL_WASI(sched_yield) uint32_t __wasi_sched_yield(void);
+ 
++#define __MORI(name) __attribute__((import_module("mori"), import_name(#name)))
++__MORI(failed) void __mori_host_failed(uint32_t type, uint32_t type_size, uint32_t what, uint32_t what_size);
++__MORI(show) void __mori_host_show(uint32_t text, uint32_t size);
++__MORI(no_function) void __mori_host_no_function(uint32_t number);
++void __mori_failed(const char* type, long type_size, const char* what, long what_size) {
++  __mori_host_failed((uint32_t)(uintptr_t)type, (uint32_t)type_size, (uint32_t)(uintptr_t)what, (uint32_t)what_size);
++}
++void __mori_text(const char* text, long size) { __mori_host_show((uint32_t)(uintptr_t)text, (uint32_t)size); }
++__attribute__((cold, noinline)) void __mori_no_function(long number) {
++  __mori_host_no_function((uint32_t)number);
++  __builtin_trap();
++}
++
+ struct __wasi_iovec { uint32_t buf, len; };
+ struct __wasi_fdstat { uint8_t filetype; uint8_t pad0; uint16_t flags; uint32_t pad1; uint64_t rights, inheriting; };
+ struct __wasi_filestat {
+@@ -892,7 +905,7 @@ int __ftl_argc;
+ char** __ftl_argv;
+ void __ftl_wasi_init(void) {
+   static int started;
+-  if (started++) __builtin_trap();
++  if (started++) return; // a later build of a notebook starts in memory that is set up
+   uint32_t argc = 0, argn = 0, envc = 0, envn = 0;
+   __ftl_wasi_memory_init();
+   __ftl_wasi_preopens();
+diff --git a/src/rt/prelude/mori.hpp b/src/rt/prelude/mori.hpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..6ffc1cea9799a3ef74aad0f33da0f0584af0235b
+--- /dev/null
++++ b/src/rt/prelude/mori.hpp
+@@ -0,0 +1,34 @@
++// MIT License, see LICENSE
++// Changes for mori, not part of the original compiler.
++
++//@section mori.h
++inline void __mori_raise(string_view type, string_view what) { __mori_failed(type.data(), (long)type.size(), what.data(), (long)what.size()); }
++inline int __mori_call(void (*f)()) {
++  try {
++    f();
++  } catch (const exception& e) {
++    __mori_raise(typeid(e).name(), e.what());
++    return 1;
++  } catch (const string& s) {
++    __mori_raise("std::string", s);
++    return 1;
++  } catch (const char* s) {
++    __mori_raise("const char*", s);
++    return 1;
++  } catch (int n) {
++    __mori_raise("int", to_string(n));
++    return 1;
++  } catch (...) {
++    __mori_raise("", "");
++    return 1;
++  }
++  fflush(nullptr);
++  return 0;
++}
++template <class T> void __mori_show(const T& v) {
++  if constexpr (!is_base_of_v<ios_base, T>) {
++    string s;
++    __ftl_dbg(s, v);
++    __mori_text(s.data(), (long)s.size());
++  }
++}
+diff --git a/src/rt/prelude/order.txt b/src/rt/prelude/order.txt
+index 7e2362d292a11fd75f881c998f1d099d24323300..351e0a868a41da7a23964b7d050bb125a455c124 100644
+--- a/src/rt/prelude/order.txt
++++ b/src/rt/prelude/order.txt
+@@ -45,3 +45,4 @@ regex_wide.hpp
+ mdspan_flat.hpp
+ debug.hpp
+ sha256.hpp
++mori.hpp
+diff --git a/src/targets.h b/src/targets.h
+index 616c90318773c72aeda761e87240165d9971d194..4487c390020f2df917e5fcc5b4d980b4d6d639af 100644
+--- a/src/targets.h
++++ b/src/targets.h
+@@ -72,7 +72,7 @@ inline constexpr HostPrefix target_host_prefixes[] = {
+ inline constexpr StringView target_start_hook = "__ftl_host_init";
+ #elif defined(FTL_OS_WASI)
+ //@names-reported
+-inline constexpr HostPrefix target_host_prefixes[] = {{"__wasi_", "wasi_snapshot_preview1"}, {"__ftl_wasm_", ""}};
++inline constexpr HostPrefix target_host_prefixes[] = {{"__wasi_", "wasi_snapshot_preview1"}, {"__mori_host_", "mori"}, {"__ftl_wasm_", ""}};
+ //@end
+ inline constexpr StringView target_start_hook = "__ftl_wasi_init";
+ #elif defined(FTL_OS_MACOS)
+diff --git a/src/unity.cpp b/src/unity.cpp
+index 79ce8756c5a3cff82f810e92cc6d23c469025582..c5b20aa1aee94ddd0ca3e465a75c51a13cbe0230 100644
+--- a/src/unity.cpp
++++ b/src/unity.cpp
+@@ -3,6 +3,7 @@
+ 
+ #include "targets.h"
+ #include "support/support.cpp"
++#include "notebook.cpp"
+ #include "plugin/plugin.cpp"
+ #include "plugin/explain.cpp"
+ #include "front/predef.cpp"
+@@ -44,6 +45,7 @@
+ #include "front/diagnose.cpp"
+ #include "front/type_display.cpp"
+ #include "front/recover.cpp"
++#include "front/cells.cpp"
+ #include "front/explain_overload.cpp"
+ #include "front/warnings.cpp"
+ #include "front/lint.cpp"
+@@ -54,6 +56,7 @@
+ #include "ir/host_names.cpp"
+ #endif
+ #include "ir/lower.cpp"
++#include "ir/cells.cpp"
+ #include "ir/alias.cpp"
+ #include "ir/mem2reg.cpp"
+ #include "ir/simplify.cpp"

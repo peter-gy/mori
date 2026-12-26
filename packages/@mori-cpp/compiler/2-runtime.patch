@@ -1,0 +1,86 @@
+Runtime: a heap that follows what a small program needs
+
+diff --git a/src/rt/os/wasi.c b/src/rt/os/wasi.c
+index b64ee68f02c6759c64ee6a82299ebcfde5e7f1a6..611bbbca2d16bdd284bfe89210e0feed721bd0d6 100644
+--- a/src/rt/os/wasi.c
++++ b/src/rt/os/wasi.c
+@@ -681,7 +681,7 @@ static unsigned long __ftl_wasi_grow_pages(unsigned long pages) {
+   return old >= 0xffffffffUL ? 0 : old * 65536;
+ }
+ static unsigned long __ftl_wasi_grow(unsigned long n) {
+-  unsigned long pages = (n + 65535) / 65536, more = __ftl_wasi_top() / 8 / 65536;
++  unsigned long pages = (n + 65535) / 65536, more = (__ftl_wasi_top() - (unsigned long)(uintptr_t)__ftl_wasm_heap_base()) / 8 / 65536;
+   unsigned long at = more > pages ? __ftl_wasi_grow_pages(more) : 0;
+   if (at) pages = more;
+   else if (!(at = __ftl_wasi_grow_pages(pages))) return 0;
+diff --git a/src/rt/runtime/malloc.c b/src/rt/runtime/malloc.c
+index 79bfa8cf9414aff1f5110778d88d9208145085b0..26b1249847377f4aa5e422efac6bba116cfa3ba3 100644
+--- a/src/rt/runtime/malloc.c
++++ b/src/rt/runtime/malloc.c
+@@ -55,10 +55,19 @@ void __ftl_leave_chunk(void) {
+   __ftl_dirty_end = 0;
+ }
+ #define __FTL_HL_MAX 64
++// The map has one byte per KiB of address space, in leaves. A leaf of 16 MiB suits a 64-bit address space. In the 4 GiB
++// of a WebAssembly memory it would be most of a small program's heap, so a leaf there is 64 KiB.
++#if defined(__wasm__) && __SIZEOF_POINTER__ == 4
++#define __FTL_LEAF_BITS 16
++#else
++#define __FTL_LEAF_BITS 24
++#endif
++#define __FTL_LEAF (1L << __FTL_LEAF_BITS)
++#define __FTL_LEAF_OF(p) (((unsigned long)(p) >> (10 + __FTL_LEAF_BITS)) & 8191)
+ unsigned char* __ftl_cls_map[8192];
+ static inline long __ftl_hl_class(const char* p) {
+-  unsigned char* m = __ftl_cls_map[((unsigned long)p >> 34) & 8191];
+-  return m ? m[((unsigned long)p >> 10) & 16777215] : 0;
++  unsigned char* m = __ftl_cls_map[__FTL_LEAF_OF(p)];
++  return m ? m[((unsigned long)p >> 10) & (__FTL_LEAF - 1)] : 0;
+ }
+ __thread char* __ftl_run_next[__FTL_HL_MAX + 1];
+ __thread char* __ftl_run_end[__FTL_HL_MAX + 1];
+@@ -320,6 +329,12 @@ char* __ftl_new_chunk(long* size) {
+     }
+   }
+   char* a = 0;
++#if defined(__wasm__) && __SIZEOF_POINTER__ == 4
++  // A notebook copies its heap before every run, so the heap follows what the program needs.
++  *size = 262144L << (__ftl_chunks_taken < 4 ? __ftl_chunks_taken : 4);
++  __ftl_chunks_taken++;
++  if ((a = __ftl_mmap_raw(*size))) return a;
++#endif
+   if (__ftl_chunks_taken++ >= 2 || __ftl_chunks_all >= 16) {
+     *size = 33554432;
+     a = __ftl_mmap_aligned(33554432, 4194304, 34);
+@@ -389,14 +404,14 @@ __attribute__((noinline)) char* __ftl_run_carve(long c, long sz) {
+   __ftl_heap = p + len;
+   __ftl_heap_left -= skip + len;
+   for (char* u = p; u < p + len;) {
+-    unsigned char** top = &__ftl_cls_map[((unsigned long)u >> 34) & 8191];
++    unsigned char** top = &__ftl_cls_map[__FTL_LEAF_OF(u)];
+     if (!*top) {
+-      char* m = __ftl_mmap_raw(16777216);
++      char* m = __ftl_mmap_raw(__FTL_LEAF);
+       if (!m) return 0;
+-      if (__FTL_CASP(top, 0, (long)m) != 0) __builtin_syscall(__FTL_NR_munmap, (long)m, 16777216);
++      if (__FTL_CASP(top, 0, (long)m) != 0) __builtin_syscall(__FTL_NR_munmap, (long)m, __FTL_LEAF);
+     }
+-    unsigned long first = ((unsigned long)u >> 10) & 16777215, n = (unsigned long)(p + len - u) >> 10;
+-    if (n > 16777216 - first) n = 16777216 - first;
++    unsigned long first = ((unsigned long)u >> 10) & (__FTL_LEAF - 1), n = (unsigned long)(p + len - u) >> 10;
++    if (n > __FTL_LEAF - first) n = __FTL_LEAF - first;
+     memset(*top + first, (int)c, n);
+     u += n << 10;
+   }
+@@ -440,7 +455,11 @@ __attribute__((noinline)) void* __ftl_malloc_slow(unsigned long n) {
+     long up = (len + 2097151) & ~2097151L;
+     if (up - len <= len / 16) len = up;
+     else if (len >= 2097152) len = (len + 65535) & ~65535L;
++#if defined(__wasm__)
++    char* h = __ftl_mmap_raw(len);
++#else
+     char* h = len >= 2097152 ? __ftl_mmap_aligned(len, 2097152, 34) : __ftl_mmap_raw(len);
++#endif
+     if (!h) { errno = 12; return 0; }
+     if (len >= 2097152) __ftl_huge(h, len);
+     *(long*)h = (len - 16) | (255L << 48);
