@@ -9,9 +9,9 @@
  * reads that wait for the worker end, and the runtime hears of the end of its worker
  * once.
  *
- * @covers packages/@mori-core/src/Worker.ts#spawn 2e1e5e5baf1621b2
+ * @covers packages/@mori-core/src/Worker.ts#spawn f5c29bcb4ec481ae
  * @bounds two executions of two runs, one read at a time, a timer of two ticks
- * @omits the console, whose text `Console.test.ts` checks, and the launch, which `CellsRuntime` checks
+ * @omits the console, whose text `Console.test.ts` checks, the launch, which `CellsRuntime` checks, and a worker that saved its namespace, whose replacement `WorkerSave` checks
  * @mutation restartsTimer stuckExecutionEnds a further request to stop starts the timer again
  * @mutation keepsTimer timerBelongsToItsExecution an execution that ended leaves its timer running
  * @mutation cancelsAny onlyStoppedExecutionsAreTimed a cancellation times an execution of another run

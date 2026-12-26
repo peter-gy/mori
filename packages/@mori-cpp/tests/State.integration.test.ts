@@ -92,6 +92,38 @@ Vitest.describe("the memory of a C++ notebook", () => {
     }
   });
 
+  Vitest.it("follows a slider that moves while its own cell computes", async () => {
+    const { host, notebook, close } = await start({
+      both: `auto side = slider("Side", 0, 100);
+volatile double sum = 0;
+for (int i = 0; i < 3'000'000; i++) sum = sum + side;
+sum / 3'000'000`,
+    });
+
+    try {
+      await notebook.run("both");
+      const runtime = await notebook.runtime();
+
+      if (runtime === null) {
+        throw new Error("The notebook has no runtime");
+      }
+      // Commits land before, during and after runs that take a few milliseconds each.
+      for (let revision = 0; revision < 30; revision++) {
+        await Effect.runPromise(
+          host.commitBinding({
+            key: `move-${revision}`,
+            notebookId: notebook.id,
+            body: { id: "side", runtime_id: runtime.id, revision, value: revision + 1 },
+          }),
+        );
+        await Effect.runPromise(Effect.sleep(`${revision % 5} millis`));
+      }
+      await until(async () => (await shown(notebook, "both")) === "30");
+    } finally {
+      await close();
+    }
+  });
+
   Vitest.it("destroys what a cell made before it runs again", async () => {
     const { notebook, close } = await start({
       live: "int alive = 0;\nint* count = &alive;",

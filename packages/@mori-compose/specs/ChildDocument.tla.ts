@@ -16,7 +16,7 @@
  * @covers packages/@mori-compose/src/Child.ts#within b8e7db27e987ee8b
  * @covers packages/@mori-compose/src/Projection.ts#write d6f77e53ebe81a5f
  * @covers packages/@mori-compose/src/Coordinator.ts#make.pruneLive fc119a5546dd26f3
- * @covers packages/@mori-compose/src/Coordinator.ts#make.removeLive 08fdc9f62373a4be
+ * @covers packages/@mori-compose/src/Coordinator.ts#make.removeLive 7fe12730dd3b622c
  * @bounds two writers, four edits, two interruptions
  * @omits what the edits change, because an edit replaces the whole projection and only the revision it names can make it fail
  * @omits a lost answer, which retires the process and its child, as PythonProcess.tla.ts covers
