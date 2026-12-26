@@ -29,7 +29,7 @@ mori agent --name rates-k3xq notebook_edit '{"host": "mori-js", "notebook": "pri
 | ------------------- | ------------------------------------------------------------------------------------------- | ----------------------- |
 | `catalog`           | `show`: `hosts` or `guide`                                                                  | Read-only               |
 | `notebook_read`     | `view`: `overview`, `cells`, `changes`, or `output`                                         | Read-only               |
-| `data_query`        | `source`: `table`, `selection_sql`, `variable`, `schema`, `relation`, or `draft`            | Read-only               |
+| `data_query`        | `source`: `table`, `selection_sql`, `variable`, `schema`, `relation`, `input`, or `draft`   | Read-only               |
 | `notebook_render`   | `show`: `cell`, `frame`, or `canvas`                                                        | Read-only               |
 | `notebook_edit`     | `edit`: `cells`, `canvas`, `guide`, `app_config`, `breakpoints`, or `host_config`           | Open world              |
 | `notebook_interact` | `action`: `binding`, `input`, `message`, or `event`                                         | Open world              |

@@ -153,6 +153,8 @@ A language whose cells only make sense together, such as one with types, adds `r
 
 An engine whose runs can be taken back declares `reversible: true`, and its cells then run while someone types them. A run is quick, it can be stopped at any moment, and it touches nothing but the values of the document. Its session has `trials`: `run` evaluates a cell of a document that nobody else has seen, and leaves nothing behind unless the cell succeeds. `keep` then makes what it did count, and `undo` takes it back. The runtime calls nothing else of the session in between. C++ copies its memory before a trial and goes back to the copy.
 
+An engine that can run the same cells many times without a trace declares `solves: true`. Its session's `solve` gets the cells between a live number and a result, runs them with other numbers, and answers the one that gives the target. [`Search`](../../packages/@mori-core/src/Search.ts) in `@mori/core` chooses which numbers to try, for results that are rounded, move in steps, or turn around. The cell's result carries what it shows as `parts`, which the web app draws and lets a person move.
+
 A worker that keeps its namespace in shared memory sends `saved` with what another needs to continue. When it does not stop in time, the supervisor starts the next one from that, the execution ends `cancelled`, and every value stays.
 
 `forms` writes the import and export cells a composite host puts into the engine's private documents, which `parse` reads back as the cell's `form`.

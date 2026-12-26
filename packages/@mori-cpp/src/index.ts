@@ -32,7 +32,7 @@ export const engine: Engine.Engine = {
 
 The last expression is the output. \`stat(label, value)\`, \`plot(ys, name).xlabel(text)\`, \`image(width, height, pixel)\`, \`md(text)\`, \`html(text)\`, and \`svg(text)\` add to it. A vector of structs shows as a table.
 
-\`auto rate = slider("Rate", 0, 1, 0.3, 0.01)\` declares a runtime binding, as \`toggle(label, start)\` and \`input(label, start)\` do. Its arguments are literals. Change it with notebook_interact (\`binding\`), which runs its readers and compiles nothing. To change the starting value for everyone, rewrite the literal.
+\`auto rate = slider("Rate", 0, 1, 0.3, 0.01)\` declares a runtime binding, as \`toggle(label, start)\` and \`input(label, start)\` do. Its arguments are literals. Change it with notebook_interact (\`binding\`), which runs its readers and compiles nothing. data_query (\`input\`) finds the value that makes a cell's first \`stat\` show a target. To change the starting value for everyone, rewrite the literal.
 
 An edit keeps the values of every other cell, pointers included. A cell that throws, crashes, or is interrupted leaves the others as they were. Programs have no files, threads, or input.`,
     },

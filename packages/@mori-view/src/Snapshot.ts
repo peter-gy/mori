@@ -447,6 +447,20 @@ export function canCommitBinding(snapshot: Snapshot): boolean {
   );
 }
 
+const none: ReadonlyArray<Binding> = [];
+
+/** The live values that lead to what a cell shows, whose results can then be moved. */
+export const inputsOf = (
+  { operations, bindings }: Pick<Snapshot, "operations" | "bindings">,
+  { output }: Pick<Cell, "output">,
+): ReadonlyArray<Binding> => {
+  const inputs = output?.results?.inputs ?? [];
+
+  return inputs.length === 0 || !operations.includes("mori.result.solve")
+    ? none
+    : bindings.filter(({ id }) => inputs.includes(id));
+};
+
 /** Whether the notebook permits clients to answer its pending prompts. */
 export function canReply(snapshot: Snapshot): boolean {
   return (

@@ -66,7 +66,7 @@ The document has the code once it works, and the web app saves it when typing re
 
 ## Live values
 
-`slider(label, min, max, start, step)` gives a `double`, `toggle(label, start)` a `bool`, and `input(label, start)` a `string`. Without a start, a slider stands in the middle. The arguments are literals, since a client shows the control before any cell runs. Moving a slider runs the cells that read it and compiles nothing.
+`slider(label, min, max, start, step)` gives a `double`, `toggle(label, start)` a `bool`, and `input(label, start)` a `string`. Without a start, a slider stands in the middle. The arguments are literals, since a client shows the control before any cell runs. Moving a slider runs the cells that read it and compiles nothing. A slider without a step moves in even ones, and takes any value in between when a result asks for it.
 
 ## Outputs
 
@@ -82,6 +82,12 @@ These functions add to the output in the order the cell calls them:
 | `md(text)`, `html(text)`, `svg(text)`  | Markdown, HTML, or a drawing                                                                                                                 |
 
 `group(1004515)` writes `1,004,515`. `print`, `printf`, and `cout` write to the console.
+
+## Find the input for a result
+
+A number from `stat` and the points of a `plot` can be moved, and the slider that leads to them follows. Drag `$1,004,515`, or press it and type `1m`, and "Each month" goes to 995.505. The number is read out of the text, so `"$" + group(pot)`, `12.5%`, and `1.2M` all work, and a text with several numbers stays as it is.
+
+The engine runs the cells between the slider and the result with other values, puts the memory back, and keeps nothing of it, not even what they printed. It stays near the present value when several give the result, and stops at the nearest result when none does. A result has no answer when its cells read the clock or random numbers, give something else each time, or take longer than a quarter of a second. A slider reaches only the cells that C++ alone connects to it.
 
 ## Values in other engines
 
