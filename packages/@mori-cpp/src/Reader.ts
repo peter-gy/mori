@@ -45,7 +45,13 @@ const keywords = new Set(
 );
 /** Keywords that name a type or belong to one. */
 const types = new Set(
-  "auto bool char char8_t char16_t char32_t const constexpr constinit double float int long mutable short signed static thread_local unsigned void volatile wchar_t inline extern".split(
+  "auto bool char char8_t char16_t char32_t const consteval constexpr constinit double float int long mutable short signed static thread_local unsigned void volatile wchar_t inline extern".split(
+    " ",
+  ),
+);
+/** The {@link types} that say how something is declared, and leave its type to follow. */
+const specifiers = new Set(
+  "const consteval constexpr constinit extern inline mutable static thread_local volatile".split(
     " ",
   ),
 );
@@ -310,7 +316,9 @@ function declared(tokens: ReadonlyArray<Token>): Map<string, Token> {
       }
       add(tokens[end - 1]);
     } else if (["struct", "class", "union", "enum"].includes(text)) {
-      at += text === "enum" && (is(at + 1, "class") || is(at + 1, "struct")) ? 2 : 1;
+      const scoped = text === "enum" && (is(at + 1, "class") || is(at + 1, "struct"));
+
+      at += scoped ? 2 : 1;
       if (!is(at, "{")) {
         add(tokens[at]);
         at += 1;
@@ -321,6 +329,16 @@ function declared(tokens: ReadonlyArray<Token>): Map<string, Token> {
         }
         at += 1;
       }
+      if (text === "enum" && !scoped && is(at, "{")) {
+        const end = closing(tokens, at);
+
+        for (let next = at + 1; next < end; next++) {
+          if (is(next - 1, "{") || is(next - 1, ",")) {
+            add(tokens[next]);
+          }
+          next = brackets.has(tokens[next]?.text ?? "") ? closing(tokens, next) : next;
+        }
+      }
       declarators(is(at, "{") ? closing(tokens, at) + 1 : at);
     } else {
       let typed = false;
@@ -329,7 +347,7 @@ function declared(tokens: ReadonlyArray<Token>): Map<string, Token> {
         const { kind, text: word = "" } = tokens[at] ?? {};
 
         if (types.has(word)) {
-          typed = true;
+          typed ||= !specifiers.has(word);
           at += 1;
         } else if (kind === "name" && !keywords.has(word) && !typed) {
           // A type such as `std::map<K, V>`, with its qualifiers.
