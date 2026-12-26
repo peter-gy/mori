@@ -37,6 +37,7 @@ import {
 import { Reveal } from "../../components/Reveal.ts";
 import { duration, explain, skippedText, statusText } from "@mori/render/Result";
 import { BindingEditor } from "../inputs/BindingEditor.ts";
+import { ResultMover } from "../results/ResultMover.ts";
 import { InputPrompt } from "../inputs/InputPrompt.ts";
 import { SourceParameter } from "../inputs/SourceParameter.ts";
 import { ScratchResult } from "../database/ScratchResult.ts";
@@ -238,6 +239,8 @@ export interface CellProps {
   readonly transfers: ReadonlyArray<Transfer>;
   /** The live values the cell defines, which a client can change. */
   readonly bindings: ReadonlyArray<Snapshot.Binding>;
+  /** The live values that lead to a result the cell shows, which can be moved. */
+  readonly inputs: ReadonlyArray<Snapshot.Binding>;
   /** Whether a run is queued or active, which a live value on its way waits for. */
   readonly busy: boolean;
   /** The label of the manual cell this one waits for. */
@@ -711,6 +714,20 @@ export const CellContent = NotebookViewDef.fragment(
                     h.pre.children(cell.error.message),
                   ),
               (props.near ? null : WaitingOutputView(h, cell, operations)) ??
+                (cell.output?.results !== undefined && props.inputs.length > 0
+                  ? ResultMover(h, {
+                      key: "results",
+                      props: {
+                        target,
+                        cell: cell.id,
+                        etag: cell.etag,
+                        results: cell.output.results,
+                        bindings: props.inputs,
+                        ready: connected && props.notebook.commits,
+                        busy: props.busy,
+                      },
+                    })
+                  : null) ??
                 CellOutputView(h, target, cell, operations, ({ cell, accepted }) =>
                   NotebookViewMessage.SucceededCreate({ cell, accepted }),
                 ),

@@ -1,0 +1,182 @@
+/* A number or a chart that a person can move. It looks like any other until they reach
+   for it. */
+
+.result {
+  position: relative;
+}
+
+.result-number {
+  display: inline-block;
+  margin: -4px -8px;
+  padding: 4px 8px;
+  border-radius: var(--radius-sm);
+  cursor: ew-resize;
+  /* A finger that goes up or down still scrolls the page. */
+  touch-action: pan-y;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .result-number:hover {
+    background: var(--hover-wash);
+  }
+}
+
+.result-number:focus-visible,
+.result-entry:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 0;
+}
+
+.result-number[aria-disabled="true"] {
+  cursor: default;
+}
+
+/* The number keeps its place while someone types over it. */
+.result-number[data-typing] {
+  visibility: hidden;
+}
+
+.result-entry {
+  position: absolute;
+  z-index: 3;
+  inset: -5px auto auto -9px;
+  box-sizing: border-box;
+  width: calc(100% + 18px);
+  min-width: 9ch;
+  padding: 4px 8px;
+  border: 1px solid var(--hairline-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: inherit;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Laid into the gap below the number, so nothing moves when it shows. */
+.result-about {
+  position: absolute;
+  z-index: 2;
+  top: calc(100% + 5px);
+  left: -8px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 12px;
+  width: max-content;
+  max-width: min(560px, calc(100vw - 48px));
+  padding: 0 8px;
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--ink-muted);
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 20px;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.result-chart > .result-about {
+  top: 0;
+  right: 0;
+  left: auto;
+}
+
+.result:focus-within > .result-about,
+.result > :hover ~ .result-about,
+.result-about[data-told] {
+  visibility: visible;
+}
+
+.result:focus-within > .result-about {
+  pointer-events: auto;
+}
+
+.result-chart:not([data-spotted], :focus-within) > .result-about:not([data-told]) {
+  visibility: hidden;
+}
+
+.result-input select {
+  max-width: 100%;
+  field-sizing: content;
+  padding: 0 2px;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  text-decoration: underline;
+  text-decoration-color: var(--hairline-strong);
+  text-underline-offset: 3px;
+}
+
+.result-note {
+  margin: 0;
+  color: var(--ink);
+}
+
+.result-note:empty {
+  display: none;
+}
+
+.result-point {
+  position: absolute;
+  display: grid;
+  width: 32px;
+  height: 32px;
+  translate: -50% -50%;
+  place-items: center;
+  border-radius: var(--radius-full);
+  opacity: 0;
+  cursor: ns-resize;
+  touch-action: none;
+}
+
+.result-chart[data-spotted] {
+  cursor: ns-resize;
+}
+
+.result-chart[data-spotted] > .result-point,
+.result-point:focus,
+.result-point[data-dragging] {
+  outline: none;
+  opacity: 1;
+}
+
+.result-dot {
+  box-sizing: border-box;
+  width: 12px;
+  height: 12px;
+  border: 1.5px solid var(--data);
+  border-radius: var(--radius-full);
+  background: var(--surface);
+}
+
+.result-point[data-dragging] > .result-dot {
+  background: var(--data);
+}
+
+.result-point:focus-visible > .result-dot {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+@media (pointer: coarse) {
+  .result-point {
+    width: 48px;
+    height: 48px;
+  }
+
+  .result-dot {
+    width: 20px;
+    height: 20px;
+  }
+
+  .result-about {
+    font-size: 15px;
+  }
+
+  .result-input select {
+    min-height: 44px;
+  }
+}

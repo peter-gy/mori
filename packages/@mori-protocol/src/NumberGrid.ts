@@ -65,7 +65,8 @@ export function contains(value: number, origin: number, step: number) {
 
 /**
  * Move a finite value by a whole number of positive steps, stopping at the last reachable
- * value in bounds. With `min`, the grid starts there, and a value off it stays put.
+ * value in bounds. With `min`, the grid starts there, and a value off it goes to the next
+ * place on it first.
  */
 export function advance(
   value: number,
@@ -75,10 +76,10 @@ export function advance(
   max?: number,
 ) {
   const origin = min ?? value;
-  const at = stepsOf(value, origin, step);
-  if (at === undefined) {
-    return value;
-  }
+  // Off the grid, the way up starts at the place below.
+  const at =
+    stepsOf(value, origin, step) ??
+    stepsTo(value, origin, step) + (count < 0 ? 1n : 0n);
   // Without `min`, the count is of steps from the value, and the least number ends it.
   const first = min === undefined ? stepsTo(-Number.MAX_VALUE, origin, step) + 1n : 0n;
   const below = stepsTo(max ?? Number.MAX_VALUE, origin, step);

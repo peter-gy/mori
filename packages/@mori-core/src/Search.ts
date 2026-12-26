@@ -181,12 +181,19 @@ export function search({ evaluate, range, from, target, within }: Question): Ans
 
       for (let digits = start; digits < start + 14; digits++) {
         const unit = 10 ** Math.abs(digits);
-        const candidate =
-          digits < 0
-            ? Math.round(place / unit) * unit
-            : Math.round(place * unit) / unit;
+        const candidate = [Math.round, Math.floor, Math.ceil]
+          .map((round) =>
+            digits < 0 ? round(place / unit) * unit : round(place * unit) / unit,
+          )
+          .find(
+            (short) =>
+              short >= first &&
+              short <= last &&
+              Math.abs(short - place) <= range.step / 100 &&
+              fits(at(short)),
+          );
 
-        if (candidate >= first && candidate <= last && fits(at(candidate))) {
+        if (candidate !== undefined) {
           return candidate;
         }
       }

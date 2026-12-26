@@ -35,6 +35,7 @@ import { UnknownProblem } from "@mori/protocol";
 import * as Http from "@mori/protocol/Http";
 import * as Output from "@mori/protocol/Output";
 import * as Relations from "@mori/protocol/Relations";
+import * as Parts from "@mori/protocol/Results";
 import { Client } from "./Client.ts";
 import type {
   StreamRefused,
@@ -1079,6 +1080,8 @@ export class NotebookSession {
 export interface Shown {
   /** The media to draw, without mori's descriptions, or null when it shows nothing. */
   readonly media: OutputOutput["media"];
+  /** What the output shows as data, and the inputs that lead there. */
+  readonly results: Parts.Results | undefined;
   /** The table the output shows, addressed by its output and execution. */
   readonly relation: Relations.Relation | undefined;
   /** The full text behind a capped text output, addressed by its output. */
@@ -1093,11 +1096,13 @@ export interface Shown {
  * exchange its `mori.http` metadata describes.
  */
 export function shown(output: OutputOutput): Shown {
-  const table = Relations.detach(output.media);
+  const described = Parts.detach(output.media);
+  const table = Relations.detach(described.media);
   const capped = Output.detach(table.media);
   const http = Http.detach(capped.media);
   return {
     media: http.media,
+    results: described.results,
     exchange: http.exchange,
     relation:
       table.descriptor === undefined
