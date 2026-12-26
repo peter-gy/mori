@@ -47,10 +47,10 @@ index 86a01934cb3491f1353d443f23cef2b10319dff1..bfcdcecc2cb82298fde298a24c9771aa
      u32 dflt_pos = 0;
 diff --git a/src/front/cells.cpp b/src/front/cells.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..016a19615d9472e16685d3c5d36fb4e379c48388
+index 0000000000000000000000000000000000000000..51418217f3387e35d50aafe8b2837e0bd2d1f5a8
 --- /dev/null
 +++ b/src/front/cells.cpp
-@@ -0,0 +1,213 @@
+@@ -0,0 +1,220 @@
 +// MIT License, see LICENSE
 +// Changes for mori, not part of the original compiler.
 +
@@ -71,7 +71,15 @@ index 0000000000000000000000000000000000000000..016a19615d9472e16685d3c5d36fb4e3
 +    if (!is(Tok::Ident) || peek().sym != sym_cell_) return false;
 +    SrcLoc loc = next().loc();
 +    expect(Tok::LParen);
-+    if (cell_code_.empty()) library_init_ = global_init_;
++    if (cell_code_.empty()) {
++        library_init_ = global_init_;
++        // The library's text can stand behind the notebook, where it is read on demand.
++        usize end = pos_;
++        while (toks_[end].kind != Tok::Eof
++               && !(toks_[end].kind == Tok::Ident && toks_[end].sym == sym_cell_ && toks_[end + 2].kind == Tok::RParen))
++            ++end;
++        Notebook::ended = end, Notebook::ended_line = toks_[end].loc().line;
++    }
 +    if (is(Tok::StrLit)) {
 +        Notebook::Cell cell;
 +        cell.id = lx_.strings[next().ival];
@@ -89,7 +97,6 @@ index 0000000000000000000000000000000000000000..016a19615d9472e16685d3c5d36fb4e3
 +        global_init_ = run;
 +    } else {
 +        global_init_ = library_init_;
-+        Notebook::ended = pos_;
 +    }
 +    expect(Tok::RParen);
 +    expect(Tok::Semi);
@@ -99,7 +106,7 @@ index 0000000000000000000000000000000000000000..016a19615d9472e16685d3c5d36fb4e3
 +// A statement at the top level of a cell. The last one shows its value when it is an expression that has one, with
 +// or without a semicolon.
 +bool Parser::cell_statement() {
-+    if (cell_code_.empty() || Notebook::ended || depth() != 0 || class_body_depth_ != 0) return false;
++    if (cell_code_.empty() || pos_ >= Notebook::ended || depth() != 0 || class_body_depth_ != 0) return false;
 +    switch (peek().kind) {
 +        case Tok::KwTemplate: case Tok::KwUsing: case Tok::KwNamespace: case Tok::KwExtern: case Tok::KwInline:
 +        case Tok::KwTypedef: return false;
@@ -855,10 +862,10 @@ index 25c144436a310920498e818be5116c2652a5a308..cea03a6ca0ae17d45fa83de59fa5b97a
  }
 diff --git a/src/notebook.cpp b/src/notebook.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..cce86d250a80bb7b8ea4aeb8339fbad43f2a86ca
+index 0000000000000000000000000000000000000000..f38cba7bf7e4b7e39350e9c5662fa7802a0a2e10
 --- /dev/null
 +++ b/src/notebook.cpp
-@@ -0,0 +1,205 @@
+@@ -0,0 +1,207 @@
 +// MIT License, see LICENSE
 +// Changes for mori, not part of the original compiler.
 +
@@ -875,6 +882,7 @@ index 0000000000000000000000000000000000000000..cce86d250a80bb7b8ea4aeb8339fbad4
 +Vec<Definition> definitions;
 +Report report;
 +usize ended = 0;
++u32 ended_line = 0;
 +
 +namespace {
 +
@@ -957,13 +965,14 @@ index 0000000000000000000000000000000000000000..cce86d250a80bb7b8ea4aeb8339fbad4
 +}
 +
 +i32 cell_at(usize pos) {
-+    if (ended && pos >= ended) return -1;
++    if (pos >= ended) return -1;
 +    i32 k = i32(cells.size()) - 1;
 +    while (k >= 0 && cells[usize(k)].from > pos) --k;
 +    return k;
 +}
 +
 +i32 cell_at_line(u32 line) {
++    if (line >= ended_line) return -1;
 +    i32 k = i32(cells.size()) - 1;
 +    while (k >= 0 && cells[usize(k)].line > line) --k;
 +    return k;
@@ -1066,10 +1075,10 @@ index 0000000000000000000000000000000000000000..cce86d250a80bb7b8ea4aeb8339fbad4
 +}
 diff --git a/src/notebook.h b/src/notebook.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..b298aa2e96b6b704347665915508684eb1056fab
+index 0000000000000000000000000000000000000000..7f20fd1968a6d49e8052a840c40d298541e54ead
 --- /dev/null
 +++ b/src/notebook.h
-@@ -0,0 +1,82 @@
+@@ -0,0 +1,83 @@
 +// MIT License, see LICENSE
 +// Changes for mori, not part of the original compiler.
 +
@@ -1122,7 +1131,8 @@ index 0000000000000000000000000000000000000000..b298aa2e96b6b704347665915508684e
 +// Reads the places an earlier build gave out, and turns the notebook on.
 +void open(const char* state, const char* report);
 +
-+extern usize ended;       // the first token after the last cell, or 0
++extern usize ended;       // the first token after the last cell
++extern u32 ended_line;    // and its line
 +
 +i32 cell_at(usize pos);
 +i32 cell_at_line(u32 line);

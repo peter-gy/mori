@@ -1,10 +1,10 @@
 Values: read any variable from outside the program
 
 diff --git a/src/front/cells.cpp b/src/front/cells.cpp
-index 016a19615d9472e16685d3c5d36fb4e379c48388..d8267d42eb18e7c640bbcf5498f28b12d96db21e 100644
+index 51418217f3387e35d50aafe8b2837e0bd2d1f5a8..64303196107a42c0a107acc8986a6b820f7e8793 100644
 --- a/src/front/cells.cpp
 +++ b/src/front/cells.cpp
-@@ -115,7 +115,7 @@ void Parser::note_cell_definition(u32 sym, EntryKind kind, void* p, SrcLoc loc)
+@@ -122,7 +122,7 @@ void Parser::note_cell_definition(u32 sym, EntryKind kind, void* p, SrcLoc loc)
      }
      if (kind == EntryKind::Type || kind == EntryKind::Template) Notebook::own_type(interner().name(sym), cell);
      if (!loc.line) loc = toks_[at].loc();
@@ -13,7 +13,7 @@ index 016a19615d9472e16685d3c5d36fb4e379c48388..d8267d42eb18e7c640bbcf5498f28b12
  }
  
  void Parser::name_cell_use(u32 sym) const {
-@@ -200,7 +200,19 @@ void Parser::define_cell_drops() {
+@@ -207,7 +207,19 @@ void Parser::define_cell_drops() {
          Notebook::cells[c].drop = func_id(drop, drop->ty);
      }
      static_objs_.clear();
@@ -50,7 +50,7 @@ index 04dfeba55a8018b27b938cab5eb0b33c67e84492..1866d20ff02984d877047e95d51c9e23
      out += "]";
      open("uses");
 diff --git a/src/notebook.h b/src/notebook.h
-index b298aa2e96b6b704347665915508684eb1056fab..824257f15c2c5479e6edc9cb03654da6181e054d 100644
+index 7f20fd1968a6d49e8052a840c40d298541e54ead..fe604e034cd2be38002177983a03a9e918a03cf2 100644
 --- a/src/notebook.h
 +++ b/src/notebook.h
 @@ -33,7 +33,9 @@ struct Definition {

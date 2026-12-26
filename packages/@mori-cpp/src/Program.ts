@@ -14,6 +14,18 @@ import type * as Reader from "./Reader.ts";
 
 export type Part = Cells.Part<Reader.Cell>;
 
+/** A cell's code as the program has it, with the variables that the host writes. */
+export const unitOf = ({ id, code, cell }: Part): Compiler.Unit =>
+  Compiler.unit(
+    id,
+    code,
+    cell.form?.kind === "load" ? [cell.form.name] : cell.lives.map(({ name }) => name),
+  );
+
+/** Whether a part is an import whose value has not arrived, so its type is not known. */
+export const isWaiting = ({ code, cell }: Part) =>
+  cell.form?.kind === "load" && code.includes("mori::load(");
+
 /** A program and the cells it had to leave out. */
 export interface Assembly {
   /** The build, or null when no cell compiles. */
@@ -116,11 +128,20 @@ export async function assemble(
   const errors = new Map<string, ReadonlyArray<Graph.Diagnostic>>();
   const skipped = new Set<string>();
   const owner = owners(parts);
-  let rest = order(parts).filter(({ cell }) => cell.error === null);
+  // An export is the host's own business and no part of the program.
+  let rest = order(parts).filter(
+    (part) =>
+      part.cell.error === null && part.cell.form?.kind !== "export" && !isWaiting(part),
+  );
 
   for (const { id, cell } of parts) {
     if (cell.error !== null) {
       errors.set(id, [cell.error]);
+    }
+  }
+  for (const part of parts) {
+    if (isWaiting(part)) {
+      skipped.add(part.id);
     }
   }
 
@@ -141,7 +162,7 @@ export async function assemble(
 
       return !stopped;
     });
-    const units = rest.map(({ id, code }) => Compiler.unit(id, code));
+    const units = rest.map(unitOf);
 
     if (units.length === 0) {
       return { build: null, units, errors, skipped };

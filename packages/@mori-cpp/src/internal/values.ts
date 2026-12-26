@@ -381,7 +381,11 @@ export function className(mangled: string): string {
   const parts: Array<string> = [];
   let rest = body;
 
-  for (let size = /^\d+/.exec(rest)?.[0]; size !== undefined; size = /^\d+/.exec(rest)?.[0]) {
+  for (
+    let size = /^\d+/.exec(rest)?.[0];
+    size !== undefined;
+    size = /^\d+/.exec(rest)?.[0]
+  ) {
     parts.push(rest.slice(size.length, size.length + Number(size)));
     rest = rest.slice(size.length + Number(size));
   }
@@ -391,7 +395,10 @@ export function className(mangled: string): string {
 
 /** What a sanitizer's report means for the person who wrote the code. */
 export function fault(report: string): string {
-  const pointer = /^(load of|store to|member access within|reference binding to) null pointer of type '(?:struct |class |const )*(.*)'$/.exec(report);
+  const pointer =
+    /^(load of|store to|member access within|reference binding to) null pointer of type '(?:struct |class |const )*(.*)'$/.exec(
+      report,
+    );
   const index = /^index (-?\d+) out of bounds for type '(.*)'$/.exec(report);
 
   if (pointer !== null) {
@@ -405,4 +412,232 @@ export function fault(report: string): string {
   }
 
   return report.charAt(0).toUpperCase() + report.slice(1);
+}
+
+/** A C++ type for data from outside, with what it needs declared before it. */
+interface Shape {
+  readonly type: string;
+  readonly declarations: ReadonlyArray<string>;
+  readonly write: (value: unknown, out: Array<Uint8Array>) => void;
+}
+
+const encoder = new TextEncoder();
+const scalar = (tag: string, size: number, set: (view: DataView) => void) => {
+  const bytes = new Uint8Array(size + 1);
+
+  bytes[0] = tag.charCodeAt(0);
+  set(new DataView(bytes.buffer));
+
+  return bytes;
+};
+const lengthOf = (size: number) => {
+  const bytes = new Uint8Array(4);
+
+  new DataView(bytes.buffer).setUint32(0, size, true);
+
+  return bytes;
+};
+const writeText = (text: string, out: Array<Uint8Array>) => {
+  const bytes = encoder.encode(text);
+
+  out.push(lengthOf(bytes.length), bytes);
+};
+const writeNumber = (value: unknown, out: Array<Uint8Array>) => {
+  out.push(
+    typeof value === "bigint" ||
+      (Number.isInteger(value) && !Number.isSafeInteger(value))
+      ? scalar("l", 8, (view) => view.setBigInt64(1, BigInt(String(value)), true))
+      : scalar("d", 8, (view) => view.setFloat64(1, Number(value), true)),
+  );
+};
+const isObject = (value: unknown): value is Readonly<Record<string, unknown>> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** A name for a member that C++ accepts, and that no other member has. */
+function member(
+  name: string,
+  taken: Set<string>,
+  accepts: (name: string) => boolean,
+): string {
+  const plain = name
+    .normalize("NFKD")
+    .replaceAll(/[^A-Za-z0-9_]+/g, "_")
+    .replaceAll(/_{2,}/g, "_")
+    .replaceAll(/^_+|_+$/g, "");
+  let base = /^[A-Za-z]/.test(plain) ? plain : "x" + plain;
+
+  if (!accepts(base)) {
+    base += "_";
+  }
+  let unique = base;
+
+  for (let count = 2; taken.has(unique); count++) {
+    unique = base + String(count);
+  }
+  taken.add(unique);
+
+  return unique;
+}
+
+/**
+ * Finds the C++ type that holds every one of `values`, or says why there is none.
+ *
+ * A number becomes a `double`. As a whole number, `total / count` would drop its fraction
+ * without a word, and a `double` where C++ needs a whole number does not compile.
+ */
+function shapeOf(
+  values: ReadonlyArray<unknown>,
+  name: string,
+  accepts: (name: string) => boolean,
+): Shape | string {
+  const present = values.filter((value) => value !== null && value !== undefined);
+
+  if (present.length < values.length) {
+    const inner = shapeOf(present, name, accepts);
+
+    return typeof inner === "string"
+      ? inner
+      : {
+          type: `optional<${inner.type}>`,
+          declarations: inner.declarations,
+          write: (value, out) => {
+            if (value === null || value === undefined) {
+              out.push(encoder.encode("0"));
+            } else {
+              inner.write(value, out);
+            }
+          },
+        };
+  }
+  if (
+    present.every((value) => typeof value === "number" || typeof value === "bigint")
+  ) {
+    const wide = present.some(
+      (value) =>
+        typeof value === "bigint" ||
+        (Number.isInteger(value) && !Number.isSafeInteger(value)),
+    );
+
+    return { type: wide ? "long" : "double", declarations: [], write: writeNumber };
+  }
+  if (present.every((value) => typeof value === "string")) {
+    return {
+      type: "string",
+      declarations: [],
+      write: (value, out) => {
+        out.push(encoder.encode('"'));
+        writeText(String(value), out);
+      },
+    };
+  }
+  if (present.every((value) => typeof value === "boolean")) {
+    return {
+      type: "bool",
+      declarations: [],
+      write: (value, out) => out.push(new Uint8Array([0x3f, value === true ? 1 : 0])),
+    };
+  }
+  if (present.every((value) => Array.isArray(value))) {
+    const inner = shapeOf(present.flat(), name, accepts);
+
+    return typeof inner === "string"
+      ? inner
+      : {
+          type: `vector<${inner.type}>`,
+          declarations: inner.declarations,
+          write: (value, out) => {
+            const items: ReadonlyArray<unknown> = Array.isArray(value) ? value : [];
+            const head = new Uint8Array(9);
+
+            head[0] = 0x5b;
+            out.push(head, lengthOf(items.length));
+            for (const item of items) {
+              inner.write(item, out);
+            }
+          },
+        };
+  }
+  if (present.every(isObject)) {
+    const keys = [...new Set(present.flatMap((value) => Object.keys(value)))];
+    const taken = new Set<string>();
+    const fields: Array<readonly [key: string, name: string, shape: Shape]> = [];
+
+    for (const key of keys) {
+      const field = member(key, taken, accepts);
+      const shape = shapeOf(
+        present.map((value) => value[key]),
+        `${name}_${field}`,
+        accepts,
+      );
+
+      if (typeof shape === "string") {
+        return `${key}: ${shape}`;
+      }
+      fields.push([key, field, shape]);
+    }
+    const type = `${name}_row`;
+
+    return {
+      type,
+      declarations: [
+        ...fields.flatMap(([, , shape]) => shape.declarations),
+        `struct ${type} { ${fields.map(([, field, shape]) => `${shape.type} ${field};`).join(" ")} };`,
+      ],
+      write: (value, out) => {
+        const object = isObject(value) ? value : {};
+
+        out.push(encoder.encode("R"), lengthOf(fields.length));
+        for (const [key, , shape] of fields) {
+          writeText(key, out);
+          shape.write(object[key], out);
+        }
+      },
+    };
+  }
+
+  return "It mixes values of different kinds, which no C++ type holds";
+}
+
+/** Data from another engine, as the declaration of a variable and the bytes to fill it. */
+export interface Incoming {
+  readonly code: string;
+  readonly bytes: Uint8Array;
+}
+
+/** Joins what a shape wrote. */
+const joined = (parts: ReadonlyArray<Uint8Array>) =>
+  new Uint8Array(Buffer.concat(parts));
+
+/** Declares `name` for `value` with the type its data has, or says why C++ has none. */
+export function declare(
+  name: string,
+  value: unknown,
+  accepts: (name: string) => boolean,
+): Incoming | string {
+  // `null` alone says nothing of its type, and an empty list could hold anything.
+  const shape = shapeOf([value], name, accepts);
+
+  if (typeof shape === "string") {
+    return shape;
+  }
+  const parts: Array<Uint8Array> = [];
+
+  shape.write(value, parts);
+
+  return {
+    code: [...shape.declarations, `${shape.type} ${name}{};`].join("\n"),
+    bytes: joined(parts),
+  };
+}
+
+/** A JSON value of a live binding in the form the program reads. */
+export function incoming(value: unknown): Uint8Array {
+  const shape = shapeOf([value], "live", () => true);
+  const parts: Array<Uint8Array> = [];
+
+  if (typeof shape !== "string") {
+    shape.write(value, parts);
+  }
+
+  return joined(parts);
 }

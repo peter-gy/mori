@@ -58,6 +58,7 @@ interface Program {
   readonly call: (number: bigint) => number;
   readonly read: (number: bigint, limit: bigint) => number;
   readonly flush: () => void;
+  readonly write: (number: bigint) => number;
   readonly _initialize: () => void;
 }
 
@@ -134,7 +135,21 @@ const wasi = Wasi.make(
   () => memory,
 );
 
+/** The bytes the program asks the host for: where its sliders stand, or a value to take. */
+let offered: Uint8Array = new Uint8Array();
+let answers: ReadonlyMap<string, Uint8Array> = new Map();
+
 const host = {
+  size: (at: number, size: number) => {
+    if (size > 0) {
+      offered = answers.get(text(at, size)) ?? new Uint8Array();
+    }
+
+    return offered.length;
+  },
+  fetch: (into: number) => {
+    new Uint8Array(memory.buffer).set(offered, into >>> 0);
+  },
   shown: (at: number, size: number) => {
     shown = Values.read(
       new Uint8Array(memory.buffer).slice(at >>> 0, (at >>> 0) + size),
@@ -149,9 +164,13 @@ const host = {
     thrown = { type: text(typeAt, typeSize), what: text(at, size) };
   },
   fault: (at: number, size: number) => {
-    const { cell = null, line, what = "" } =
-      /^(?<cell>.*):(?<line>\d+):\d+: runtime error: (?<what>[\s\S]*)$/.exec(text(at, size))
-        ?.groups ?? {};
+    const {
+      cell = null,
+      line,
+      what = "",
+    } = /^(?<cell>.*):(?<line>\d+):\d+: runtime error: (?<what>[\s\S]*)$/.exec(
+      text(at, size),
+    )?.groups ?? {};
 
     throw new Failure(
       Values.fault(what),
@@ -396,6 +415,16 @@ function variable(name: string, limit: number): Values.Value | null {
   return value;
 }
 
+/** Puts `bytes` into the variable `name`, which its cell declared for that. */
+function fill(name: string, bytes: Uint8Array): void {
+  const found = build?.facts.definitions.find((item) => item.name === name);
+
+  if (found?.write !== undefined) {
+    offered = bytes;
+    program?.write(BigInt(found.write));
+  }
+}
+
 /** What a cell shows: a table that can be paged, or text. */
 function present(from: Values.Value | null) {
   if (from === null) {
@@ -457,9 +486,15 @@ function evaluate(request: typeof Messages.Run.Type): Messages.Result {
     }
     clear(build, task.cell);
     save();
+    answers = new Map(
+      task.lives.map(([label, , json]) => [label, Values.incoming(JSON.parse(json))]),
+    );
     const status = program?.call(BigInt(cell.run));
 
     program?.flush();
+    if (status === 0 && task.fill !== null && handed?.incoming !== undefined) {
+      fill(task.fill, handed.incoming);
+    }
     if (status !== 0) {
       restore({ memory: copy, size });
 
@@ -515,7 +550,8 @@ function evaluate(request: typeof Messages.Run.Type): Messages.Result {
     }
     const { name, message } = explain(error);
     // A function of another cell can fail here, and its line means nothing in this one.
-    const here = error instanceof Failure && error.cell === task.cell ? error.line : null;
+    const here =
+      error instanceof Failure && error.cell === task.cell ? error.line : null;
 
     return failed(name, message, here);
   } finally {
@@ -629,8 +665,18 @@ port?.on("message", (message: unknown) => {
     case "export":
       done(exported(request));
       break;
-    case "assign":
+    case "assign": {
+      const revision = revisions.get(request.name);
+
+      if (revision !== undefined) {
+        fill(request.name, Values.incoming(JSON.parse(request.text)));
+        revisions.set(request.name, { ...revision, update: revision.update + 1 });
+      }
+      break;
+    }
+    // The session turns a load into the run of a cell that declares the value.
     case "load":
+      done(failed("Error", "The program does not load values by themselves"));
       break;
   }
 });
