@@ -169,6 +169,19 @@ const focus = <N extends HTMLElement>(ref: Renderer.Ref<N>) =>
 /** The control focus returns to after a move: the cell's handle or its name. */
 type Refocus = Renderer.Ref<HTMLButtonElement> | undefined;
 
+/** A cell's revision, with the code the page has of it. */
+const revisionOf = (
+  { etag, version, name, config }: Snapshot.Cell,
+  code: string,
+  document: string | null,
+): typeof Typist.Revision.Type => ({
+  code,
+  etag,
+  version,
+  settings: { name, config },
+  document,
+});
+
 const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
   const target = View.target($.props);
   const snapshot = snapshotOf($.queries.notebook);
@@ -191,14 +204,10 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
   const type = (cell: Snapshot.Cell, draft: Drafts.Draft) =>
     Typist.TypistMessage.Typed({
       target,
-      cell: {
-        id: cell.id,
-        label: labelOf(cell),
-        name: cell.name,
-        config: cell.config,
-      },
+      cell: cell.id,
+      label: labelOf(cell),
       draft,
-      version: cell.version,
+      shown: revisionOf(cell, cell.code ?? "", null),
       saves: permits("notebook.save"),
     });
   const labelFor = (id: string) => {
@@ -723,14 +732,10 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
       if (isSending(cell) || !drafts.has(cell)) {
         return $.model;
       }
-      // While a try is out, the code goes back over whatever comes of it.
-      if (isTrying(cell)) {
-        return $.send(Typist.Typist, Typist.TypistMessage.Discarded({ target, cell }));
-      }
-      const dropped = $.send(Drafts.Drafts, drop([cell]));
+      // The code goes back over whatever comes of a try that is out.
       return typing(cell) === undefined
-        ? dropped
-        : dropped.send(Typist.Typist, handOver(cell));
+        ? $.send(Drafts.Drafts, drop([cell]))
+        : $.send(Typist.Typist, Typist.TypistMessage.Discarded({ target, cell }));
     },
     RequestedOpenCellMenu: ({ cell }) =>
       $.model.lifted === null ? $.evolve({ menu: cell, context: null }) : $.model,
@@ -1095,15 +1100,26 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
       const told =
         landed.length === 0 ? changed : changed.send(Drafts.Drafts, drop(landed));
 
-      const typed = snapshot.cells.flatMap(({ id, code, etag, version }) =>
-        typing(id) === undefined ? [] : [{ id, code, etag, version }],
+      const typed = snapshot.cells.flatMap((cell) =>
+        typing(cell.id) === undefined || cell.code === null
+          ? []
+          : [
+              {
+                id: cell.id,
+                shown: revisionOf(cell, cell.code, snapshot.document?.etag ?? null),
+              },
+            ],
       );
 
       return snapshot.phase !== "live" || typed.length === 0
         ? told
         : told.send(
             Typist.Typist,
-            Typist.TypistMessage.SawCells({ target, cells: typed }),
+            Typist.TypistMessage.SawCells({
+              target,
+              document: snapshot.document?.version ?? 0,
+              cells: typed,
+            }),
           );
     },
     ApproachedCells: ({ cells }) =>

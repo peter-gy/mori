@@ -61,10 +61,14 @@ const Refused = Schema.Struct({
 });
 
 const Stopped = Schema.Struct({
-  kind: kind("stopped", "Something else came first, and nothing changed."),
+  kind: kind("stopped", "The code did not run to its end, and nothing changed."),
+  again: Schema.Boolean.annotateKey({
+    description:
+      "Whether to send the code again, as when something else went first. False when someone interrupted or stopped the runtime.",
+  }),
 }).annotate({
   identifier: "MoriTryStopped",
-  description: "Something else came first, and nothing changed.",
+  description: "The code did not run to its end, and nothing changed.",
 });
 
 /** What came of a {@link Try}, tagged on `kind`. */

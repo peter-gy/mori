@@ -13,12 +13,12 @@
  * else on the cell, such as a second tab, whose drafts this one does not show in its cells.
  *
  * @covers apps/@mori-web/src/views/notebook/DraftEdits.ts#typed ef0d6b15d4ff3a36
- * @covers apps/@mori-web/src/views/notebook/DraftEdits.ts#baseOf ff585a954d944c55
+ * @covers apps/@mori-web/src/views/notebook/DraftEdits.ts#baseOf 4f1213bc345e806d
  * @covers apps/@mori-web/src/views/notebook/DraftEdits.ts#refused 3fe5fbca6894c981
  * @covers apps/@mori-web/src/views/notebook/DraftEdits.ts#landed f2d5c2bac887c008
  * @covers apps/@mori-web/src/views/notebook/Sent.ts#known 59e7f627d05dcf1f
  * @covers apps/@mori-web/src/views/notebook/Sent.ts#isSending 1e523f278a801bba
- * @covers apps/@mori-web/src/views/notebook/NotebookView.ts#NotebookViewUpdate 4ec1c0f14c0bc464
+ * @covers apps/@mori-web/src/views/notebook/NotebookView.ts#NotebookViewUpdate c5a1b2af7ccec277
  * @covers apps/@mori-web/src/views/notebook/Drafts.ts#StoreDrafts 2d965f9ea04e42b8
  * @covers apps/@mori-web/src/views/notebook/Drafts.ts#Drafts c875bd4d056d305e
  * @covers apps/@mori-web/src/views/notebook/DraftTabs.ts#session 1df20a07151285d6
@@ -180,9 +180,9 @@ export const arrive = () => {
     answered = { cell: host, version };
     return;
   }
-  // Another's code is replaced only by a person who was told of that very revision.
+  // Another's code is replaced only by a person who was told, and whose page shows it.
   overwroteUnseen ||=
-    edit.from !== host.code && !(edit.conflict && edit.base === etagOf(host));
+    edit.from !== host.code && !(edit.conflict && edit.seen === etagOf(host));
   // A document keeps its version while its content stays the same.
   version += host.code === edit.code ? 0 : 1;
   host = { ...host, code: edit.code };

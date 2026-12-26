@@ -54,10 +54,13 @@ export const typed = (
  * The etag a draft's edit names as its precondition.
  *
  * While the cell still holds the code the draft was typed over, that is the etag on
- * screen, whatever name and settings the cell has by now.
+ * screen, whatever name and settings the cell has by now. The person of a draft in conflict
+ * was told that the cell has other code, so it is the etag on screen as well.
  */
 export const baseOf = (draft: Origin, cell: Shown): string =>
-  cell.code !== null && cell.code === draft.from ? cell.etag : draft.base;
+  cell.code !== null && (cell.code === draft.from || draft.conflict)
+    ? cell.etag
+    : draft.base;
 
 /**
  * A draft whose edit the host refused with `412`, holding the revision `current`. Once

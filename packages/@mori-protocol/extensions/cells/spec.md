@@ -28,17 +28,18 @@ Idempotency-Key: rate-17
 
 - A later try of the same cell MUST stop the earlier one, which answers `stopped`. A client therefore sends the next text beside a try that takes long.
 - A try MUST NOT keep others waiting for long who want to run cells or change a binding. The host stops it and answers `stopped`, and the client sends the code again.
-- A run that an earlier try started makes room for the next one. The cells it did not get to MUST run again, whatever comes of that try.
+- Interrupting, stopping, or restarting the runtime MUST stop every try. `again` is then false, and a client MUST NOT send the code again before someone changes it or asks for it. It is true for a try that something else kept from running to its end.
+- A run that an earlier try started makes room for the next one. The cells it did not get to MUST run again, whatever comes of that try, unless someone stopped it.
 - A host SHOULD end a try that takes more than some seconds and answer `refused`, since nobody may be typing any more.
 
-| Status | Problem                 | Condition                                                                  |
-| ------ | ----------------------- | -------------------------------------------------------------------------- |
-| 400    | `invalid-request`       | A malformed request, or code whose run could not be taken back.            |
-| 403    | `forbidden`             | The host offers tries and this notebook does not permit them.              |
-| 404    | `not-found`             | No such notebook.                                                          |
-| 409    | `no-runtime`            | The notebook has no runtime. A client starts one and sends the try again.  |
-| 409    | `conflict`              | The runtime is starting or stopping, or the key was used with another try. |
-| 412    | `precondition-failed`   | The cell changed or is gone. `cell` is the cell as it now is, or null.     |
-| 501    | `unsupported-operation` | The host does not offer the operation.                                     |
+| Status | Problem                 | Condition                                                                                                                                     |
+| ------ | ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| 400    | `invalid-request`       | A malformed request, or code whose run could not be taken back.                                                                               |
+| 403    | `forbidden`             | The host offers tries and this notebook does not permit them.                                                                                 |
+| 404    | `not-found`             | No such notebook.                                                                                                                             |
+| 409    | `no-runtime`            | The notebook has no runtime. A client MAY start one for a notebook that never had one, and SHOULD leave a runtime that someone stopped alone. |
+| 409    | `conflict`              | The runtime is starting or stopping, or the key was used with another try.                                                                    |
+| 412    | `precondition-failed`   | The cell changed or is gone. `cell` is the cell as it now is, or null.                                                                        |
+| 501    | `unsupported-operation` | The host does not offer the operation.                                                                                                        |
 
 A [model of the client](../../../../apps/@mori-web/specs/Typing.tla.ts) checks answers that come late, out of order, or never. A [model of the backend](../../../@mori-core/specs/CellTrial.tla.ts) checks a trial beside a slider that moves. The [conformance tests](conformance/test_cells.py) hold a host to these requirements.

@@ -5835,13 +5835,18 @@
             "enum": [
               "stopped"
             ],
-            "description": "Something else came first, and nothing changed."
+            "description": "The code did not run to its end, and nothing changed."
+          },
+          "again": {
+            "type": "boolean",
+            "description": "Whether to send the code again, as when something else went first. False when someone interrupted or stopped the runtime."
           }
         },
         "required": [
-          "kind"
+          "kind",
+          "again"
         ],
-        "description": "Something else came first, and nothing changed."
+        "description": "The code did not run to its end, and nothing changed."
       },
       "MoriTryRefused": {
         "type": "object",

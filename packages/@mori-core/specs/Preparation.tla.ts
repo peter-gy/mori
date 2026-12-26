@@ -18,7 +18,7 @@
  * @covers packages/@mori-core/src/Notebook.ts#make.prepare d207f0c8cac05fc3
  * @covers packages/@mori-core/src/Notebook.ts#make.giveUp ae6b00cc8f970f3a
  * @covers packages/@mori-core/src/Notebook.ts#make.handle.start 3e03ff6c0039a4a2
- * @covers packages/@mori-core/src/Notebook.ts#make.handle.stop 9bf122c15c13ab61
+ * @covers packages/@mori-core/src/Notebook.ts#make.handle.stop f50613969dc1b12e
  * @covers packages/@mori-core/src/internal/lifecycle.ts 1e6039aa5f01c798
  * @bounds two starts, one restart, one stop, one removal, three preparations
  * @omits decisions and failed preparations, which end one as a stop does, and runs, which `RunDispatch` checks

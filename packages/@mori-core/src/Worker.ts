@@ -482,6 +482,10 @@ async function spawn(url: URL, grace: number, handlers: Handlers): Promise<Super
       current = null;
       launched?.console.drain();
       settle(cancelled);
+      if (launched) {
+        // Bun cannot end a thread that WebAssembly keeps, so code that asks is told first.
+        Atomics.add(launched.signals, 0, 1);
+      }
       await launched?.worker.terminate();
       await replacing;
     },
