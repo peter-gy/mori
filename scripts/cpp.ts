@@ -21,7 +21,7 @@ const commit = "7e83658721a3a8f8b9e15603f3093cfc84bf8e0a";
 /** The SHA-256 of the source archive once it is unpacked from gzip. */
 const source = "30b3ce35a56f4e15a59993af6fed3689d46489ee13818f6afa451dc623600986";
 /** The SHA-256 of the compiler that the patches make, on every machine. */
-const result = "b54257215fa57316772b5f704f172c8078277701282bb33a140524a74489110b";
+const result = "04c2b98d16cb5c5845034c01894e81dc8feedda84967f8b7a316feea2492d60f";
 /** The release's compiler for each machine that can build, by its SHA-256. */
 const compilers = {
   "darwin-arm64": [

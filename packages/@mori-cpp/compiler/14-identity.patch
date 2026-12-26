@@ -1,0 +1,395 @@
+Identity: names and uses that no other cell can change
+
+A number belongs to a function, a class or a callable by what it is and where its
+own cell declares it. Local classes, unnamed types and template arguments no
+longer count over the whole program. A constant that folds and the last word of a
+program are uses like any other.
+
+diff --git a/src/front/cells.cpp b/src/front/cells.cpp
+index 95c66586d04dcdfbbe092e929cc0a8b9c731b6f5..688d1775bfcfe93def6f1521acfd394b92c13d5b 100644
+--- a/src/front/cells.cpp
++++ b/src/front/cells.cpp
+@@ -150,15 +150,33 @@ String Parser::hidden_name(StringView base, int& counter) {
+     i32 cell = current_cell();
+     String owner;
+     if (fn_ && fn_ != library_init_) owner = String(interner().name(fn_->name)) + " " + sig_key(fn_->ty);
+-    else if (cell < 0) owner = "line " + std::to_string(toks_[at].loc().line);
++    else if (cell < 0) owner = spot(at);
+     return Notebook::hidden(cell, owner, base);
+ }
+ 
++// Where a token stands in its cell or its header, wherever that stands in the program.
++String Parser::spot(usize at) const {
++    if (at >= user_start_)
++        if (i32 cell = Notebook::cell_at(at); cell >= 0) return Notebook::key(cell, "") + std::to_string(at - Notebook::cells[usize(cell)].from);
++    const char* file = "";
++    SrcLoc loc = toks_[min(at, toks_.size() - 1)].loc();
++    u32 line = loc.line;
++    diag_line_file(loc.line, &file, &line);
++    return String(file) + ":" + std::to_string(line) + ":" + std::to_string(loc.col);
++}
++
+ void Parser::note_cell_definition(u32 sym, EntryKind kind, void* p, SrcLoc loc) {
+-    if (depth() != 0 || class_body_depth_ != 0 || cur_ns_ != 0 || in_runtime()) return;
++    if (depth() != 0 || class_body_depth_ != 0 || in_runtime()) return;
+     usize at = user_tok_pos();
+     i32 cell = current_cell();
+     if (cell < 0) return;
++    if (kind == EntryKind::Type || kind == EntryKind::Template) {
++        const Type* t = kind == EntryKind::Type ? static_cast<Type*>(p) : nullptr;
++        String path = t && t->is_struct() && t->sd->shadows_lib ? "::" : "";
++        ns_prefix_to(cur_ns_, path);
++        Notebook::own_type(path + String(interner().name(sym)), cell);
++    }
++    if (cur_ns_ != 0) return;
+     if (interner().name(sym).starts_with("__") || interner().name(sym).starts_with("main ")) return;
+     if (sym >= cell_of_name_.size()) cell_of_name_.resize(sym + 64, -1);
+     if (cell_of_name_[sym] >= 0) return;
+@@ -173,7 +191,6 @@ void Parser::note_cell_definition(u32 sym, EntryKind kind, void* p, SrcLoc loc)
+         case EntryKind::Template: what = "template"; break;
+         case EntryKind::Namespace: what = "namespace"; break;
+     }
+-    if (kind == EntryKind::Type || kind == EntryKind::Template) Notebook::own_type(interner().name(sym), cell);
+     if (!loc.line) loc = toks_[at].loc();
+     Notebook::definitions.push_back({cell, sym, what, loc.line, loc.col, kind == EntryKind::Var ? p : nullptr, String(), -1, -1});
+ }
+diff --git a/src/front/parse_decls.cpp b/src/front/parse_decls.cpp
+index 3f50fb2b3319bf499b98d0a938fb0fc0049323dd..1e9ba12828625f8af5949cf3891d592fdbbb44d5 100644
+--- a/src/front/parse_decls.cpp
++++ b/src/front/parse_decls.cpp
+@@ -1526,7 +1526,8 @@ Type* Parser::struct_spec() {
+         sd->ns = cur_ns_;
+         sd->outer = nest ? nested_outer_ : nullptr;
+         if (cxx() && fn_ && depth() > 0 && !anon) {
+-            sd->local_id = ++local_classes_, sd->local_fn = fn_;
++            sd->local_id = Notebook::on ? Notebook::mark(hidden_name(interner().name(name), hidden_counter_)) : ++local_classes_;
++            sd->local_fn = fn_;
+             if (u32 n = local_names_[{fn_, name}]++) local_disc_[sd] = n;
+         }
+         if (cxx() && fn_ && depth() > 0 && !sd->outer) {
+@@ -1539,6 +1540,7 @@ Type* Parser::struct_spec() {
+         slot = arena().make<Type>();
+         slot->kind = TypeKind::Struct;
+         slot->sd = sd;
++        if (Notebook::on && anon) key_ids_[sd] = Notebook::mark(hidden_name("struct", hidden_counter_));
+         sd->is_union = is_union;
+         sd->shadows_lib = own_class
+             || (cxx() && !anon && !in_runtime() && !cur_ns_ && !sd->outer && depth() == 0 && interner().name(name) == "string");
+@@ -1838,7 +1840,7 @@ Type* Parser::enum_spec(StructDef* owner) {
+             enum_ty = prior;
+         else {
+             String k = scope_prefix() + String(interner().name(name));
+-            enum_ty = new_enum(enum_key_used_.contains(k) ? k + "#" + std::to_string(enum_count_) : k);
++            enum_ty = new_enum(!enum_key_used_.contains(k) ? k : Notebook::on ? hidden_name(k + "#", hidden_counter_) : k + "#" + std::to_string(enum_count_));
+         }
+         if (EnumDef& d = enums_[enum_ty]; (scoped || fixed) && enum_ty->is_enum)
+             d.scoped |= scoped, d.user_scoped |= scoped && !in_runtime(), d.fixed = true;
+@@ -1853,7 +1855,7 @@ Type* Parser::enum_spec(StructDef* owner) {
+         }
+     }
+     if (cxx() && !name && !same_as_prev) {
+-        enum_ty = new_enum(scope_prefix() + "#" + std::to_string(enum_count_));
++        enum_ty = new_enum(Notebook::on ? hidden_name(scope_prefix() + "#", hidden_counter_) : scope_prefix() + "#" + std::to_string(enum_count_));
+         EnumDef& d = enums_[enum_ty];
+         d.anon = true, d.scoped = scoped, d.fixed = scoped || fixed;
+         if (anon_key) anon_enum_defs_.try_emplace(anon_key, enum_ty);
+@@ -6059,7 +6061,7 @@ void Parser::top_level() {
+             pos_ = spec_from;
+             sb_inner_ = true;
+             top_level();
+-            const Entry* e = lookup(interner().intern("__sb." + std::to_string(at)));
++            const Entry* e = lookup(binding_name(at));
+             if (!e || e->kind != EntryKind::Var) fatal(loc, "invalid structured binding declaration");
+             Override sv(fn_, global_init_func());
+             decl_internal_ = ds.is_static;
+@@ -6878,7 +6880,7 @@ Expr* Parser::register_static_dtor(Var* g, Expr* c, SrcLoc loc) {
+     if (!destroy_runs_code(g->ty)) return c;
+     if (in_runtime() && et->is_class() && (derives_from_named(et, "ios_base") || derives_from_named(et, "basic_streambuf")))
+         return c;
+-    if (!static_seq_) static_seq_ = new_global("__ftl_static_seq", long_type);
++    if (!static_seq_) static_seq_ = new_global("__ftl_static_seq", long_type), static_seq_->cell = -1;
+     Var* guard = new_global(String(interner().name(g->name)) + ".guard", long_type);
+     c = comma(
+         c,
+diff --git a/src/front/parse_stmts.cpp b/src/front/parse_stmts.cpp
+index 528ba86e55042c293a722c7a89e6408315456e58..fbae47aef409c3fc01be7603de2cee8339e07ec5 100644
+--- a/src/front/parse_stmts.cpp
++++ b/src/front/parse_stmts.cpp
+@@ -1433,7 +1433,7 @@ const Vec<u32>* Parser::static_binding(usize at) {
+         d.line = line, d.col = col;
+         d.kind = k < n ? Tok::LParen : k == n ? Tok::Ident : Tok::RParen;
+         d.ival = 0;
+-        if (k == n) d.sym = interner().intern("__sb." + std::to_string(at));
++        if (k == n) d.sym = binding_name(at);
+     }
+     link_brackets(&toks_[at], end - at);
+     return &(sb_rewritten_[u32(at)] = std::move(names));
+@@ -1722,7 +1722,7 @@ Stmt* Parser::local_decl() {
+             pos_ = spec_from;
+             sb_inner_ = true;
+             Stmt* s = local_decl();
+-            const Entry* e = lookup(interner().intern("__sb." + std::to_string(at)));
++            const Entry* e = lookup(binding_name(at));
+             if (!e || e->kind != EntryKind::Var) fatal(loc, "invalid structured binding declaration");
+             Stmt* group = block_of({s}, loc);
+             Var* hv = static_cast<Var*>(e->p);
+diff --git a/src/front/parser_impl.h b/src/front/parser_impl.h
+index 2c32ceb607bd793a09398a745665a45df104d613..3562d27f6ecb5e1d9ca0b20fcdde8a1332eac3d3 100644
+--- a/src/front/parser_impl.h
++++ b/src/front/parser_impl.h
+@@ -655,6 +655,14 @@ class Parser {
+     bool only_prints(usize end) const;
+     u32 main_of_cell_ = 0;
+     void name_cell_use(u32 sym) const;
++    void note_cell_use(const Var* v) const {
++        if (Notebook::on && v->cell >= 0 && v->global) name_cell_use(v->name);
++    }
++    String spot(usize at) const;
++    // The hidden variable of the structured binding that starts at a token.
++    u32 binding_name(usize at) const {
++        return interner().intern("__sb." + std::to_string(Notebook::on ? Notebook::mark(spot(at)) : at));
++    }
+     void define_cell_drops();
+     void guard_library_inits();
+     int hidden_counter_ = 0;
+@@ -1076,7 +1084,7 @@ class Parser {
+     String targ_key(const Vec<TArg>& args);
+     StringView targ_key_view(const Vec<TArg>& args);
+     String key_buf_;
+-    void append_key_id(String& k, const void* entity);
++    void append_key_id(String& k, const void* entity, StringView what);
+     UnorderedMap<const void*, u32> key_ids_;
+     struct InstHit {
+         const TemplateDef* td = nullptr;
+diff --git a/src/front/parser_state.cpp b/src/front/parser_state.cpp
+index 0e2e56fedb8f3851ef46e2f846b5018f5ec7e60f..903f6c545cb78987eeb1dcc811eb71f1cb10a99e 100644
+--- a/src/front/parser_state.cpp
++++ b/src/front/parser_state.cpp
+@@ -682,7 +682,8 @@ void Parser::ns_prefix_to(u32 n, String& s) const {
+             p += interner().name(nss_[n].sym);
+         } else {
+             p += "(anonymous";
+-            p += std::to_string(n);
++            // The anonymous namespaces of one place are the same one.
++            if (!Notebook::on) p += std::to_string(n);
+             p += ")";
+         }
+         p += "::";
+diff --git a/src/front/sema_classes.cpp b/src/front/sema_classes.cpp
+index 1d0b8043d95fb40c21d00f0a38a9f1e818e9722f..905e8eb9a72b952b56a3317513827ec20042268d 100644
+--- a/src/front/sema_classes.cpp
++++ b/src/front/sema_classes.cpp
+@@ -4427,7 +4427,7 @@ void Parser::finish_class(Type* st) {
+                               Types::display(st));
+                 }
+         poly_classes_.push_back(st);
+-        sd->class_id = Notebook::on ? 1 + i32(Notebook::number(Notebook::Kind::Class, Notebook::key(current_cell(), type_key(st)))) : i32(poly_classes_.size());
++        sd->class_id = Notebook::on ? 1 + i32(Notebook::number(Notebook::Kind::Class, Notebook::key(-1, type_key(st)))) : i32(poly_classes_.size());
+         class_by_id_[sd->class_id] = st;
+         assign_sub_ids(st);
+     }
+@@ -4514,7 +4514,7 @@ void Parser::assign_sub_ids(Type* c) {
+     if (words.empty()) return;
+     sd->poly_repeat = true;
+     for (u32 w : words) {
+-        i32 n = Notebook::on ? i32(Notebook::number(Notebook::Kind::Subobject, Notebook::key(current_cell(), type_key(c)) + " at " + std::to_string(w))) : i32(sub_ids_.size());
++        i32 n = Notebook::on ? i32(Notebook::number(Notebook::Kind::Subobject, Notebook::key(-1, type_key(c)) + " at " + std::to_string(w))) : i32(sub_ids_.size());
+         sub_ids_.push_back({c, w, -n - 2});
+     }
+ }
+@@ -8537,7 +8537,7 @@ Stmt* Parser::static_local(u32 name, Type* ty, SrcLoc loc, const DeclSpec& ds, u
+     note_section(g, ds.from, pos_);
+     if (ds.is_constinit) constinit_vars_.insert(g);
+     guard->lazy_guard = tls;
+-    if (!static_seq_) static_seq_ = new_global("__ftl_static_seq", long_type);
++    if (!static_seq_) static_seq_ = new_global("__ftl_static_seq", long_type), static_seq_->cell = -1;
+     declare(name, EntryKind::Var, g, 0, loc);
+     fn_statics_.push_back({fn_, name, g});
+     usize tm = temps_.size();
+diff --git a/src/front/sema_exprs.cpp b/src/front/sema_exprs.cpp
+index 3bce4c7f6830d7d49c0ceecbc5d716e8f19c7373..9b2cd1f96ffd994145ae7a5e7b6024aa95dcfdf1 100644
+--- a/src/front/sema_exprs.cpp
++++ b/src/front/sema_exprs.cpp
+@@ -57,6 +57,7 @@ Expr* Parser::vph_lit(i64 v, u8 vph, SrcLoc loc) {
+ }
+ 
+ Expr* Parser::folded_const(Var* v, SrcLoc loc) {
++    note_cell_use(v);
+     Expr* e = int_lit(v->const_value, unref(v->ty), loc);
+     e->var = v;
+     return e;
+@@ -105,7 +106,7 @@ Expr* Parser::var_node(Var* v, Type* ty, SrcLoc loc) {
+ }
+ 
+ Expr* Parser::var_ref(Var* v, SrcLoc loc) {
+-    if (Notebook::on && v->cell >= 0 && v->global) name_cell_use(v->name);
++    note_cell_use(v);
+     if (v->header_static) [[unlikely]]
+         v = header_static_use(v, loc);
+     v->referenced |= !unevaluated() && !in_requires_;
+diff --git a/src/front/sema_funcptr.cpp b/src/front/sema_funcptr.cpp
+index fb27309bd9e9c18b58f235bd686109c1d8093900..57fa8f51d25403b45897e3f87150ec80f22f508e 100644
+--- a/src/front/sema_funcptr.cpp
++++ b/src/front/sema_funcptr.cpp
+@@ -1224,7 +1224,7 @@ Expr* Parser::assign_function(Expr* obj, Expr* c, SrcLoc loc, Expr* made) {
+         bool inline_bits = inline_callable(cls);
+         i64& cid = callable_ids_[cls->sd];
+         if (!cid) {
+-            i64 n = Notebook::on ? 1 + Notebook::number(Notebook::Kind::Callable, Notebook::key(current_cell(), type_key(cls))) : i64(callable_ids_.size());
++            i64 n = Notebook::on ? 1 + Notebook::number(Notebook::Kind::Callable, Notebook::key(-1, type_key(cls))) : i64(callable_ids_.size());
+             cid = 2 * n + !inline_bits;
+             callables_.push_back(cls);
+         }
+diff --git a/src/front/sema_templates.cpp b/src/front/sema_templates.cpp
+index 73980480c6822077616084e6c4208ffcd208a05f..2d4fc176ac9ec5a2f59fa406b29f37adef61dab7 100644
+--- a/src/front/sema_templates.cpp
++++ b/src/front/sema_templates.cpp
+@@ -2922,7 +2922,7 @@ void Parser::type_key_to(Type* t, String& k) {
+                 k += sd->key_text;
+             }
+             static const u32 anon_sym = interner().intern("__anon_struct");
+-            if (t->sd->name == anon_sym) append_key_id(k, t->sd);
++            if (t->sd->name == anon_sym) append_key_id(k, t->sd, "");
+             return;
+         case TypeKind::String: k += "string"; return;
+         case TypeKind::Long:
+@@ -2969,7 +2969,7 @@ void Parser::type_key_to(Type* t, String& k) {
+         case TypeKind::Dep:
+             if (t->tmpl && t->count != Type::ctad_count) {
+                 k += "tt:", k += interner().name(t->tmpl->name);
+-                append_key_id(k, t->tmpl);
++                append_key_id(k, t->tmpl, Notebook::on ? spot(t->tmpl->pos) : String());
+                 k += '<';
+                 for (Type* e : t->params) {
+                     if (e) type_key_to(e, k);
+@@ -2983,8 +2983,13 @@ void Parser::type_key_to(Type* t, String& k) {
+     }
+ }
+ 
+-void Parser::append_key_id(String& k, const void* entity) {
++// A notebook knows a thing by what it is, since a count changes with the cells before it.
++void Parser::append_key_id(String& k, const void* entity, StringView what) {
+     k += '@';
++    if (Notebook::on) {
++        k += std::to_string(key_ids_.try_emplace(entity, Notebook::mark(what)).first->second);
++        return;
++    }
+     k += std::to_string(key_ids_.try_emplace(entity, u32(key_ids_.size())).first->second);
+ }
+ 
+@@ -2993,7 +2998,7 @@ void Parser::targ_key_rare(const TArg& a, String& k) {
+         static const char* hex = "0123456789abcdef";
+         if (a.ref) {
+             k += "ref:", k += interner().name(o->name);
+-            append_key_id(k, o);
++            append_key_id(k, o, interner().name(o->name));
+             return;
+         }
+         type_key_to(o->ty, k);
+@@ -3003,8 +3008,10 @@ void Parser::targ_key_rare(const TArg& a, String& k) {
+             k += hex[c & 15];
+         }
+         for (const Var::Reloc& r : o->relocs) {
+-            k += ':', k += std::to_string(r.offset), k += ':', k += std::to_string(r.string_index);
+-            append_key_id(k, r.target);
++            k += ':', k += std::to_string(r.offset), k += ':';
++            if (Notebook::on && r.string_index >= 0) k += std::to_string(Notebook::mark(lx_.strings[usize(r.string_index)]));
++            else k += std::to_string(r.string_index);
++            append_key_id(k, r.target, r.target ? interner().name(r.target->name) : StringView());
+             k += '+';
+             k += std::to_string(r.addend);
+         }
+@@ -3013,7 +3020,7 @@ void Parser::targ_key_rare(const TArg& a, String& k) {
+     }
+     if (TemplateDef* t = a.tt) {
+         k += "tt:", k += interner().name(t->name);
+-        append_key_id(k, t);
++        append_key_id(k, t, Notebook::on ? spot(t->pos) : String());
+         return;
+     }
+     if (Func* f = a.fn) {
+@@ -3022,7 +3029,7 @@ void Parser::targ_key_rare(const TArg& a, String& k) {
+         else k += interner().name(f->name);
+         k += ':';
+         type_key_to(f->ty, k);
+-        if (f->tmpl_inst) append_key_id(k, f);
++        if (f->tmpl_inst) append_key_id(k, f, interner().name(f->name));
+         return;
+     }
+ }
+diff --git a/src/notebook.cpp b/src/notebook.cpp
+index eff2438b8656451f2a3e3783c82dbc14a5d80c02..72cba9c64d30fed43e2e2527bc547e36a3f0480f 100644
+--- a/src/notebook.cpp
++++ b/src/notebook.cpp
+@@ -96,7 +96,8 @@ void open(const char* state, const char* report_file) {
+ }
+ 
+ i32 cell_at(usize pos) {
+-    if (pos >= ended) return -1;
++    // A cell's last word is read when the marker behind it is next.
++    if (pos > ended) return -1;
+     i32 k = i32(cells.size()) - 1;
+     while (k >= 0 && cells[usize(k)].from > pos) --k;
+     return k;
+@@ -118,20 +119,41 @@ i32 cell_at_line(u32 line) {
+ 
+ void own_type(StringView name, i32 cell) { types[String(name)] = cell; }
+ 
++u32 mark(StringView text) { return u32(fnv1a(text) >> 33) | 1; }
++
++// Behind the name of each type that a cell declares comes the version of that cell. The name can be a path through
++// namespaces. A class inside a function has a mark behind its own name, which already says where it belongs.
+ String key(i32 cell, StringView name) {
+     String k;
+     if (cell >= 0) k += cells[usize(cell)].id + "@" + cells[usize(cell)].version + " ";
++    auto colons = [&](usize i) { return i + 1 < name.size() && name[i] == ':' && name[i + 1] == ':'; };
+     for (usize i = 0; i < name.size();) {
+-        if (!word(name[i])) {
++        if (!word(name[i]) && name[i] != '(') {
+             k += name[i++];
+             continue;
+         }
+-        usize from = i;
+-        while (i < name.size() && word(name[i])) ++i;
+-        String w(name.substr(from, i - from));
+-        k += w;
+-        bool nested = from >= 2 && name[from - 1] == ':' && name[from - 2] == ':';
+-        if (auto t = types.find(w); t != types.end() && !nested) k += "@" + cells[usize(t->second)].version;
++        String path = i >= 2 && colons(i - 2) ? "::" : "";
++        bool found = false;
++        while (i < name.size()) {
++            usize from = i;
++            static constexpr StringView hidden_ns = "(anonymous)";
++            if (name.substr(i).starts_with(hidden_ns)) i += hidden_ns.size();
++            else
++                while (i < name.size() && word(name[i])) ++i;
++            if (i == from) {
++                k += name[i++];
++                break;
++            }
++            StringView w = name.substr(from, i - from);
++            k += w, path += w;
++            bool local = i + 1 < name.size() && name[i] == '@' && name[i + 1] >= '0' && name[i + 1] <= '9';
++            if (!found && !local) {
++                auto t = types.find(path);
++                if (found = t != types.end(); found) k += "@" + cells[usize(t->second)].version;
++            }
++            if (!colons(i)) break;
++            k += "::", path += "::", i += 2;
++        }
+     }
+     return k;
+ }
+diff --git a/src/notebook.h b/src/notebook.h
+index ea2d7fda9c7e6c7e66c361826576fe308b6626d6..1b8e3cc4e9283e407b871f9fc3670932f676395f 100644
+--- a/src/notebook.h
++++ b/src/notebook.h
+@@ -64,6 +64,8 @@ i32 cell_at(usize pos);
+ i32 cell_at_line(u32 line);
+ // A type or a template that a cell declares, whose name then carries the cell's version in every key.
+ void own_type(StringView name, i32 cell);
++// A number that stands for a text in a name.
++u32 mark(StringView text);
+ // The key of something called `name` that belongs to `cell`, or to the library for -1.
+ String key(i32 cell, StringView name);
+ // A number that tells apart what one owner declares under the same name, such as the lambdas of a function.
