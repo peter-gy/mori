@@ -101,6 +101,7 @@
   "packages/@mori-compose/tests/Engine.integration.test.ts": 1.4,
   "packages/@mori-compose/tests/Faults.integration.test.ts": 15.4,
   "packages/@mori-compose/tests/Format.integration.test.ts": 0.3,
+  "packages/@mori-compose/tests/Fresh.integration.test.ts": 40,
   "packages/@mori-compose/tests/Hurl.integration.test.ts": 3.6,
   "packages/@mori-compose/tests/Inputs.integration.test.ts": 3.6,
   "packages/@mori-compose/tests/Instances.test.ts": 0.2,

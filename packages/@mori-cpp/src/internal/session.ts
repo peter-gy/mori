@@ -318,7 +318,7 @@ const start = (context: Cells.Launch<Reader.Cell>) =>
       const evaluate = Effect.fnUntraced(function* (
         part: Program.Part,
         execution: Omit<Cells.Execution<Reader.Cell>, "id" | "cell" | "code">,
-        incoming?: Uint8Array,
+        incoming?: { readonly name: string; readonly bytes: Uint8Array },
       ) {
         const { id, cell } = part;
         const { build, errors } = planned;
@@ -391,9 +391,13 @@ const start = (context: Cells.Launch<Reader.Cell>) =>
 
                 return json === undefined ? [] : [[label, name, json] as const];
               }),
-              fill: incoming === undefined ? null : (cell.defs[0] ?? null),
+              // The cell also defines the type of the value, so its names do not say which.
+              fill: incoming?.name ?? null,
             },
-            program: incoming === undefined ? program : { ...program, incoming },
+            program:
+              incoming === undefined
+                ? program
+                : { ...program, incoming: incoming.bytes },
           },
         });
 
@@ -484,7 +488,7 @@ const start = (context: Cells.Launch<Reader.Cell>) =>
             track: [],
             live: new Map(),
           },
-          incoming.bytes,
+          { name, bytes: incoming.bytes },
         );
       });
 

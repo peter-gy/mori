@@ -32,7 +32,7 @@ const shown = async (notebook: Notebook, ids: ReadonlyArray<string>) => {
 
 /** How many edits a seed makes. `MORI_CPP_EDITS` plays longer sequences. */
 const edits = Number(process.env["MORI_CPP_EDITS"] ?? 12);
-const [first = 1, last = 4] = (process.env["MORI_CPP_SEEDS"] ?? "1-4")
+const [first = 1, last = first] = (process.env["MORI_CPP_SEEDS"] ?? "1-4")
   .split("-")
   .map(Number);
 const seeds = Array.from({ length: last - first + 1 }, (_, at) => first + at);

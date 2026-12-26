@@ -497,10 +497,13 @@ function variable(name: string, limit: number): Values.Value | null {
 function fill(name: string, bytes: Uint8Array): void {
   const found = build?.facts.definitions.find((item) => item.name === name);
 
-  if (found?.write !== undefined) {
-    outdated = true;
-    offered = bytes;
-    program?.write(BigInt(found.write));
+  if (found?.write === undefined) {
+    throw new Error(`The program has no variable ${name} that takes a value`);
+  }
+  outdated = true;
+  offered = bytes;
+  if (program?.write(BigInt(found.write)) !== 0) {
+    throw new Error(`The value of ${name} did not fit into the program`);
   }
 }
 
