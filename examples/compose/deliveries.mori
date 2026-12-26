@@ -1,0 +1,72 @@
+# mori-compose notebook v1
+# {}
+# %% {"id":"intro","name":"intro","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":287}
+%%md
+# The shortest delivery round
+
+A van visits every stop once and comes home. DuckDB holds the stops, C++ tries
+millions of orders and keeps the shortest, Lua draws the round, and DuckDB sums it up.
+
+Under **Inputs**, change how many stops there are and how long the search may
+go on.
+# %% {"id":"stops","name":"stops","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":231}
+%%sql
+SELECT
+  row_number() OVER (ORDER BY hash(i)) AS stop,
+  round(400 + 300 * cos(i * 2.4) * sqrt(i / 60), 1)::DOUBLE AS x,
+  round(260 + 190 * sin(i * 2.4) * sqrt(i / 60), 1)::DOUBLE AS y
+FROM range(1, 61) AS t(i)
+ORDER BY stop
+# %% {"id":"search","name":"search","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":102}
+%%cpp
+auto wanted = slider("Stops", 5, 60, 40, 1);
+auto effort = slider("Million tries", 1, 20, 4, 1);
+# %% {"id":"round","name":"round","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":1295}
+%%cpp
+struct Leg { int step; double x; double y; double length; };
+
+vector<int> order((size_t)wanted);
+iota(order.begin(), order.end(), 0);
+auto apart = [&](int a, int b) { return hypot(stops[a].x - stops[b].x, stops[a].y - stops[b].y); };
+int n = order.size();
+
+// Turn a stretch of the round around when that is shorter, and early on also when it is a
+// little longer, so the search can leave a dead end.
+mt19937 random(7);
+double heat = 60;
+long tries = effort * 1'000'000;
+for (long t = 0; t < tries; t++) {
+  int i = random() % n, j = random() % n;
+  if (i > j) swap(i, j);
+  if (i == j || (i == 0 && j == n - 1)) continue;
+  int before = order[(i + n - 1) % n], after = order[(j + 1) % n];
+  double change = apart(before, order[j]) + apart(order[i], after) - apart(before, order[i]) - apart(order[j], after);
+  if (change < 0 || random() / 4294967296.0 < exp(-change / heat)) reverse(order.begin() + i, order.begin() + j + 1);
+  if (t % 1000 == 0) heat = max(0.01, heat * (1 - 8000.0 / tries));
+}
+
+vector<Leg> legs;
+double total = 0;
+for (int k = 0; k < n; k++) {
+  auto& here = stops[order[k]];
+  legs.push_back({k + 1, here.x, here.y, apart(order[k], order[(k + 1) % n])});
+  total += legs.back().length;
+}
+stat("Length of the round", group(total) + " km");
+stat("Tries", group(tries));
+# %% {"id":"map","name":"map","config":{"column":null,"disabled":false,"hide_code":true,"expand_output":false},"length":374}
+%%lua
+local c = draw.canvas(800, 520, { title = "The round through " .. #legs .. " stops" })
+local path = {}
+for _, leg in ipairs(legs) do path[#path + 1] = { leg.x, leg.y } end
+c:path(path, { stroke = draw.series[1], width = 3, close = true })
+for i, leg in ipairs(legs) do
+  c:circle(leg.x, leg.y, i == 1 and 9 or 5, { fill = i == 1 and draw.series[3] or draw.ink })
+end
+c
+# %% {"id":"longest","name":"longest","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":105}
+%%sql
+SELECT step AS "From stop", round(length, 1) AS "Kilometers"
+FROM legs
+ORDER BY length DESC
+LIMIT 5

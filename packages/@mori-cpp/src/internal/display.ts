@@ -172,7 +172,11 @@ function part(item: Item): string {
 }
 
 /** The output of a cell that showed `shown`. */
-export function output(shown: ReadonlyArray<Item>) {
+export function output(all: ReadonlyArray<Item>) {
+  // The iterator that `v.erase(…)` returns is a value like any other, and says nothing.
+  const shown = all.filter(
+    (item) => item.kind !== "value" || item.value.kind !== "refused",
+  );
   const [only, ...more] = shown;
 
   if (only === undefined) {

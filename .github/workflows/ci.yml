@@ -114,6 +114,36 @@ jobs:
           FULL: ${{ github.event_name == 'pull_request' && '--full-since=HEAD^1' || '--full' }}
         run: node scripts/verify.ts --shard "$SHARD" $FULL
 
+  # The compiler builds itself from pinned sources on every machine setup supports, and
+  # the engine's tests run there. The job prints the SHA-256 of what it built.
+  cpp:
+    name: C++ (${{ matrix.name }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux x64, runner: ubuntu-24.04 }
+          - { name: Linux arm64, runner: ubuntu-24.04-arm }
+          - { name: macOS arm64, runner: macos-15 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: prefix-dev/setup-pixi@9936258fee697aff89b3fed6ca1f80a382ef694e # v0.11.3
+        with:
+          pixi-version: v0.85.0
+          environments: check
+          activate-environment: true
+
+      - name: Build the C++ compiler
+        run: bun scripts/cpp.ts --force
+
+      - name: Prepare marimo dependencies
+        run: bun setup --checks
+
+      - name: Run the C++ tests
+        run: bunx vp test run --project integration packages/@mori-cpp
+
   test:
     name: Test (${{ matrix.suite }}${{ matrix.shard && format(' {0}/{1}', matrix.shard, matrix.shards) || '' }})
     runs-on: ubuntu-24.04
@@ -148,6 +178,12 @@ jobs:
           path: ~/.bun/install/cache
           key: bun-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bun.lock') }}
           restore-keys: bun-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Cache the C++ compiler
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: vendor/cpp
+          key: cpp-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/@mori-cpp/compiler/*.patch', 'scripts/cpp.ts') }}
 
       - name: Prepare the pinned marimo checkout
         run: |
@@ -266,7 +302,7 @@ jobs:
   passed:
     name: CI passed
     if: ${{ !cancelled() }}
-    needs: [check, models, test]
+    needs: [check, models, cpp, test]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

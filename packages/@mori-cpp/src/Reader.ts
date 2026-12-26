@@ -24,7 +24,7 @@ export interface Cell extends Cells.Cell {
 }
 
 /** A live value, which the program asks for by its label. */
-export type Live = Graph.Declared & { readonly label: string };
+type Live = Graph.Declared & { readonly label: string };
 
 interface Token {
   readonly kind: "name" | "text" | "number" | "mark" | "directive";

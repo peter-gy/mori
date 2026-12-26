@@ -26,9 +26,15 @@ export const engine: Engine.Engine = {
   guides: {
     host: {
       title: "Live C++ notebooks",
-      body: `All cells form one C++23 program. A cell holds declarations and statements, and its last expression is its output.`,
+      body: `All cells of a document form one C++23 program. A cell holds declarations and statements, the standard library is included, and \`using namespace std\` is in effect. Cells may stand in any order. A variable is read-only outside the cell that defines it, and a name belongs to one cell, so overloads of a function go into the same cell.
+
+The last expression is the output. \`stat(label, value)\`, \`plot(ys, name).xlabel(text)\`, \`image(width, height, pixel)\`, \`md(text)\`, \`html(text)\`, and \`svg(text)\` add to it. A vector of structs shows as a table.
+
+\`auto rate = slider("Rate", 0, 1, 0.3, 0.01)\` declares a runtime binding, as \`toggle(label, start)\` and \`input(label, start)\` do. Its arguments are literals. Change it with notebook_interact (\`binding\`), which runs its readers and compiles nothing. To change the starting value for everyone, rewrite the literal.
+
+An edit keeps the values of every other cell, pointers included. A cell that throws, crashes, or is interrupted leaves the others as they were. Programs have no files, threads, or input.`,
     },
-    cells: "`%%cpp` cells form one C++23 program per run.",
+    cells: `\`%%cpp\` cells form one C++23 program per run. A top-level variable is shared and read-only in other cells, a table from another engine arrives as a vector of structs with one member per column, numbers arrive as double, a vector of structs leaves as a table, \`slider(label, min, max, start, step)\` declares a runtime binding, and \`stat\`, \`plot\`, and \`image\` show results.`,
   },
   load: () =>
     import(/* @vite-ignore */ host).then(

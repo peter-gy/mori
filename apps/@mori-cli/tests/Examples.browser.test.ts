@@ -26,6 +26,7 @@ let github: GitHub.Served;
 const files = {
   sql: (name) => name.endsWith(".duckdb") || name.endsWith(".sqlite"),
   js: (name) => name.endsWith(".js"),
+  cpp: (name) => name.endsWith(".cpp"),
   lua: (name) => name.endsWith(".lua"),
   malloy: (name) => name.endsWith(".malloy") || name.endsWith(".malloynb"),
   python: (name) => name.endsWith(".py"),

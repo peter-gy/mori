@@ -24,7 +24,7 @@ export const unitOf = ({ id, code, cell }: Part): Compiler.Unit =>
   );
 
 /** Whether a part is an import whose value has not arrived, so its type is not known. */
-export const isWaiting = ({ code, cell }: Part) =>
+const isWaiting = ({ code, cell }: Part) =>
   cell.form?.kind === "load" && code.includes("mori::load(");
 
 /** A program and the cells it had to leave out. */
@@ -64,10 +64,7 @@ type Needs = ReadonlyMap<string, ReadonlySet<string>>;
  * What the compiler found counts more than a mention, which can be another thing of the
  * same name.
  */
-export function order(
-  parts: ReadonlyArray<Part>,
-  found: Needs = new Map(),
-): Array<Part> {
+function order(parts: ReadonlyArray<Part>, found: Needs = new Map()): Array<Part> {
   const owner = owners(parts);
   const byId = new Map(parts.map((part) => [part.id, part]));
   const placed = new Set<string>();
@@ -109,7 +106,7 @@ function character(line: string, column: number): number {
 }
 
 /** What the compiler found in a cell, in the protocol's form. */
-export function diagnostic(
+function diagnostic(
   found: Compiler.Diagnostic,
   code: string,
   hint: string | null,

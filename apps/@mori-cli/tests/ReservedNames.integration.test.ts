@@ -11,6 +11,7 @@ import { ComposeHost, Engines } from "@mori/compose";
 import * as Host from "@mori/core/Host";
 import * as Protocol from "@mori/core/Protocol";
 import { implementation as Js } from "@mori/js/host";
+import { implementation as Cpp } from "@mori/cpp/host";
 import { implementation as Lua } from "@mori/lua/host";
 import { implementation as Malloy } from "@mori/malloy/host";
 import { implementation as R } from "@mori/r/host";
@@ -51,6 +52,13 @@ const cases: ReadonlyArray<Case> = [
     file: "book.js",
     lookalike: "study.0123456789abcdef.tmp",
     make: () => Host.build(Js.host({ root })),
+  },
+  {
+    name: "C++",
+    project: "cpp",
+    file: "book.cpp",
+    lookalike: "study.0123456789abcdef.tmp",
+    make: () => Host.build(Cpp.host({ root })),
   },
   {
     name: "Lua",
