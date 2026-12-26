@@ -59,7 +59,13 @@ const definitionOf = (of: Compiler.Build, name: string) =>
   of.facts.definitions.find((definition) => definition.name === name);
 
 /** Starts the worker of one runtime, which closing the scope stops. */
-export const launch = (context: Cells.Launch<Reader.Cell>) =>
+export const launch = (context: Cells.Launch<Reader.Cell>) => {
+  void Compiler.warm();
+
+  return start(context);
+};
+
+const start = (context: Cells.Launch<Reader.Cell>) =>
   Effect.map(
     Worker.session<Sent>({
       url,

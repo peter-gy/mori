@@ -171,7 +171,7 @@ export function reader(bytes: Uint8Array) {
     }
   };
 
-  return { text, value };
+  return { text, value, count, rest: () => bytes.subarray(at) };
 }
 
 /** Reads the one value that `bytes` hold. */

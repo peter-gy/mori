@@ -144,7 +144,31 @@ const wasi = Wasi.make(
 let offered: Uint8Array = new Uint8Array();
 let answers: ReadonlyMap<string, Uint8Array> = new Map();
 
+/** The functions of `Math` that the program calls, which are native code. */
+const mathematics = {
+  sin: Math.sin,
+  cos: Math.cos,
+  tan: Math.tan,
+  asin: Math.asin,
+  acos: Math.acos,
+  atan: Math.atan,
+  exp: Math.exp,
+  expm1: Math.expm1,
+  log: Math.log,
+  log2: Math.log2,
+  log10: Math.log10,
+  log1p: Math.log1p,
+  sinh: Math.sinh,
+  cosh: Math.cosh,
+  tanh: Math.tanh,
+  cbrt: Math.cbrt,
+  pow: Math.pow,
+  atan2: Math.atan2,
+  hypot: Math.hypot,
+};
+
 const host = {
+  ...mathematics,
   size: (at: number, size: number) => {
     if (size > 0) {
       offered = answers.get(text(at, size)) ?? new Uint8Array();

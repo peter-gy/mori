@@ -1,0 +1,58 @@
+Pictures: pixels from a function
+
+diff --git a/src/rt/prelude/mori.hpp b/src/rt/prelude/mori.hpp
+index 7f64af04bc333d7e0f8f97b907cd97dd43238347..34922b0dfc8a7f557b8149091fa9801e9a4cf31d 100644
+--- a/src/rt/prelude/mori.hpp
++++ b/src/rt/prelude/mori.hpp
+@@ -35,6 +35,8 @@ template <class T> constexpr bool __mori_is_function = false;
+ template <class T> constexpr bool __mori_is_function<function<T>> = true;
+ template <class T> constexpr bool __mori_is_time = false;
+ template <class C, class D> constexpr bool __mori_is_time<chrono::time_point<C, D>> = true;
++template <class T> constexpr bool __mori_is_date = false;
++template <class D> constexpr bool __mori_is_date<chrono::time_point<chrono::system_clock, D>> = true;
+ template <class T> constexpr bool __mori_is_span = false;
+ template <class R, class P> constexpr bool __mori_is_span<chrono::duration<R, P>> = true;
+ // A struct whose members are all visible, so that a list of them is a table.
+@@ -125,7 +127,8 @@ template <class T> void __mori_give(__mori_out& o, const T& v) {
+     if (v) __mori_give(o, *v);
+     else o.tag('0');
+   } else if constexpr (__mori_is_variant<T>) visit([&](const auto& x) { __mori_give(o, x); }, v);
+-  else if constexpr (__mori_is_time<T>) o.tag('"'), o.text(format("{:%FT%TZ}", chrono::floor<chrono::milliseconds>(v)));
++  else if constexpr (__mori_is_time<T> && !__mori_is_date<T>) o.tag('d'), o.raw(chrono::duration<double>(v.time_since_epoch()).count());
++  else if constexpr (__mori_is_date<T>) o.tag('"'), o.text(format("{:%FT%TZ}", chrono::floor<chrono::milliseconds>(v)));
+   else if constexpr (__mori_is_span<T>) o.tag('d'), o.raw(chrono::duration<double>(v).count());
+   else if constexpr (__mori_is_function<T> || is_function_v<T> || is_member_pointer_v<T>) o.refuse("function", "A function exists only in C++");
+   else if constexpr (is_pointer_v<T>) {
+@@ -287,6 +290,32 @@ template <class T> void stat(string_view label, const T& value) {
+ inline void md(string_view text) { __mori_display("md", text); }
+ inline void html(string_view text) { __mori_display("html", text); }
+ inline void svg(string_view text) { __mori_display("svg", text); }
++// A color from its red, green and blue, each from 0 to 255.
++constexpr unsigned rgb(int r, int g, int b, int a = 255) {
++  auto part = [](int v) { return (unsigned)(v < 0 ? 0 : v > 255 ? 255 : v); };
++  return part(r) | part(g) << 8 | part(b) << 16 | part(a) << 24;
++}
++// A color for a number from 0 to 1, from dark over green to light, so equal steps look equal.
++inline unsigned shade(double t) {
++  constexpr double stops[][3] = {{11, 31, 26}, {16, 84, 71}, {0, 145, 114}, {118, 196, 158}, {240, 247, 232}};
++  t = t > 0 ? t < 1 ? t * 4 : 4 : 0;
++  int k = t < 3 ? (int)t : 3;
++  double f = t - k;
++  auto mix = [&](int c) { return (int)(stops[k][c] + (stops[k + 1][c] - stops[k][c]) * f + 0.5); };
++  return rgb(mix(0), mix(1), mix(2));
++}
++// A picture whose color at (x, y) the function gives, from the top left.
++template <class F> void image(int width, int height, F&& at) {
++  if (width <= 0 || height <= 0 || (long)width * height > 16'000'000) throw invalid_argument("an image has between 1 and 16 million pixels");
++  vector<unsigned> pixels((size_t)width * (size_t)height);
++  unsigned* p = pixels.data();
++  for (int y = 0; y < height; y++)
++    for (int x = 0; x < width; x++) *p++ = at(x, y);
++  __mori_out o;
++  o.text("image"), o.raw((unsigned)width), o.raw((unsigned)height);
++  o.bytes.append((const char*)pixels.data(), pixels.size() * 4);
++  __mori_display(o);
++}
+ // A chart. What follows `plot(...)` with a dot changes the chart just made.
+ struct __mori_plot {
+   long __item;

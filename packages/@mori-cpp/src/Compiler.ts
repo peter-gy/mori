@@ -150,3 +150,36 @@ export function compile(
 
   return promise;
 }
+
+/** Programs that use much of the compiler, so the JavaScript engine makes it fast. */
+const exercises = Array.from({ length: 24 }, (_, turn) =>
+  [
+    'auto step = slider("Step", 0, 10);',
+    `map<string, vector<double>> all; for (int i = 0; i < ${turn + 3}; i++) all[to_string(i)].push_back(i * step);`,
+    "struct Row { string name; double value; }; vector<Row> rows; for (auto& [k, v] : all) rows.push_back({k, v[0]}); rows",
+    'plot(all["0"], "Values"); stat("Rows", rows.size()); println("{}", rows.size());',
+  ].map((code, at) => unit(`exercise ${at}`, code, at === 0 ? ["step"] : [])),
+);
+let warming = false;
+
+/**
+ * Compiles a few programs while nobody waits, once per process.
+ *
+ * The first compiles take several times as long as later ones, until the JavaScript engine
+ * has optimized the compiler. They stop as soon as someone asks for a real one.
+ */
+export async function warm(): Promise<void> {
+  if (warming) {
+    return;
+  }
+  warming = true;
+  for (const units of exercises) {
+    if ((running?.waiting.size ?? 0) > 0) {
+      await Promise.race(outcomes.values());
+    }
+    await compile(units, nowhere);
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 20).unref();
+    });
+  }
+}
