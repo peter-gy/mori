@@ -8,7 +8,7 @@
  * releases its blob. A client relies on both sides: a cell loads the sample its run chose,
  * and a composite that links this notebook traces a result through the sample it read.
  *
- * @covers packages/@mori-compose/src/Links.ts#install 57feba7a1cc647b2
+ * @covers packages/@mori-compose/src/Links.ts#install adfd506d2c4f3c87
  * @covers packages/@mori-compose/src/Links.ts#trim 45f49b9456a1dc47
  * @covers packages/@mori-compose/src/Links.ts#make.read 261872781ca4d29f
  * @covers packages/@mori-compose/src/Coordinator.ts#segment 7a6dacd510702d85

@@ -308,6 +308,52 @@ group("input replies", () => {
 });
 
 group("runs", () => {
+  it.live("leaves the document as it was, for a caller who may run and not edit", () =>
+    Effect.gen(function* () {
+      const host = yield* Host.make();
+      const mock = MockBackend.make();
+      const given: Array<string> = [];
+
+      yield* host.addProject(project, { backend: mock.backend });
+      const notebook = yield* host.registerNotebook({
+        projectId,
+        id: Schemas.NotebookId.make(n1),
+        name: "Shared",
+        cells: [cell("a", "let x = 1\nshow one"), cell("b", "use x\nfail boom")],
+        saved: true,
+        operations: ["runtime.start", "runtime.run"],
+        backend: (context) => {
+          given.push(...Object.keys(context));
+
+          return mock.backend(context);
+        },
+      });
+      const before = yield* notebook.document;
+      const stream = yield* startReady(host);
+      const run = yield* host.run({
+        key: "r1",
+        notebookId: n1,
+        body: { cells: [{ id: cellId("a") }, { id: cellId("b") }] },
+      });
+      yield* notebook.awaitRun(run.id);
+      const after = yield* notebook.document;
+
+      expect(before.savedEtag).toBe(before.etag);
+      expect(after).toBe(before);
+      expect(names(yield* stream.drain)).not.toContain("document");
+      // What a backend is handed reads the document, asks for runs, and reports. None of
+      // it writes, so no engine can edit for somebody who only asked for a run.
+      expect(given.toSorted()).toEqual([
+        "awaitUse",
+        "currentDocument",
+        "document",
+        "notebookId",
+        "report",
+        "schedule",
+      ]);
+    }),
+  );
+
   it.live(
     "publishes a run's records in order and binds variables before completing",
     () =>

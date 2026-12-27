@@ -279,12 +279,7 @@ project's root, so moving a composite document inside its project keeps its link
 composite resolves a locator by indexing the catalogs of granted hosts by absolute notebook
 path, which is the project's `root` joined with the notebook's `path`. Notebooks with a null
 root or path cannot be linked by path. A locator follows its path: after a restart it binds
-to whatever notebook the path names. The composite persists, per link, the source host record
-name and a digest of the source's cells and their code fingerprints at its last commit, and
-reports `replaced` when a binding to another source notebook finds different code, so a user
-can confirm the new binding. The notebook a link committed from in the current host session is
-the same notebook whatever it computes now, and the digest leaves out settings and
-`app_config`, so a composite source that records its own link expectations is not replaced.
+to whatever notebook the path names.
 Two hosts serving the path make the link `ambiguous` unless the engine qualifier and the grant
 leave one.
 
@@ -304,13 +299,9 @@ notebook's runtime and runs the cells that bind a name it lacks. The stock marim
 runs code on a granted source: it submits scratch code there, visible in the source's run
 queue, and is configured as a separate grant for trusted sources.
 
-**Replacement.** A source that a restart finds replaced keeps the link's last sample and
-reports `replaced`. The link binds the new notebook after a `notebook.edit` rewrites the link
-cell, so a person confirms the new binding with an ordinary edit, or once the notebook holds
-the code the link expects. The composite keeps
-each link's expected source, the host record name and the digest of the source's code, in the
-document's `app_config` under `mori.links`, so the expectation survives restarts with the
-document.
+**Replacement.** A link reads what is at its path, so a source that holds other code after a
+restart gives a new sample like any other change of the source. A sample names the notebook
+revision it came from, and a run of a link cell leaves the composite document as it was.
 
 **Presence.** The composite attaches to each linked source notebook once per grant, with
 `Marimo-Attachment-Kind: composite`, a display name such as `composite revenue` that stays
@@ -343,7 +334,7 @@ intact. Link cells have `defs` set to their local names and no `refs` or `parent
 cells have none.
 
 Composite findings use `source: "mori"`: `unknown-engine`, `engine-unavailable`,
-`private-form`, `untransferable`, `link-unresolved`, `link-ambiguous`, `link-replaced`, and
+`private-form`, `untransferable`, `link-unresolved`, `link-ambiguous`, and
 `link-cycle`. Cross-engine `multiple-definitions` and `cycle-dependencies` reuse marimo's
 kinds. A name that two engines define gets no bridge in either, so each engine sees its own
 definer and the composite reports the conflict.
@@ -1061,7 +1052,7 @@ protocol, and ends the composite runtime with the engine named.
 | The private marimo exits, stalls, or loses an answer             | its generation is retired, the composite runtime ends `failed`, and the next runtime that needs Python spawns a fresh process                                                                                                                                                  |
 | A child is slow                                                  | the composite run stays `running`, and cancel and interrupt reach the child                                                                                                                                                                                                    |
 | A source host exits                                              | its links go `disconnected`, samples stay, dependents keep their freshness                                                                                                                                                                                                     |
-| A source host restarts                                           | links resolve again by path and report `replaced` when the document differs. A new sample commits as usual                                                                                                                                                                     |
+| A source host restarts                                           | links resolve again by path, and what the notebook there computes commits as a new sample                                                                                                                                                                                      |
 | A staged blob is missing or damaged when a bridge runs           | the spool drops it, the reading execution fails with `kind: "transfer"`, and the next reader\'s plan runs the producer again, since the bytes of that revision are gone                                                                                                        |
 | A client reads a value whose blob is missing or damaged          | the spool drops it, and the engine that still holds the value answers with a sample                                                                                                                                                                                            |
 | A value exceeds a limit                                          | the producer refuses it, and the reading execution fails with `kind: "transfer"` naming the size and limit                                                                                                                                                                     |
@@ -1527,7 +1518,7 @@ export const Links = Schema.Struct({
 
 `Link` carries the locator, the name of the grant it reads under, the resolved notebook (`id`,
 `name`, `path`) or null, a status (`resolving`, `resolved`, `unresolved`, `ambiguous`,
-`replaced`, `disconnected`, `cyclic`) with a `message` that says why it is not resolved, and per
+`disconnected`, `cyclic`) with a `message` that says why it is not resolved, and per
 local name its source name, state from [3.5](#35-links-as-inputs), source freshness
 (`current`, `outdated`, `unbound`, `unknown`), and the samples retained executions still read.
 Each sample carries its local revision, source revision, digest, capture mode, capture time,
@@ -1741,7 +1732,7 @@ a receipt, a JavaScript projection file outlives its child notebook, the spool k
 state or leftovers, or file descriptors or the heap grow.
 
 - `keeps samples when a source host exits and reports disconnected`
-- `re-resolves a link by path after the source host restarts and reports replaced`
+- `follows a source notebook again after its host restarted`
 - `answers two clients racing to reply to one input once`
 - `shows a pending input to a client that reconnects, which can answer it`
 - `cancels a pending input when its run is cancelled during a reply`

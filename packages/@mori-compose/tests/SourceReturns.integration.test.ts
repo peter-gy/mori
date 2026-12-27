@@ -235,8 +235,9 @@ it("follows a notebook deleted and created again at its path", async () => {
     await compose.client.createNotebook({ project_id: "compose", path: "rates.mori" }),
   );
   const again = await attach(compose.client, compose.host, created.id);
-  // The new notebook is empty at first, so it is not the document the link expects.
-  await session.waitFor((state) => state.links?.links.link?.status === "replaced");
+  // The link follows the path to the new notebook, which binds nothing yet.
+  await session.waitFor((state) => state.links?.links.link?.notebook?.id === again.id);
+  expect(shows(session.state, "total", "6")).toBe(true);
   await again.add("base", "%%js\nconst rate = 3;");
   await again.start();
   await again.run("base");

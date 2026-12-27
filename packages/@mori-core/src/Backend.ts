@@ -627,10 +627,6 @@ export interface Scheduled {
 /** What a backend receives when its notebook creates it. */
 export interface Context {
   /** The document at the instant a backend commits an asynchronous sample. */
-  /** Changes app configuration against the latest document under the notebook lock. */
-  readonly updateConfig?: (
-    change: (document: Document.State) => Document.State["appConfig"] | undefined,
-  ) => Effect.Effect<void>;
   readonly currentDocument?: () => Document.State;
   /**
    * Queues a runtime-origin run while the runtime and accepted document are current.

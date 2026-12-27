@@ -778,10 +778,7 @@ export function notebook(state: State) {
             app_config: Object.fromEntries(
               Object.entries(document.app_config).filter(
                 // The canvas and the guide have fields of their own.
-                ([key]) =>
-                  key !== Canvas.key &&
-                  key !== Guide.key &&
-                  !key.startsWith("mori.links"),
+                ([key]) => key !== Canvas.key && key !== Guide.key,
               ),
             ),
           },

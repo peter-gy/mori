@@ -423,7 +423,7 @@ it("fails a link whose path has no grant", async () => {
   }
 });
 
-it("requires an edited link to accept a different source document after reopening the composite", async () => {
+it("reads what its source holds now after the composite was reopened, and leaves the document as it was", async () => {
   const root = await Fs.mkdtemp(Path.join(Os.tmpdir(), "mori-link-site-"));
   const source = await serve(js, {
     "source.js": notebookFile({ rate: "const rate = 5;" }),
@@ -447,14 +447,14 @@ it("requires an edited link to accept a different source document after reopenin
         },
       ],
     };
-    const initial = await open({ "link.mori": document({ link: code }) }, options);
+    const text = document({ link: code });
+    const initial = await open({ "link.mori": text }, options);
     try {
       const nb = await initial.notebook("link.mori");
       await nb.start();
       expect((await nb.run("link")).state).toMatchObject({
         outcome: { kind: "succeeded" },
       });
-      expect((await nb.client.save()).ok).toBe(true);
     } finally {
       await initial.close();
     }
@@ -469,15 +469,26 @@ it("requires an edited link to accept a different source document after reopenin
       );
       try {
         await session.ready;
-        expect((await nb.run("link")).state).toMatchObject({
-          outcome: { kind: "failed" },
-        });
-        await session.waitFor((s) => s.links?.links.link?.status === "replaced");
-        await nb.replace("link", code + " # confirmed");
+        const before = session.state.document;
+        expect(before?.saved_etag).toBe(before?.etag);
         expect((await nb.run("link")).state).toMatchObject({
           outcome: { kind: "succeeded" },
         });
-        await session.waitFor((s) => s.links?.links.link?.names.rate?.state === "held");
+        const { links } = await session.waitFor(
+          (s) => s.links?.links.link?.names.rate?.state === "held",
+        );
+        expect(links?.links.link).toMatchObject({
+          status: "resolved",
+          notebook: { id: src.id },
+        });
+        expect(
+          [...session.state.variables.values()].map(({ name, preview }) => [
+            name,
+            preview,
+          ]),
+        ).toEqual([["rate", "8"]]);
+        // Running a link is no edit: the document stays the one that was saved.
+        expect(session.state.document).toEqual(before);
       } finally {
         session.close();
       }
