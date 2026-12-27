@@ -1,39 +1,22 @@
-import * as NodeOs from "node:os";
+import * as Cells from "@mori/core/Cells";
 import * as Protocol from "@mori/core/Protocol";
 import * as EngineContract from "@mori/core/testing/EngineContract";
-import { Duration, Effect, Layer } from "effect";
-import * as Analysis from "../src/Analysis.ts";
-import * as Hurl from "../src/Hurl.ts";
-import * as Runtime from "../src/internal/runtime.ts";
+import { Effect } from "effect";
+import { spec } from "../src/host.ts";
+import { engine } from "../src/index.ts";
 import * as GitHub from "./GitHub.ts";
 
 EngineContract.runs(
   "Hurl",
   Effect.gen(function* () {
-    const binaries = yield* Hurl.locate();
-    const platform = yield* Layer.build(Hurl.platform);
     const github = yield* Effect.acquireRelease(
       Effect.promise(() => GitHub.serve()),
       (served) => Effect.promise(() => served.close()),
     );
 
     return {
-      make: Runtime.make({
-        binaries,
-        platform,
+      make: Cells.backend(engine, spec({ variables: { github: github.url } }), {
         onCellChange: "autorun",
-        root: () => NodeOs.tmpdir(),
-        cell: (code) =>
-          Hurl.parse(binaries, code).pipe(
-            Effect.provide(platform),
-            Effect.map((parsed) => Analysis.parseCell(code, parsed)),
-            Effect.orDie,
-          ),
-        variables: new Map([["github", github.url]]),
-        secrets: new Map(),
-        allow: undefined,
-        hostFiles: false,
-        timeout: Duration.seconds(10),
       }),
       cells: [
         { id: Protocol.Schemas.CellId.make("note"), code: "# A note" },

@@ -13,151 +13,64 @@
  *
  * @module
  */
-import * as NodeFs from "node:fs/promises";
+import * as Backend from "@mori/core/Backend";
 import * as CellFile from "@mori/core/CellFile";
+import * as Cells from "@mori/core/Cells";
 import type * as Engine from "@mori/core/Engine";
-import * as EngineGuide from "@mori/core/Engine";
-import * as FileHost from "@mori/core/FileHost";
-import * as Host from "@mori/core/Host";
-import * as Protocol from "@mori/core/Protocol";
-import { Cache, Duration, Effect, Exit, Layer, Redacted } from "effect";
+import { Effect, Layer } from "effect";
 import * as Analysis from "./Analysis.ts";
 import * as Hurl from "./Hurl.ts";
 import { engine } from "./index.ts";
 import type { Settings } from "./index.ts";
-import * as Policy from "./internal/policy.ts";
-import * as Runtime from "./internal/runtime.ts";
-
-/** The operations a Hurl host offers. */
-const operations = Host.operations.filter(
-  (operation) =>
-    operation !== "notebook.open" &&
-    operation !== "input.reply" &&
-    operation !== "mori.cell.try" &&
-    operation !== "mori.result.solve",
-);
-
-const internal = (cause: unknown) =>
-  new Protocol.Problems.InternalProblem({ detail: String(cause) });
-
-/** How many parsed cells the host keeps, across its documents. */
-const parsedCells = 1000;
-
-const literal = (handle: string | null) =>
-  handle === null ? "null" : JSON.stringify(handle);
-
-/** How a composite host writes Hurl's import and export cells. */
-const forms: Engine.Forms = {
-  accepts: Analysis.isIdentifier,
-  load: (name, handle) => `# ${name} = mori.load(${literal(handle)})`,
-  export: (name) => `# mori.export(${name})`,
-  isForm: (code) => Analysis.form(code) !== null,
-  declares: () => [],
-};
+import * as Session from "./internal/session.ts";
 
 /** The format of Hurl documents: `.hurl` files whose comment lines mark the cells. */
 const { encode, decode } = CellFile.make("#");
-const format: FileHost.Format = { encode, decode, extension: ".hurl" };
 
-/** The Hurl engine's implementation with `settings`. */
-export const make = (settings: Settings = {}): Engine.Implementation => {
-  const build = Effect.fnUntraced(function* (options: Engine.Options) {
-    const binaries = yield* Hurl.locate(settings.binaries).pipe(
-      Effect.mapError(internal),
-    );
-    const platform = yield* Layer.build(Hurl.platform);
-    const guide = EngineGuide.hostGuide(engine);
-    const host = yield* Host.make({ operations, guides: guide ? [guide] : [] });
-    const root = yield* Effect.tryPromise({
-      try: () => NodeFs.realpath(options.root),
-      catch: internal,
-    });
-    const secrets = new Map(
-      Object.entries(settings.secrets ?? {}).map(([name, value]) => [
-        name,
-        Redacted.value(value),
-      ]),
-    );
-    const invalid = [...secrets].find(
-      ([name, value]) => !Analysis.isIdentifier(name) || /[\r\n]/.test(value),
-    );
-
-    if (invalid !== undefined) {
-      return yield* internal(
-        `The secret ${invalid[0]} needs a name of letters, digits, and underscores and a value on one line`,
-      );
-    }
-    const allow =
-      settings.allow === undefined ? undefined : Policy.prefixes(settings.allow);
-
-    if (typeof allow === "string") {
-      return yield* internal(allow);
-    }
-    const variables = new Map(Object.entries(settings.variables ?? {}));
-    const parsedCache = yield* Cache.makeWith(
-      (code: string) =>
-        Hurl.parse(binaries, Analysis.form(code) === null ? code : "").pipe(
-          Effect.provide(platform),
-          Effect.map((result) => Analysis.parseCell(code, result)),
-        ),
-      {
-        capacity: parsedCells,
-        timeToLive: (exit) =>
-          Exit.isSuccess(exit) ? Duration.infinity : Duration.zero,
-      },
-    );
-    const cell = (code: string) =>
-      Cache.get(parsedCache, code).pipe(
-        Effect.catch((error) =>
-          Effect.succeed(
-            Analysis.parseCell(code, {
-              kind: "invalid",
-              problem: { message: error.message, line: null, column: null },
-            }),
-          ),
-        ),
-      );
-
-    yield* FileHost.serve({
-      host,
-      project: engine.kind,
-      root,
-      formats: [format],
-      cells: [{ id: Protocol.Schemas.CellId.make("cell-1"), code: "" }],
-      fingerprint: Runtime.fingerprint,
-      backend: (context, save) =>
-        Runtime.make({
-          binaries,
-          platform,
-          onCellChange: options.onCellChange ?? "autorun",
-          root: () =>
-            options.workspace ??
-            Runtime.directoryOf(root, host.record(context.notebookId)?.path),
-          cell,
-          variables,
-          secrets,
-          allow,
-          hostFiles: settings.hostFiles ?? false,
-          timeout: Duration.fromInputUnsafe(settings.timeout ?? "30 seconds"),
-          save,
-          spool: options.spool,
-        })(context),
-    });
-
-    return host;
-  });
+/** What is particular to Hurl, with `settings`. */
+export const spec = (settings: Settings = {}): Cells.Spec<Analysis.Cell> => {
+  const names = new Set([
+    ...Object.keys(settings.variables ?? {}),
+    ...Object.keys(settings.secrets ?? {}),
+  ]);
 
   return {
-    host: (options) => Layer.effect(Host.Service, build(options)),
+    formats: [{ encode, decode, extension: ".hurl" }],
+    parse: Analysis.outline,
+    open: (place) =>
+      Session.accessOf(settings).pipe(
+        Effect.mapError(
+          ({ detail }) => new Backend.BackendError({ message: detail ?? "" }),
+        ),
+        Effect.flatMap((access) => Session.open(access, place)),
+      ),
     describe: Analysis.describe,
-    operations,
-    forms,
-    examples: FileHost.copy(new URL("../examples/", import.meta.url)),
+    provided: (name) => names.has(name),
+    isPrivate: () => false,
+    forms: {
+      accepts: Analysis.isIdentifier,
+      load: (name, handle) =>
+        `# ${name} = mori.load(${handle === null ? "null" : JSON.stringify(handle)})`,
+      export: (name) => `# mori.export(${name})`,
+    },
+    examples: new URL("../examples/", import.meta.url),
     requires: {
       program: "Hurl",
       find: () => Hurl.find(settings.binaries)?.hurl,
       hint: Hurl.installHint,
     },
+  };
+};
+
+/** The Hurl engine's implementation with `settings`. */
+export const make = (settings: Settings = {}): Engine.Implementation => {
+  const implementation = Cells.implement(engine, spec(settings));
+
+  return {
+    ...implementation,
+    // Settings that are wrong keep the host from opening, before any document does.
+    host: (options) =>
+      Layer.unwrap(Effect.as(Session.accessOf(settings), implementation.host(options))),
   };
 };
 

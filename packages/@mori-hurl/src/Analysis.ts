@@ -20,7 +20,7 @@
  * manual: it runs only when a run names it, never as a dependent or an ancestor
  * another cell needs. {@link describe} reads the methods from the cell's lines and
  * reports them to clients through `mori.syntax`, and {@link parseCell} also reads the
- * entries `hurlfmt` read, so the runtime holds a cell back when either finds a change.
+ * entries `hurlfmt` read, so a run holds a cell back when either finds a change.
  *
  * @module
  */
@@ -405,6 +405,10 @@ export function parseCell(code: string, parsed: Hurl.Parsed): Cell {
           ),
   };
 }
+
+/** Reads one cell from its lines alone, which leaves its entries and names to `hurlfmt`. */
+export const outline = (code: string): Cell =>
+  parseCell(code, { kind: "parsed", entries: [], strings: [code] });
 
 /** An `[Options]` variable line, `variable: name=value`. */
 const optionLine = /^(\s*variable\s*:\s*)([A-Za-z_][A-Za-z0-9_-]*)(\s*=\s*)(.*?)\s*$/;
