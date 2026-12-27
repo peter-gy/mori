@@ -2,6 +2,7 @@
 import * as Backend from "@mori/core/Backend";
 import * as Features from "../Features.ts";
 import * as Document from "@mori/core/Document";
+import * as Graph from "@mori/core/Graph";
 import * as Ids from "@mori/core/Ids";
 import * as Protocol from "@mori/core/Protocol";
 import * as Runner from "@mori/core/Runner";
@@ -127,10 +128,8 @@ export function seed(catalog: Render.Catalog, format: Cell.CellFormat = "mo-sql"
 
   const graph = Analysis.analyzeDocument(doc, catalog.engine, relations);
 
-  const ordered = Analysis.executionOrder(
-    graph,
-    cells.map((c) => c.id),
-  );
+  const ids = cells.map((c) => c.id);
+  const ordered = Graph.topological({ cells: graph }, new Set(ids), ids);
 
   return {
     cells: ordered.map((id) => Document.cellInput(cellById(doc, id))),
@@ -699,21 +698,34 @@ export const makeRuntime = Effect.fnUntraced(function* (
   function plan(run: Backend.CellRun) {
     const graph = graphOf(run.document);
 
-    const current = bindings.currency(
-      graph,
-      (id) => cellById(run.document, id).code_fingerprint,
-    );
+    const idle = new Map<string, boolean>();
+    /** Whether the run skips a cell because it or a cell it reads from is disabled. */
+    const isIdle = (id: string): boolean => {
+      const known = idle.get(id);
 
-    const cells = Analysis.executionOrder(
-      graph,
-      run.cellIds,
+      if (known !== undefined) {
+        return known;
+      }
+      idle.set(id, false);
+      const found =
+        cellById(run.document, id).config.disabled ||
+        (graph[id].parents ?? []).some(isIdle);
+
+      idle.set(id, found);
+      return found;
+    };
+
+    const cells = Graph.plan(
+      run,
+      { cells: graph },
+      bindings,
+      options.onCellChange ?? "autorun",
+      // A cell that writes to the database runs when someone names it.
       (id) => {
-        if (current(id)) {
-          return false;
-        }
         const cell = cellById(run.document, id);
 
         return (
+          isIdle(id) ||
           Boolean(
             Analysis.catalogSource(
               relations.get(id),
@@ -721,12 +733,11 @@ export const makeRuntime = Effect.fnUntraced(function* (
               catalog.engine,
             ),
           ) ||
-          graph[id].diagnostics.some((d) => d.kind === "multiple-definitions") ||
+          Graph.blocking(graph[id]) !== undefined ||
           !Analysis.analyzeCell(cell.code, catalog.engine).mutating
         );
       },
-      options.onCellChange !== "lazy",
-    ).map((id) => cellById(run.document, id));
+    );
 
     return { graph, cells };
   }
@@ -778,7 +789,7 @@ export const makeRuntime = Effect.fnUntraced(function* (
 
     yield* report(Backend.Event.Planned({ runId: run.runId, executions }));
 
-    const skipped = new Set<string>();
+    const ended = new Map<string, Graph.Skip>();
     let failed = false;
 
     for (const [index, cell] of cells.entries()) {
@@ -786,9 +797,8 @@ export const makeRuntime = Effect.fnUntraced(function* (
       // A rollback brings names back that this run or an earlier one had dropped.
       yield* discard(graph);
 
-      const blocked = (graph[cell.id].parents ?? []).filter(
-        (p) => skipped.has(p) || run.document.cells.get(p)?.config.disabled,
-      );
+      const node = graph[cell.id];
+      const skip = Graph.skip(cell, node, ended);
 
       // From this check to the report of the cell's skip or start nothing yields, so a
       // cancellation either comes first and the cell neither skips nor starts, or finds
@@ -797,24 +807,13 @@ export const makeRuntime = Effect.fnUntraced(function* (
         return "cancelled";
       }
 
-      if (cell.config.disabled || blocked.length > 0) {
-        skipped.add(cell.id);
+      if (skip !== undefined) {
+        ended.set(cell.id, skip);
         yield* report(
           Backend.Event.Completed({
             executionId,
-            dependsOn: {},
-            outcome: {
-              kind: "skipped",
-              reason: cell.config.disabled ? "disabled" : "ancestor",
-              message: cell.config.disabled
-                ? "Cell disabled"
-                : "An upstream cell did not complete.",
-              related: blocked.map((id) => ({
-                cell_id: id,
-                range: null,
-                message: "Upstream cell",
-              })),
-            },
+            dependsOn: bindings.inputs(node.refs),
+            outcome: Graph.skipped(skip, cell.id),
           }),
         );
         continue;
@@ -822,8 +821,7 @@ export const makeRuntime = Effect.fnUntraced(function* (
 
       yield* report(Backend.Event.Started({ executionId }));
 
-      const parsed = Cell.parseSqlCell(cell.code),
-        node = graph[cell.id];
+      const parsed = Cell.parseSqlCell(cell.code);
 
       const source = relations.get(cell.id);
       const relation = Analysis.catalogSource(source, parsed.text, catalog.engine);
@@ -886,7 +884,7 @@ export const makeRuntime = Effect.fnUntraced(function* (
             },
           }),
         );
-        skipped.add(cell.id);
+        ended.set(cell.id, { reason: "upstream-failed", cause: cell.id });
         failed = true;
         continue;
       }

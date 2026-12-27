@@ -1,18 +1,14 @@
 /** What the cells of one runtime left in its session, and which results still hold. @module */
 import type * as Document from "@mori/core/Document";
+import * as Graph from "@mori/core/Graph";
 import type * as Protocol from "@mori/core/Protocol";
 import type * as Relations from "@mori/protocol/Relations";
 import { qualified, readName, tokenize } from "@mori/sql-language/Lexer";
-import type * as Analysis from "../SqlAnalysis.ts";
 import type * as Cell from "../SqlCell.ts";
 import type { SessionEvent } from "./driver.ts";
 import * as Transaction from "./transaction.ts";
 
-type Graph = ReturnType<typeof Analysis.analyzeDocument>;
 type Inputs = Record<string, Protocol.Revision | null>;
-
-const same = (a: Protocol.Revision | null, b: Protocol.Revision | null) =>
-  a?.execution_id === b?.execution_id && a?.update === b?.update;
 
 /**
  * The name whose revision stands for the session's settings. Results that read no
@@ -286,8 +282,20 @@ export const make = (database?: string) => {
     /** Whether a cell's last success ran this code. */
     ran: (cell: string, fingerprint: string) =>
       results.get(cell)?.fingerprint === fingerprint,
-    /** Decides which cells' last results still hold for a graph and its fingerprints. */
-    currency(graph: Graph, fingerprint: (id: string) => string) {
+    /**
+     * No cell waits, since a statement names the relations it reads even while it cannot
+     * run, so the graph leads to it.
+     */
+    waiting: () => new Map<string, ReadonlySet<string>>(),
+    /**
+     * Answers whether a cell's last result still holds for `document` once a run evaluates
+     * the cells in `rerun`.
+     */
+    currency(
+      document: Document.State,
+      graph: Pick<Graph.Graph, "cells">,
+      rerun: ReadonlySet<string> = new Set(),
+    ) {
       const memo = new Map<string, boolean>();
       const current = (id: string): boolean => {
         const known = memo.get(id);
@@ -296,14 +304,19 @@ export const make = (database?: string) => {
           return known;
         }
         memo.set(id, false);
+        const cell = document.cells.get(id);
         const last = results.get(id);
         const valid =
-          !graph[id].diagnostics.some((d) => d.severity === "error") &&
-          last?.fingerprint === fingerprint(id) &&
+          !rerun.has(id) &&
+          cell !== undefined &&
+          !cell.config.disabled &&
+          Graph.blocking(graph.cells[id]) === undefined &&
+          last?.fingerprint === cell.code_fingerprint &&
+          last.created === cell.created &&
           Object.entries(last.inputs).every(([name, read]) =>
-            same(revision(name), read),
+            Graph.sameRevision(revision(name), read),
           ) &&
-          (graph[id].parents ?? []).every(current);
+          (graph.cells[id]?.parents ?? []).every(current);
 
         memo.set(id, valid);
         return valid;
