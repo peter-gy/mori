@@ -222,7 +222,10 @@ group("receipts", () => {
         mock: { startDelay: 300 },
       });
 
-      const other = yield* host.forkNotebook(n1);
+      const other = yield* host.create({
+        key: "other",
+        body: { project_id: projectId, name: "Other" },
+      });
       const started = yield* host.start({ key: "s", notebookId: n1, body: {} });
       yield* TestClock.adjust(200);
 
@@ -401,7 +404,10 @@ group("lifecycle receipts", () => {
         mock: { stopDelay: 400 },
       });
 
-      const other = yield* host.forkNotebook(n1);
+      const other = yield* host.create({
+        key: "other",
+        body: { project_id: projectId, name: "Other" },
+      });
       const stream = yield* Effect.flatMap(host.events({ notebookId: n1 }), watch);
       yield* stream.ready;
       yield* host.start({ key: "start", notebookId: n1, body: {} });

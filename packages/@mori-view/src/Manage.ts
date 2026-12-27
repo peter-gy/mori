@@ -21,7 +21,9 @@ import { StreamRefused } from "@mori/clients/Client";
 import type { Client, NotebookClient, Result as Reply } from "@mori/clients/Client";
 import * as EditPlan from "@mori/clients/Edit";
 import * as Session from "@mori/clients/Session";
+import * as Canvas from "@mori/protocol/Canvas";
 import * as Files from "@mori/protocol/Files";
+import * as Guide from "@mori/protocol/Guide";
 import { Schemas } from "@mori/protocol/Schemas";
 import * as Sql from "@mori/protocol/Sql";
 import { Effect, Layer, Result, Schema } from "effect";
@@ -346,20 +348,38 @@ const create = (client: Client, location: typeof Location.Type) =>
   );
 
 const sameConfig = Schema.toEquivalence(Schemas.CellConfig);
+const sameSettings = Schema.toEquivalence(Schema.Record(Schema.String, Schema.Json));
+
+/**
+ * The app settings that a copy takes over. The other `mori.` keys are what a host noted
+ * about the document itself, and no client writes them.
+ */
+const settingsOf = ({
+  app_config: settings,
+}: Pick<typeof Schemas.Document.Encoded, "app_config">) =>
+  Object.fromEntries(
+    Object.entries(settings).filter(
+      ([key]) => !key.startsWith("mori.") || key === Canvas.key || key === Guide.key,
+    ),
+  );
 
 const duplicate = Effect.fnUntraced(function* (
   client: Client,
   { notebook, location }: Extract<NotebookAction, { _tag: "Duplicate" }>,
 ) {
   const source = yield* documentOf(client.notebook(notebook));
+  const settings = settingsOf(source.document);
   const cells: Array<typeof Schemas.CellInput.Encoded> = [];
 
   if (source.notebook?.project_id !== location.project) {
     return yield* refused("Choose a destination in the source document’s project.");
   }
-  if (Object.keys(source.document.app_config).length !== 0) {
+  if (
+    Object.keys(settings).length !== 0 &&
+    !source.notebook.operations.includes("mori.notebook.configure")
+  ) {
     return yield* refused(
-      "This document has app settings that the host protocol cannot copy.",
+      "This document has app settings, which its host lets no client write into a copy.",
     );
   }
   for (const { id, code, name, config } of source.cells) {
@@ -378,8 +398,13 @@ const duplicate = Effect.fnUntraced(function* (
     }
     const initial = yield* documentOf(target);
 
-    if (Object.keys(initial.document.app_config).length !== 0) {
-      return yield* refused("The new document has different app settings.");
+    const given = settingsOf(initial.document);
+
+    if (
+      !sameSettings(settings, given) &&
+      !created.operations.includes("mori.notebook.configure")
+    ) {
+      return yield* refused("The host cannot change the app settings of the copy.");
     }
 
     const incoming = new Set(cells.map((cell) => cell.id));
@@ -406,7 +431,22 @@ const duplicate = Effect.fnUntraced(function* (
     }
     const changes = planned.success.changes;
 
-    const edited = yield* send((signal) => target.edit(changes, { signal }));
+    let edited = yield* send((signal) => target.edit(changes, { signal }));
+
+    if (!sameSettings(settings, given)) {
+      const { app_config_etag: base_etag } = edited.document;
+
+      edited = yield* send((signal) =>
+        target.configure(
+          {
+            base_etag,
+            set: settings,
+            remove: Object.keys(given).filter((key) => !Object.hasOwn(settings, key)),
+          },
+          { signal },
+        ),
+      );
+    }
     const canSave = created.operations.includes("notebook.save");
     const persistent =
       created.path !== null || canSave || initial.document.saved_etag !== null;
@@ -440,7 +480,7 @@ const duplicate = Effect.fnUntraced(function* (
 
     if (
       !matches ||
-      Object.keys(copy.document.app_config).length !== 0 ||
+      !sameSettings(settingsOf(copy.document), settings) ||
       (persistent && copy.document.saved_etag !== copy.document.etag)
     ) {
       return yield* refused(

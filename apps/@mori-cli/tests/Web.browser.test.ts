@@ -128,7 +128,8 @@ const notebooks = {
   "large-output.js": '// @cell output\n"abc🌱".repeat(7000) + "end of output";\n',
   "named-source.js":
     '// @cell second {"column":1,"disabled":true,"hide_code":true}\n"original"\n\n// @cell first\n42\n',
-  "named-settings.js": '// @app {"title":"Source"}\n\n// @cell sample\n42\n',
+  "named-settings.js":
+    '// @app {"title":"Source","mori.guide":"Use metric units."}\n\n// @cell sample\n42\n',
 } as const;
 
 /** The hosts a case starts behind its own gateway. */
@@ -2900,12 +2901,13 @@ it("manages a notebook from the launcher and workspace menus", async () => {
     await page.getByRole("menuitem", { name: "Duplicate document" }).click();
     await dialog.getByLabel("Path").fill("named-settings-copy.js");
     await dialog.getByRole("button", { name: "Duplicate document" }).click();
-    await dialog
-      .getByRole("alert")
-      .getByText(/app settings/)
+    await page
+      .getByRole("combobox", { name: "Document: named-settings-copy.js" })
       .waitFor();
-    await dialog.getByRole("button", { name: "Cancel" }).click();
-    expect(await NodeFs.readdir(files)).not.toContain("named-settings-copy.js");
+    expect(
+      await NodeFs.readFile(NodePath.join(files, "named-settings-copy.js"), "utf8"),
+    ).toBe(await NodeFs.readFile(NodePath.join(files, "named-settings.js"), "utf8"));
+    await page.goBack();
 
     await host
       .getByRole("button", { name: "Document actions for named-source.js" })

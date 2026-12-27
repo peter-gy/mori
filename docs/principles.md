@@ -135,7 +135,7 @@ Words shown to a person are part of the contract. A search for an input says `fo
 
 An engine that can take a run back may try code while somebody types, or run cells with other inputs to answer a question. A trial that is dropped leaves no value, record, or event of its own, and one that is kept becomes an ordinary edit and an ordinary run.
 
-An alternative that somebody wants to see, compare, or share is another document, with its own cells, runtime, and stream. `Host.forkNotebook` makes one.
+An alternative that somebody wants to see, compare, or share is another document, with its own cells, runtime, and stream. A client makes one from the operations every host offers: it creates a document, writes the cells and app settings of the first into it, and saves it, as [`Manage.ts`](../packages/@mori-view/src/Manage.ts) does.
 
 ### Give every language the same rules
 

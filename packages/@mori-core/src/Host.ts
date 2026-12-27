@@ -135,7 +135,7 @@ export interface Seed {
  * delegates files to these handlers, and answers `conflict` for what it lacks.
  */
 export interface ProjectOptions {
-  /** Builds the backend of notebooks created in or forked into the project. */
+  /** Builds the backend of notebooks created in the project. */
   readonly backend: Backend.Make;
   readonly fingerprint?: Document.Fingerprint | undefined;
   /**
@@ -264,20 +264,6 @@ export interface Interface {
   /** Places a notebook in the catalog and loads it. */
   readonly registerNotebook: (
     registration: Registration,
-  ) => Effect.Effect<Notebook.Interface, RegistrationError>;
-  /**
-   * Places a copy of a notebook's document in the catalog as a new notebook.
-   *
-   * The fork has its own document and runtime, no path, and the source project's
-   * backend unless another is given.
-   */
-  readonly forkNotebook: (
-    sourceId: string,
-    options?: {
-      readonly name?: string | undefined;
-      readonly projectId?: Protocol.ProjectId | undefined;
-      readonly backend?: Backend.Make | undefined;
-    },
   ) => Effect.Effect<Notebook.Interface, RegistrationError>;
   /**
    * Removes a notebook and its state, whatever its runtime is doing.
@@ -504,8 +490,6 @@ interface Entry {
    */
   readonly updates: Semaphore.Semaphore;
   readonly scope: Scope.Closeable;
-  readonly backend: Backend.Make;
-  readonly fingerprint: Document.Fingerprint | undefined;
 }
 
 /**
@@ -801,8 +785,6 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
                 handle,
                 updates: yield* Semaphore.make(1),
                 scope: notebookScope,
-                backend: registration.backend,
-                fingerprint: registration.fingerprint,
               });
             }),
           );
@@ -1099,30 +1081,6 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
       }),
     registerNotebook: (registration) =>
       register(registration, registration.requestId ?? null),
-    forkNotebook: (sourceId, forkOptions = {}) =>
-      Effect.gen(function* () {
-        const source = yield* entry(sourceId);
-        const listed = source.handle.records.get("notebook", sourceId);
-        const state = yield* source.handle.document;
-
-        if (listed === undefined) {
-          return yield* notFound(sourceId);
-        }
-
-        return yield* register(
-          {
-            projectId: forkOptions.projectId ?? listed.project_id,
-            name: forkOptions.name ?? `${listed.name} (fork)`,
-            path: null,
-            operations: listed.operations,
-            cells: [...state.cells.values()].map(Document.cellInput),
-            appConfig: state.appConfig,
-            fingerprint: source.fingerprint,
-            backend: forkOptions.backend ?? source.backend,
-          },
-          null,
-        );
-      }),
     removeNotebook: (id, options = {}) =>
       removeEntry(
         notebooks.get(id),

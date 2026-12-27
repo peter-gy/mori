@@ -1404,7 +1404,7 @@ group("catalog", () => {
 
   it.live("creates, renames, forks, and deletes notebooks", () =>
     Effect.gen(function* () {
-      const { host, notebook } = yield* setup();
+      const { host } = yield* setup();
       const catalog = yield* Effect.flatMap(host.events({ kinds: "notebook" }), watch);
       yield* catalog.ready;
 
@@ -1428,12 +1428,15 @@ group("catalog", () => {
       });
 
       expect(renamed.name).toBe("Final");
-      const fork = yield* host.forkNotebook(notebook.id, { name: "Revenue copy" });
-      expect([...(yield* fork.document).cells.keys()]).toEqual(["a", "b"]);
-      yield* host.start({ key: "s", notebookId: fork.id, body: {} });
+      const running = yield* host.create({
+        key: "c2",
+        body: { project_id: Schemas.ProjectId.make("p1"), name: "Running" },
+      });
+
+      yield* host.start({ key: "s", notebookId: running.id, body: {} });
 
       const live = yield* host
-        .delete({ key: "d1", notebookId: fork.id, body: {} })
+        .delete({ key: "d1", notebookId: running.id, body: {} })
         .pipe(Effect.flip);
 
       expect(live._tag).toBe("ConflictProblem");
@@ -1448,7 +1451,7 @@ group("catalog", () => {
       ).toEqual([
         ["notebook", "c1"],
         ["notebook", "u"],
-        ["notebook", null],
+        ["notebook", "c2"],
         ["notebook.removed", "d2"],
       ]);
     }).pipe(Effect.scoped),
