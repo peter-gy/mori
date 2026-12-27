@@ -19,9 +19,18 @@ export interface Capture {
   readonly capturedAt: string;
 }
 
-/** The binding's available representation when the caller declines its bytes. */
+/** Why a value has no form in which it leaves its engine. */
+export interface Refusal {
+  readonly refused: string;
+}
+
+/**
+ * What a read answers: the bytes, the representation there is when the caller declines
+ * them, or why there is none.
+ */
 export type ReadResult =
   | Capture
+  | Refusal
   | { readonly encoding: Capture["encoding"]; readonly mode: Capture["mode"] };
 
 /** Serializes a sample under the transfer contract, with a bound on the writer. */

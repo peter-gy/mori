@@ -135,7 +135,7 @@ it("keeps a cell's values when the hand-over after it is interrupted", async () 
     big: `%%cpp
 struct Row { int id; double value; string text; };
 vector<Row> rows;
-for (int i = 0; i < 250'000; i++) rows.push_back({i, i * 0.5, "row " + to_string(i)});`,
+for (int i = 0; i < 1'000'000; i++) rows.push_back({i, i * 0.5, "row " + to_string(i)});`,
     reads: "%%js\nconst count = rows.length;",
     look: "%%cpp\n0",
   });
@@ -144,7 +144,8 @@ for (int i = 0; i < 250'000; i++) rows.push_back({i, i * 0.5, "row " + to_string
     const running = notebook.run("big");
 
     await session.waitFor((state) => variable(state, "rows") !== undefined);
-    // The rows take a few hundred milliseconds to write down for JavaScript.
+    // The rows take longer to write down for JavaScript than the worker gets once nobody
+    // waits for them, so the next cell comes while another worker takes over.
     await new Promise((resolve) => {
       setTimeout(resolve, 100);
     });
@@ -154,7 +155,7 @@ for (int i = 0; i < 250'000; i++) rows.push_back({i, i * 0.5, "row " + to_string
     await notebook.replace("look", "%%cpp\nint left = 5 + (int)rows.size();");
     await notebook.run("look");
     await session.waitFor((state) => variable(state, "left") !== undefined);
-    expect(variable(session.state, "left")?.preview).toBe("250005");
+    expect(variable(session.state, "left")?.preview).toBe("1000005");
   } finally {
     await close();
   }

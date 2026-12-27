@@ -71,23 +71,6 @@ export const Load = Schema.Struct({
 });
 
 /**
- * Serializes the value bound to `name` under the transfer contract, as an export cell
- * does.
- *
- * The text arrives as the result's `json`, a table as Arrow IPC in `arrow`, or the
- * execution fails with the refusal. The writer stops once the text passes `limit`
- * bytes.
- */
-export const Export = Schema.Struct({
-  kind: Schema.Literal("export"),
-  executionId: Schema.String,
-  run: Schema.Number,
-  epoch: Schema.Number,
-  name: Schema.String,
-  limit: Schema.Number,
-});
-
-/**
  * Runs cells with other inputs until one gives a wanted result, and leaves nothing of
  * them.
  *
@@ -145,7 +128,6 @@ const Read = Schema.Struct({
 export const Request = Schema.Union([
   Run,
   Load,
-  Export,
   Solve,
   Assign,
   Forget,
@@ -174,10 +156,8 @@ export const Result = Schema.Union([
     /** What the output shows as data. */
     parts: Schema.optionalKey(Schema.Array(Results.Part)),
     variables: Schema.Array(Variable),
-    /** The JSON an export serialized. */
+    /** The JSON that answers a question. */
     json: Schema.optionalKey(Schema.String),
-    /** The Arrow IPC stream an export serialized a table to. */
-    arrow: Schema.optionalKey(Schema.Array(Schema.Uint8Array)),
   }),
   Schema.Struct({
     status: Schema.Literal("failed"),
@@ -203,7 +183,7 @@ export const Sample = Schema.Struct({
       capturedAt: Schema.String,
     }),
     Schema.Struct({ encoding: Schema.Literals(["arrow", "json"]) }),
-    Schema.Struct({ error: Schema.String }),
+    Schema.Struct({ refused: Schema.String }),
     Schema.Null,
   ]),
 });

@@ -19,7 +19,7 @@ const graph = (cells: Readonly<Record<string, string>>) =>
     {
       source: "lua",
       spool: false,
-      transfer: spec.transfer ?? "mori.load and mori.export",
+      transfer: spec.transfer ?? "mori.load",
       provided: spec.provided ?? (() => false),
       isPrivate: spec.isPrivate ?? ((name) => name.startsWith("_")),
     },
@@ -96,15 +96,11 @@ describe("cell analysis", () => {
     expect(Analysis.parseCell("local d = 1").ending).toBeNull();
   });
 
-  it("reads import, export, and live forms", () => {
+  it("reads import and live forms", () => {
     expect(Analysis.parseCell('local plan = mori.load("sha256-1.json")').form).toEqual({
       kind: "load",
       name: "plan",
       handle: "sha256-1.json",
-    });
-    expect(Analysis.parseCell("mori.export(plan)").form).toEqual({
-      kind: "export",
-      name: "plan",
     });
     expect(
       Analysis.parseCell("local g = mori.live(9.8, { min = 0, max = 20, step = 0.1 })")

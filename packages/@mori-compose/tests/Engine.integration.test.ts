@@ -20,7 +20,6 @@ import { document, follow, latest, open, until } from "./host.ts";
 /** A cell binds a name to a sum of numbers and names, such as `total = price + 3`. */
 function parse(code: string): Cells.Cell {
   const load = /^(\w+) = mori\.load\((?:null|"([^"]*)")\)$/.exec(code);
-  const exported = /^mori\.export\((\w+)\)$/.exec(code);
   const [name = "", sum = ""] = code.split(" = ");
   const terms = sum.split("+").map((term) => term.trim());
 
@@ -32,14 +31,6 @@ function parse(code: string): Cells.Cell {
       reads: [],
       error: null,
       form: { kind: "load", name: load[1], handle },
-    };
-  }
-  if (exported?.[1] !== undefined) {
-    return {
-      defs: [],
-      reads: [exported[1]],
-      error: null,
-      form: { kind: "export", name: exported[1] },
     };
   }
   if (!/^[a-z]\w*$/.test(name) || terms.some((term) => !/^(\w+|\d+)$/.test(term))) {
@@ -98,16 +89,6 @@ const launch = () =>
     return {
       run: ({ code, cell }) => Effect.sync(() => bind(cell.defs[0] ?? "", sum(code))),
       load: ({ name, text }) => Effect.sync(() => bind(name, Number(text))),
-      export: ({ name }) =>
-        Effect.succeed({
-          result: {
-            status: "succeeded",
-            output: null,
-            variables: [],
-            json: String(values.get(name)),
-          },
-          updated: [],
-        }),
       assign: ({ name, text }) =>
         Effect.sync(() => void values.set(name, Number(text))),
       forget: (names) =>
@@ -146,7 +127,6 @@ const implementation = Cells.implement(sums, {
   forms: {
     accepts: (name) => /^[a-z]\w*$/.test(name),
     load: (name, handle) => `${name} = mori.load(${JSON.stringify(handle)})`,
-    export: (name) => `mori.export(${name})`,
   },
 });
 

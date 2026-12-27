@@ -972,9 +972,6 @@ end
 mori = {
   live = form("live"),
   load = form("load"),
-  export = function()
-    raw.error("mori.export is a cell of its own, such as `mori.export(x)`", 2)
-  end,
 }
 
 --- Markup that displays as HTML.

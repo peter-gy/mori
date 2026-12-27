@@ -1,12 +1,11 @@
 /**
- * The real spool against its model: whatever two notebooks that capture equal bytes do,
+ * The real spool against its model: whatever two notebooks that hold equal values do,
  * and in whatever order, the disk holds the blob exactly while one of them pins it.
  */
 import * as NodeFs from "node:fs/promises";
 import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
 import { expect, it, vi } from "@effect/vitest";
-import type * as Protocol from "@mori/core/Protocol";
 import { Arbitrary, Effect, Schema } from "effect";
 import * as Spool from "../src/Spool.ts";
 
@@ -17,11 +16,11 @@ const fresh = () => {
   return import("../specs/SpoolPins.tla.ts");
 };
 
-/** The steps one command takes. A result needs three in a row, so one command has them. */
+/** The steps one command takes. A run that reads a published value takes them all. */
 const steps = {
-  publishes: ["begins", "captures", "adopts"],
+  publishes: ["asks", "keeps", "settles", "begins"],
   begins: ["begins"],
-  captures: ["captures"],
+  keeps: ["asks", "keeps"],
   settles: ["settles"],
   forgets: ["forgets"],
   deletes: ["deletes"],
@@ -32,7 +31,7 @@ const command = Arbitrary.schema(
     name: Schema.Literals([
       "publishes",
       "begins",
-      "captures",
+      "keeps",
       "settles",
       "forgets",
       "deletes",
@@ -41,13 +40,13 @@ const command = Arbitrary.schema(
   }),
 );
 
-/** The installed blobs and the temporary captures under a spool's directory. */
+/** The installed blobs and the partial writes under a spool's directory. */
 const files = async (directory: string) => {
   const names = await NodeFs.readdir(directory, { recursive: true });
 
   return {
     blobs: names.filter((name) => name.endsWith(".json")).length,
-    temporary: names.filter((name) => name.endsWith(".part")).length,
+    partial: names.filter((name) => name.endsWith(".part")).length,
   };
 };
 
@@ -65,7 +64,6 @@ it.effect.prop(
       );
       const model = yield* Effect.promise(fresh);
       const spool = yield* Spool.make({ directory });
-      const receipts = new Map<string, Protocol.Media>();
       let digest = "";
 
       const taken = commands.flatMap(({ name, notebook }) =>
@@ -90,21 +88,16 @@ it.effect.prop(
               before.results.includes(notebook) ? [digest] : [],
             );
             break;
-          case "captures":
-            receipts.set(
-              notebook,
-              yield* spool.engine.capture({
-                notebookId: notebook,
-                name: "x",
-                json: "500",
-              }),
-            );
+          case "keeps":
+            digest = (yield* spool.keep(owner, "x", {
+              encoding: "json",
+              chunks: [Buffer.from("500")],
+              capturedAt: new Date().toISOString(),
+            })).digest;
             break;
-          case "adopts": {
-            const media = receipts.get(notebook) ?? { mimetype: "", data: "" };
-            digest = (yield* spool.adopt(notebook, "x", media, owner)).digest;
+          // The coordinator asks and the spool answers in one call here.
+          case "asks":
             break;
-          }
           case "settles":
             yield* spool.settle(notebook);
             break;
@@ -119,12 +112,12 @@ it.effect.prop(
             break;
         }
 
-        const { onDisk, stages, temporary } = model.observe();
+        const { onDisk, stages } = model.observe();
         expect(yield* Effect.promise(() => files(directory))).toEqual({
           blobs: onDisk ? 1 : 0,
-          temporary: temporary.length,
+          partial: 0,
         });
-        expect(spool.resident()).toBe((onDisk ? 3 : 0) + temporary.length * 3);
+        expect(spool.resident()).toBe(onDisk ? 3 : 0);
 
         // Whoever staged the blob can load it.
         for (const reader of stages) {

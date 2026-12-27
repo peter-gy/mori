@@ -19,8 +19,8 @@
  * @covers packages/@mori-compose/src/internal/rerun.ts#step 1a41af8d9d8e5c4c
  * @covers packages/@mori-compose/src/internal/rerun.ts#merge 1d7081acb6d25068
  * @covers packages/@mori-compose/src/Links.ts#make.ask 36dc20c36d693305
- * @covers packages/@mori-compose/src/Links.ts#refresh 2f3698484eb5d485
- * @covers packages/@mori-compose/src/Links.ts#upToDate 4557a22bafd570f9
+ * @covers packages/@mori-compose/src/Links.ts#refresh 48aa15a2a4edaa27
+ * @covers packages/@mori-compose/src/Links.ts#upToDate 004d26d94876f556
  * @covers packages/@mori-core/src/Notebook.ts#schedule 31ec4fc05f0ff39a
  * @bounds one link, one name, one reader cell, three source revisions, two edits, one cancellation, one failed link run
  * @omits what a read of the source does, which `LinkCommit` checks, and a request that the

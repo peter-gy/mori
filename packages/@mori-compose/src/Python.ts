@@ -1,19 +1,16 @@
 /**
- * The generated Python of the import and export cells a composite writes into its
- * Python projections.
+ * The generated Python a composite writes and runs: the import cells of its Python
+ * projections, and the code that writes out a value somebody reads.
  *
- * Each form is standard-library code whose first line names it, `# mori.load("x")` or
- * `# mori.export("x")`, so marimo analyzes and runs it as an ordinary cell and the
- * composite recognizes it by that line. Names that start with `_` stay private to a
- * marimo cell, so an export defines nothing and an import defines only its name.
+ * An import is standard-library code whose first line names it, `# mori.load("x")`, so
+ * marimo analyzes and runs it as an ordinary cell and the composite recognizes it by that
+ * line. Names that start with `_` stay private to a marimo cell, so it defines only its
+ * name.
  *
- * An export streams the value as JSON through `_mori_json`, the checker of the JSON
- * contract `@mori/core/Transfer` defines, into a fresh `.part` file of the child's
- * incoming directory with an exclusive, no-follow create. It hashes the bytes as it
- * writes them, stops at the transfer limit or at the end of the room the spool reserved
- * in `room.json` for the attempt, whichever comes first, leaves what it did not write
- * there for the next export, and shows the receipt as `application/json` media through
- * `_mime_`. An import opens the installed blob
+ * Stock marimo has no operation that reads a value, so {@link exporting} is code that a
+ * scratch run executes. It streams the value as JSON through `_mori_json`, the checker of
+ * the JSON contract `@mori/core/Transfer` defines, into the file the spool made for it, and
+ * fails where the room of that file ends. An import opens the installed blob
  * without following a link, requires a regular file the user owns whose bytes match
  * the digest, and decodes it. A table arrives as an Arrow IPC stream, which the import
  * reads with pyarrow and turns into a list of dicts under `records-v2`: dates and
@@ -26,6 +23,7 @@
  * @module
  */
 import type * as Engines from "./internal/engines.ts";
+import type * as Spool from "./Spool.ts";
 
 /** Python's reserved words, which no binding can take. */
 const keywords = new Set([
@@ -70,17 +68,15 @@ const literal = (value: string) => JSON.stringify(value);
 
 const handlePattern = /^sha256-([0-9a-f]{64})\.(json|arrow)$/;
 
-/** Where the forms of one child read and write blobs. */
+/** Where the imports of a child find blobs. */
 export interface Files {
-  /** The directory the child's exports write their `.part` files into. */
-  readonly incoming: string;
   /** The installed blob a digest names. */
   readonly path: (digest: string) => string;
   /** The most bytes one value may take. */
   readonly limit: number;
 }
 
-/** The checker of the JSON contract, as private helpers of the cell. */
+/** The checker of the JSON contract, as private helpers. */
 const checker = `def _mori_json(value, path, depth=0):
     if depth > 64:
         raise ValueError(f"{path} nests more than 64 levels deep; a cycle cannot cross engines")
@@ -107,64 +103,30 @@ const checker = `def _mori_json(value, path, depth=0):
         return checked
     raise ValueError(f"{path} is a {type(value).__name__}, which JSON cannot carry; convert it to a dict, list, str, number, bool, or None")`;
 
-/** An export of `name` that writes into `files`. */
-function exportCode(name: string, files: Files) {
-  return `# mori.export(${literal(name)})
-import hashlib as _hashlib
+/** The code that writes the value of `name` into `file`. */
+export const exporting = (name: string, file: Spool.Export) =>
+  `# mori reads ${name}
 import json as _json
 import math as _math
 import os as _os
-import secrets as _secrets
 
 
 ${checker}
 
 
-class _Receipt:
-    def __init__(self, receipt):
-        self._receipt = receipt
-
-    def _mime_(self):
-        return ("application/json", _json.dumps(self._receipt))
-
-
-def _room(incoming):
-    try:
-        with _os.fdopen(_os.open(_os.path.join(incoming, "room.json"), _os.O_RDONLY | _os.O_NOFOLLOW), "rb") as held:
-            return _json.loads(held.read())
-    except (OSError, ValueError):
-        return {"bytes": 0, "budget": None}
-
-
-def _export(value, name, incoming, limit):
-    room = _room(incoming)
-    file = _secrets.token_hex(16) + ".part"
-    flags = _os.O_WRONLY | _os.O_CREAT | _os.O_EXCL | _os.O_NOFOLLOW
-    digest = _hashlib.sha256()
-    written = 0
+def _export(value, name, path, room, full):
     encoder = _json.JSONEncoder(allow_nan=False, separators=(",", ":"))
-    try:
-        with _os.fdopen(_os.open(_os.path.join(incoming, file), flags, 0o600), "wb") as out:
-            for chunk in encoder.iterencode(_mori_json(value, name)):
-                data = chunk.encode()
-                if written + len(data) > limit:
-                    raise ValueError(f"{name} is over the {limit}-byte transfer limit")
-                if written + len(data) > room["bytes"]:
-                    raise ValueError(f"The spool's {room['budget']}-byte budget has room for {room['bytes']} more bytes, and {name} takes more")
-                digest.update(data)
-                out.write(data)
-                written += len(data)
-    finally:
-        # A partial file stays until the attempt settles, so its bytes stay out of the room.
-        if written > 0:
-            with _os.fdopen(_os.open(_os.path.join(incoming, "room.json"), _os.O_WRONLY | _os.O_TRUNC | _os.O_NOFOLLOW), "w") as held:
-                held.write(_json.dumps({**room, "bytes": room["bytes"] - written}))
-    return _Receipt({"mori": "receipt", "version": 1, "name": name, "encoding": "json", "file": file, "bytes": written, "sha256": digest.hexdigest()})
+    with _os.fdopen(_os.open(path, _os.O_WRONLY | _os.O_NOFOLLOW), "wb") as out:
+        for chunk in encoder.iterencode(_mori_json(value, name)):
+            data = chunk.encode()
+            room -= len(data)
+            if room < 0:
+                raise ValueError(full)
+            out.write(data)
 
 
-_export(${name}, ${literal(name)}, ${literal(files.incoming)}, ${files.limit})
+_export(${name}, ${literal(name)}, ${literal(file.path)}, ${file.room}, ${literal(file.full(name))})
 `;
-}
 
 /** Reads an installed blob without following a link and checks it against its digest. */
 const reader = `def _read(path, digest, handle):
@@ -294,38 +256,36 @@ ${name} = _json.loads(_read(${args}).decode("utf-8"), parse_constant=_refuse)
 `;
 }
 
-/** A form that fails with `message` if it ever runs, and still defines what it names. */
-function failing(form: "load" | "export", name: string, message: string) {
-  const line = `# mori.${form}(${literal(name)})\nraise RuntimeError(${literal(message)})\n`;
+/** An import that fails with `message` if it ever runs, and still defines its name. */
+const failing = (name: string, message: string) =>
+  `# mori.load(${literal(name)})\nraise RuntimeError(${literal(message)})\n${name} = None\n`;
 
-  return form === "load" ? `${line}${name} = None\n` : line;
-}
-
-const noSpool =
-  "spool-unavailable: this Python engine was given no spool, so it moves no values";
+const unstaged = (name: string) =>
+  failing(name, `mori has not transferred \`${name}\` to \`python\``);
 
 /** The forms without a spool, which analysis projections use. */
 export const forms: Engines.Forms = {
   accepts: (name) => /^[A-Za-z][A-Za-z0-9_]*$/.test(name) && !keywords.has(name),
   load: (name, handle) =>
     handle === null
-      ? failing("load", name, `mori has not transferred \`${name}\` to \`python\``)
-      : failing("load", name, noSpool),
-  export: (name) => failing("export", name, noSpool),
-  isForm: (body) => /^# mori\.(?:load|export)\("/.test(body),
+      ? unstaged(name)
+      : failing(
+          name,
+          "spool-unavailable: this Python engine was given no spool, so it moves no values",
+        ),
+  isForm: (body) => body.startsWith("# mori.load("),
   declares: () => [],
 };
 
-/** The forms of one child, which read and write the blobs `files` places. */
-export const bound = (files: Files): Pick<Engines.Forms, "load" | "export"> => ({
+/** The forms of one child, whose imports read the blobs `files` places. */
+export const bound = (files: Files): Pick<Engines.Forms, "load"> => ({
   load: (name, handle) => {
     const matched = handle === null ? null : handlePattern.exec(handle);
     const digest = matched?.[1];
     const encoding = matched?.[2];
 
     return digest === undefined || encoding === undefined
-      ? forms.load(name, null)
+      ? unstaged(name)
       : loadCode(name, digest, encoding, files);
   },
-  export: (name) => exportCode(name, files),
 });

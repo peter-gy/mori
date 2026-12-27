@@ -206,7 +206,7 @@ export const Transfer = Schema.Struct({
   }),
   capture_ms: Schema.NullOr(Schema.Number).annotateKey({
     description:
-      "How long the producer's export or the link's read took, or null when unknown.",
+      "How long reading the value from its engine or source took, or null when unknown.",
   }),
   materialize_ms: Schema.NullOr(Schema.Number).annotateKey({
     description:

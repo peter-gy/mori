@@ -35,6 +35,8 @@ import * as Value from "@mori/core/Value";
 import { Data, Deferred, Duration, Effect, Exit, Predicate, Schema } from "effect";
 import * as Waits from "./internal/waits.ts";
 import * as Python from "./Python.ts";
+import * as Scratch from "./Scratch.ts";
+import { same } from "./Scratch.ts";
 import type * as Spool from "./Spool.ts";
 
 /**
@@ -908,7 +910,7 @@ export interface Sample {
   readonly source_revision: Protocol.Revision;
   readonly generation: string;
   readonly variable: VariableOutput;
-  /** How long the read or the scratch run took. */
+  /** How long the read or the scratch run took, without the disk that keeps it. */
   readonly ms: number;
 }
 
@@ -937,11 +939,23 @@ export const take = (
     "Source.read",
     reader,
     () => `answer the read of ${name}`,
-    binding.read === "sampler"
-      ? scratch(binding, name, spool, owner)
-      : read(binding, name, local, spool, owner),
+    Effect.gen(function* () {
+      const began = Date.now();
+      const { chunks, encoding, ...sampled } = yield* binding.read === "sampler"
+        ? scratch(binding, name, spool)
+        : read(binding, name);
+      const ms = Date.now() - began;
+      const blob = yield* spool
+        .keep(owner, local, { chunks, encoding, capturedAt: sampled.captured_at })
+        .pipe(Effect.mapError(failed));
+
+      return { ...sampled, blob, ms };
+    }),
   );
 };
+
+/** The bytes of a sample, and where they came from. */
+type Taken = Pick<Value.Capture, "chunks" | "encoding"> & Omit<Sample, "blob" | "ms">;
 
 /** Why a link can't read `name` yet, naming the source notebook to run. */
 const unbound = (binding: Binding, name: string) => {
@@ -951,49 +965,18 @@ const unbound = (binding: Binding, name: string) => {
   );
 };
 
-/** Reads a revision and verifies the source's immutable response before installing it. */
-function read(
+/** Reads a revision and verifies the source's immutable response. */
+const read = (binding: Binding, name: string): Effect.Effect<Taken, SourceError> =>
+  Effect.tryPromise({
+    try: (signal) => fetchValue(binding, name, signal),
+    catch: (error) => (error instanceof SourceError ? error : failed(error)),
+  });
+
+async function fetchValue(
   binding: Binding,
   name: string,
-  local: string,
-  spool: Spool.Spool,
-  owner: string,
-): Effect.Effect<Sample, SourceError> {
-  return Effect.gen(function* () {
-    const began = Date.now();
-    const sampled = yield* Effect.tryPromise({
-      try: (signal) => fetchValue(binding, name, signal),
-      catch: (error) => (error instanceof SourceError ? error : failed(error)),
-    });
-    const target = { notebookId: "link-" + crypto.randomUUID(), name: local };
-    const capture =
-      sampled.encoding === "arrow"
-        ? spool.engine.captureTable?.({ ...target, chunks: sampled.chunks })
-        : spool.engine.capture({
-            ...target,
-            json: Buffer.concat(sampled.chunks).toString("utf8"),
-          });
-    if (!capture) {
-      return yield* Effect.fail(unavailable("The spool cannot import this encoding"));
-    }
-    const blob = yield* capture.pipe(
-      Effect.flatMap((media) => spool.adopt(target.notebookId, local, media, owner)),
-      Effect.ensuring(spool.settle(target.notebookId)),
-      Effect.mapError(failed),
-    );
-    return {
-      blob,
-      capture: sampled.capture,
-      captured_at: sampled.captured_at,
-      source_revision: sampled.source_revision,
-      generation: sampled.generation,
-      variable: sampled.variable,
-      ms: Date.now() - began,
-    };
-  });
-}
-
-async function fetchValue(binding: Binding, name: string, signal: AbortSignal) {
+  signal: AbortSignal,
+): Promise<Taken> {
   const v = variable(binding, name);
   const generation = binding.session.state.runtime?.id;
   if (!v || !generation) {
@@ -1088,30 +1071,18 @@ async function fetchValue(binding: Binding, name: string, signal: AbortSignal) {
   }
 }
 
-/** Whether both are known and name one revision. */
-export const same = (
-  a: { readonly execution_id: string; readonly update: number } | undefined,
-  b: { readonly execution_id: string; readonly update: number } | undefined,
-) =>
-  a !== undefined &&
-  b !== undefined &&
-  a.execution_id === b.execution_id &&
-  a.update === b.update;
-
 /**
- * Samples `name` on a stock marimo source by running generated export code there as a
- * scratch run, and adopts the receipt it shows.
+ * Samples `name` on a stock marimo source by running generated code there as a scratch
+ * run, which writes the value into a file.
  */
 function scratch(
   binding: Binding,
   name: string,
   spool: Spool.Spool,
-  owner: string,
-): Effect.Effect<Sample, SourceError> {
+): Effect.Effect<Taken, SourceError> {
   const session = binding.session;
 
   return Effect.gen(function* () {
-    const began = Date.now();
     const generation = session.state.runtime?.id;
     if (!generation || variable(binding, name) === undefined) {
       return yield* Effect.fail(unbound(binding, name));
@@ -1119,111 +1090,73 @@ function scratch(
     if (!Python.forms.accepts(name)) {
       return yield* Effect.fail(unavailable(`${name} is not a Python name`));
     }
-    const { notebookId, incoming } = yield* spool.sampleDirectory;
-    const code = Python.bound({
-      incoming,
-      path: spool.files.path,
-      limit: spool.engine.limit,
-    }).export(name);
-    // The revision the stream shows when each scratch execution starts, by run. The
-    // stream can deliver the start before the submission answers with the run.
-    const starts = new Map<string, VariableOutput | undefined>();
-    const watch = () => {
-      for (const execution of session.state.executions.values()) {
-        if (
-          execution.cell_id === null &&
-          execution.run_id !== null &&
-          execution.state.status !== "queued" &&
-          !starts.has(execution.run_id)
-        ) {
-          // A connection that dropped can show the execution only once it completed,
-          // when the source may already have bound the name again.
-          starts.set(
-            execution.run_id,
-            execution.state.status === "running" ? variable(binding, name) : undefined,
-          );
-        }
-      }
+    const place: Scratch.Place<SourceError> = {
+      executions: () =>
+        session.state.executions.values().filter(({ cell_id: cell }) => cell === null),
+      revision: () => variable(binding, name)?.revision,
+      watch: (changed) => session.subscribe(changed),
+      until: (test) => until(binding, test),
+      submit: (code) =>
+        Effect.gen(function* () {
+          const submitted = yield* Effect.tryPromise({
+            try: (signal) => session.client.execute({ code, signal }),
+            catch: failed,
+          });
+
+          return submitted.ok
+            ? submitted.data.id
+            : yield* Effect.fail(
+                unavailable(
+                  "The source refused the sampler's scratch run: " +
+                    submitted.problem.title,
+                ),
+              );
+        }),
     };
-    const unwatch = session.subscribe(watch);
-    const result = yield* Effect.gen(function* () {
-      watch();
-      const submitted = yield* Effect.tryPromise({
-        try: (signal) => session.client.execute({ code, signal }),
-        catch: failed,
-      });
-      if (!submitted.ok) {
-        return yield* Effect.fail(
-          unavailable(
-            "The source refused the sampler's scratch run: " + submitted.problem.title,
-          ),
-        );
-      }
-      const run = submitted.data.id;
-      yield* until(binding, completed(run));
-      const execution = [...session.state.executions.values()].find(
-        (candidate) => candidate.run_id === run && candidate.cell_id === null,
+    const answer = yield* Scratch.read(place, name, yield* spool.files.export).pipe(
+      Effect.catchTag("@mori/core/TransferError", (error) =>
+        Effect.fail(failed(error)),
+      ),
+    );
+    const now = variable(binding, name);
+
+    if (answer._tag === "Refused") {
+      return yield* Effect.fail(
+        unavailable("The sampler's scratch run failed: " + answer.message),
       );
-      const at = starts.get(run);
-      const now = variable(binding, name);
-      if (
-        execution?.state.status !== "completed" ||
-        execution.state.outcome.kind !== "succeeded"
-      ) {
-        const outcome =
-          execution?.state.status === "completed" ? execution.state.outcome : undefined;
-        return yield* Effect.fail(
-          unavailable(
-            outcome?.kind === "failed"
-              ? "The sampler's scratch run failed: " + outcome.error.message
-              : "The sampler's scratch run did not succeed",
-          ),
-        );
-      }
-      if (
-        session.state.runtime?.id !== generation ||
-        at === undefined ||
-        !same(at.revision, now?.revision)
-      ) {
-        return yield* Effect.fail(
-          new SourceError({
-            kind: "moved",
-            message: "Source revision changed during sampling",
-            tried: at && { name, revision: at.revision },
-          }),
-        );
-      }
-      const output = [...session.state.outputs.values()].find(
-        (item) => item.execution_id === execution.id,
+    }
+    if (answer._tag === "Stopped") {
+      return yield* Effect.fail(
+        unavailable("The sampler's scratch run did not succeed"),
       );
-      if (output?.media === undefined || output.media === null) {
-        return yield* Effect.fail(
-          unavailable("The sampler's scratch run showed no receipt"),
-        );
-      }
-      return {
-        media: output.media,
-        variable: at,
-        captured_at: Schemas.Timestamp.make(
-          execution.state.started_at ?? new Date().toISOString(),
-        ),
-      };
-    }).pipe(Effect.ensuring(Effect.sync(unwatch)));
-    // The export names the source's variable in its receipt.
-    const blob = yield* spool
-      .adopt(notebookId, name, result.media, owner)
-      .pipe(Effect.mapError(failed));
+    }
+    if (
+      answer._tag === "Moved" ||
+      now === undefined ||
+      session.state.runtime?.id !== generation
+    ) {
+      const from = answer._tag === "Moved" ? answer.from : answer.revision;
+
+      return yield* Effect.fail(
+        new SourceError({
+          kind: "moved",
+          message: "Source revision changed during sampling",
+          tried: from && { name, revision: from },
+        }),
+      );
+    }
+
     return {
-      blob,
+      chunks: answer.value.chunks,
+      encoding: answer.value.encoding,
       capture: "sample" as const,
-      captured_at: result.captured_at,
+      captured_at: Schemas.Timestamp.make(answer.at ?? new Date().toISOString()),
       source_revision: Schemas.Revision.make({
-        execution_id: Schemas.ExecutionId.make(result.variable.revision.execution_id),
-        update: result.variable.revision.update,
+        execution_id: Schemas.ExecutionId.make(answer.revision.execution_id),
+        update: answer.revision.update,
       }),
       generation,
-      variable: result.variable,
-      ms: Date.now() - began,
+      variable: now,
     };
   }).pipe(Effect.scoped);
 }

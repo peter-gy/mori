@@ -522,7 +522,7 @@ export const open = Effect.fnUntraced(function* (access: Access, place: Cells.Pl
       }
       // A cell that is a transfer never gets here, only scratch code does.
       if (cell.form !== null) {
-        return refused("Scratch code cannot run mori.load or mori.export");
+        return refused("Scratch code cannot run mori.load");
       }
       if (cell.markdown !== null) {
         return {
@@ -560,51 +560,22 @@ export const open = Effect.fnUntraced(function* (access: Access, place: Cells.Pl
         : refused("The value is not JSON");
     };
 
-    /** Serializes a list of objects as a table, and any other value as JSON. */
-    const store = (name: string, limit: number): Cells.Result => {
-      const value = values.get(name);
-      const stored = { status: "succeeded", output: null, variables: [] } as const;
-
-      if (value === undefined) {
-        return refused(name + " is not bound in hurl");
-      }
-      if (Rows.isRecordArray(value)) {
-        try {
-          return { ...stored, arrow: Table.records(Table.widened(value)).chunks };
-        } catch (error) {
-          return refused(String(error));
-        }
-      }
-      const encoded = Transfer.encode(value, limit);
-
-      return Result.isFailure(encoded)
-        ? refused(encoded.failure)
-        : { ...stored, json: encoded.success };
-    };
-
     const session: Cells.Session<Analysis.Cell> = {
       version: "Hurl " + version,
       run: (execution) => run(execution).pipe(Effect.map(done), provided),
       load: ({ name, text }) => Effect.sync(() => done(load(name, text))),
-      export: ({ name, limit }) => Effect.sync(() => done(store(name, limit))),
       forget: (names) =>
         Effect.sync(() => names.forEach((name) => values.delete(name))),
       read: (name, _revision, accept) =>
-        Effect.try({
-          try: () => {
-            const value = values.get(name);
+        Effect.sync(() => {
+          const value = values.get(name);
 
-            return value === undefined
-              ? null
-              : Table.sample(
-                  Rows.isRecordArray(value) ? Table.widened(value) : value,
-                  accept,
-                );
-          },
-          catch: (error) =>
-            new Backend.BackendError({
-              message: error instanceof Error ? error.message : String(error),
-            }),
+          return value === undefined
+            ? null
+            : Table.sample(
+                Rows.isRecordArray(value) ? Table.widened(value) : value,
+                accept,
+              );
         }),
     };
 

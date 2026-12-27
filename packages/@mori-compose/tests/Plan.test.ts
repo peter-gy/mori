@@ -23,8 +23,8 @@ interface Shape {
   readonly recreated?: ReadonlyArray<string>;
   /** What each cell read that the last run skipped, which can be more than it reads now. */
   readonly skipped?: Readonly<Record<string, ReadonlyArray<string>>>;
-  /** Whether results are captured, and whether engines hold the bridges of them. */
-  readonly captured?: boolean;
+  /** Whether the values of results can be read, and whether engines hold the bridges of them. */
+  readonly readable?: boolean;
   readonly loaded?: boolean;
 }
 
@@ -138,14 +138,14 @@ function plan(
     state: {
       latest,
       revision: (name) => (results.includes(name) ? revision(name) : undefined),
-      captured: () => shape.captured ?? true,
+      readable: () => shape.readable ?? true,
       loaded: () => shape.loaded ?? true,
       runtimeId: "rt",
     },
   });
 }
 
-/** Whether results are captured, and whether engines hold the bridges of them. */
+/** Whether the values of results can be read, and whether engines hold their bridges. */
 const holdings = [
   [true, true],
   [true, false],
@@ -287,7 +287,7 @@ describe("a run's plan", () => {
               }
               // One hold is lost without the other only where no cell is manual, which
               // halves the plans.
-              for (const [captured, loaded] of holdings.filter(
+              for (const [readable, loaded] of holdings.filter(
                 ([one, other]) => one === other || manualCells.length === 0,
               )) {
                 const shape = {
@@ -300,7 +300,7 @@ describe("a run's plan", () => {
                   },
                   manual: manualCells,
                   results,
-                  captured,
+                  readable,
                   loaded,
                 };
 
@@ -379,15 +379,15 @@ describe("a run's plan", () => {
                         ([id, on]) =>
                           manual.includes(on) &&
                           above(id).includes(on) &&
-                          !(captured && loaded && current.has(on)),
+                          !(readable && loaded && current.has(on)),
                       ),
                       "holds every cell an engine reruns": cells.every(
                         (id) => skipped.includes(id) || complete(id),
                       ),
-                      "reads only captured values of other engines": cells.every(
+                      "reads only values of other engines that are there": cells.every(
                         (id) =>
                           skipped.includes(id) ||
-                          captured ||
+                          readable ||
                           parentsOf(id).every(
                             (parent) =>
                               engineOf(parent) === engineOf(id) ||

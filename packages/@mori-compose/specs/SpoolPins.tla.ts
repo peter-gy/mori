@@ -1,23 +1,28 @@
 /**
- * One blob on the spool that two notebooks of a composite host captured, from the export
- * that wrote it to the last notebook that lets go of it.
+ * One blob on the spool that two notebooks of a composite host hold, from the read that
+ * brought it to the last notebook that lets go of it.
  *
  * Equal bytes share one file, which lives while a result or a running attempt pins it.
- * Captures, adoptions, stagings, releases and settlements each take a turn, and anything
+ * Keeping a value, stagings, releases and settlements each take a turn, and anything
  * can come between two turns, such as the deletion of either notebook. A cell relies on
  * reading what its run staged, and a person who deletes a notebook relies on its data
  * leaving the disk.
  *
  * @covers packages/@mori-compose/src/Spool.ts#unpin 8bf8d9d33dcea4d5
- * @covers packages/@mori-compose/src/Spool.ts#adopt 82a8eabd11c79baa
- * @covers packages/@mori-compose/src/Spool.ts#capture f3e3b04e27f595c4
- * @covers packages/@mori-compose/src/Results.ts#clear 2a315f6c79cc098e
+ * @covers packages/@mori-compose/src/Spool.ts#keep f9c96e8f880a9881
+ * @covers packages/@mori-compose/src/Spool.ts#serial 37e63235230e331a
+ * @covers packages/@mori-compose/src/Coordinator.ts#make.trim 1fd0943702ae1bba
+ * @covers packages/@mori-compose/src/Results.ts#supersede 4b09f59a7b20317d
+ * @covers packages/@mori-compose/src/Coordinator.ts#make.take 6a8f8a10f9dd3885
+ * @covers packages/@mori-compose/src/Results.ts#clear f4c5bad5863b60e1
  * @covers packages/@mori-compose/src/Results.ts#forget 993c45da8b8bc6a3
- * @bounds two notebooks that capture equal bytes, two attempts each
+ * @bounds two notebooks that hold equal values, two attempts each
  * @omits deletions the disk refuses, which every later turn tries again, a host that dies,
  * whose whole directory the next host removes, and the budget
  * @mutation releasesForAll pinnedBlobIsOnDisk a release removes the file although another owner pins it
- * @mutation pinsLater pinnedBlobIsOnDisk an adoption pins the blob in a turn after the one that installed it
+ * @mutation pinsLater pinnedBlobIsOnDisk keeping a value pins the blob in the turn that installs it
+ * @mutation overtakes deletedNotebookLeavesNothing a release waits for the turns that were asked for before it
+ * @mutation trimsChosen chosenBlobIsOnDisk a newer value releases the older one that a segment chose and has yet to stage
  * @mutation keepsUnpinned unpinnedBlobIsGone the last release leaves the file
  * @mutation keepsResults deletedNotebookLeavesNothing a deleted notebook never releases its results
  * @mutation keepsAttempts deletedNotebookLeavesNothing a deleted notebook never settles its running attempt
@@ -27,6 +32,8 @@ const variant = "none" as
   | "none"
   | "releasesForAll"
   | "pinsLater"
+  | "overtakes"
+  | "trimsChosen"
   | "keepsUnpinned"
   | "keepsResults"
   | "keepsAttempts";
@@ -38,9 +45,11 @@ const notebooks: ReadonlyArray<Notebook> = ["n1", "n2"];
 let onDisk = false;
 const results = new Set<Notebook>();
 const stages = new Set<Notebook>();
-// The temporary file an export of a notebook wrote and nobody adopted yet.
-const temporary = new Set<Notebook>();
-// The notebooks whose adoption installed the file and has yet to pin it.
+// The notebooks with a segment that chose the blob and has yet to stage it.
+const chosen = new Set<Notebook>();
+// The notebooks that asked the spool to keep a value they read, before its turn came.
+const asked = new Set<Notebook>();
+// The notebooks that installed the file and have yet to pin it.
 const pinning = new Set<Notebook>();
 const attempts = new Map<Notebook, number>([
   ["n1", 0],
@@ -64,6 +73,14 @@ const letGo = () => {
   }
 };
 
+/** evaluate(): a segment chooses what its cells read, before its engine is open. */
+export const chooses = (notebook: Notebook) => {
+  if (!isOpen(notebook) || running.has(notebook) || !results.has(notebook)) {
+    return;
+  }
+  chosen.add(notebook);
+};
+
 /** An admitted attempt stages the blob when a result of the notebook holds it. */
 export const begins = (notebook: Notebook) => {
   const count = attempts.get(notebook) ?? 0;
@@ -71,26 +88,31 @@ export const begins = (notebook: Notebook) => {
     return;
   }
   attempts.set(notebook, count + 1);
+  pinsNow(notebook);
   running.add(notebook);
   if (results.has(notebook)) {
     stages.add(notebook);
   }
+  chosen.delete(notebook);
 };
 
-/** capture(): an export of the attempt writes its temporary file. */
-export const captures = (notebook: Notebook) => {
-  if (!isOpen(notebook) || !running.has(notebook) || temporary.has(notebook)) {
+/** take(): a run read a value from its engine and asks the spool to keep it. */
+export const asks = (notebook: Notebook) => {
+  if (!isOpen(notebook) || asked.has(notebook) || results.has(notebook)) {
     return;
   }
-  temporary.add(notebook);
+  pinsNow(notebook);
+  asked.add(notebook);
 };
 
-/** adopt(): one turn installs the file and pins it for the result. */
-export const adopts = (notebook: Notebook) => {
-  if (!isOpen(notebook) || !temporary.has(notebook)) {
+/**
+ * keep(): one turn installs the file and pins it for the result. It comes although the run
+ * was cancelled or its notebook is on its way out meanwhile.
+ */
+export const keeps = (notebook: Notebook) => {
+  if (!asked.delete(notebook)) {
     return;
   }
-  temporary.delete(notebook);
   onDisk = true;
   if (variant === "pinsLater") {
     pinning.add(notebook);
@@ -99,7 +121,7 @@ export const adopts = (notebook: Notebook) => {
   }
 };
 
-/** Only the mutation that splits an adoption gets here. */
+/** Only the mutation that splits the turn gets here. */
 const pinsNow = (notebook: Notebook) => {
   if (pinning.delete(notebook)) {
     results.add(notebook);
@@ -107,8 +129,8 @@ const pinsNow = (notebook: Notebook) => {
 };
 
 const settle = (notebook: Notebook) => {
+  chosen.delete(notebook);
   running.delete(notebook);
-  temporary.delete(notebook);
   if (stages.delete(notebook)) {
     letGo();
   }
@@ -129,9 +151,20 @@ const release = (notebook: Notebook) => {
   }
 };
 
-/** forget(): retention releases the run whose result holds the blob. */
+/** trim(): a newer value of the name was kept, which releases this older one. */
+export const trims = (notebook: Notebook) => {
+  if (!isOpen(notebook) || (chosen.has(notebook) && variant !== "trimsChosen")) {
+    return;
+  }
+  release(notebook);
+};
+
+/**
+ * forget(): retention releases the run whose result holds the blob. A name that a segment
+ * under way reads holds a revision of that run, which keeps it.
+ */
 export const forgets = (notebook: Notebook) => {
-  if (!isOpen(notebook) || !results.has(notebook)) {
+  if (!isOpen(notebook) || !results.has(notebook) || chosen.has(notebook)) {
     return;
   }
   release(notebook);
@@ -154,6 +187,10 @@ export const closes = (notebook: Notebook) => {
       settle(notebook);
     }
   } else if (at === "clearing") {
+    // Turns run in the order they were asked for, so the release comes last.
+    if (asked.has(notebook) && variant !== "overtakes") {
+      return;
+    }
     phase.set(notebook, "deleted");
     if (variant !== "keepsResults") {
       release(notebook);
@@ -166,7 +203,6 @@ export const observe = () => ({
   onDisk,
   results: notebooks.filter((notebook) => results.has(notebook)),
   stages: notebooks.filter((notebook) => stages.has(notebook)),
-  temporary: notebooks.filter((notebook) => temporary.has(notebook)),
   running: notebooks.filter((notebook) => running.has(notebook)),
   open: notebooks.filter(isOpen),
 });
@@ -177,16 +213,19 @@ export const observe = () => ({
 export const pinnedBlobIsOnDisk = () =>
   onDisk || (results.size === 0 && stages.size === 0);
 
+/** What a segment chose is there when it stages it. */
+export const chosenBlobIsOnDisk = () => onDisk || chosen.size === 0;
+
 /** A blob nothing pins leaves the disk with the turn that released it. */
 export const unpinnedBlobIsGone = () =>
   !onDisk || results.size > 0 || stages.size > 0 || pinning.size > 0;
 
-/** A deleted notebook pins nothing, and its exports leave no temporary file. */
+/** A deleted notebook pins nothing. */
 export const deletedNotebookLeavesNothing = () =>
   notebooks.every(
     (notebook) =>
       phase.get(notebook) !== "deleted" ||
-      (!results.has(notebook) && !stages.has(notebook) && !temporary.has(notebook)),
+      (!results.has(notebook) && !stages.has(notebook)),
   );
 
 export const stops = () => {

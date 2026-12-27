@@ -7,17 +7,17 @@
  * notebook then declines a run for the document before the edit, also when a second edit
  * brought the same content back, since it compares versions.
  *
- * A reader in another engine reads what the cell of the value exported as the run began. A
- * commit between the two changes the value and exports nothing, so the reader takes the
- * export of the earlier value, shows outdated, and runs again.
+ * A run reads the value for its cells of other engines before they begin. A commit after
+ * that changes the value, so the reader gets the earlier one, shows outdated, and runs
+ * again.
  *
  * The notebook takes one command at a time, so what a commit waits for holds up the stop
  * after it. Everything else the coordinator does here is fair, and so is an analysis,
  * unless the engine hangs.
  *
  * @covers packages/@mori-compose/src/Coordinator.ts#make.rerun 5b88d540e8d2e53e
- * @covers packages/@mori-compose/src/Coordinator.ts#make.backend a30bd45937f7b9fa
- * @covers packages/@mori-compose/src/Coordinator.ts#newestCapture e0d431cf4fbee27f
+ * @covers packages/@mori-compose/src/Coordinator.ts#make.backend 6a20ee35d3a882e5
+ * @covers packages/@mori-compose/src/Coordinator.ts#newest 43c2ecab13ae4ac3
  * @bounds two commits, two edits of which the second undoes the first, one engine that hangs from any step on, an edited document whose analysis fails from any step on, one stop
  * @omits which cells read the value, because a run of all of them stands for each
  * @omits a commit the engine refuses, which changes nothing
@@ -26,7 +26,7 @@
  * @mutation comparesContent readersCatchUp a declined run is noticed by the version of the document
  * @mutation forgetsFailed readersCatchUp an analysis that succeeds after a failed one asks for the run
  * @mutation asksTwice oneLooksAtATime a commit finds the fiber that already looks for the readers
- * @mutation onlyNewest commitFailsNoReader a reader finds the export of an earlier value
+ * @mutation onlyNewest commitFailsNoReader a reader finds the value that its run read before a commit
  * @module
  */
 const variant = "none" as
@@ -50,8 +50,8 @@ let value = 0;
 let shown = 0;
 // Whether a run of the readers is queued, which reads the value as it begins.
 let queued = false;
-// The value the run under way exported, which its readers in other engines wait for.
-let exported: number | "none" = "none";
+// The value that the run under way read, for its cells in other engines.
+let taken: number | "none" = "none";
 let readerFailed = false;
 
 // Runtime.changed, and the fibers that look for readers, with the document each asked for.
@@ -181,24 +181,24 @@ export const asks = () => {
   stopsLooking();
 };
 
-/** The notebook begins the run, whose first segment exports the value there is. @fair */
+/** The notebook begins the run, which first reads the value there is. @fair */
 export const runs = () => {
-  if (!queued || exported !== "none") {
+  if (!queued || taken !== "none") {
     return;
   }
   queued = false;
-  exported = value;
+  taken = value;
 };
 
-/** evaluate: the readers' segment stages the newest export of the value. @fair */
+/** evaluate: the readers' segment stages the newest value that was read. @fair */
 export const reads = () => {
-  if (exported === "none") {
+  if (taken === "none") {
     return;
   }
-  const staged = exported === value || variant !== "onlyNewest" ? exported : "none";
+  const staged = taken === value || variant !== "onlyNewest" ? taken : "none";
   readerFailed = readerFailed || staged === "none";
   shown = staged === "none" ? shown : staged;
-  exported = "none";
+  taken = "none";
 };
 
 export const stop = () => {
@@ -215,7 +215,7 @@ export const stopTakesControl = () => {
   stopping = "answered";
   stopsLooking();
   queued = false;
-  exported = "none";
+  taken = "none";
 };
 
 // Rules
@@ -241,7 +241,7 @@ export const settles = () => {
   if (
     stopping === "answered" ||
     hangs ||
-    (looking === 0 && !queued && exported === "none" && analyzed === document)
+    (looking === 0 && !queued && taken === "none" && analyzed === document)
   ) {
     process.exit();
   }

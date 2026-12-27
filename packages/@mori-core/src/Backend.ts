@@ -453,7 +453,11 @@ export interface Backend<Prepared = void> {
         Protocol.Problems.InvalidRequestProblem | Protocol.Problems.NotFoundProblem
       >)
     | undefined;
-  /** Samples a binding while it holds the requested revision. */
+  /**
+   * Samples a binding while it holds the requested revision, and answers null once it holds
+   * another. A value that has no form outside its engine is answered with the reason. Only
+   * an engine that could not look at the value fails.
+   */
   readonly readValue?:
     | ((
         name: string,

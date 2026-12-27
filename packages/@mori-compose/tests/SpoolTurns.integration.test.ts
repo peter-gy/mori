@@ -4,8 +4,8 @@ import * as NodePath from "node:path";
 import * as NodeTimers from "node:timers/promises";
 import { Effect, Fiber } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import * as Session from "@mori/clients/Session";
 import * as Spool from "../src/Spool.ts";
-import type * as Protocol from "@mori/core/Protocol";
 import { data, document, open, until } from "./host.ts";
 
 /**
@@ -42,10 +42,10 @@ const disk = vi.hoisted(() => {
 beforeEach(disk.clear);
 afterEach(disk.clear);
 
-// An adoption reads the installed copy of a digest it already holds to verify it, so
-// holding that open stands in for a slow disk at that moment. A hold after a rename
-// stands for an adoption interrupted once the disk has its file, and a hold before an
-// unlink or a create for a slow deletion or capture.
+// Keeping a value reads the installed copy of a digest the spool already holds to verify
+// it, so holding that open stands in for a slow disk at that moment. A hold after a rename
+// stands for a value whose reader left once the disk has its file, and a hold before an
+// unlink or a create for a slow deletion or write.
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof NodeFs>();
 
@@ -85,27 +85,29 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   };
 });
 
-/** The spool's files on disk, temporary captures and installed blobs alike. */
+/** Keeps `json` for `owner`, as a value some engine answered a read with. */
+const keep = (spool: Spool.Spool, owner: string, json: string) =>
+  spool.keep(owner, "v", {
+    encoding: "json",
+    chunks: [Buffer.from(json)],
+    capturedAt: new Date().toISOString(),
+  });
+
+/** The spool's files on disk, partial writes and installed blobs alike. */
 const filesIn = async (directory: string) =>
   (await NodeFs.readdir(directory, { recursive: true })).filter(
     (name) => name.endsWith(".part") || name.endsWith(".json"),
   );
 
 describe("the spool's turns", () => {
-  it("keeps a duplicate it is adopting when its other owner is released meanwhile", async () => {
+  it("keeps a value it already has when its other owner is released meanwhile", async () => {
     const directory = await NodeFs.mkdtemp(
       NodePath.join(NodeOs.tmpdir(), "mori-spool-"),
     );
 
     try {
       const spool = await Effect.runPromise(Spool.make({ directory, budget: 6 }));
-      const capture = (notebookId: string, json: string) =>
-        Effect.runPromise(spool.engine.capture({ notebookId, name: "v", json }));
-      const adopt = (notebookId: string, media: Protocol.Media, owner: string) =>
-        Effect.runPromise(spool.adopt(notebookId, "v", media, owner));
-
-      const first = await adopt("A", await capture("A", "123"), "revision:a");
-      const duplicate = await capture("B", "123");
+      const first = await Effect.runPromise(keep(spool, "revision:a", "123"));
       const reading = Promise.withResolvers<void>();
       const resume = Promise.withResolvers<void>();
 
@@ -114,26 +116,26 @@ describe("the spool's turns", () => {
         await resume.promise;
       });
 
-      const adopted = adopt("B", duplicate, "revision:b");
+      const again = Effect.runPromise(keep(spool, "revision:b", "123"));
 
       await reading.promise;
 
-      // While the adoption verifies the installed copy, core forgets the execution
-      // that pinned it, and another notebook captures a value.
+      // While the spool verifies the installed copy, core forgets the execution that
+      // pinned it, and another notebook hands over a value.
       let released = false;
-      let captured = false;
+      let kept = false;
       const release = Effect.runPromise(spool.release("revision:a")).then(() => {
         released = true;
       });
-      const third = capture("C", "456").then(() => {
-        captured = true;
+      const third = Effect.runPromise(keep(spool, "revision:c", "456")).then(() => {
+        kept = true;
       });
 
       await NodeTimers.setTimeout(50);
-      expect([released, captured]).toEqual([false, false]);
+      expect([released, kept]).toEqual([false, false]);
       resume.resolve();
 
-      const blob = await adopted;
+      const blob = await again;
 
       await release;
       await third;
@@ -151,16 +153,13 @@ describe("the spool's turns", () => {
     }
   });
 
-  it("indexes an adoption interrupted once its file was installed, so releasing it deletes the file", async () => {
+  it("indexes a value whose reader left once its file was installed, so releasing it deletes the file", async () => {
     const directory = await NodeFs.mkdtemp(
       NodePath.join(NodeOs.tmpdir(), "mori-spool-"),
     );
 
     try {
       const spool = await Effect.runPromise(Spool.make({ directory, budget: 12 }));
-      const media = await Effect.runPromise(
-        spool.engine.capture({ notebookId: "n", name: "v", json: "123" }),
-      );
       const renamed = Promise.withResolvers<void>();
       const resume = Promise.withResolvers<void>();
 
@@ -169,12 +168,12 @@ describe("the spool's turns", () => {
         await resume.promise;
       });
 
-      const adoption = Effect.runFork(spool.adopt("n", "v", media, "a"));
+      const keeping = Effect.runFork(keep(spool, "a", "123"));
 
       await renamed.promise;
 
       // The interruption waits for the installed file to be indexed.
-      const interrupted = Effect.runPromise(Fiber.interrupt(adoption));
+      const interrupted = Effect.runPromise(Fiber.interrupt(keeping));
 
       resume.resolve();
       await interrupted;
@@ -194,10 +193,7 @@ describe("the spool's turns", () => {
 
     try {
       const spool = await Effect.runPromise(Spool.make({ directory, budget: 6 }));
-      const capture = (json: string) =>
-        Effect.runPromise(spool.engine.capture({ notebookId: "n", name: "v", json }));
-
-      await Effect.runPromise(spool.adopt("n", "v", await capture("123"), "a"));
+      await Effect.runPromise(keep(spool, "a", "123"));
 
       // The deletion fails when the blob is released and again on the next turn.
       let failures = 2;
@@ -214,12 +210,12 @@ describe("the spool's turns", () => {
 
       // The file is still on disk, so it still takes its bytes of the budget.
       expect([(await filesIn(directory)).length, spool.resident()]).toEqual([1, 3]);
-      await expect(capture("4567")).rejects.toThrow();
+      await expect(Effect.runPromise(keep(spool, "b", "4567"))).rejects.toThrow();
       expect([(await filesIn(directory)).length, spool.resident()]).toEqual([1, 3]);
 
       await Effect.runPromise(spool.release("a"));
       expect([(await filesIn(directory)).length, spool.resident()]).toEqual([0, 0]);
-      expect(await capture("4567")).toBeDefined();
+      expect(await Effect.runPromise(keep(spool, "b", "4567"))).toBeDefined();
     } finally {
       await NodeFs.rm(directory, { recursive: true, force: true });
     }
@@ -232,10 +228,7 @@ describe("the spool's turns", () => {
 
     try {
       const spool = await Effect.runPromise(Spool.make({ directory }));
-      const media = await Effect.runPromise(
-        spool.engine.capture({ notebookId: "n1", name: "x", json: "500" }),
-      );
-      await Effect.runPromise(spool.adopt("n1", "x", media, "revision:x"));
+      await Effect.runPromise(keep(spool, "revision:x", "500"));
 
       disk.set("remove", () => Promise.resolve());
       await Effect.runPromise(spool.release("revision:x"));
@@ -255,10 +248,7 @@ describe("the spool's turns", () => {
 
     try {
       const spool = await Effect.runPromise(Spool.make({ directory }));
-      const media = await Effect.runPromise(
-        spool.engine.capture({ notebookId: "n1", name: "x", json: "500" }),
-      );
-      const blob = await Effect.runPromise(spool.adopt("n1", "x", media, "revision:x"));
+      const blob = await Effect.runPromise(keep(spool, "revision:x", "500"));
 
       disk.set("open", () =>
         Promise.reject(Object.assign(new Error("EMFILE"), { code: "EMFILE" })),
@@ -277,26 +267,20 @@ describe("the spool's turns", () => {
     }
   });
 
-  it("keeps a blob an adoption installed when a release queued behind it begins", async () => {
+  it("keeps a blob it installed again when a release queued behind it begins", async () => {
     const directory = await NodeFs.mkdtemp(
       NodePath.join(NodeOs.tmpdir(), "mori-spool-"),
     );
 
     try {
       const spool = await Effect.runPromise(Spool.make({ directory, budget: 60 }));
-      const capture = () =>
-        Effect.runPromise(
-          spool.engine.capture({ notebookId: "n", name: "v", json: "123" }),
-        );
+      await Effect.runPromise(keep(spool, "first", "123"));
 
-      await Effect.runPromise(spool.adopt("n", "v", await capture(), "first"));
-
-      const duplicate = await capture();
       const entered = Promise.withResolvers<void>();
       const resume = Promise.withResolvers<void>();
 
       // The blob's deletion fails when it is released, and again when the next turn,
-      // the adoption of the same bytes, tries it, while a release waits behind it.
+      // which keeps the same bytes, tries it, while a release waits behind it.
       disk.set("remove", async () => {});
       await Effect.runPromise(spool.release("first"));
       disk.set("remove", async () => {
@@ -304,7 +288,7 @@ describe("the spool's turns", () => {
         await resume.promise;
       });
 
-      const adopting = Effect.runPromise(spool.adopt("n", "v", duplicate, "second"));
+      const keeping = Effect.runPromise(keep(spool, "second", "123"));
 
       await entered.promise;
 
@@ -312,7 +296,7 @@ describe("the spool's turns", () => {
 
       resume.resolve();
 
-      const current = await adopting;
+      const current = await keeping;
 
       await releasing;
       await Effect.runPromise(spool.stage("n", [current.digest]));
@@ -327,21 +311,15 @@ describe("the spool's turns", () => {
     }
   });
 
-  it("keeps a blob an adoption installs while an interrupted release's deletion finishes", async () => {
+  it("keeps a blob it installs while an interrupted release's deletion finishes", async () => {
     const directory = await NodeFs.mkdtemp(
       NodePath.join(NodeOs.tmpdir(), "mori-spool-"),
     );
 
     try {
       const spool = await Effect.runPromise(Spool.make({ directory, budget: 30 }));
-      const capture = () =>
-        Effect.runPromise(
-          spool.engine.capture({ notebookId: "n", name: "v", json: "123" }),
-        );
+      await Effect.runPromise(keep(spool, "first", "123"));
 
-      await Effect.runPromise(spool.adopt("n", "v", await capture(), "first"));
-
-      const duplicate = await capture();
       const entered = Promise.withResolvers<void>();
       const resume = Promise.withResolvers<void>();
 
@@ -355,22 +333,20 @@ describe("the spool's turns", () => {
       await entered.promise;
 
       const stopped = Effect.runPromise(Fiber.interrupt(releasing));
-      let adopted = false;
-      const adopting = Effect.runPromise(
-        spool.adopt("n", "v", duplicate, "second"),
-      ).then((blob) => {
-        adopted = true;
+      let kept = false;
+      const keeping = Effect.runPromise(keep(spool, "second", "123")).then((blob) => {
+        kept = true;
 
         return blob;
       });
 
-      // The deletion is under way, so the adoption waits for the release's turn to end.
+      // The deletion is under way, so keeping the value waits for the release's turn to end.
       await NodeTimers.setTimeout(100);
-      expect(adopted).toBe(false);
+      expect(kept).toBe(false);
       resume.resolve();
       await stopped;
 
-      const current = await adopting;
+      const current = await keeping;
 
       await Effect.runPromise(spool.stage("n", [current.digest]));
       expect(
@@ -384,7 +360,7 @@ describe("the spool's turns", () => {
     }
   });
 
-  it("charges a capture interrupted as it writes, and deletes its file with its notebook", async () => {
+  it("pins a value whose reader left as the disk wrote it, until its owner is released", async () => {
     const directory = await NodeFs.mkdtemp(
       NodePath.join(NodeOs.tmpdir(), "mori-spool-"),
     );
@@ -399,24 +375,22 @@ describe("the spool's turns", () => {
         await resume.promise;
       });
 
-      const writer = Effect.runFork(
-        spool.engine.capture({ notebookId: "sample", name: "v", json: "123" }),
-      );
+      const writer = Effect.runFork(keep(spool, "sample", "123"));
 
       await entered.promise;
 
       const stopped = Effect.runPromise(Fiber.interrupt(writer));
-      let settled = false;
-      const settling = Effect.runPromise(spool.settle("sample")).then(() => {
-        settled = true;
+      let released = false;
+      const releasing = Effect.runPromise(spool.release("sample")).then(() => {
+        released = true;
       });
 
-      // The file is being written, so the settlement waits for the capture's turn.
+      // The file is being written, so the release waits for that turn.
       await NodeTimers.setTimeout(100);
-      expect(settled).toBe(false);
+      expect(released).toBe(false);
       resume.resolve();
       await stopped;
-      await settling;
+      await releasing;
       expect([(await filesIn(directory)).length, spool.resident()]).toEqual([0, 0]);
     } finally {
       await NodeFs.rm(directory, { recursive: true, force: true });
@@ -425,7 +399,7 @@ describe("the spool's turns", () => {
 });
 
 describe("the spool's turns across notebooks", () => {
-  it("runs another notebook's cell that transfers nothing while a capture holds the spool", async () => {
+  it("runs another notebook's cell that transfers nothing while a value holds the spool", async () => {
     const s = await open({
       "a.mori": document({ t: "%%sql\nt = 1", n: "%%js\nconst n = t + 1;" }),
       "b.mori": document({ v: "%%sql\nSELECT 42 AS answer" }),
@@ -439,7 +413,7 @@ describe("the spool's turns across notebooks", () => {
 
       await a.start();
       await b.start();
-      // The SQL child writes `t` for the JavaScript cell, and the disk holds the file.
+      // The spool writes `t` for the JavaScript cell, and the disk holds the file.
       disk.set("create", async () => {
         entered.resolve();
         await resume.promise;
@@ -472,18 +446,46 @@ describe("the spool's turns across notebooks", () => {
     }
   }, 60_000);
 
+  it("counts how long a value took to read, without the disk that keeps it", async () => {
+    const s = await open({
+      "doc.mori": document({
+        base: "%%sql\nbase = 500",
+        total: "%%js\nconst total = base * 2;",
+      }),
+    });
+
+    try {
+      const notebook = await s.notebook("doc.mori");
+      const session = new Session.NotebookSession(
+        Session.connect({ url: s.client.url, token: "compose" }).notebook(notebook.id),
+      );
+
+      await session.ready;
+      await notebook.start();
+      disk.set("create", () => NodeTimers.setTimeout(1000));
+      await notebook.run("base");
+      const state = await session.waitFor((now) =>
+        [...now.segments.values()].some(({ inputs }) => inputs.length > 0),
+      );
+      const [input] = [...state.segments.values()].flatMap(({ inputs }) => inputs);
+
+      expect(input?.capture_ms).toBeLessThan(900);
+      session.close();
+    } finally {
+      await s.close();
+    }
+  }, 60_000);
+
   it.each([
-    ["captures a SQL value", 1, "%%sql\nbase = 500", "%%js\nconst total = base * 2;"],
+    ["a SQL value", "%%sql\nbase = 500", "%%js\nconst total = base * 2;"],
     [
-      "captures a JavaScript value",
-      1,
+      "a JavaScript value",
       "%%js\nconst base = 500;",
       '%%sql\nrow = mo.sql(f"""SELECT {base} AS v""")',
     ],
-    ["adopts a capture", 2, "%%sql\nbase = 500", "%%js\nconst total = base * 2;"],
   ])(
-    "ends a stop while the disk never answers a turn that %s",
-    async (_, nth, base, total) => {
+    "ends a stop while the disk never answers a turn that keeps %s",
+    async (_, base, total) => {
       const compose = await open({ "doc.mori": document({ base, total }) });
       const stuck = Promise.withResolvers<void>();
 
@@ -491,17 +493,10 @@ describe("the spool's turns across notebooks", () => {
         const notebook = await compose.notebook("doc.mori");
         await notebook.start();
         const reached = Promise.withResolvers<void>();
-        const hold = (left: number) => {
-          disk.set("create", () => {
-            if (left > 1) {
-              hold(left - 1);
-              return Promise.resolve();
-            }
-            reached.resolve();
-            return stuck.promise;
-          });
-        };
-        hold(nth);
+        disk.set("create", () => {
+          reached.resolve();
+          return stuck.promise;
+        });
         data(await notebook.client.run({ cells: [{ id: "base" }] }));
         await reached.promise;
 

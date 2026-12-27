@@ -3354,7 +3354,7 @@
                 "type": "null"
               }
             ],
-            "description": "How long the producer's export or the link's read took, or null when unknown."
+            "description": "How long reading the value from its engine or source took, or null when unknown."
           },
           "materialize_ms": {
             "anyOf": [

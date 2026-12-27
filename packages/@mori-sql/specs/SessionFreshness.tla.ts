@@ -22,7 +22,7 @@
  * @covers packages/@mori-sql/src/DuckDbBackend.ts#open.statement 8b2bb62620035b82
  * @covers packages/@mori-sql/src/DuckDbBackend.ts#open.guarded c447b60898f8b0f1
  * @covers packages/@mori-sql/src/DuckDbBackend.ts#open.reading 9c02d16d9464f11e
- * @covers packages/@mori-sql/src/internal/session.ts#evaluate b48a2eb367e0bbc6
+ * @covers packages/@mori-sql/src/internal/session.ts#evaluate 6c3ca912271e419f
  * @bounds one table and one reader, two changes of its rows, and one savepoint at a time
  *   in any number of transactions
  * @omits changes by other programs, which `ExternalChanges.tla.ts` describes, and what the

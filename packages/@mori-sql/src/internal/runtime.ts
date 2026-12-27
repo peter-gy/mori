@@ -186,6 +186,10 @@ const shown = (
         relation: relation && { ...relation, since_run: since },
       };
 
+/** A view that fails as it is read, or a type that cannot cross, is what the read finds. */
+const refusing = (read: Effect.Effect<Value.Capture, Backend.BackendError>) =>
+  Effect.catch(read, ({ message }) => Effect.succeed({ refused: message }));
+
 export const makeRuntime = Effect.fnUntraced(function* (
   driver: Driver,
   ctx: Backend.Context,
@@ -443,8 +447,7 @@ export const makeRuntime = Effect.fnUntraced(function* (
   }
 
   /**
-   * The document's graph, with import and export cells failing when the host has no
-   * spool for them.
+   * The document's graph, with import cells failing when the host has no spool for them.
    */
   const graphOf = (doc: Document.State) => {
     const graph = Analysis.analyzeDocument(
@@ -459,16 +462,14 @@ export const makeRuntime = Effect.fnUntraced(function* (
     }
 
     for (const cell of doc.cells.values()) {
-      const kind = Cell.parseSqlCell(cell.code).kind;
-
-      if (kind === "import" || kind === "export") {
+      if (Cell.parseSqlCell(cell.code).kind === "import") {
         graph[cell.id] = {
           ...graph[cell.id],
           diagnostics: [
             ...graph[cell.id].diagnostics,
             Analysis.diagnostic(
               cell.code,
-              "This host has no spool, so mori.load and mori.export cannot run here",
+              "This host has no spool, so mori.load cannot run here",
               "spool-unavailable",
             ),
           ],
@@ -566,46 +567,6 @@ export const makeRuntime = Effect.fnUntraced(function* (
       count: 1,
       literal,
     };
-  });
-
-  /** Captures the scalar a parameter holds, under the JSON contract. */
-  const capture = Effect.fnUntraced(function* (
-    parsed: Extract<Cell.ParsedCell, { kind: "export" }>,
-    spool: Transfer.Spool,
-  ): Effect.fn.Return<Evaluated, SqlFailure> {
-    const fail = (message: string) =>
-      new SqlFailure({ message, statement: parsed.text, kind: "transfer" });
-    const name = parsed.exported;
-    const literal = bindings.parameters.get(name);
-
-    if (literal === undefined) {
-      if (spool.captureTable && bindings.revision(name) !== null) {
-        const table = yield* driver
-          .readTable(name)
-          .pipe(Effect.mapError((error) => fail(error.message)));
-        const media = yield* spool
-          .captureTable({ notebookId: ctx.notebookId, name, chunks: table.chunks })
-          .pipe(Effect.mapError((error) => fail(error.message)));
-        return { media, count: 0 };
-      }
-      return yield* fail(
-        bindings.views().has(name)
-          ? name + " is a relation, and only scalar parameters cross engines"
-          : name + " is not bound in sql",
-      );
-    }
-
-    const json = Transfer.encode(valueOf(literal), spool.limit);
-
-    if (Result.isFailure(json)) {
-      return yield* fail(json.failure);
-    }
-
-    const media = yield* spool
-      .capture({ notebookId: ctx.notebookId, name, json: json.success })
-      .pipe(Effect.mapError((error) => fail(error.message)));
-
-    return { media, count: 0 };
   });
 
   const analyze = Effect.fnUntraced(function* (doc: Document.State) {
@@ -852,18 +813,16 @@ export const makeRuntime = Effect.fnUntraced(function* (
         signal,
         spool !== undefined && parsed.kind === "import"
           ? load(parsed, spool, session)
-          : spool !== undefined && parsed.kind === "export"
-            ? capture(parsed, spool)
-            : evaluate(driver, session, {
-                parsed,
-                binding,
-                info,
-                relation,
-                diagnostics: node.diagnostics,
-                readWrite: options.readWrite === true,
-                parameters: bindings.parameters,
-                revision: executionId,
-              }),
+          : evaluate(driver, session, {
+              parsed,
+              binding,
+              info,
+              relation,
+              diagnostics: node.diagnostics,
+              readWrite: options.readWrite === true,
+              parameters: bindings.parameters,
+              revision: executionId,
+            }),
       );
 
       const own = yield* account(!relation && info.mutating, { cell, executionId });
@@ -1253,14 +1212,16 @@ export const makeRuntime = Effect.fnUntraced(function* (
           const literal = bindings.parameters.get(name);
           if (literal) {
             return Value.accepts(accept, "json")
-              ? Effect.try({
-                  try: () => Value.json(valueOf(literal)),
-                  catch: backendError,
-                })
+              ? refusing(
+                  Effect.try({
+                    try: () => Value.json(valueOf(literal)),
+                    catch: backendError,
+                  }),
+                )
               : Effect.succeed({ encoding: "json", mode: "sample" });
           }
           return Value.accepts(accept, "arrow")
-            ? driver.readTable(name)
+            ? refusing(driver.readTable(name))
             : Effect.succeed({ encoding: "arrow", mode: "sample" });
         },
       ).pipe(permit.withPermits(1)),

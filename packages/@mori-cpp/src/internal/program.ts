@@ -750,8 +750,6 @@ function evaluate(request: typeof Messages.Run.Type): Messages.Result {
   }
 }
 
-const refused = (message: string) => failed("TransferError", message);
-
 /** Every element of a list, for a value that leaves the program. */
 const everything = 100_000_000;
 
@@ -761,32 +759,6 @@ function serialized(name: string): Result.Result<unknown, string> {
   return read === null
     ? Result.fail(`${name} is not bound in cpp`)
     : Values.portable(read);
-}
-
-function exported(request: typeof Messages.Export.Type): Messages.Result {
-  if (halted(request)) {
-    return { status: "cancelled" };
-  }
-  current = { ...request, budget: new Console.Budget() };
-  try {
-    const portable = serialized(request.name);
-
-    if (Result.isFailure(portable)) {
-      return refused(portable.failure);
-    }
-    const encoded = Table.encode(portable.success, request.limit);
-
-    return Result.isSuccess(encoded)
-      ? { status: "succeeded", output: null, variables: [], ...encoded.success }
-      : refused(encoded.failure);
-  } catch (error) {
-    if (Predicate.isTagged(error, "Stopped")) {
-      return { status: "cancelled" };
-    }
-    throw error;
-  } finally {
-    current = null;
-  }
 }
 
 /**
@@ -991,10 +963,10 @@ function sample(
     const portable = serialized(request.name);
 
     return Result.isFailure(portable)
-      ? { error: portable.failure }
+      ? { refused: portable.failure }
       : Table.sample(portable.success, request.accept);
   } catch (error) {
-    return { error: error instanceof Error ? error.message : String(error) };
+    return { refused: error instanceof Error ? error.message : String(error) };
   }
 }
 
@@ -1055,9 +1027,6 @@ port?.on("message", (message: unknown) => {
       break;
     case "run":
       done(request.trial === true ? attempt(request) : evaluate(request));
-      break;
-    case "export":
-      done(exported(request));
       break;
     case "solve":
       done(solve(request));

@@ -232,7 +232,7 @@ _TypedTable()`,
     const s = await open(
       {
         "bare.mori": document({
-          x: "x = 20 + 1\nplain = 2",
+          x: "x = 20 + 1\nplain = 2\nodd = {1}",
           y: "%%js\nconst y = x * 2;",
         }),
       },
@@ -253,19 +253,24 @@ _TypedTable()`,
         "42",
       ]);
       const values = latest(stream.state, "x").variables;
-      const exported = values.find((variable) => variable.name === "x");
+      const held = values.find((variable) => variable.name === "x");
       const plain = values.find((variable) => variable.name === "plain");
-      if (!exported || !plain) {
+      const odd = values.find((variable) => variable.name === "odd");
+      if (!held || !plain || !odd) {
         throw new Error("Missing Python bindings");
       }
-      expect(
-        await (await read(s.client.url.href, "compose", notebook.id, exported)).json(),
-      ).toBe(21);
-      const refused = await read(s.client.url.href, "compose", notebook.id, plain);
+      const answer = (variable: typeof held) =>
+        read(s.client.url.href, "compose", notebook.id, variable);
+
+      expect(await (await answer(held)).json()).toBe(21);
+      // No cell of another engine reads this one, and a client still can.
+      expect(await (await answer(plain)).json()).toBe(2);
+      const refused = await answer(odd);
       expect(refused.status).toBe(406);
       expect(await refused.json()).toMatchObject({
         encodings: [],
-        detail: expect.stringContaining("run the producer"),
+        detail:
+          "odd is a set, which JSON cannot carry; convert it to a dict, list, str, number, bool, or None",
       });
       stream.close();
     } finally {
@@ -578,18 +583,14 @@ _TypedTable()`,
 });
 
 /**
- * Runs a generated form as marimo runs a cell, with `setup` before it, and answers what
- * its last expression shows or the error it raised.
+ * Runs generated code as marimo runs a cell, with `setup` before it, and answers the error
+ * it raised, or nothing.
  */
-async function evaluate(setup: string, form: string) {
+async function evaluate(setup: string, code: string) {
   const script = [
-    "import ast, sys",
-    "tree = ast.parse(sys.stdin.read())",
-    "last = tree.body.pop()",
-    "scope = {}",
+    "import sys",
     "try:",
-    "    exec(compile(tree, 'cell', 'exec'), scope)",
-    "    print(eval(compile(ast.Expression(last.value), 'cell', 'eval'), scope)._mime_()[1])",
+    "    exec(sys.stdin.read(), {})",
     "except Exception as error:",
     "    print(error)",
   ].join("\n");
@@ -604,7 +605,7 @@ async function evaluate(setup: string, form: string) {
   const output: Array<Buffer> = [];
 
   child.stdout.on("data", (chunk: Buffer) => output.push(chunk));
-  child.stdin.end(`${setup}\n${form}`);
+  child.stdin.end(`${setup}\n${code}`);
   await new Promise((resolve) => {
     child.on("close", resolve);
   });
@@ -612,41 +613,37 @@ async function evaluate(setup: string, form: string) {
   return Buffer.concat(output).toString("utf8").trim();
 }
 
-live("the Python export form", () => {
+live("the code that reads a Python value", () => {
   it.effect(
-    "stops at the room the spool reserved, and leaves what it did not write to the next export",
+    "stops at the room the spool reserved, and gives it back",
     () =>
       Effect.gen(function* () {
         const directory = yield* Effect.promise(() =>
           NodeFs.mkdtemp(NodePath.join(NodeOs.tmpdir(), "mori-python-spool-")),
         );
-        const spool = yield* Spool.make({ directory, budget: 20, limit: 16 });
-        const incoming = yield* spool.files.incoming("py");
-        const forms = Python.bound({ incoming, path: spool.files.path, limit: 16 });
+        const spool = yield* Spool.make({ directory, budget: 14, limit: 13 });
+        const exported = (name: string, setup: string) =>
+          Effect.gen(function* () {
+            const file = yield* spool.files.export;
+            const shown = yield* Effect.promise(() =>
+              evaluate(setup, Python.exporting(name, file)),
+            );
 
-        yield* spool.stage("py", [], 2);
+            return shown === "" ? yield* file.receive : shown;
+          }).pipe(Effect.scoped);
+        const value = yield* exported("x", 'x = "aaaaaaaaaa"');
 
-        const shown = yield* Effect.promise(() =>
-          evaluate('x = "aaaaaaaaaa"', forms.export("x")),
+        if (typeof value === "string") {
+          throw new Error(value);
+        }
+        expect(Buffer.concat(value.chunks).toString()).toBe('"aaaaaaaaaa"');
+        expect(spool.resident()).toBe(0);
+        yield* spool.keep("revision:x", "x", value);
+        expect(spool.resident()).toBe(12);
+
+        expect(yield* exported("y", 'y = "bbb"')).toBe(
+          "The spool's 14-byte budget has room for 2 more bytes, and y takes more",
         );
-        const blob = yield* spool.adopt(
-          "py",
-          "x",
-          { mimetype: "application/json", data: shown },
-          "revision:x",
-        );
-
-        expect(blob.bytes).toBe(12);
-        expect(spool.resident()).toBe(20);
-        expect(
-          yield* Effect.promise(() =>
-            evaluate('y = "bbbbbbbbbbbb"', forms.export("y")),
-          ),
-        ).toBe(
-          "The spool's 20-byte budget has room for 8 more bytes, and y takes more",
-        );
-
-        yield* spool.settle("py");
         expect(spool.resident()).toBe(12);
         yield* Effect.promise(() => NodeFs.rm(directory, { recursive: true }));
       }),

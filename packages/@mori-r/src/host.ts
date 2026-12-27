@@ -43,9 +43,8 @@ export const spec: Cells.Spec<Analysis.Cell, Session.Session> = {
       Analysis.isIdentifier(name),
     load: (name, handle) =>
       `${name} <- mori$load(${handle === null ? "NULL" : JSON.stringify(handle)})`,
-    export: (name) => `mori$export(${name})`,
   },
-  transfer: "mori$load and mori$export",
+  transfer: "mori$load",
   examples: new URL("../examples/", import.meta.url),
   requires: { program: "Rscript", find: () => R.find(), hint: R.installHint },
 };

@@ -598,16 +598,13 @@ function livesIn(tokens: ReadonlyArray<Token>): ReadonlyArray<Live> {
   return lives;
 }
 
-/** The import or export a composite host wrote, or null for a person's code. */
+/** The import a composite host wrote, or null for a person's code. */
 function formOf(code: string): Graph.Form | null {
   const load = /^auto (\w+) = mori::load\((?:nullptr|"([^"]*)")\);$/.exec(code.trim());
-  const store = /^mori::store\((\w+)\);$/.exec(code.trim());
 
-  if (load?.[1] !== undefined) {
-    return { kind: "load", name: load[1], handle: load[2] ?? null };
-  }
-
-  return store?.[1] === undefined ? null : { kind: "export", name: store[1] };
+  return load?.[1] === undefined
+    ? null
+    : { kind: "load", name: load[1], handle: load[2] ?? null };
 }
 
 /** Reads a cell. */

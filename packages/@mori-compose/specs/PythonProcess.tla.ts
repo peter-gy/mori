@@ -15,7 +15,7 @@
  * @covers packages/@mori-compose/src/Marimo.ts#engine.retire acdb254d98938200
  * @covers packages/@mori-compose/src/Marimo.ts#engine.send 539207a1951358dc
  * @covers packages/@mori-compose/src/Marimo.ts#engine.remove 8c5717ebe1faa012
- * @covers packages/@mori-compose/src/Marimo.ts#engine.open d65b8a846115a6a1
+ * @covers packages/@mori-compose/src/Marimo.ts#engine.open 0ffbe8e361e7a1e4
  * @covers packages/@mori-compose/src/Marimo.ts#engine.spawn 7f8783db3630ea20
  * @covers packages/@mori-compose/src/Marimo.ts#engine.probe fca8e2f04d957905
  * @covers packages/@mori-compose/src/Marimo.ts#engine.live 64cfe8a86ff9098c

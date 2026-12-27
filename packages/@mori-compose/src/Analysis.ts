@@ -132,10 +132,7 @@ function classify(
   }
 
   if (projection.engine.forms.isForm(parsed.body)) {
-    return blocked(
-      "private-form",
-      "mori.load and mori.export belong to the composite's own cells",
-    );
+    return blocked("private-form", "mori.load belongs to the composite's own cells");
   }
 
   return {

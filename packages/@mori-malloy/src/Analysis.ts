@@ -33,12 +33,11 @@ type Range = NonNullable<Diagnostic["range"]>;
 const source = "malloy";
 
 /**
- * An import or export cell form, which a composite host writes.
+ * An import form, which a composite host writes.
  *
  * `name = mori.load("<handle>")` binds a staged value: a table becomes a source of
  * the same name, and a scalar becomes a given that cells read as `$name`. An import
- * whose handle is null defines the name and fails if it runs. `mori.export(name)`
- * captures what `name` holds.
+ * whose handle is null defines the name and fails if it runs.
  */
 type Form = Exclude<Graph.Form, Graph.Live>;
 
@@ -335,22 +334,21 @@ function literalOf(
 
 const loadForm =
   /^\s*([A-Za-z_]\w*)\s*=\s*mori\.load\(\s*(null|"(?:[^"\\]|\\.)*")\s*\)\s*$/;
-const exportForm = /^\s*mori\.export\(\s*([A-Za-z_]\w*)\s*\)\s*$/;
 
-/** The cell form a body spells, or null for Malloy code. */
+/** The import a body spells, or null for Malloy code. */
 function formOf(body: string): Form | null {
   const load = loadForm.exec(body);
 
-  if (load) {
-    const written: unknown = load[2] === undefined ? null : JSON.parse(load[2]);
-    const handle = typeof written === "string" ? written : null;
-
-    return { kind: "load", name: load[1] ?? "", handle };
+  if (load === null) {
+    return null;
   }
+  const written: unknown = load[2] === undefined ? null : JSON.parse(load[2]);
 
-  const exported = exportForm.exec(body);
-
-  return exported ? { kind: "export", name: exported[1] ?? "" } : null;
+  return {
+    kind: "load",
+    name: load[1] ?? "",
+    handle: typeof written === "string" ? written : null,
+  };
 }
 
 /** The first syntax error Malloy's parser reports for a body, or null. */
@@ -425,14 +423,11 @@ export function parseCell(code: string): Cell {
 
     return {
       ...empty,
-      defs: form.kind === "load" ? [form.name] : [],
-      sites:
-        form.kind === "load"
-          ? new Map([
-              [form.name, shift(range(body, start, start + form.name.length), offset)],
-            ])
-          : new Map(),
-      reads: form.kind === "export" ? [form.name] : [],
+      defs: [form.name],
+      sites: new Map([
+        [form.name, shift(range(body, start, start + form.name.length), offset)],
+      ]),
+      reads: [],
       form,
     };
   }

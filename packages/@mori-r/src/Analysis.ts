@@ -1866,18 +1866,6 @@ function formOf(statements: ReadonlyArray<Expr>): Form | null {
     return null;
   }
 
-  // Export: mori$export(name)
-  const exported = moriCall(statement, "export");
-
-  if (
-    exported !== undefined &&
-    exported.length === 1 &&
-    exported[0]?.name === null &&
-    exported[0].value?.type === "Ident"
-  ) {
-    return { kind: "export", name: exported[0].value.name };
-  }
-
   // Assignment: name <- mori$load(...) or name <- mori$live(...)
   if (
     statement.type === "Binary" &&
@@ -2218,12 +2206,10 @@ export function parseCell(code: string): Cell {
   const form = formOf(statements);
 
   if (form !== null) {
-    const binds = form.kind !== "export";
-
     return {
       text: code,
-      defs: binds && !isPrivate(form.name) ? [form.name] : [],
-      reads: form.kind === "export" ? [form.name] : [],
+      defs: isPrivate(form.name) ? [] : [form.name],
+      reads: [],
       calls: [],
       attaches: [],
       sites: new Map(),

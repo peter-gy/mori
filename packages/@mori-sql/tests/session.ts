@@ -133,6 +133,9 @@ export const start = Effect.fnUntraced(function* (
       { execution_id: bound.executionId, update: 0 },
       arrow,
     );
+    if (value !== null && "refused" in value) {
+      return yield* Effect.fail(new Error(value.refused));
+    }
     if (value === null || !("chunks" in value)) {
       return null;
     }

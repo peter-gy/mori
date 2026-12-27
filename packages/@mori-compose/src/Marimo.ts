@@ -37,6 +37,7 @@ import * as NodePath from "node:path";
 import { mayHaveRun } from "@mori/clients/Mutations";
 import * as Ids from "@mori/core/Ids";
 import * as Protocol from "@mori/core/Protocol";
+import * as Value from "@mori/core/Value";
 import { ClientApi } from "@mori/protocol";
 import { discoverHosts } from "@marimo-team/client/node";
 import {
@@ -58,6 +59,7 @@ import { HttpApiClient } from "effect/http-api";
 import * as Child from "./Child.ts";
 import type * as Engines from "./internal/engines.ts";
 import * as Python from "./Python.ts";
+import * as Scratch from "./Scratch.ts";
 
 /** marimo did not start. */
 export class MarimoError extends Schema.TaggedError<MarimoError>()(
@@ -496,6 +498,12 @@ export const engine = Effect.fnUntraced(function* (options: EngineOptions) {
       readonly runId: string;
       furthest: Protocol.Run["state"]["status"];
     }>();
+    /** The values the child's names hold, as the stream last showed them. */
+    const variables = new Map<string, Protocol.Variable>();
+    /** The scratch executions the stream shows, by id. */
+    const scratches = new Map<string, Protocol.Execution>();
+    /** Who hears of each record. */
+    const listeners = new Set<() => void>();
     const watchers = new Set<{
       readonly test: () => boolean;
       readonly done: Deferred.Deferred<void, Child.ChildError>;
@@ -503,6 +511,9 @@ export const engine = Effect.fnUntraced(function* (options: EngineOptions) {
     let gone: string | null = null;
 
     const settle = () => {
+      for (const changed of listeners) {
+        changed();
+      }
       for (const watcher of watchers) {
         if (watcher.test()) {
           Deferred.doneUnsafe(watcher.done, Exit.void);
@@ -526,8 +537,8 @@ export const engine = Effect.fnUntraced(function* (options: EngineOptions) {
       watchers.clear();
     };
 
-    /** Waits until the stream shows what `test` asks for, within the bound. */
-    const until = (test: () => boolean, waiting: string) =>
+    /** Waits until the stream shows what `test` asks for, or the child is lost. */
+    const shown = (test: () => boolean) =>
       Effect.suspend(() => {
         if (gone !== null) {
           return Effect.fail(new Child.ChildError({ message: gone }));
@@ -542,13 +553,15 @@ export const engine = Effect.fnUntraced(function* (options: EngineOptions) {
         watchers.add(watcher);
 
         return Deferred.await(watcher.done).pipe(
-          Effect.timeoutOrElse({
-            duration: bound,
-            orElse: () =>
-              lost(generation, `did not show ${waiting} in ${Duration.format(bound)}`),
-          }),
           Effect.ensuring(Effect.sync(() => watchers.delete(watcher))),
         );
+      });
+    /** Waits as {@link shown} does, within the bound. */
+    const until = (test: () => boolean, waiting: string) =>
+      Effect.timeoutOrElse(shown(test), {
+        duration: bound,
+        orElse: () =>
+          lost(generation, `did not show ${waiting} in ${Duration.format(bound)}`),
       });
 
     // The child learns of a retirement from before its first request, since a process that
@@ -685,8 +698,22 @@ export const engine = Effect.fnUntraced(function* (options: EngineOptions) {
             cancellation.furthest = "completed";
           }
         }
+      } else if (decoded?._tag === "Variable") {
+        variables.set(decoded.variable.id, decoded.variable);
+      } else if (decoded?._tag === "VariableRemoved") {
+        variables.delete(decoded.id);
+      } else if (decoded?._tag === "Execution") {
+        if (decoded.execution.cell_id === null) {
+          scratches.set(decoded.execution.id, decoded.execution);
+        }
+      } else if (decoded?._tag === "ExecutionRemoved") {
+        scratches.delete(decoded.id);
+        for (const [id, variable] of variables) {
+          if (variable.execution_id === decoded.id) {
+            variables.delete(id);
+          }
+        }
       }
-
       records.deliver({ event: frame.event, data });
       settle();
     };
@@ -740,7 +767,6 @@ export const engine = Effect.fnUntraced(function* (options: EngineOptions) {
       }),
     );
 
-    const incoming = yield* options.files.incoming(notebookId);
     const api = generation.client.Notebook;
     const params = { notebookId };
     /** The client of a runtime's session, which runs and input replies need. */
@@ -814,13 +840,108 @@ export const engine = Effect.fnUntraced(function* (options: EngineOptions) {
       };
     };
 
+    /**
+     * Cancels a run, done once the stream shows the run as far as the answer did, or once
+     * the process has exited.
+     */
+    const cancel = (runId: string) =>
+      Effect.suspend(() => {
+        // It watches the stream from before the request, so a run the child completed and
+        // removed meanwhile counts.
+        const cancellation = { runId, furthest: runs.get(runId) ?? "queued" };
+
+        cancelling.add(cancellation);
+
+        return Effect.gen(function* () {
+          const answer = yield* send(generation, "runtime.cancel", () =>
+            api.cancel({
+              params: { ...params, runId: Protocol.Schemas.RunId.make(runId) },
+              headers: { idempotencyKey: key() },
+            }),
+          );
+
+          if (!answer.ok) {
+            return;
+          }
+
+          const run = answer.data;
+
+          yield* until(
+            () => progress[cancellation.furthest] >= progress[run.state.status],
+            `run ${runId} ${run.state.status}`,
+          );
+        }).pipe(Effect.ensuring(Effect.sync(() => cancelling.delete(cancellation))));
+      }).pipe(
+        Effect.catch(() =>
+          generation.state === "live"
+            ? Effect.void
+            : Deferred.await(generation.retired),
+        ),
+      );
+
+    const place: Scratch.Place<Child.ChildError> = {
+      executions: () => scratches.values(),
+      revision: (name) =>
+        variables.values().find((variable) => variable.name === name)?.revision,
+      watch: (changed) => {
+        listeners.add(changed);
+
+        return () => listeners.delete(changed);
+      },
+      until: shown,
+      // marimo can admit the run after the reader left, so the request goes to its end, and
+      // a run that nobody waits for is cancelled once its answer names it.
+      submit: (code) =>
+        Child.lend(
+          generation.scope,
+          Effect.flatMap(
+            send(generation, "runtime.execute", () =>
+              api.execute({
+                params,
+                headers: { idempotencyKey: key() },
+                payload: { code },
+              }),
+            ),
+            (answer) =>
+              answer.ok
+                ? Effect.succeed(answer.data.id)
+                : Effect.fail(refusal(answer.problem)),
+          ),
+          (id) => (runs.get(id) === "completed" ? Effect.void : cancel(id)),
+          processGone,
+        ),
+    };
+    const read = (name: string, revision: Protocol.Revision) =>
+      Effect.gen(function* () {
+        if (runtimeOf() === null) {
+          return null;
+        }
+        const answer = yield* Scratch.read(place, name, yield* options.files.export);
+
+        switch (answer._tag) {
+          case "Value":
+            // The coordinator alone submits work to the child, so nothing else can have
+            // changed the value in place.
+            return Scratch.same(answer.revision, revision) ? answer.value : null;
+          case "Refused":
+            return { refused: answer.message };
+          default:
+            return null;
+        }
+      }).pipe(
+        Effect.scoped,
+        Effect.catchTag("@mori/core/TransferError", ({ message }) =>
+          Effect.fail(new Child.ChildError({ message })),
+        ),
+      );
+
     const child: Child.Child = {
       id: notebookId,
-      forms: Python.bound({
-        incoming,
-        path: options.files.path,
-        limit: options.spool.limit,
-      }),
+      forms: Python.bound(options.files),
+      readValue: (name, revision, accept) =>
+        Value.accepts(accept, "json")
+          ? read(name, revision)
+          : Effect.succeed({ encoding: "json", mode: "sample" }),
       // A write whose caller went away may still be on its way.
       document: writes.withPermits(1)(Effect.sync(() => contents)),
       edit: (changes) =>
@@ -928,41 +1049,7 @@ export const engine = Effect.fnUntraced(function* (options: EngineOptions) {
 
           return answer.ok ? answer.data : yield* refusal(answer.problem);
         }),
-      // A cancellation has taken effect once the stream shows the run as far as the
-      // answer did, or once the process has exited. It watches the stream from before
-      // the request, so a run the child completed and removed meanwhile counts.
-      cancel: (runId) =>
-        Effect.suspend(() => {
-          const cancellation = { runId, furthest: runs.get(runId) ?? "queued" };
-
-          cancelling.add(cancellation);
-
-          return Effect.gen(function* () {
-            const answer = yield* send(generation, "runtime.cancel", () =>
-              api.cancel({
-                params: { ...params, runId: Protocol.Schemas.RunId.make(runId) },
-                headers: { idempotencyKey: key() },
-              }),
-            );
-
-            if (!answer.ok) {
-              return;
-            }
-
-            const run = answer.data;
-
-            yield* until(
-              () => progress[cancellation.furthest] >= progress[run.state.status],
-              `run ${runId} ${run.state.status}`,
-            );
-          }).pipe(Effect.ensuring(Effect.sync(() => cancelling.delete(cancellation))));
-        }).pipe(
-          Effect.catch(() =>
-            generation.state === "live"
-              ? Effect.void
-              : Deferred.await(generation.retired),
-          ),
-        ),
+      cancel,
       reply: (inputId, value) =>
         Effect.gen(function* () {
           const held = runtimeOf();

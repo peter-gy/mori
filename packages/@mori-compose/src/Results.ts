@@ -74,7 +74,7 @@ interface Binding {
 interface Capture {
   readonly digest: string;
   readonly execution: Protocol.ExecutionId;
-  /** How long the export or link read that took the capture lasted. */
+  /** How long reading the value took. */
   readonly ms: number | null;
 }
 
@@ -145,7 +145,7 @@ export interface Results {
     execution: Protocol.ExecutionId,
   ) => Effect.Effect<void>;
 
-  /** Files the capture of `name` at a revision, which plans and bridges read. */
+  /** Files the capture of `name` at a revision, which bridges read. */
   readonly file: (
     name: string,
     revision: Protocol.Revision,
@@ -153,10 +153,17 @@ export interface Results {
     ms: number | null,
   ) => void;
   readonly capture: (name: string, revision: Protocol.Revision) => Capture | undefined;
+  /**
+   * Forgets the captures of `name` at the updates before `revision`, which no cell reads
+   * once a newer one is kept. Answers the digests its execution still needs, or null when
+   * there was nothing to forget.
+   */
+  readonly supersede: (
+    name: string,
+    revision: Protocol.Revision,
+  ) => ReadonlySet<string> | null;
   /** Forgets one capture, whose pin its owner releases. */
   readonly discard: (name: string, revision: Protocol.Revision) => void;
-  /** Forgets every capture of a blob the spool lost, so its producers run again. */
-  readonly invalidate: (digest: string) => void;
 
   readonly execution: (id: string) => Execution | undefined;
   /** The latest execution of a cell. */
@@ -433,15 +440,26 @@ export function make({ report, release }: Options): Results {
       });
     },
     capture: (name, revision) => captures.get(keyOf(name, revision)),
+    supersede: (name, { execution_id: execution, update }) => {
+      let found = false;
+
+      for (let before = update - 1; before >= 0; before--) {
+        found =
+          captures.delete(keyOf(name, { execution_id: execution, update: before })) ||
+          found;
+      }
+
+      return found
+        ? new Set(
+            captures
+              .values()
+              .filter((capture) => capture.execution === execution)
+              .map(({ digest }) => digest),
+          )
+        : null;
+    },
     discard: (name, revision) => {
       captures.delete(keyOf(name, revision));
-    },
-    invalidate: (digest) => {
-      for (const [key, capture] of captures) {
-        if (capture.digest === digest) {
-          captures.delete(key);
-        }
-      }
     },
     execution: (id) => executions.get(id),
     latest: (cell) => executions.get(latest.get(cell) ?? ""),
@@ -495,6 +513,10 @@ export function make({ report, release }: Options): Results {
 
       for (const capture of captures.values()) {
         held.add(capture.execution);
+      }
+      // The spool may still be keeping a value for a revision that a name carried forward.
+      for (const { revision } of bindings.values()) {
+        held.add(revision.execution_id);
       }
 
       bindings.clear();

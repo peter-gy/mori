@@ -77,7 +77,7 @@ export const Command = Schema.Union([
     text: Schema.String,
   }),
   Schema.Struct({
-    kind: Schema.Literals(["export", "read"]),
+    kind: Schema.Literal("read"),
     id: Schema.Number,
     name: Schema.String,
   }),

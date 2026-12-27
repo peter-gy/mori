@@ -31,12 +31,17 @@ const engine: Engine.Engine = {
 const control: Bindings.Control = { kind: "json" };
 const words = (text: string) => text.split(" ").filter((word) => word !== "");
 
-/** Reads `total <- price tax`, `export name`, or `live name <json>`. */
+/** Reads `total <- price tax`, `load name`, or `live name <json>`. */
 const parse = (code: string): Cells.Cell => {
   const [form, name = "", ...rest] = code.split(" ");
 
-  if (form === "export") {
-    return { defs: [], reads: [name], error: null, form: { kind: "export", name } };
+  if (form === "load") {
+    return {
+      defs: [name],
+      reads: [],
+      error: null,
+      form: { kind: "load", name, handle: "staged" },
+    };
   }
 
   if (form === "live") {
@@ -143,7 +148,6 @@ const setup = Effect.fnUntraced(function* (
 
             return succeed([name]);
           }),
-        export: () => Effect.sync(() => succeed([])),
         assign: ({ name, text }) =>
           Effect.andThen(
             script.assigning ?? Effect.void,
@@ -182,7 +186,7 @@ const setup = Effect.fnUntraced(function* (
       open: () => Effect.succeed({ launch }),
       assign: (held: Session, commit) => held.assign(commit),
       trials: script.trying && ((held: Session) => held.trials),
-      forms: { accepts: () => false, load: () => "", export: () => "" },
+      forms: { accepts: () => false, load: () => "" },
     },
     { onCellChange: script.onCellChange ?? "autorun", spool: script.spool },
   );
@@ -328,15 +332,8 @@ group("a runtime that ends on its own", () => {
     Effect.gen(function* () {
       const held = gate();
       const s = yield* setup(
-        { a: "x <-", b: "export x", c: "y <- x" },
-        {
-          spool: {
-            limit: 100,
-            load: () => Effect.die("Nothing is imported"),
-            capture: () =>
-              Effect.as(held.pass, { mimetype: "text/plain", data: "receipt" }),
-          },
-        },
+        { a: "x <-", b: "load z", c: "y <- x z" },
+        { spool: { load: () => Effect.as(held.pass, "far") } },
       );
       const run = yield* s.run("a");
 
@@ -350,9 +347,13 @@ group("a runtime that ends on its own", () => {
       yield* quiet;
 
       // Nothing of the run reaches the runtime that started since.
-      expect(s.ran).toEqual(["1 a"]);
+      expect(s.ran.filter((entry) => entry.startsWith("2"))).toEqual([]);
       yield* s.finish("c");
-      expect(s.ran).toEqual(["1 a", "2 a", "2 c x=a"]);
+      expect(s.ran.filter((entry) => entry.startsWith("2"))).toEqual([
+        "2 a",
+        "2 z=far",
+        "2 c x=a z=far",
+      ]);
     }).pipe(Effect.scoped),
   );
 
@@ -405,15 +406,8 @@ group("a runtime that is stopped", () => {
     Effect.gen(function* () {
       const held = gate();
       const s = yield* setup(
-        { a: "x <-", b: "export x", c: "y <- x" },
-        {
-          spool: {
-            limit: 100,
-            load: () => Effect.die("Nothing is imported"),
-            capture: () =>
-              Effect.as(held.pass, { mimetype: "text/plain", data: "receipt" }),
-          },
-        },
+        { a: "x <-", b: "load z", c: "y <- x z" },
+        { spool: { load: () => Effect.as(held.pass, "far") } },
       );
 
       yield* s.run("a");

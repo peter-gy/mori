@@ -25,7 +25,7 @@
  * const graph = Graph.analyze(document, parse, {
  *   source: "calc",
  *   spool: false,
- *   transfer: "mori.load and mori.export",
+ *   transfer: "mori.load",
  *   provided: () => false,
  *   isPrivate: (name) => name.startsWith("_"),
  * });
@@ -67,15 +67,13 @@ export type Live = {
 );
 
 /**
- * A cell that moves a value between engines, or declares a live value.
+ * A cell that takes a value from another engine, or declares a live value.
  *
  * An import binds `name` to the value staged under `handle`, and an import whose handle
- * is null defines the name and fails if it runs. An export captures the value `name`
- * holds.
+ * is null defines the name and fails if it runs.
  */
 export type Form =
   | { readonly kind: "load"; readonly name: string; readonly handle: string | null }
-  | { readonly kind: "export"; readonly name: string }
   | Live;
 
 /** What one cell declares and reads on its own. */
@@ -140,11 +138,11 @@ export interface Options {
   /** The `source` of the diagnostics it adds, such as `js`. */
   readonly source: string;
   /**
-   * Whether the host has a spool. Without one, import and export forms get a
-   * `spool-unavailable` error, since the host has no values to give them.
+   * Whether the host has a spool. Without one, an import gets a `spool-unavailable`
+   * error, since the host has no value to give it.
    */
   readonly spool: boolean;
-  /** How the language spells its import and export, such as `mori.load and mori.export`. */
+  /** How the language spells its import, such as `mori.load`. */
   readonly transfer: string;
   /** Whether the language provides `name`, so a cell reading it refers to no other cell. */
   readonly provided: (name: string) => boolean;

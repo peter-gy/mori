@@ -25,7 +25,7 @@ const analyze = (
     {
       source: "malloy",
       spool: true,
-      transfer: "mori.load and mori.export",
+      transfer: "mori.load",
       provided: () => false,
       isPrivate: () => false,
     },
@@ -103,18 +103,16 @@ describe("notebooks", () => {
     expect(graph.cells["notes"]).toMatchObject({ defs: [], refs: [], parents: [] });
   });
 
-  it("defines a loaded name and reads an exported one, as a composite host writes them", () => {
+  it("defines a loaded name, as a composite host writes it", () => {
     const graph = analyze({
       bridge: "orders = mori.load(null)",
       model: "source: big is orders extend { where: total > 100 }",
-      out: "mori.export(big)",
     });
 
     expect(graph.cells["model"]).toMatchObject({
       parents: ["bridge"],
       diagnostics: [],
     });
-    expect(graph.cells["out"]).toMatchObject({ defs: [], parents: ["model"] });
   });
 
   it("reports an import it cannot read, a name two cells define, and cycles", () => {

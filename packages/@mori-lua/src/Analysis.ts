@@ -18,9 +18,8 @@
  * expression on its own lines, such as `total` or `a + b`, which Lua would not accept
  * as a statement, gives the value the cell displays.
  *
- * A cell whose whole code is `local name = mori.load(handle)` or `mori.export(name)`
- * is an import or export form, which a composite host writes into the documents it
- * projects, and `local name = mori.live(value, control)` declares a runtime binding.
+ * A cell whose whole code is `local name = mori.load(handle)` is an import form, which a
+ * composite host writes into the documents it projects, and `local name = mori.live(value, control)` declares a runtime binding.
  *
  * @module
  */
@@ -75,7 +74,7 @@ export interface Cell extends Cells.Cell {
   readonly sites: ReadonlyMap<string, Range>;
   /** The error that keeps the cell from running, whether or not it parsed. */
   readonly error: Diagnostic | null;
-  /** The import, export, or live form the cell is, or null for ordinary code. */
+  /** The import or live form the cell is, or null for ordinary code. */
   readonly form: Form | null;
 }
 
@@ -509,16 +508,6 @@ function formOf(chunk: Lua.Chunk): Form | null {
     return null;
   }
 
-  if (statement.type === "CallStatement") {
-    const call = statement.expression;
-    const [argument, ...others] =
-      call.type === "CallExpression" ? (moriCall(call, "export") ?? []) : [];
-
-    return argument?.type === "Identifier" && others.length === 0
-      ? { kind: "export", name: argument.name }
-      : null;
-  }
-
   const assignment =
     statement.type === "LocalStatement" || statement.type === "AssignmentStatement"
       ? statement
@@ -835,13 +824,11 @@ export function parseCell(code: string): Cell {
   const form = formOf(chunk);
 
   if (form !== null) {
-    const binds = form.kind !== "export";
-
     return {
       text,
       ending: null,
-      defs: binds && !isPrivate(form.name) ? [form.name] : [],
-      reads: form.kind === "export" ? [form.name] : [],
+      defs: isPrivate(form.name) ? [] : [form.name],
+      reads: [],
       assigned: [],
       sites: new Map(),
       error: null,

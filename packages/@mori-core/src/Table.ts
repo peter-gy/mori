@@ -452,30 +452,10 @@ export function sample(
   if (!accepts(accept, encoding)) {
     return { encoding, mode: "sample" };
   }
-  return rows ? records(value) : json(value);
-}
-
-/**
- * Serializes the value an export cell names, or explains what keeps it from crossing.
- *
- * With `auto`, records become an Arrow IPC stream. Other values and explicit
- * `json` exports use the JSON writer, which stops once the text passes `limit` bytes.
- */
-export function encode(
-  value: unknown,
-  limit: number,
-  format: "auto" | "json" = "auto",
-): Result.Result<
-  { readonly arrow: ReadonlyArray<Uint8Array> } | { readonly json: string },
-  string
-> {
-  if (format === "json" || !isRecords(value)) {
-    return Result.map(Transfer.encode(value, limit), (text) => ({ json: text }));
-  }
   try {
-    return Result.succeed({ arrow: records(value).chunks });
+    return rows ? records(value) : json(value);
   } catch (error) {
-    return Result.fail(error instanceof Error ? error.message : String(error));
+    return { refused: error instanceof Error ? error.message : String(error) };
   }
 }
 

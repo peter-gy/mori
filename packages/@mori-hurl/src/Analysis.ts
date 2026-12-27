@@ -12,8 +12,8 @@
  *
  * A cell of comment lines alone is Markdown: its text without each line's `#` renders
  * as the cell's output, and stock `hurl` skips it. A cell whose whole code is
- * `# name = mori.load("handle")` or `# mori.export(name)` is an import or export
- * form, which a composite host writes into the documents it projects.
+ * `# name = mori.load("handle")` is an import form, which a composite host writes into
+ * the documents it projects.
  *
  * A request whose method is not GET, HEAD, OPTIONS, or TRACE changes something on the
  * server, unless it is a POST whose GraphQL document holds no mutation. Its cell is
@@ -33,7 +33,7 @@ type Diagnostic = Graph.Diagnostic;
 
 type Range = Graph.Range;
 
-/** An import or export cell form. An import whose handle is null fails if it runs. */
+/** An import form, which fails if it runs with a null handle. */
 export type Form = Exclude<Graph.Form, Graph.Live>;
 
 /** What one cell holds and needs on its own. */
@@ -276,20 +276,17 @@ const sent = (entries: ReadonlyArray<Hurl.Entry>) =>
 
 const loadForm =
   /^#\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*mori\.load\((null|"[^"\\]*")\)\s*$/;
-const exportForm = /^#\s*mori\.export\(([A-Za-z_][A-Za-z0-9_]*)\)\s*$/;
 
-/** The import or export form a cell's whole code is, or null. */
+/** The import form a cell's whole code is, or null. */
 export function form(code: string): Form | null {
-  const body = code.trim();
-  const load = loadForm.exec(body);
+  const load = loadForm.exec(code.trim());
 
-  if (load !== null) {
-    const handle = load[2] === "null" ? null : (load[2] ?? '""').slice(1, -1);
-    return { kind: "load", name: load[1] ?? "", handle };
+  if (load === null) {
+    return null;
   }
-  const exported = exportForm.exec(body);
+  const handle = load[2] === "null" ? null : (load[2] ?? '""').slice(1, -1);
 
-  return exported === null ? null : { kind: "export", name: exported[1] ?? "" };
+  return { kind: "load", name: load[1] ?? "", handle };
 }
 
 /** The Markdown a comment-only cell shows: each comment without its `#` and one space. */
@@ -364,8 +361,8 @@ export function parseCell(code: string, parsed: Hurl.Parsed): Cell {
       entries: [],
       markdown: null,
       form: found,
-      defs: found.kind === "load" ? [found.name] : [],
-      reads: found.kind === "export" ? [found.name] : [],
+      defs: [found.name],
+      reads: [],
       manual: null,
       error: null,
     };

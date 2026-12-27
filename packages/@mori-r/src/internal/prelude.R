@@ -216,7 +216,6 @@ mori <- list(
   theme = .mori_theme,
   live = function(value, ...) value,
   load = function(handle) stop("mori$load must be the only statement in a cell"),
-  export = function(value) stop("mori$export must be the only statement in a cell"),
   md = function(...) {
     text <- paste0(c(...), collapse = "\n")
     structure(list(mimetype = "text/markdown", data = text), class = "mori_media")
@@ -957,7 +956,7 @@ local({
       .mori_run_cell(req)
     } else if (identical(kind, "load")) {
       .mori_load_value(req$name, req$text)
-    } else if (identical(kind, "export") || identical(kind, "read")) {
+    } else if (identical(kind, "read")) {
       .mori_export_value(req$name)
     } else {
       .mori_failed("Error", req$message %||% paste0("Unknown request kind: ", kind))

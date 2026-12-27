@@ -26,7 +26,6 @@ type StatementKind =
   | "parameter"
   | "markdown"
   | "import"
-  | "export"
   | "empty";
 
 /** A protocol diagnostic ready to publish in cell analysis. */
@@ -658,10 +657,6 @@ function read(code: string, dialect?: Dialect) {
 
   if (binding) {
     defs.add(binding);
-  }
-
-  if (parsed.kind === "export") {
-    refs.add(parsed.exported);
   }
 
   if (parsed.kind === "sql") {

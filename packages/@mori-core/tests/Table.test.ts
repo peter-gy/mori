@@ -1,5 +1,4 @@
 import * as Arrow from "apache-arrow";
-import { Result } from "effect";
 import { expect, it } from "vite-plus/test";
 import * as Table from "../src/Table.ts";
 
@@ -52,19 +51,9 @@ it("samples records as Arrow and other values as JSON, and names a declined enco
     encoding: "json",
     mode: "sample",
   });
-  expect(() => Table.sample(refused, undefined)).toThrow();
-});
-it("encodes an exported value as Arrow records or bounded JSON, and explains a refusal", () => {
-  const arrow = Table.encode([{ x: "hello" }], 1);
-  expect(Result.isSuccess(arrow) && "arrow" in arrow.success).toBe(true);
-  expect(Table.encode([{ x: 1 }], 64, "json")).toEqual(
-    Result.succeed({ json: '[{"x":1}]' }),
-  );
-  expect(Table.encode({ x: 1 }, 64)).toEqual(Result.succeed({ json: '{"x":1}' }));
-  expect(Result.isFailure(Table.encode("a".repeat(64), 8))).toBe(true);
-  expect(Table.encode([{ x: () => 1 }], 64)).toEqual(
-    Result.fail("Cast the column to a string, a number, or a valid Date"),
-  );
+  expect(Table.sample(refused, undefined)).toEqual({
+    refused: "$.f is function, which JSON cannot hold",
+  });
 });
 it("keeps the order of columns whose names are numbers", () => {
   const b = new Table.Builder([

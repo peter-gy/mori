@@ -24,10 +24,10 @@
  * `<svg>` element carries the theme's stylesheet, so a drawing in those colors follows
  * the reader's theme as `chart` helpers do.
  *
- * Import and export cells reach the namespace without running code: `load` binds a
- * fresh value decoded from the JSON text the runtime resolved, and `export` serializes
- * the value one name holds under `@mori/core`'s JSON contract in a single turn, so no
- * other execution can change it in between.
+ * An import and a read reach the namespace without running a cell: `load` binds a fresh
+ * value decoded from the JSON text the runtime resolved, and `read` serializes the value
+ * one name holds under `@mori/core`'s JSON contract in a single turn, so no other
+ * execution can change it in between.
  *
  * @module
  */
@@ -404,7 +404,7 @@ function background(error: unknown) {
 process.on("uncaughtException", background);
 process.on("unhandledRejection", background);
 
-/** A transfer the contract refused, as an import or export reports it. */
+/** A value the contract refused, as an import reports it. */
 const refused = (message: string): Messages.Result => ({
   status: "failed",
   name: "TransferError",
@@ -443,23 +443,6 @@ function load(request: typeof Messages.Load.Type): Messages.Result {
   };
 }
 
-/** Serializes the value an export names, or explains what keeps it from crossing. */
-function exported(request: typeof Messages.Export.Type): Messages.Result {
-  if (stopped(request)) {
-    return { status: "cancelled" };
-  }
-
-  if (!namespace.has(request.name)) {
-    return refused(request.name + " is not bound in js");
-  }
-
-  const encoded = Table.encode(namespace.get(request.name), request.limit);
-
-  return Result.isSuccess(encoded)
-    ? { status: "succeeded", output: null, variables: [], ...encoded.success }
-    : refused(encoded.failure);
-}
-
 const decodeRequest = Schema.decodeUnknownSync(Messages.Request);
 
 /** The script name stack traces show for an execution, which identifies its cell. */
@@ -493,11 +476,7 @@ const receive = (message: unknown) => {
         revision?.executionId === request.executionId &&
         revision.update === request.update
       ) {
-        try {
-          result = Table.sample(namespace.get(request.name), request.accept);
-        } catch (error) {
-          result = { error: error instanceof Error ? error.message : String(error) };
-        }
+        result = Table.sample(namespace.get(request.name), request.accept);
       }
       post({ kind: "sample", id: request.id, result });
       break;
@@ -533,14 +512,6 @@ const receive = (message: unknown) => {
         kind: "done",
         executionId: request.executionId,
         result: load(request),
-        updated: [],
-      });
-      break;
-    case "export":
-      post({
-        kind: "done",
-        executionId: request.executionId,
-        result: exported(request),
         updated: [],
       });
       break;

@@ -97,6 +97,26 @@ describe("the public results of a composite", () => {
     }),
   );
 
+  it.effect(
+    "forgets what a name had before its newest capture, and no other name's",
+    () =>
+      Effect.gen(function* () {
+        const { results } = setup();
+        const { id } = yield* evaluated(results, "r1");
+        const at = (update: number) => ({ execution_id: id, update });
+
+        results.file("x", at(0), "first", null);
+        results.file("y", at(0), "other", null);
+        expect(results.supersede("x", at(0))).toBeNull();
+        results.file("x", at(2), "third", null);
+
+        expect(results.supersede("x", at(2))).toEqual(new Set(["third", "other"]));
+        expect(results.capture("x", at(0))).toBeUndefined();
+        expect(results.capture("x", at(2))?.digest).toBe("third");
+        expect(results.supersede("x", at(2))).toBeNull();
+      }),
+  );
+
   it.effect("keeps a capture while a name holds its revision, then releases it", () =>
     Effect.gen(function* () {
       const { results, released } = setup();
@@ -106,7 +126,7 @@ describe("the public results of a composite", () => {
 
       yield* results.bind(second, value, carried);
       yield* results.forget("r1");
-      // An export of the carried value names an execution that is already released.
+      // A read of the carried value names an execution that is already released.
       results.file("x", carried, "digest", null);
 
       expect(results.capture("x", carried)?.digest).toBe("digest");

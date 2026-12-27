@@ -49,7 +49,7 @@ export interface Remote {
 /** A launched engine host. */
 export type Connection = Embedded | Remote;
 
-/** How the coordinator writes an engine's import and export cell forms. */
+/** How the coordinator writes an engine's import cells. */
 export type Forms = Declared.Forms;
 
 /** What an engine's host receives when the composite host launches it. */
@@ -58,7 +58,7 @@ export interface Launch {
   readonly root: string;
   /** The engine's own folder in the composite's instance directory. */
   readonly directory: string;
-  /** What the import and export cells of an engine in the composite's process use. */
+  /** What the import cells of an engine in the composite's process use. */
   readonly spool: Transfer.Spool;
   /** Where an engine out of the composite's process reads and writes blobs. */
   readonly files: Spool.Files;

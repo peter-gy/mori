@@ -6,8 +6,8 @@
  * projection holds one generation at a time for a child run. Both are opened on first
  * use and deleted with the composite notebook. {@link Projection.retire} deletes an
  * execution child's notebook early, and the next use opens a fresh one. A private id
- * encodes what it stands for, `c-`, `b-`, or `x-` before the hex of the public cell id
- * or the name, so no public cell can collide with a bridge or an export,
+ * encodes what it stands for, `c-` or `b-` before the hex of the public cell id or the
+ * name, so no public cell can collide with a bridge,
  * {@link Projection.owner} decodes each one, and no table of ids outlives the cells it
  * names.
  *
@@ -27,8 +27,7 @@ import type * as Engines from "./internal/engines.ts";
 /** What a private cell stands for. */
 export type Owner =
   | { readonly kind: "cell"; readonly id: string }
-  | { readonly kind: "bridge"; readonly name: string }
-  | { readonly kind: "export"; readonly name: string };
+  | { readonly kind: "bridge"; readonly name: string };
 
 /** A cell to write into a projection. */
 export interface Entry {
@@ -62,8 +61,6 @@ export interface Projection {
   readonly cell: (publicId: string) => string;
   /** The private id of the bridge for a foreign name. */
   readonly bridge: (name: string) => string;
-  /** The private id of the export of a name. */
-  readonly export: (name: string) => string;
   readonly owner: (privateId: string) => Owner | undefined;
   /** The code a child's document holds for the bridge of `name`. */
   readonly bridgeCode: (document: Child.Contents, name: string) => string | undefined;
@@ -86,7 +83,7 @@ export interface Options {
   readonly locked: <A, E>(effect: Effect.Effect<A, E>) => Effect.Effect<A, E>;
 }
 
-const prefixes = { cell: "c", bridge: "b", export: "x" } as const;
+const prefixes = { cell: "c", bridge: "b" } as const;
 
 /** The private id of what `owner` names. */
 const privateId = (kind: Owner["kind"], value: string) =>
@@ -94,7 +91,7 @@ const privateId = (kind: Owner["kind"], value: string) =>
 
 /** What a private id stands for, or undefined for an id no projection wrote. */
 function ownerOf(id: string): Owner | undefined {
-  const match = /^([cbx])-((?:[0-9a-f]{2})+)$/.exec(id);
+  const match = /^([cb])-((?:[0-9a-f]{2})+)$/.exec(id);
 
   if (match === null) {
     return undefined;
@@ -102,14 +99,9 @@ function ownerOf(id: string): Owner | undefined {
 
   const value = Buffer.from(match[2] ?? "", "hex").toString("utf8");
 
-  switch (match[1]) {
-    case "c":
-      return { kind: "cell", id: value };
-    case "b":
-      return { kind: "bridge", name: value };
-    default:
-      return { kind: "export", name: value };
-  }
+  return match[1] === "c"
+    ? { kind: "cell", id: value }
+    : { kind: "bridge", name: value };
 }
 
 const same = (a: Child.Cell, b: Entry) =>
@@ -272,7 +264,6 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     retire: execution.retire,
     cell: (publicId) => privateId("cell", publicId),
     bridge: (name) => privateId("bridge", name),
-    export: (name) => privateId("export", name),
     owner: ownerOf,
     bridgeCode: (document, name) => document.cells.get(privateId("bridge", name))?.code,
     write,

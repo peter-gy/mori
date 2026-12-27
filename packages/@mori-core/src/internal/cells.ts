@@ -111,7 +111,7 @@ export interface Options<C extends Cells.Cell, S extends Cells.Session<C>> {
   readonly solve?: Cells.Spec<C, S>["solve"];
   readonly onCellChange: "autorun" | "lazy";
   readonly save?: Backend.Backend["save"];
-  /** Where import and export forms reach values another engine owns. */
+  /** Where imports reach values another engine owns. */
   readonly spool?: Transfer.Spool | undefined;
 }
 
@@ -517,15 +517,11 @@ export const make = <C extends Cells.Cell, S extends Cells.Session<C>>(
       );
     };
 
-    /**
-     * Runs an import or export form: an import binds what its spool holds for the handle,
-     * and an export captures what the session serialized, whose receipt becomes
-     * the execution's output.
-     */
+    /** Runs an import, which binds what the spool holds for its handle. */
     const transfer = Effect.fnUntraced(function* (
       id: string,
       cell: C,
-      form: Exclude<Graph.Form, { kind: "live" }>,
+      form: Extract<Graph.Form, { kind: "load" }>,
       executionId: Protocol.ExecutionId,
       work: Work<C, S>,
     ) {
@@ -543,62 +539,35 @@ export const make = <C extends Cells.Cell, S extends Cells.Session<C>>(
         );
       }
 
-      if (form.kind === "load") {
-        if (form.handle === null) {
-          return refused(
-            "mori has not transferred " + form.name + " to " + options.kind,
-          );
-        }
+      if (form.handle === null) {
+        return refused("mori has not transferred " + form.name + " to " + options.kind);
+      }
 
-        const request = { notebookId: ctx.notebookId, handle: form.handle };
-        const own = { executionId, token, id, name: form.name, cell };
-        const { tables: taken } = running;
+      const request = { notebookId: ctx.notebookId, handle: form.handle };
+      const own = { executionId, token, id, name: form.name, cell };
+      const { tables: taken } = running;
 
-        if (taken && spool.loadTable && form.handle.endsWith(".arrow")) {
-          const table = yield* Effect.result(
-            spool.loadTable({ ...request, dialect: taken.dialect }),
-          );
-
-          return Result.isFailure(table)
-            ? refused(table.failure.message)
-            : (yield* inSession(work, () => taken.load({ ...own, ...table.success })))
-                .result;
-        }
-        const text = yield* Effect.result(spool.load(request));
-
-        if (Result.isFailure(text)) {
-          return refused(text.failure.message);
-        }
-
-        const { result } = yield* inSession(work, (session) =>
-          session.load({ ...own, text: text.success }),
+      if (taken && spool.loadTable && form.handle.endsWith(".arrow")) {
+        const table = yield* Effect.result(
+          spool.loadTable({ ...request, dialect: taken.dialect }),
         );
 
-        return result;
+        return Result.isFailure(table)
+          ? refused(table.failure.message)
+          : (yield* inSession(work, () => taken.load({ ...own, ...table.success })))
+              .result;
+      }
+      const text = yield* Effect.result(spool.load(request));
+
+      if (Result.isFailure(text)) {
+        return refused(text.failure.message);
       }
 
       const { result } = yield* inSession(work, (session) =>
-        session.export({ executionId, token, name: form.name, limit: spool.limit }),
+        session.load({ ...own, text: text.success }),
       );
 
-      if (result.status !== "succeeded") {
-        return result;
-      }
-      const request = { notebookId: ctx.notebookId, name: form.name };
-      const capture =
-        result.arrow && spool.captureTable
-          ? spool.captureTable({ ...request, chunks: result.arrow })
-          : result.json !== undefined
-            ? spool.capture({ ...request, json: result.json })
-            : undefined;
-      if (!capture) {
-        return refused("The spool cannot capture this table");
-      }
-      const receipt = yield* Effect.result(capture);
-
-      return Result.isFailure(receipt)
-        ? refused(receipt.failure.message)
-        : { status: "succeeded" as const, output: receipt.success, variables: [] };
+      return result;
     });
 
     /** Completes a cell's execution, whose output replaces the cell's earlier one. */

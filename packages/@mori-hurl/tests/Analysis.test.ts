@@ -97,7 +97,7 @@ describe("description", () => {
     });
   });
 
-  it("reads import and export forms", () => {
+  it("reads import forms", () => {
     expect(Analysis.form('# rows = mori.load("sha256-ab.json")')).toEqual({
       kind: "load",
       name: "rows",
@@ -107,10 +107,6 @@ describe("description", () => {
       kind: "load",
       name: "rows",
       handle: null,
-    });
-    expect(Analysis.form("# mori.export(rows)")).toEqual({
-      kind: "export",
-      name: "rows",
     });
     expect(Analysis.form("# a note")).toBeNull();
   });

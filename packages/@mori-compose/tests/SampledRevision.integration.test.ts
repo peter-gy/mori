@@ -2,7 +2,6 @@
  * The revision a scratch sample is filed under, when the source's stream dropped while the
  * scratch run read the value.
  */
-import * as NodeCrypto from "node:crypto";
 import * as NodeFs from "node:fs/promises";
 import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
@@ -63,9 +62,8 @@ it("refuses a sample whose start the stream never showed", async () => {
   // snapshot of the next connection shows both at once.
   vi.spyOn(session.client, "execute").mockImplementation(async () => {
     const incoming = NodePath.join(directory, "incoming");
-    const [own] = await NodeFs.readdir(incoming);
-    const file = `${"0".repeat(32)}.part`;
-    await NodeFs.writeFile(NodePath.join(incoming, own ?? "", file), "2");
+    const [file] = await NodeFs.readdir(incoming);
+    await NodeFs.writeFile(NodePath.join(incoming, file ?? ""), "2");
     const at = Protocol.Schemas.Timestamp.make(new Date().toISOString());
     const run = Ids.run();
     const execution = Ids.execution();
@@ -89,16 +87,6 @@ it("refuses a sample whose start the stream never showed", async () => {
       throw new Error("The source bound nothing");
     }
     const again = Ids.execution();
-    const receipt = {
-      mori: "receipt",
-      version: 1,
-      name: "growth",
-      encoding: "json",
-      file,
-      bytes: 1,
-      sha256: NodeCrypto.createHash("sha256").update("2").digest("hex"),
-    };
-    const item = Ids.item();
     shown = {
       ...shown,
       runs: new Map(shown.runs).set(run, record),
@@ -121,11 +109,6 @@ it("refuses a sample whose start the stream never showed", async () => {
           },
         ],
       ]),
-      outputs: new Map(shown.outputs).set(item, {
-        id: item,
-        execution_id: execution,
-        media: { mimetype: "application/json", data: JSON.stringify(receipt) },
-      }),
     };
     for (const listener of listeners) {
       listener();

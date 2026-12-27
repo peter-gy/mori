@@ -30,6 +30,7 @@ export const child = Effect.fnUntraced(function* (
     forms,
     document: Effect.succeed(contents),
     edit: () => Effect.fail(new Child.ChildError({ message: "No edits" })),
+    readValue: () => Effect.succeed(null),
     live: Effect.sync(() => runtime),
     start: Effect.sync(() => (runtime = started)),
     stop: Effect.sync(() => {

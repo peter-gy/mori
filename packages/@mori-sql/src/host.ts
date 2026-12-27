@@ -44,7 +44,7 @@ export {
 const literal = (handle: string | null) =>
   handle === null ? "null" : JSON.stringify(handle);
 
-/** How a composite host writes SQL's import and export cells. */
+/** How a composite host writes SQL's import cells. */
 const forms: Engine.Forms = {
   accepts: (name) => {
     const parsed = parseSqlCell(`${name} = mori.load(null)`);
@@ -52,12 +52,7 @@ const forms: Engine.Forms = {
     return parsed.kind === "import" && parsed.name === name;
   },
   load: (name, handle) => `${name} = mori.load(${literal(handle)})`,
-  export: (name) => `mori.export(${name})`,
-  isForm: (code) => {
-    const kind = parseSqlCell(code).kind;
-
-    return kind === "import" || kind === "export";
-  },
+  isForm: (code) => parseSqlCell(code).kind === "import",
   declares: () => [],
 };
 
