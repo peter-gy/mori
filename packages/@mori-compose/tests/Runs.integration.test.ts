@@ -46,6 +46,29 @@ const diagnostics = (stream: ReturnType<typeof follow>, cell: string) =>
   );
 
 describe("composite runs", () => {
+  it("records what a skipped cell would have read once the cells above it ended", async () => {
+    const { s, notebook, stream } = await setup(
+      document({
+        a: "%%js\nconst a = 1;",
+        d: '%%js\nconst d = (() => { throw new Error("broken"); })();',
+        b: "%%js\nconst b = a + d;",
+      }),
+    );
+
+    try {
+      await ran({ s, notebook, stream }, "a", "d", "b");
+      const { outcome, dependsOn } = latest(stream.state, "b");
+      const a = [...stream.state.variables.values()].find(({ name }) => name === "a");
+
+      expect(outcome).toMatchObject({ kind: "skipped", reason: "upstream-failed" });
+      expect(dependsOn).toEqual({ a: a?.revision, d: null });
+      expect(freshness(stream.state).get("b")).toBe("current");
+    } finally {
+      stream.close();
+      await s.close();
+    }
+  });
+
   it("executes a queued run behind an edit against the document it was accepted in", async () => {
     const { s, notebook, stream } = await setup(
       document({

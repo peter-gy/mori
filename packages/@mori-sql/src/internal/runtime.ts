@@ -695,9 +695,8 @@ export const makeRuntime = Effect.fnUntraced(function* (
     return graph;
   });
 
-  function plan(run: Backend.CellRun) {
-    const graph = graphOf(run.document);
-
+  /** The cells a run evaluates, in order, once names nothing defines any more have left. */
+  function plan(run: Backend.CellRun, graph: ReturnType<typeof graphOf>) {
     const idle = new Map<string, boolean>();
     /** Whether the run skips a cell because it or a cell it reads from is disabled. */
     const isIdle = (id: string): boolean => {
@@ -715,7 +714,7 @@ export const makeRuntime = Effect.fnUntraced(function* (
       return found;
     };
 
-    const cells = Graph.plan(
+    return Graph.plan(
       run,
       { cells: graph },
       bindings,
@@ -738,8 +737,6 @@ export const makeRuntime = Effect.fnUntraced(function* (
         );
       },
     );
-
-    return { graph, cells };
   }
 
   /**
@@ -750,9 +747,7 @@ export const makeRuntime = Effect.fnUntraced(function* (
    * every read as well. A name that now holds a table someone made refuses too. Such
    * names stay listed, and the next cell's turn tries again.
    */
-  const discard = Effect.fnUntraced(function* (
-    graph: ReturnType<typeof plan>["graph"],
-  ) {
+  const discard = Effect.fnUntraced(function* (graph: ReturnType<typeof graphOf>) {
     for (const [name, owner] of bindings.views()) {
       if (
         bindings.has(owner) &&
@@ -777,7 +772,9 @@ export const makeRuntime = Effect.fnUntraced(function* (
     signal: AbortSignal,
   ): Effect.fn.Return<Runner.Outcome> {
     bindings.keep(run.document);
-    const { graph, cells } = plan(run);
+    const graph = graphOf(run.document);
+    yield* discard(graph);
+    const cells = plan(run, graph);
     bindings.replace(new Set(cells.map((c) => c.id)));
     yield* discard(graph);
 
@@ -834,14 +831,33 @@ export const makeRuntime = Effect.fnUntraced(function* (
           : inputs;
       const info = Analysis.analyzeCell(cell.code, catalog.engine);
       const spool = options.spool;
-      const diagnosed = node.diagnostics.some((d) => d.severity === "error");
+      const blocked = Graph.blocking(node);
       const session = sessionOf(cell.id);
+
+      if (blocked !== undefined) {
+        yield* report(
+          Backend.Event.OutputDisplayed({
+            executionId,
+            media: Render.sqlError(blocked.message, parsed.text),
+          }),
+        );
+        yield* report(
+          Backend.Event.Completed({
+            executionId,
+            dependsOn,
+            outcome: Graph.diagnosed(blocked),
+          }),
+        );
+        ended.set(cell.id, { reason: "upstream-failed", cause: cell.id });
+        failed = true;
+        continue;
+      }
 
       const executed = yield* abortable(
         signal,
-        spool !== undefined && !diagnosed && parsed.kind === "import"
+        spool !== undefined && parsed.kind === "import"
           ? load(parsed, spool, session)
-          : spool !== undefined && !diagnosed && parsed.kind === "export"
+          : spool !== undefined && parsed.kind === "export"
             ? capture(parsed, spool)
             : evaluate(driver, session, {
                 parsed,
@@ -1301,10 +1317,6 @@ export const makeRuntime = Effect.fnUntraced(function* (
     interrupt,
     cancel: (id) =>
       Effect.suspend(() => (runner.active()?.runId === id ? cancel : Effect.void)),
-    replyInput: (inputId) =>
-      Effect.fail(
-        new Protocol.Problems.NotFoundProblem({ detail: `No input ${inputId}` }),
-      ),
     forget: retained.forget,
     analyze,
     save,

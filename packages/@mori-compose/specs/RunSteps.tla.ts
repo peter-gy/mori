@@ -13,7 +13,7 @@
  * reads from the second.
  *
  * @covers packages/@mori-compose/src/Coordinator.ts#make.orchestrate 1f56bf39a0ee8c98
- * @covers packages/@mori-compose/src/Coordinator.ts#make.work b4ab3919dac3c926
+ * @covers packages/@mori-compose/src/Coordinator.ts#make.work cd024656cf232436
  * @covers packages/@mori-compose/src/Plan.ts#ordered 677aa70cdfffa639
  * @bounds three steps on two engines, one cancellation
  * @omits what one step does with its engine, which CompositeRuntime.tla.ts covers, and the
