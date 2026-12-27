@@ -1,6 +1,6 @@
 # HTTP notebooks
 
-This document is the design of `@mori/hurl`, the host that serves HTTP requests as reactive notebooks, and of what it adds to the rest of mori: manual cells, the `mori.http` output metadata, and the `%%hurl` engine of composite notebooks. It describes the mori workspace of 2026-12-06, Hurl 8.1, and the marimo revision mori vendors, `748136961`.
+This document is the design of `@mori/hurl`, the host that serves HTTP requests as reactive notebooks, and of what it adds to the rest of mori: manual cells, the `mori.http` output metadata, and the `%%hurl` engine of composite notebooks. It is written for Hurl 8.1.
 
 ## Summary
 

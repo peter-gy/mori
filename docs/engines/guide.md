@@ -206,6 +206,7 @@ export const engines: ReadonlyArray<Engine.Engine> = [
   sql,
   python,
   js,
+  cpp,
   lua,
   malloy,
   hurl,
@@ -214,7 +215,7 @@ export const engines: ReadonlyArray<Engine.Engine> = [
 ];
 ```
 
-From then on `mori serve sums <dir>` serves its documents, `mori examples` writes the files its implementation's `examples` copies, `%%sums` cells run in composite documents, and the web app names its cells. The web app imports every declaration through `@mori/compose/Engines`, so `src/index.ts` may import types only and reach `src/host.ts` through `load`. A composite host runs the engines passed in its `engines` option, so an embedder can also give `ComposeHost.layer` a declaration that `Engines.ts` leaves out. The composite host writes the import and export forms between engines itself, so a `%%js` cell reads a sum by name:
+From then on `mori serve sums <dir>` serves its documents, `mori examples` writes the files its implementation's `examples` copies, `%%sums` cells run in composite documents, and the web app names its cells. The web app imports every declaration through `@mori/compose/Engines`, so `src/index.ts` may import types only and reach `src/host.ts` through `load`. A composite host runs the engines passed in its `engines` option, so an embedder can also give `ComposeHost.layer` a declaration that `Engines.ts` leaves out. The composite host reads a sum from the engine that holds it and writes the import into the engine that needs it, so a `%%js` cell reads one by name:
 
 ```text
 %%sums

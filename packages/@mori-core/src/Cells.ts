@@ -120,7 +120,7 @@ export type Result =
       readonly status: "failed";
       /**
        * What went wrong, for clients to tell failures apart, such as `timeout`. Defaults
-       * to `exception`, and to `transfer` for an import or export.
+       * to `exception`, and to `transfer` for an import.
        */
       readonly kind?: string | undefined;
       /** The error's class, such as `TypeError`, or null when it has none. */
