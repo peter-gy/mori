@@ -92,6 +92,15 @@ const open = async (page: Playwright.Page, notebook: string) => {
 };
 
 /**
+ * Waits until `file` holds `code`.
+ *
+ * A save syncs the file to the disk first, which takes as long as the disk does. A save in
+ * CI took more than 10 seconds and then ended, so the wait lasts most of a case's time.
+ */
+const written = (file: string, code: string) =>
+  expect.poll(() => NodeFs.readFile(file, "utf8"), { timeout: 45_000 }).toContain(code);
+
+/**
  * Lets the test cut the page's notebook stream and answer the reconnect with a `reset`
  * whose snapshot does not come until the test ends that answer too.
  */
@@ -317,11 +326,7 @@ it("brings typed code back after a reload, in its own tab only", async () => {
     await other.close();
 
     await beta.press("Shift+Enter");
-    await expect
-      .poll(() => NodeFs.readFile(NodePath.join(directory, "reloaded.js"), "utf8"), {
-        timeout: 10_000,
-      })
-      .toContain("const beta = 20;");
+    await written(NodePath.join(directory, "reloaded.js"), "const beta = 20;");
     await page.reload();
     await expect.poll(() => beta.inputValue()).toBe("const beta = 20;");
     await expect.poll(() => pane.getByText("edited here").count()).toBe(0);
@@ -402,11 +407,7 @@ it("offers the code of a closed tab in one other tab, and puts it back", async (
     const beta = second.getByRole("textbox", { name: "Code of beta" });
     expect(await beta.inputValue()).toBe("const beta = 20;");
     await beta.press("Shift+Enter");
-    await expect
-      .poll(() => NodeFs.readFile(NodePath.join(directory, "closed.js"), "utf8"), {
-        timeout: 10_000,
-      })
-      .toContain("const beta = 20;");
+    await written(NodePath.join(directory, "closed.js"), "const beta = 20;");
   } finally {
     await context.close();
   }
@@ -521,11 +522,7 @@ it.each(cuts)(
       await reached.promise;
       await page.reload();
 
-      await expect
-        .poll(() => NodeFs.readFile(NodePath.join(directory, `${name}.js`), "utf8"), {
-          timeout: 10_000,
-        })
-        .toContain("const beta = 20;");
+      await written(NodePath.join(directory, `${name}.js`), "const beta = 20;");
       await expect
         .poll(() =>
           pane
@@ -580,11 +577,7 @@ it("locks code that goes out again after a reload, so nobody discards what lands
     await beta.press("End");
     await beta.pressSequentially(" // later");
     await beta.press("Shift+Enter");
-    await expect
-      .poll(() => NodeFs.readFile(NodePath.join(directory, "resumed.js"), "utf8"), {
-        timeout: 10_000,
-      })
-      .toContain("const beta = 20; // later");
+    await written(NodePath.join(directory, "resumed.js"), "const beta = 20; // later");
     expect(await page.locator(".md-toast").count()).toBe(0);
   } finally {
     await page.close();
@@ -607,9 +600,8 @@ it("says that code sent again after a reload met someone else's", async () => {
     });
     await theirs.fill("const beta = 99;");
     await theirs.press("Shift+Enter");
-    const file = () =>
-      NodeFs.readFile(NodePath.join(directory, "overtaken.js"), "utf8");
-    await expect.poll(file, { timeout: 10_000 }).toContain("const beta = 99;");
+    const file = NodePath.join(directory, "overtaken.js");
+    await written(file, "const beta = 99;");
 
     await page.reload();
     await expect
@@ -617,7 +609,7 @@ it("says that code sent again after a reload met someone else's", async () => {
       .toEqual([expect.stringContaining("Another client edited this cell first")]);
     await pane.getByText("changed elsewhere").waitFor();
     expect(await beta.inputValue()).toBe("const beta = 20;");
-    expect(await file()).toContain("const beta = 99;");
+    expect(await NodeFs.readFile(file, "utf8")).toContain("const beta = 99;");
   } finally {
     await page.close();
     await peer.close();
@@ -629,7 +621,7 @@ it("writes one cell after another while the stream is behind", async () => {
   try {
     await damStream(page);
     const pane = await open(page, "behind");
-    const file = () => NodeFs.readFile(NodePath.join(directory, "behind.js"), "utf8");
+    const file = NodePath.join(directory, "behind.js");
     // Starting a runtime waits for the stream, so it runs before that falls behind.
     await page.getByRole("button", { name: /^Run (document|stale)/ }).click();
     await expect
@@ -645,18 +637,18 @@ it("writes one cell after another while the stream is behind", async () => {
       await increase.click();
       await page.waitForTimeout(100);
     }
-    await expect.poll(file, { timeout: 10_000 }).toContain("const alpha = 5;");
+    await written(file, "const alpha = 5;");
     expect(await pane.getByRole("spinbutton", { name: "alpha" }).inputValue()).toBe(
       "5",
     );
     const beta = pane.getByRole("textbox", { name: "Code of beta" });
     await beta.fill("const beta = 20;");
     await beta.press("Shift+Enter");
-    await expect.poll(file, { timeout: 10_000 }).toContain("const beta = 20;");
+    await written(file, "const beta = 20;");
     // Changes on top of the page's own code need nothing from the stream either.
     await beta.fill("const beta = 21;");
     await beta.press("Shift+Enter");
-    await expect.poll(file, { timeout: 10_000 }).toContain("const beta = 21;");
+    await written(file, "const beta = 21;");
 
     await page.evaluate("window.flow()");
     await expect
@@ -755,11 +747,7 @@ it("runs and saves a cell whose pane closes while the runtime starts", async () 
     await page.getByRole("link", { name: "All hosts" }).click();
     await page.getByRole("link", { name: /^left\.js/ }).waitFor();
 
-    await expect
-      .poll(() => NodeFs.readFile(NodePath.join(directory, "left.js"), "utf8"), {
-        timeout: 10_000,
-      })
-      .toContain("const beta = 20;");
+    await written(NodePath.join(directory, "left.js"), "const beta = 20;");
     await page.getByRole("link", { name: /^left\.js/ }).click();
     await expect.poll(() => beta.inputValue()).toBe("const beta = 20;");
     await expect
@@ -864,11 +852,7 @@ it("opens the document again with its typed code once a stopped host is back", a
 
     // The draft still starts from the cell the host has, so it runs without a conflict.
     await beta.press("Shift+Enter");
-    await expect
-      .poll(() => NodeFs.readFile(NodePath.join(root, "restart.js"), "utf8"), {
-        timeout: 15_000,
-      })
-      .toContain("const beta = 21;");
+    await written(NodePath.join(root, "restart.js"), "const beta = 21;");
   } finally {
     await page.close();
     await Effect.runPromise(Scope.close(gateway, Exit.void));
