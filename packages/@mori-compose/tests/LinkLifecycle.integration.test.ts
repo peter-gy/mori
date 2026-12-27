@@ -423,7 +423,7 @@ it("shows an edited link unresolved under the document that holds the edit", asy
   expect(seen.every((entry) => !JSON.stringify(entry).includes("rate"))).toBe(true);
 });
 
-it("releases the links and engines of a runtime whose engine exited", async () => {
+it("releases the links of a runtime whose engine exited", async () => {
   const compose = await serve({
     "rates.mori": document({ base: "%%js\nconst rate = 3;" }),
     "reader.mori": document({
@@ -442,9 +442,6 @@ it("releases the links and engines of a runtime whose engine exited", async () =
   const failed = await session.waitFor(
     (state) =>
       state.runtime?.state.status === "ended" &&
-      Object.values(state.composite?.engines ?? {}).every(
-        (engine) => engine.status === "ended",
-      ) &&
       state.links?.links.link?.status === "unresolved",
   );
   expect(failed.runtime?.state).toMatchObject({ outcome: { kind: "failed" } });
@@ -458,8 +455,6 @@ it("releases the links and engines of a runtime whose engine exited", async () =
   await reader.start();
   await reader.run("link");
   await session.waitFor(
-    (state) =>
-      state.composite?.engines.js?.status === "ready" &&
-      state.links?.links.link?.names.rate?.state === "held",
+    (state) => state.links?.links.link?.names.rate?.state === "held",
   );
 });

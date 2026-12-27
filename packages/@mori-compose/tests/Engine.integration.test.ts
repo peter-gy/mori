@@ -288,8 +288,7 @@ it("distinguishes a missing engine program from an unregistered marker", async (
         "engine-unavailable",
       );
       expect(state.analysis?.cells.query?.diagnostics[0]?.kind).toBe("unknown-engine");
-      expect(Object.keys(state.composite?.engines ?? {})).toEqual(["sums"]);
-      expect(state.composite?.engines.sums?.status).toBe("unavailable");
+      expect(state.composite?.engines).toEqual(["sums"]);
     } finally {
       session.close();
     }

@@ -1,4 +1,4 @@
-/** Engine status, linked-source provenance, and the engine segments of composite runs.
+/** Engines, linked-source provenance, and the engine segments of composite runs.
  *
  * The lifetime and reset behavior of each object are specified in
  * [spec.md](../../extensions/composite/spec.md).
@@ -17,28 +17,6 @@ import {
 import { Schema } from "effect";
 import { defineHostExtension } from "../defineHostExtension.ts";
 
-const Engine = Schema.Struct({
-  status: Schema.Literals([
-    "idle",
-    "starting",
-    "ready",
-    "unavailable",
-    "ended",
-  ]).annotateKey({
-    description:
-      "Where the engine is: `idle` before a runtime needed it, `unavailable` when it could not start, and `ended` once the runtime that used it stopped or failed.",
-  }),
-  version: Schema.NullOr(Schema.String).annotateKey({
-    description: "The engine's version while it runs, or null when it reports none.",
-  }),
-  message: Schema.NullOr(Schema.String).annotateKey({
-    description: "Why the engine is unavailable, or null when it is not.",
-  }),
-}).annotate({
-  description: "The status of one engine a composite document uses.",
-  identifier: "MoriCompositeEngine",
-});
-
 /** The engines one revision of a composite document uses. */
 export const Composite = Schema.Struct({
   id: NotebookId.annotateKey({
@@ -48,9 +26,9 @@ export const Composite = Schema.Struct({
     description:
       "The document revision whose engine markers the entries describe. Equal to the document's `etag` while the record is current.",
   }),
-  engines: Schema.Record(Schema.String, Engine).annotateKey({
+  engines: Schema.Array(Schema.String).annotateKey({
     description:
-      "The status of each engine the document's cells name, by marker kind, such as `sql`.",
+      "The marker kind of each engine the document's cells name, such as `sql`, in the order the cells first name them.",
   }),
 }).annotate({
   description: "The engines one revision of a composite document uses.",

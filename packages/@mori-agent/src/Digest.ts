@@ -250,7 +250,7 @@ const engineLanguages = new Map([
 export function languages(state: State): ReadonlyArray<string> {
   if (state.composite !== null) {
     // A composite notebook names the engines its cells use.
-    return Object.keys(state.composite.engines).map(
+    return state.composite.engines.map(
       (engine) => engineLanguages.get(engine) ?? engine,
     );
   }

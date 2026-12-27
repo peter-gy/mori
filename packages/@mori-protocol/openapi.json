@@ -3767,11 +3767,11 @@
             "description": "The document revision whose engine markers the entries describe. Equal to the document's `etag` while the record is current."
           },
           "engines": {
-            "type": "object",
-            "additionalProperties": {
-              "$ref": "#/components/schemas/MoriCompositeEngine"
+            "type": "array",
+            "items": {
+              "type": "string"
             },
-            "description": "The status of each engine the document's cells name, by marker kind, such as `sql`."
+            "description": "The marker kind of each engine the document's cells name, such as `sql`, in the order the cells first name them."
           }
         },
         "required": [
@@ -3780,50 +3780,6 @@
           "engines"
         ],
         "description": "The engines one revision of a composite document uses."
-      },
-      "MoriCompositeEngine": {
-        "type": "object",
-        "properties": {
-          "status": {
-            "type": "string",
-            "enum": [
-              "idle",
-              "starting",
-              "ready",
-              "unavailable",
-              "ended"
-            ],
-            "description": "Where the engine is: `idle` before a runtime needed it, `unavailable` when it could not start, and `ended` once the runtime that used it stopped or failed."
-          },
-          "version": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "The engine's version while it runs, or null when it reports none."
-          },
-          "message": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Why the engine is unavailable, or null when it is not."
-          }
-        },
-        "required": [
-          "status",
-          "version",
-          "message"
-        ],
-        "description": "The status of one engine a composite document uses."
       },
       "MoriSyntaxEvent": {
         "type": "object",

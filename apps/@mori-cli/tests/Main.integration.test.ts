@@ -1605,7 +1605,7 @@ describe("mori demo", () => {
             [...s.notebooks.values()].some(
               (nb) =>
                 nb.path === "members.mori" &&
-                s.composites.get(nb.id)?.engines["python"] !== undefined,
+                s.composites.get(nb.id)?.engines.includes("python") === true,
             ),
         );
         expect(groupsOf(await processes())).toHaveLength(1);

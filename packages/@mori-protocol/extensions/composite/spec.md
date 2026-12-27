@@ -18,11 +18,14 @@ MUST, SHOULD, and MAY have the meanings of [RFC 2119](https://www.rfc-editor.org
 ## Engines
 
 `mori.composite` names the notebook, the `document_etag` whose engine markers it describes,
-and the status of each engine those markers select. The host MUST publish a new record in
-full when an engine changes status or an edit changes the set of engines. Once a runtime
-has stopped or failed, the host MUST report each engine that ran in it `ended`. A launcher
-MAY read the catalog stream to show each notebook's engines without opening its notebook
-stream.
+and in `engines` the marker kind of each engine the cells name, once each. The host MUST
+publish a new record in full for each document revision. A launcher MAY read the catalog
+stream to show each notebook's engines without opening its notebook stream.
+
+The notebook's one `runtime` stands for the engines it started, so the record does not say
+whether one runs. An engine that is not on the machine is an error in the `analysis` of its
+cells. One that cannot start fails the runtime, or the cells of the run that needed it, with
+the reason.
 
 ## Links
 

@@ -275,34 +275,21 @@ export const make =
       const projections = new Map<string, Projection.Projection>();
 
       let statusDocument = ctx.document;
-      const engineStates = new Map<string, Protocol.Composite["engines"][string]>();
       let graph: Analysis.Result | undefined;
       /** The records last published, which a link source's followers wake on. */
       let published = { composite: "", links: "" };
       const publishState: Effect.Effect<void> = Effect.suspend(() => {
         const engines = new Set(
-          statusDocument.cells
-            .values()
-            .map((cell) => Grammar.parse(cell.code).kind)
-            .filter(
-              (kind): kind is string => kind !== null && options.languages.has(kind),
-            ),
+          [...statusDocument.cells.values()].flatMap((cell) => {
+            const { kind } = Grammar.parse(cell.code);
+
+            return kind !== null && options.languages.has(kind) ? [kind] : [];
+          }),
         );
         const composite: Protocol.Composite = {
           id: ctx.notebookId,
           document_etag: statusDocument.etag,
-          engines: Object.fromEntries(
-            [...engines].map((kind) => [
-              kind,
-              engineStates.get(kind) ?? {
-                status: options.engines.some(({ engine }) => engine.kind === kind)
-                  ? "idle"
-                  : "unavailable",
-                version: null,
-                message: null,
-              },
-            ]),
-          ),
+          engines: [...engines],
         };
         const linked: Protocol.Links = {
           notebook_id: ctx.notebookId,
@@ -516,8 +503,7 @@ export const make =
 
       /**
        * Releases what a stopped or faulted composite runtime held: its links at once,
-       * then every child runtime it started, every attempt on them, and its scope. It
-       * publishes the links and the engines as each ends.
+       * then every child runtime it started, every attempt on them, and its scope.
        *
        * The shutdown counts as under way from the call, before its effect runs, so a
        * later runtime that waits for shutdowns never misses it.
@@ -562,14 +548,6 @@ export const make =
             }),
           );
 
-          for (const [kind, engine] of engineStates) {
-            // An engine that never started keeps the reason it is unavailable.
-            if (engine.status === "ready") {
-              engineStates.set(kind, { ...engine, status: "ended" });
-            }
-          }
-
-          yield* publishState;
           yield* Scope.close(current.scope, Exit.void);
         }).pipe(
           Effect.ensuring(
@@ -972,49 +950,21 @@ export const make =
             const settled = Deferred.makeUnsafe<void>();
 
             current.starting.set(kind, settled);
-            engineStates.set(kind, {
-              status: "starting",
-              version: null,
-              message: null,
-            });
 
-            return publishState.pipe(
-              Effect.andThen(restore(child.start)),
+            return restore(child.start).pipe(
               Effect.tap((begun) =>
                 Effect.sync(() => {
                   current.children.set(kind, begun.id);
-                  engineStates.set(kind, {
-                    status: "ready",
-                    version: begun.marimo_version,
-                    message: null,
-                  });
                 }),
-              ),
-              Effect.tapError((error) =>
-                Effect.sync(() =>
-                  engineStates.set(kind, {
-                    status: "unavailable",
-                    version: null,
-                    message: error.message,
-                  }),
-                ),
               ),
               // An engine may never finish starting. The run that gives it up stops it,
               // so a shutdown that waits for the start finds nothing left running.
-              Effect.onInterrupt(() =>
-                Effect.andThen(
-                  halt(projection, child),
-                  Effect.sync(() => engineStates.delete(kind)),
-                ),
-              ),
+              Effect.onInterrupt(() => halt(projection, child)),
               Effect.ensuring(
-                Effect.andThen(
-                  publishState,
-                  Effect.sync(() => {
-                    current.starting.delete(kind);
-                    Deferred.doneUnsafe(settled, Exit.void);
-                  }),
-                ),
+                Effect.sync(() => {
+                  current.starting.delete(kind);
+                  Deferred.doneUnsafe(settled, Exit.void);
+                }),
               ),
             );
           }),
@@ -1957,7 +1907,6 @@ export const make =
               readonly projection: Projection.Projection;
               readonly child: Child.Child;
             }> = [];
-            const kinds = new Set<string>();
             let adopted = false;
 
             yield* Effect.addFinalizer(() =>
@@ -1967,18 +1916,6 @@ export const make =
                     begun,
                     ({ projection, child }) => halt(projection, child),
                     { discard: true },
-                  ).pipe(
-                    Effect.andThen(
-                      Effect.sync(() => {
-                        // An engine that failed to start keeps its message.
-                        for (const kind of kinds) {
-                          if (engineStates.get(kind)?.status === "starting") {
-                            engineStates.delete(kind);
-                          }
-                        }
-                      }),
-                    ),
-                    Effect.andThen(publishState),
                   ),
             );
             yield* Effect.forEach([...shutdowns], Deferred.await, { discard: true });
@@ -1989,14 +1926,6 @@ export const make =
               if (projection === undefined) {
                 continue;
               }
-
-              kinds.add(kind);
-              engineStates.set(kind, {
-                status: "starting",
-                version: null,
-                message: null,
-              });
-              yield* publishState;
 
               // An engine may take long to open and to start, or never do so, and a stop
               // interrupts it meanwhile. The child is listed before its start, so the
@@ -2028,15 +1957,6 @@ export const make =
                   children.push({ kind, child, runtime });
                 }),
               ).pipe(
-                Effect.tapError((error) =>
-                  Effect.sync(() =>
-                    engineStates.set(kind, {
-                      status: "unavailable",
-                      version: null,
-                      message: error.message,
-                    }),
-                  ).pipe(Effect.andThen(publishState)),
-                ),
                 Effect.mapError(
                   (error) =>
                     new Backend.BackendError({
@@ -2097,16 +2017,6 @@ export const make =
             runtime = current;
             prepared.adopt();
             results.begin(runtimeId);
-            engineStates.clear();
-
-            for (const { kind, runtime: started } of prepared.children) {
-              engineStates.set(kind, {
-                status: "ready",
-                version: started.marimo_version,
-                message: null,
-              });
-            }
-
             yield* publishState;
             yield* report(
               Backend.Event.Running({
