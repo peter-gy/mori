@@ -20,7 +20,7 @@
  * @covers packages/@mori-compose/src/Coordinator.ts#make.correlate 7cc6bb8187d88949
  * @covers packages/@mori-compose/src/Coordinator.ts#make.ensureRuntime 51204c2c96367224
  * @covers packages/@mori-compose/src/Coordinator.ts#make.segment 7a6dacd510702d85
- * @covers packages/@mori-compose/src/Coordinator.ts#make.backend c87fcd3ead1ae21b
+ * @covers packages/@mori-compose/src/Coordinator.ts#make.backend a30bd45937f7b9fa
  * @bounds one engine a run starts, two runtimes, two runs per runtime, faults of this engine and of another at any time
  * @omits what a second engine's child does, because each engine's start registers and settles on its own and a fault of one reaches the others as `otherEngineFaults`
  * @omits the preparation that starts an engine before the runtime is public, which Preparation.tla.ts in @mori/core covers and whose release halts a child as a run does

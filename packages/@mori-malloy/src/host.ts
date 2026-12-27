@@ -33,20 +33,24 @@ import { engine } from "./index.ts";
 import * as Examples from "./internal/examples.ts";
 import * as Runtime from "./internal/runtime.ts";
 
+/** The operations a Malloy host can offer. */
+const operations = Host.operations.filter(
+  (operation) =>
+    operation !== "notebook.open" &&
+    operation !== "input.reply" &&
+    operation !== "mori.cell.try" &&
+    operation !== "mori.result.solve",
+);
+
 /**
- * The operations a Malloy host offers. Only a value loaded from another engine shows
- * as plain text that can outgrow a preview, so a host without a spool caps no output
- * and offers no full-text read.
+ * The operations a host offers with `options`. Only a value loaded from another engine
+ * shows as plain text that can outgrow a preview, so a host without a spool caps no
+ * output and offers no full-text read.
  */
 const operationsOf = (options: Engine.Options) =>
-  Host.operations.filter(
-    (operation) =>
-      operation !== "notebook.open" &&
-      operation !== "input.reply" &&
-      operation !== "mori.cell.try" &&
-      operation !== "mori.result.solve" &&
-      (options.spool !== undefined || operation !== "mori.output.read"),
-  );
+  options.spool === undefined
+    ? operations.filter((operation) => operation !== "mori.output.read")
+    : operations;
 
 const internal = (cause: unknown) =>
   new Protocol.Problems.InternalProblem({ detail: String(cause) });
@@ -102,6 +106,7 @@ const make = Effect.fnUntraced(function* (options: Engine.Options) {
 export const implementation: Engine.Implementation = {
   host: (options) => Layer.effect(Host.Service, make(options)),
   describe: Analysis.describe,
+  operations,
   forms: {
     // Malloy keeps a given from taking a function's name, so `floor` stays in its engine.
     accepts: Analysis.accepts,

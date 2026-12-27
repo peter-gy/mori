@@ -150,6 +150,7 @@ export const make = (settings: Settings = {}): Engine.Implementation => {
   return {
     host: (options) => Layer.effect(Host.Service, build(options)),
     describe: Analysis.describe,
+    operations,
     forms,
     examples: FileHost.copy(new URL("../examples/", import.meta.url)),
     requires: {

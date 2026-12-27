@@ -78,6 +78,15 @@ const operations = [
   "mori.relation.export",
   "mori.output.read",
 ] as const;
+const sqlOperations = ["mori.sql.sources", "mori.sql.join"];
+const importOperations = ["mori.files.import", "mori.files.formats"];
+
+/** The operations a host built with `options` offers. */
+export const operationsOf = ({ allowImport }: Pick<Options, "allowImport">) => [
+  ...operations,
+  ...sqlOperations,
+  ...(allowImport === true ? importOperations : []),
+];
 
 const supported = /\.(sqlite3?|db|duckdb)$/i;
 const uploads = ".mori-imports";
@@ -227,19 +236,15 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
       detail: "File import requires a SQL project directory.",
     });
   }
-  const sqlOperations = ["mori.sql.sources", "mori.sql.join"];
   const projectOperations = [
     ...sqlOperations,
     "notebook.create",
-    ...(importRoot === null ? [] : ["mori.files.import", "mori.files.formats"]),
+    ...(importRoot === null ? [] : importOperations),
   ];
   const host = yield* Host.make({
     features: [Features.sql, Features.files],
     guides: [Engine.hostGuide(engine) ?? []].flat(),
-    operations: [
-      ...operations,
-      ...projectOperations.filter((op) => op !== "notebook.create"),
-    ],
+    operations: operationsOf(options),
   });
   const projectId = Protocol.Schemas.ProjectId.make("sql");
 
