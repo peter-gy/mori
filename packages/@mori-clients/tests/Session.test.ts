@@ -480,7 +480,7 @@ describe("reset", () => {
     Effect.gen(function* () {
       const { client, connections } = yield* streaming;
       const session = new Session.HostSession(client);
-      const composite = { id: "n1", document_etag: "e1", engines: {} };
+      const composite = { id: "n1", document_etag: "e1", engines: [] };
       yield* flush;
       connections[0]?.send(
         listed("n1"),

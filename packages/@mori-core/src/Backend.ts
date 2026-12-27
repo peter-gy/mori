@@ -79,7 +79,7 @@ export interface PlannedExecution {
  * notebook has replaced is ignored. Reports about unknown executions are ignored too.
  */
 export type Event = Data.TaggedEnum<{
-  /** Replaces the engine status for a document revision. */
+  /** Replaces the engines that a document revision names. */
   Composite: { readonly composite: Protocol.Composite };
   /** Replaces the link status and samples for a document revision. */
   Links: { readonly links: Protocol.Links };

@@ -43,7 +43,7 @@ function fold(state: Session.CatalogState): Catalog {
           path: notebook.path,
           project: notebook.project_id,
           operations: notebook.operations,
-          engines: Object.keys(state.composites.get(notebook.id)?.engines ?? {}),
+          engines: state.composites.get(notebook.id)?.engines ?? [],
           runtime:
             runtime === undefined
               ? null

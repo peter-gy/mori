@@ -313,7 +313,7 @@ const play = Effect.fnUntraced(function* (
       case "composite":
         yield* report(
           Backend.Event.Composite({
-            composite: { id: n1, document_etag: etag, engines: {} },
+            composite: { id: n1, document_etag: etag, engines: [] },
           }),
         );
         break;
@@ -351,7 +351,7 @@ const play = Effect.fnUntraced(function* (
           yield* (
             mock.instances.get(n2)?.report(
               Backend.Event.Composite({
-                composite: { id: n2, document_etag: described, engines: {} },
+                composite: { id: n2, document_etag: described, engines: [] },
               }),
             ) ?? Effect.void
           );

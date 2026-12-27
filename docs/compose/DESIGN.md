@@ -965,7 +965,7 @@ keeps its file, and so does a file another program put there. Once every child r
 ends every attempt, and closes the runtime's scope, and the composite runtime is published
 `stopped` after that. A child fault ends the composite runtime `failed` at once, fences every
 run, and runs the same shutdown. The shutdown ends every link and reports the links
-unresolved as it begins, and reports the engines `ended` once their runtimes have ended.
+unresolved as it begins.
 
 **Stock marimo.** From slice 2 the Python engine is a stock `marimo edit` the composite owns,
 reached over loopback HTTP, where an answer can be lost. Its control is a state machine over
@@ -1144,8 +1144,8 @@ this rule: it submits child runs with that session for the child runtime it star
 nothing else in mori knows about sessions.
 
 - At engine start, the adapter runs a private probe cell that calls `input()`, answers it,
-  and requires an `answered` input and a succeeded run. A failed probe makes the Python
-  engine `unavailable` with the probe's error.
+  and requires an `answered` input and a succeeded run. A failed probe fails the engine's
+  start with the probe's error.
 - Each public input maps to (child host instance, child notebook, child runtime, child
   execution, child input). Its `seq`, prompt, and password flag are copied, and its id is
   minted.
@@ -1563,7 +1563,7 @@ object's identity, lifetime, and reset behavior, with a stream example its tests
 
 `mori.composite` is one record per composite notebook on the catalog and notebook streams,
 replaced in full. A snapshot carries the latest one, which names the document it describes. Its state
-is bounded by the document: one entry per engine. A launcher reads it from the catalog
+is bounded by the document: one name per engine. A launcher reads it from the catalog
 stream.
 
 ```ts
@@ -1572,12 +1572,10 @@ export const Composite = Schema.Struct({
   id: NotebookId,
   /** The document revision whose engine markers the entries describe. */
   document_etag: Etag,
-  engines: Schema.Record(Schema.String, EngineState),
+  /** The marker kinds the cells name. */
+  engines: Schema.Array(Schema.String),
 }).annotate({ identifier: "MoriComposite" });
 ```
-
-`EngineState` carries `status` (`idle`, `starting`, `ready`, `unavailable`, `ended`), `version`,
-and `message`.
 
 `mori.links` is one record per composite notebook on its notebook stream alone, since its
 samples, resolved paths, and ancestry describe sources that only the notebook's readers may
