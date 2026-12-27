@@ -248,8 +248,8 @@ export interface CellProps {
   readonly bindings: ReadonlyArray<Snapshot.Binding>;
   /** The live values that lead to a result the cell shows, which can be moved. */
   readonly inputs: ReadonlyArray<Snapshot.Binding>;
-  /** Whether a run is queued or active, which a live value on its way waits for. */
-  readonly busy: boolean;
+  /** The requests whose run is not over, by key, which a live value on its way waits for. */
+  readonly awaited: ReadonlyArray<string>;
   /** The label of the manual cell this one waits for. */
   readonly waitsFor: string | null;
   /** Whether the cell came near enough to mount its editor and its table. */
@@ -732,7 +732,7 @@ export const CellContent = NotebookViewDef.fragment(
                         results: cell.output.results,
                         bindings: props.inputs,
                         ready: connected && props.notebook.commits,
-                        busy: props.busy,
+                        awaited: props.awaited,
                       },
                     })
                   : null) ??
@@ -807,7 +807,7 @@ export const CellContent = NotebookViewDef.fragment(
                     binding,
                     writable: props.notebook.commits,
                     ready: connected,
-                    busy: props.busy,
+                    awaited: props.awaited,
                   },
                 }),
               ),

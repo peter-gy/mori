@@ -93,6 +93,13 @@ it("forwards a JavaScript live value and reruns its readers on commit", async ()
 
     await notebook.run("gravity");
     await session.waitFor((state) => preview(state, "fall") === "19.6");
+    const changes: Array<readonly [string | undefined, number]> = [];
+    session.subscribe((event) => {
+      if (event?.event === "variable" && event.data.variable.name === "gravity") {
+        const { request_id: key, variable } = event.data;
+        changes.push([key, variable.revision.update]);
+      }
+    });
     const binding = await session.client.commitBinding("gravity", {
       runtime_id: runtime.id,
       revision: 0,
@@ -101,6 +108,15 @@ it("forwards a JavaScript live value and reruns its readers on commit", async ()
 
     expect(binding).toMatchObject({ ok: true, data: { revision: 1, value: 10 } });
     await session.waitFor((state) => preview(state, "fall") === "20");
+    const requestId = binding.ok ? binding.requestId : null;
+    const run = session.state.requests.get(requestId ?? "");
+    const fall = session.state.executions
+      .values()
+      .find(({ cell_id: cell }) => cell === "fall");
+
+    // The commit's key crosses into the engine and back, and out to the run of its reader.
+    expect(run).toBe(fall?.run_id);
+    expect(changes).toEqual([[requestId, 1]]);
     expect(
       await session.client.commitBinding("gravity", {
         runtime_id: runtime.id,

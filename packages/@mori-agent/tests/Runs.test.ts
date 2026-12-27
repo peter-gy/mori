@@ -32,7 +32,7 @@ const state = (
     ]),
   ),
   requests: new Map(
-    runs.flatMap(({ id, key }) => (key === undefined ? [] : [[id, key]])),
+    runs.flatMap(({ id, key }) => (key === undefined ? [] : [[key, id]])),
   ),
   executions: new Map(
     runs.map(({ id, cell }) => [
@@ -51,8 +51,11 @@ const state = (
   ),
 });
 
-it("counts its own runs and the runtime's reruns of the cells it reaches", () => {
-  const runtime = { kind: "runtime" } as const;
+const runtime = { kind: "runtime" } as const;
+const ids = (shown: ReturnType<typeof state>, change: Runs.Change) =>
+  Runs.caused(shown, change).map((run) => run.id);
+
+it("counts an edit's own runs and the reruns no request explains", () => {
   const code = { kind: "code", code: "1" } as const;
   const shown = state([
     { id: "earlier", origin: runtime, cell: "total" },
@@ -62,24 +65,25 @@ it("counts its own runs and the runtime's reruns of the cells it reaches", () =>
     { id: "elsewhere", origin: runtime, cell: "other" },
     { id: "unexplained", origin: code, cell: "total" },
   ]);
+
   expect(
-    Runs.caused(shown, {
-      before: new Set(["earlier"]),
+    ids(shown, {
       requestId: "agent-1",
-      cells: new Set(["tax", "total"]),
-    }).map((run) => run.id),
+      edit: { before: new Set(["earlier"]), cells: new Set(["tax", "total"]) },
+    }),
   ).toEqual(["mine", "rerun"]);
 });
 
-it("counts a rerun that was waiting as a commit arrived", () => {
-  const origin = { kind: "runtime" } as const;
-  const shown = state([{ id: "waiting", origin, cell: "total" }]);
+it("counts for a commit only the run that names it, also one that waited", () => {
+  const shown = state([
+    { id: "waiting", key: "person-1", origin: runtime, cell: "total" },
+    { id: "rerun", origin: runtime, cell: "total" },
+  ]);
+  const joined = {
+    ...shown,
+    requests: new Map([...shown.requests, ["agent-1", "waiting"]]),
+  };
 
-  expect(
-    Runs.caused(shown, {
-      before: Runs.begun(shown),
-      requestId: "agent-1",
-      cells: new Set(["total"]),
-    }).map((run) => run.id),
-  ).toEqual(["waiting"]);
+  expect(ids(shown, { requestId: "agent-1" })).toEqual([]);
+  expect(ids(joined, { requestId: "agent-1" })).toEqual(["waiting"]);
 });

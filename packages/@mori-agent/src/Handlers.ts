@@ -1284,9 +1284,8 @@ export const layer = Tools.toolkit.toLayer(
                   Effect.flatMap(({ id }) => Runs.finished(opened, id)),
                 )
             : yield* Runs.followups(opened, {
-                before,
                 requestId,
-                cells: Digest.dependents(state, touched),
+                edit: { before, cells: Digest.dependents(state, touched) },
               });
         const unrun =
           edit.run !== true && result.run === null && cells.length > 0
@@ -2131,7 +2130,6 @@ export const layer = Tools.toolkit.toLayer(
               if (runs) {
                 yield* allow(opened, "runtime.run");
               }
-              const before = Runs.begun(state);
               const { data, requestId } = yield* operations["mori.binding.commit"](id, {
                 runtime_id: at.runtime_id,
                 revision: at.revision,
@@ -2155,18 +2153,16 @@ export const layer = Tools.toolkit.toLayer(
                       Runs.finished(opened, run.id, { brief: true }),
                     ),
                   )
-                : yield* Runs.followups(
-                    opened,
-                    { before, requestId, cells: new Set(readers) },
-                    { brief: true },
-                  );
+                : yield* Runs.followups(opened, { requestId }, { brief: true });
               return json({
                 ...committed,
                 ...result,
                 next:
-                  result.run === null
-                    ? `No cell reads ${id} in this runtime, so none reran.`
-                    : result.next,
+                  result.run !== null
+                    ? result.next
+                    : readers.length === 0
+                      ? `No cell reads ${id} in this runtime, so none reran.`
+                      : `No run of the cells that read ${id} came of this yet. Call notebook_read for what they show.`,
               });
             }
             case "input": {

@@ -499,13 +499,13 @@ describe("reset", () => {
 });
 
 describe("requests", () => {
-  it.effect("maps each run to the key of the request that made it", () =>
+  it.effect("finds the run of each request, also of several that share one", () =>
     Effect.gen(function* () {
       const { connections, session } = yield* open;
       connections[0]?.send(
         ready("1"),
         frame("run", { run: run("r1"), request_id: "me-1" }, "2"),
-        // A cancel sends its own key on the run it ends.
+        // Another commit joined the run while it waited.
         frame("run", { run: run("r1"), request_id: "other-4" }, "3"),
         frame("run", { run: run("r2", { kind: "runtime" }) }, "4"),
         frame("run", { run: run("r3"), request_id: "me-2" }, "5"),
@@ -513,8 +513,13 @@ describe("requests", () => {
       );
       yield* flush;
 
-      assert.deepStrictEqual([...session.state.requests], [["r1", "me-1"]]);
-      assert.isTrue(session.client.isOwnRequest(session.state.requests.get("r1")));
+      assert.deepStrictEqual(
+        [...session.state.requests],
+        [
+          ["me-1", "r1"],
+          ["other-4", "r1"],
+        ],
+      );
     }),
   );
 });

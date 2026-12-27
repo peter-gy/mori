@@ -89,7 +89,7 @@ const Output = Html.component({
     /** The live values that lead to the output, which can then be moved. */
     inputs: Schema.Array(Snapshot.Binding),
     ready: Schema.Boolean,
-    busy: Schema.Boolean,
+    awaited: Schema.Array(Schema.String),
   }),
   model: Schema.Null,
   message: OutputMessage,
@@ -111,7 +111,7 @@ const Output = Html.component({
               results: output.results,
               bindings: inputs,
               ready: h.props.ready,
-              busy: h.props.busy,
+              awaited: h.props.awaited,
             },
           })
         : CellOutputView(h, target, { id, label, output }, operations, (added) =>
@@ -205,7 +205,7 @@ export const ResultsView = Html.component({
               ready:
                 Notebook.ready(h.queries.notebook) !== undefined &&
                 Snapshot.canCommitBinding(snapshot),
-              busy: Snapshot.active(snapshot),
+              awaited: Snapshot.awaited(snapshot),
             },
             onEmit: { AddedQuery: (added) => ResultsViewMessage.AddedQuery(added) },
           }),

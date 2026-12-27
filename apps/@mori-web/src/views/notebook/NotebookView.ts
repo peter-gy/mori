@@ -1289,7 +1289,7 @@ export const NotebookView = NotebookViewDef.make({
           cells.find((cell) => cell.defs.includes(binding.id))?.id;
         const live = Map.groupBy(snapshot.bindings, definer);
         const loose = live.get(undefined) ?? none;
-        const busy = Snapshot.active(snapshot);
+        const awaited = Snapshot.awaited(snapshot);
         const propsOf = (cell: Snapshot.Cell, index: number, expanded: boolean) => {
           const selection = model.selections.get(cell.id);
           const planned = transfers?.get(cell.id);
@@ -1322,9 +1322,10 @@ export const NotebookView = NotebookViewDef.make({
             bindings: live.get(cell.id) ?? none,
             inputs: Snapshot.inputsOf(snapshot, cell),
             // Only a live value waits for a run, so no other cell draws for one.
-            busy:
-              busy &&
-              (live.has(cell.id) || Snapshot.inputsOf(snapshot, cell).length > 0),
+            awaited:
+              live.has(cell.id) || Snapshot.inputsOf(snapshot, cell).length > 0
+                ? awaited
+                : none,
             near: expanded || index < eagerCells || model.near.has(cell.id),
             selection,
             observation:
@@ -1589,7 +1590,7 @@ export const NotebookView = NotebookViewDef.make({
                       binding,
                       writable: canCommit,
                       ready: connected,
-                      busy,
+                      awaited,
                     },
                   }),
                 ),

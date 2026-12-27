@@ -27,6 +27,7 @@ const scratchRun = (
   completedAt: 1004,
   executions: [id + "-scratch"],
   segments: [],
+  requests: [],
 });
 
 const scratchExecution = (

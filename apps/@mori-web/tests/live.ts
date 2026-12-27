@@ -144,6 +144,7 @@ export const busy = (
         completedAt: run * 1000 + cells,
         executions: ids.map((id) => `r${run}-${id}`),
         segments: [],
+        requests: [],
       };
     }),
     executions: Array.from({ length: runs }, (_, at) =>

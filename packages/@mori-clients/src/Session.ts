@@ -600,9 +600,10 @@ export interface NotebookState {
   readonly attachments: ReadonlyMap<string, AttachmentOutput>;
   readonly runs: ReadonlyMap<string, Run>;
   /**
-   * The `Idempotency-Key` of the request that made each run, by run id. A run the
-   * runtime scheduled on its own has none, and neither does a run whose events a
-   * snapshot sent after its work was done.
+   * The run each request made or joined, by the request's `Idempotency-Key`. Several
+   * commits can share a run that waited for them all. A run the runtime scheduled on its
+   * own has no request, and neither does one whose events a snapshot sent after its work
+   * was done.
    */
   readonly requests: ReadonlyMap<string, string>;
   readonly executions: ReadonlyMap<string, Execution>;
@@ -723,18 +724,17 @@ function reduceNotebook(
       return {
         ...s,
         runs: maps.put(s.runs, run),
-        // A later request, such as a cancel, can carry its own key on the same run.
         requests:
-          key === undefined || s.runs.has(run.id)
+          key === undefined || s.requests.get(key) === run.id
             ? s.requests
-            : maps.own(s.requests).set(run.id, key),
+            : maps.own(s.requests).set(key, run.id),
       };
     }
     case "run.removed":
       return {
         ...s,
         runs: maps.drop(s.runs, e.data.id),
-        requests: maps.drop(s.requests, e.data.id),
+        requests: maps.dropWhere(s.requests, (id) => id === e.data.id),
       };
     case "execution":
       return {

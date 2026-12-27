@@ -60,8 +60,8 @@ const Editor = Html.component({
      * keeps what was typed and sends nothing.
      */
     ready: Schema.Boolean,
-    /** Whether a run is queued or active, which a value on the way waits for. */
-    busy: Schema.Boolean,
+    /** The requests whose run is not over, by key. */
+    awaited: Schema.Array(Schema.String),
   }),
   model: Schema.Struct({
     /** Where a hand has moved the number, and the revision it began at. */
@@ -98,8 +98,10 @@ const placeOf = ({ runtime_id, id }: Snapshot.Binding): Sent.Place => ({
   id,
 });
 
+type Props = typeof Editor.props.Type;
+
 /** The input as the page knows it, with what became of its last change. */
-const stateOf = (work: Sent.Work, target: Notebook.Target, shown: Snapshot.Binding) => {
+const stateOf = (work: Sent.Work, { target, binding: shown, awaited }: Props) => {
   const entry = Sent.at(work, target, placeOf(shown));
   const binding = latest(shown, entry?.binding ?? null);
   return {
@@ -110,11 +112,12 @@ const stateOf = (work: Sent.Work, target: Notebook.Target, shown: Snapshot.Bindi
     }).value,
     refused: entry?.refused ?? null,
     retired: entry?.retired === true,
-    /** Whether the page shows what became of the last change. */
+    /** Whether the page shows what became of the last change, its run included. */
     settled:
       entry === undefined ||
       (entry.writes.sending === null &&
-        (entry.writes.taken?.revision.version ?? 0) <= shown.revision),
+        (entry.writes.taken?.revision.version ?? 0) <= shown.revision &&
+        !awaited.includes(entry.key)),
   };
 };
 
@@ -137,8 +140,7 @@ export const BindingEditor = Editor.make({
     const { draft, held } = $.model;
     const { binding, value, refused, retired, settled } = stateOf(
       $.reads.sent,
-      target,
-      $.props.binding,
+      $.props,
     );
     const place = placeOf($.props.binding);
     const commit = (
@@ -173,7 +175,6 @@ export const BindingEditor = Editor.make({
     const follow = (now: NonNullable<typeof held>) =>
       settled &&
       (refused === null || held === null) &&
-      !$.props.busy &&
       $.props.ready &&
       now.value !== value
         ? commit(now.value, now.seen, now)
@@ -234,11 +235,7 @@ export const BindingEditor = Editor.make({
     });
   },
   view: (h, model) => {
-    const { binding, value, refused, retired } = stateOf(
-      h.reads.sent,
-      h.props.target,
-      h.props.binding,
-    );
+    const { binding, value, refused, retired } = stateOf(h.reads.sent, h.props);
     const disabled = !h.props.writable || retired;
     const { control, label: said } = binding;
     /** What people call the value: the author's words, or its name in the code. */

@@ -10,7 +10,7 @@ import { pass, working } from "./scenes.ts";
 
 const target = { host: "engine", notebook: "game" };
 const readCommit = Schema.decodeUnknownSync(
-  Schema.Struct({ id: Schema.String, commit: Schema.Json }),
+  Schema.Struct({ id: Schema.String, commit: Schema.Json, key: Schema.String }),
 );
 
 /** The live input `level` with `control`, and what the app sends for it. */
@@ -31,7 +31,7 @@ const editor = Effect.fnUntraced(function* (
     binding,
     writable,
     ready: true,
-    busy: false,
+    awaited: [],
   });
   const work = yield* working;
   const scene = yield* HtmlScene.make(BindingEditor, props(at(3, value)));
@@ -49,6 +49,8 @@ const editor = Effect.fnUntraced(function* (
         assert.strictEqual(id, "level");
         return commit;
       }),
+    /** The keys of the commits that are out. */
+    keys: () => work.pending.map(({ command }) => readCommit(command.args).key),
     take: (revision: number, held: Snapshot.Binding["value"]) => {
       work.resolve(Notebook.CommitBinding, at(revision, held));
       return go();
@@ -171,7 +173,7 @@ describe("Runtime inputs", () => {
 
   it.effect("sends one value of a drag at a time, and the last one at the end", () =>
     Effect.gen(function* () {
-      const { s, go, out, take, work, props } = yield* editor(
+      const { s, go, out, keys, take, work, props } = yield* editor(
         { kind: "number", min: 0, max: 10, step: 1 },
         5,
       );
@@ -185,19 +187,21 @@ describe("Runtime inputs", () => {
       move(7);
       move(8);
       assert.deepStrictEqual(out(), [commit(3, 6)]);
+      const [key = ""] = keys();
       // The host has the first value, and its run is not over.
       take(4, 6);
-      s.props({ ...props(4, 6), busy: true });
+      s.props({ ...props(4, 6), awaited: [key] });
       go();
       assert.deepStrictEqual(out(), []);
       move(9);
       assert.deepStrictEqual(out(), []);
-      // The run ended, so the value under the finger follows.
-      s.props(props(4, 6));
+      // Only the run of someone else goes on, so the value under the finger follows.
+      s.props({ ...props(4, 6), awaited: ["somebody-elses-run"] });
       go();
       assert.deepStrictEqual(out(), [commit(4, 9)]);
+      const [next = ""] = keys();
       take(5, 9);
-      s.props({ ...props(5, 9), busy: true });
+      s.props({ ...props(5, 9), awaited: [next] });
       go();
       // Letting go waits for nothing.
       s.childEmit(Slider, SliderEvents.Committed({ value: 10, seen }));

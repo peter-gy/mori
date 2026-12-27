@@ -253,6 +253,7 @@ export function tier(
         startedAt: 1000,
         completedAt: complete ? 1008 : null,
         executions: ["e-sql", "e-js"],
+        requests: [],
         segments: executions.map((execution, index) => ({
           id: `s-${execution.engine ?? index}`,
           engine: execution.engine ?? "",
