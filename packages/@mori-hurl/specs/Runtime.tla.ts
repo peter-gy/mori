@@ -2,25 +2,25 @@
  * One Hurl runtime: its start waits for a binary, its cells are processes that share a
  * cookie jar, and a cancel or a stop may end a process at any moment.
  *
- * @covers packages/@mori-hurl/src/internal/runtime.ts#make.request 90f0dc9f2ac5863a
- * @covers packages/@mori-hurl/src/internal/runtime.ts#make.close afc4ce960f574503
- * @covers packages/@mori-hurl/src/internal/runtime.ts#make.giveUp 25db13d2e61968f5
- * @covers packages/@mori-hurl/src/internal/runtime.ts#make.backend 778877bfbee4930b
+ * @covers packages/@mori-hurl/src/internal/session.ts#open.launch 4c09436fc312e192
+ * @covers packages/@mori-core/src/internal/cells.ts#stoppable 22a5823b057785ec
+ * @covers packages/@mori-core/src/internal/cells.ts#end e7d0b8398bfc7742
+ * @covers packages/@mori-core/src/internal/cells.ts#launch 047c63443bc25ff9
  * @covers packages/@mori-hurl/src/internal/guard.ts 2227c7cc25c9314b
  * @covers packages/@mori-hurl/src/Hurl.ts#execute fed42a6871fc90b8
  * @covers packages/@mori-hurl/src/Hurl.ts#version 4524868ef359fd8e
  * @covers packages/@mori-hurl/src/Hurl.ts#run c4270a972714f108
  * @bounds One runtime, two cell runs, one of which may be cancelled, one stop, and a host that is killed at any moment.
  * @omits What a process sends: a request that left before the process ended reached its server.
- * @omits Runner's bookkeeping: a halt waits until the process ended, as `Runner.halt` promises.
+ * @omits What the run loop does besides, such as its reports, which `CellsRuntime` follows.
  * @omits The instant between the spawn of a process and the guard hearing of it, in which a kill leaves the process until its `max-time`.
  * @mutation unguarded killedLeavesNothing A guard outlives the host and ends what the runtime left.
  * @mutation blocksOnStart stopEnds A stop does not wait until the binary answered.
- * @mutation keepsStarting stoppedLeavesNothing A stop ends the start, which would make a directory for a runtime that ended.
+ * @mutation keepsStarting stoppedLeavesNothing A stop interrupts the launch, which would make a directory for a runtime that ended.
  * @mutation writesInPlace jarStaysWhole Hurl writes a jar of its own, which replaces the runtime's once whole.
- * @mutation closesEarly runsInItsDirectory A stop waits for the process before it removes the directory.
- * @mutation bindsCancelled cancelledBindsNothing A cancelled run drops what its process captured.
- * @mutation keepsDirectory stoppedLeavesNothing A stop during the start removes the directory.
+ * @mutation closesEarly runsInItsDirectory The process belongs to the scope of the session, which ends it before it removes the directory.
+ * @mutation bindsCancelled cancelledBindsNothing An execution that was interrupted answers nothing to bind.
+ * @mutation keepsDirectory stoppedLeavesNothing A launch that was interrupted closes its scope, which removes the directory.
  *
  * @module
  */
@@ -181,7 +181,7 @@ export const cancel = () => {
 };
 
 /**
- * `Runner.halt` interrupts the run, whose scope ends the process
+ * `stoppable` interrupts the execution, whose scope ends the process
  *
  * @fair
  */
@@ -208,7 +208,7 @@ export const stop = () => {
 };
 
 /**
- * `stop` gives the start up, waits for the run, and closes
+ * `end` interrupts the launch, and closes the scope of the session
  *
  * @fair
  */
