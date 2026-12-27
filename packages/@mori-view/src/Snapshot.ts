@@ -185,7 +185,7 @@ export const Cell = Schema.Struct({
   reason: Schema.NullOr(Reason),
   /** Where the latest completed result's values live, or null before one completes. */
   residency: Schema.NullOr(Residency),
-  /** Whether a run would change the cell, as `Freshness.needsRun` decides. */
+  /** Whether a run would change the cell, as `@mori/clients/Stale` decides. */
   needsRun: Schema.Boolean,
   /** A sentence naming what made the result outdated, or why it was skipped or cancelled. */
   detail: Schema.NullOr(Schema.String),
@@ -221,6 +221,8 @@ export const Cell = Schema.Struct({
    * the cell out until then, and it keeps its result.
    */
   waitsFor: Schema.NullOr(Schema.String),
+  /** Whether Run stale runs the cell, as `@mori/clients/Stale` decides. */
+  stale: Schema.Boolean,
 });
 export type Cell = typeof Cell.Type;
 
@@ -966,14 +968,6 @@ function mediaOf(state: State, output: OutputOutput | undefined): Media | null {
   return { ...media, preview, relation, exchange, results };
 }
 
-const dependent = (cell: Cell): Freshness.Dependent => ({
-  id: cell.id,
-  parents: cell.parents,
-  manual: cell.manual,
-  needsRun: cell.needsRun,
-  failed: cell.status === "failed",
-});
-
 /**
  * Projects successive states of one session.
  *
@@ -1046,10 +1040,11 @@ export function projector() {
   );
   let previous: Snapshot | undefined;
   const project = (state: State): Snapshot => {
+    const analysis = Session.analysis(state);
     const { ordered, markers, nodes, edges } = graph(
       state.cells,
       state.document,
-      Session.analysis(state),
+      analysis,
     );
     const { freshness, residency } = compute(
       state.cells,
@@ -1078,6 +1073,13 @@ export function projector() {
     const inputs = byExecution(state.inputs);
 
     const described = syntaxOf(state.cells, state.syntax);
+    const needs = Session.needsOf(ordered, {
+      freshness,
+      residency,
+      descriptions: described,
+      nodes: analysis === null ? null : nodes,
+      latest,
+    });
     // The cell each skipped one names as its cause, the first the host relates.
     const causes = new Map<string, string>();
     const settled = ordered.map((cell, index): Cell => {
@@ -1138,7 +1140,7 @@ export function projector() {
         status: statusOf(fresh),
         reason: fresh?.status === "outdated" ? fresh.reason : null,
         residency: held ?? null,
-        needsRun: Freshness.needsRun(fresh ?? { status: "unexecuted" }, held),
+        needsRun: needs.needed.has(cell.id),
         detail:
           fresh?.status === "outdated"
             ? fresh.detail
@@ -1183,7 +1185,8 @@ export function projector() {
             ? null
             : millis(execution.state.started_at),
         completedAt: completed === undefined ? null : millis(completed.completed_at),
-        waitsFor: null,
+        waitsFor: needs.held.get(cell.id) ?? null,
+        stale: needs.stale.includes(cell.id),
         ...(described.get(cell.id) ?? {
           language: state.syntax?.language ?? MarimoSyntax.language,
           parameters: [],
@@ -1192,15 +1195,11 @@ export function projector() {
         }),
       };
     });
-    const waiting = Freshness.held(settled.map(dependent));
-    const cells = settled.map((cell) => ({
-      ...cell,
-      detail:
-        cell.status === "skipped"
-          ? skippedBecause(cell, settled, causes.get(cell.id))
-          : cell.detail,
-      waitsFor: waiting.get(cell.id) ?? null,
-    }));
+    const cells = settled.map((cell) =>
+      cell.status === "skipped"
+        ? { ...cell, detail: skippedBecause(cell, settled, causes.get(cell.id)) }
+        : cell,
+    );
 
     const runtime = state.runtime;
     const document = state.document;
@@ -1346,11 +1345,9 @@ export const placement = (
     ? { after: cell }
     : {};
 
-/** The cells Run stale runs, as `Freshness.stale` decides for every client. */
-export function stale(snapshot: Snapshot): ReadonlyArray<Cell> {
-  const ids = new Set(Freshness.stale(snapshot.cells.map(dependent)));
-  return snapshot.cells.filter((cell) => ids.has(cell.id));
-}
+/** The cells Run stale runs. */
+export const stale = (snapshot: Snapshot): ReadonlyArray<Cell> =>
+  snapshot.cells.filter((cell) => cell.stale);
 
 /**
  * Whether a control may run `cell` on its own after changing it, as a parameter edit

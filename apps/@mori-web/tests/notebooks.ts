@@ -59,6 +59,7 @@ const cell = (
   completedAt: execution === null ? null : 1004,
   ...syntax(code),
   waitsFor: null,
+  stale: status === "outdated" || status === "unexecuted" || status === "cancelled",
 });
 
 /** The literal a host declares for `written`, a number, quoted text, or a Python boolean. */

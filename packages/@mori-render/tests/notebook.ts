@@ -52,6 +52,7 @@ const cell = (shows: Shows, index = 0): Snapshot.Cell => ({
   sql: null,
   manual: false,
   waitsFor: null,
+  stale: shows.status === "outdated",
 });
 
 /** A live notebook of `cells`. */

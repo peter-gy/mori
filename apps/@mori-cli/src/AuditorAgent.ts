@@ -219,8 +219,8 @@ function inspect(state: Session.NotebookState): Findings {
     .filter((id) => id !== summaryCell);
 
   const graph = Graph.build(order, Session.analysis(state));
-  const { freshness, residency, dependents } = Session.dependencies(state);
-  const stale = Freshness.stale(dependents).filter((id) => id !== summaryCell);
+  const { freshness, residency, needs } = Session.dependencies(state);
+  const stale = needs.stale.filter((id) => id !== summaryCell);
 
   return { state, graph, freshness, residency, stale };
 }

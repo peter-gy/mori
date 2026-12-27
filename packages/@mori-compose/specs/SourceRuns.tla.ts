@@ -7,7 +7,7 @@
  * expects its cell to run once, and each link to end with the name. Each action moves the
  * source or a link forward, so a check that finds no deadlock shows that every link ends.
  *
- * @covers packages/@mori-compose/src/Sources.ts#prepare 9c5437d808079f1b
+ * @covers packages/@mori-compose/src/Sources.ts#prepare 040badc0dded7659
  * @bounds two links, one name, one source whose run always binds it, or fails once
  * @omits the wait graph, which `LinkWaits` checks, the reader's patience, which ends
  * every wait here that a source could leave open, and a stream that lags by more than a

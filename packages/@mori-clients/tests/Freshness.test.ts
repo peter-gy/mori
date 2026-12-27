@@ -338,18 +338,6 @@ describe("marimo's freshness table", () => {
   });
 });
 
-const dependent = (
-  id: string,
-  fields: Partial<Freshness.Dependent> = {},
-): Freshness.Dependent => ({
-  id,
-  parents: [],
-  manual: false,
-  needsRun: false,
-  failed: false,
-  ...fields,
-});
-
 it("calls a cancelled run cancelled, and has the cell run again", () => {
   const [verdict] = Freshness.compute(
     inputs(
@@ -375,33 +363,5 @@ it("calls a cancelled run cancelled, and has the cell run again", () => {
     expect(Freshness.glyph(verdict, "live")).toBe("■");
     expect(Freshness.needsRun(verdict, "live")).toBe(true);
     expect(Freshness.isFailed(verdict)).toBe(false);
-  }
-});
-
-describe("stale", () => {
-  it("runs the cells that need a run and leaves current failures to be named", () => {
-    expect(
-      Freshness.stale([
-        dependent("outdated", { needsRun: true }),
-        dependent("broken", { failed: true }),
-        dependent("reader", { parents: ["broken"], needsRun: true }),
-        dependent("post", { manual: true, needsRun: true }),
-        dependent("after", { parents: ["post"], needsRun: true }),
-      ]),
-    ).toEqual(["outdated", "reader"]);
-  });
-});
-
-it("holds every cell of a cycle below a manual cell, in any order", () => {
-  const cells = [
-    dependent("post", { manual: true, needsRun: true }),
-    dependent("a", { parents: ["b"], needsRun: true }),
-    dependent("b", { parents: ["a", "post"], needsRun: true }),
-    dependent("free", { needsRun: true }),
-  ];
-
-  for (const order of [cells, cells.toReversed()]) {
-    expect(Object.fromEntries(Freshness.held(order))).toEqual({ a: "post", b: "post" });
-    expect(Freshness.stale(order)).toEqual(["free"]);
   }
 });

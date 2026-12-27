@@ -740,7 +740,11 @@ const holding = (): Snapshot.Snapshot => {
   const [growth, held, summary] = notebook.cells;
   return {
     ...notebook,
-    cells: [growth, { ...held, manual: true }, { ...summary, waitsFor: "forecast" }],
+    cells: [
+      growth,
+      { ...held, manual: true, stale: false },
+      { ...summary, waitsFor: "forecast", stale: false },
+    ],
   };
 };
 
