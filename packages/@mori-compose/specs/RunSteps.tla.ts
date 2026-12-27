@@ -19,7 +19,7 @@
  * reads from the second.
  *
  * @covers packages/@mori-compose/src/Coordinator.ts#make.orchestrate 5ee88a88e715fd19
- * @covers packages/@mori-compose/src/Coordinator.ts#make.work 8fa8c5d74be3b989
+ * @covers packages/@mori-compose/src/Coordinator.ts#make.work c5de338dd4fabd98
  * @covers packages/@mori-compose/src/Coordinator.ts#make.collect 01144d8ea0235f78
  * @covers packages/@mori-compose/src/Plan.ts#ordered e31645bbc54adf87
  * @bounds three steps on two engines, one cancellation

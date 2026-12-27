@@ -47,7 +47,8 @@ type LaneData = typeof LaneData.Type;
 /** The lanes one engine evaluated, with the values it received. */
 const GroupData = Schema.Struct({
   id: Schema.String,
-  engine: Schema.String,
+  /** Null for cells that nothing evaluated. */
+  engine: Schema.NullOr(Schema.String),
   tone: ToneName,
   status: Schema.String,
   startedAt: Schema.NullOr(Schema.Number),
@@ -296,12 +297,14 @@ export const RunCard = Def.make({
                       .attr("aria-label", "Engine segments")
                       .children(
                         timeline.groups.map((group) => {
-                          const label = cellEngineLabel(group.engine);
-                          const logo = cellLogo(group.engine);
+                          const { engine } = group;
+                          const label =
+                            engine === null ? "No engine" : cellEngineLabel(engine);
+                          const logo = engine === null ? undefined : cellLogo(engine);
                           return h.li
                             .key(group.id)
                             .class("run-group")
-                            .attr("data-engine", group.engine)
+                            .attr("data-engine", engine ?? undefined)
                             .children(
                               h.div
                                 .class("run-group-head")

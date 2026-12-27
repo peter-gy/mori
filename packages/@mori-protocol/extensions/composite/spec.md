@@ -86,7 +86,7 @@ stays. A sample deeper than the host's limit MUST be refused the same way.
 
 ## Segments
 
-`mori.segment` names its run, the engine that evaluates it, its public executions in plan
+`mori.segment` names its run, the engine that evaluates it or null when nothing does, its public executions in plan
 order, and the values it read from other engines. The host MUST publish every segment of a
 run once it planned the run, and again when it adds an execution or an input changes.
 

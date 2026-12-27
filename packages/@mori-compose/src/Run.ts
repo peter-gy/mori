@@ -28,7 +28,8 @@ type Transfer = Protocol.Segment["inputs"][number];
 /** One step of a run's plan, which its `mori.segment` record publishes. */
 export interface Segment {
   readonly id: string;
-  readonly engine: string;
+  /** What evaluates it, or null for cells that nothing can run. */
+  readonly engine: string | null;
   /** The public executions the step evaluates, in plan order. */
   readonly executions: Array<Results.Execution>;
   /** What each private bridge cell of the segment's child run loads. */

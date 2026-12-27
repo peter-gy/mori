@@ -233,6 +233,38 @@ it("runs a contained engine beside another one, and each one's cells in turn", a
   }
 }, 60_000);
 
+it("names no engine for the cells of a run that nothing evaluates", async () => {
+  const compose = await open({
+    "lost.mori": document({
+      lost: "%%nope\n1",
+      kept: "%%js\nconst kept = 1;",
+    }),
+  });
+
+  try {
+    const nb = await compose.notebook("lost.mori");
+    const session = watch(compose.client.url, nb.id);
+
+    try {
+      await session.ready;
+      await nb.start();
+      const run = await nb.run("lost", "kept");
+      await session.settled(run.id);
+      const engines = segmentsOf(session.state, run.id).map((segment) => [
+        segment.execution_ids.map((id) => session.state.executions.get(id)?.cell_id),
+        segment.engine,
+      ]);
+
+      expect(engines).toContainEqual([["lost"], null]);
+      expect(engines).toContainEqual([["kept"], "js"]);
+    } finally {
+      session.close();
+    }
+  } finally {
+    await compose.close();
+  }
+});
+
 it("publishes each segment once for its plan and again only for what it read", async () => {
   const compose = await open({
     "broken.mori": document({

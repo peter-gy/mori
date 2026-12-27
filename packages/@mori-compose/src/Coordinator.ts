@@ -999,7 +999,7 @@ export const make =
       });
 
       /** Runs one engine segment, holding the captures it chooses until it ends. */
-      const segment = (run: RunState, step: Plan.Step, record: Segment) =>
+      const segment = (run: RunState, kind: string, step: Plan.Step, record: Segment) =>
         Effect.acquireUseRelease(
           Effect.sync(() => {
             const captures = new Map<string, Staged>();
@@ -1008,7 +1008,7 @@ export const make =
 
             return captures;
           }),
-          (captures) => evaluate(run, step, record, captures),
+          (captures) => evaluate(run, kind, step, record, captures),
           (captures) =>
             Effect.sync(() => {
               chosen.delete(captures);
@@ -1041,11 +1041,11 @@ export const make =
       /** Runs one engine segment of a composite run as one child run. */
       const evaluate = Effect.fnUntraced(function* (
         run: RunState,
+        kind: string,
         step: Plan.Step,
         record: Segment,
         staged: Map<string, Staged>,
       ) {
-        const kind = step.engine;
         const projection = projections.get(kind);
 
         if (projection === undefined) {
@@ -1547,15 +1547,17 @@ export const make =
                   : { kind: "succeeded" },
             );
           }
-        } else if (step.engine === "blocked") {
+        } else if (step.engine === null) {
           yield* locked(gate(run, step.cells));
         } else {
-          yield* segment(run, step, record);
+          yield* segment(run, step.engine, step, record);
         }
 
         yield* locked(settle(run));
         // The engine's next step waits for this one, so no cell has changed a value yet.
-        yield* collect(run, step.engine);
+        if (step.engine !== null) {
+          yield* collect(run, step.engine);
+        }
       });
 
       /** What a plan needs to know of the values that `current` holds. */

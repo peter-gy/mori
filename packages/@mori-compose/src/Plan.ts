@@ -57,8 +57,8 @@ interface State {
 
 /** Cells of one engine, or Markdown cells the composite renders, in order. */
 export interface Step {
-  /** The engine kind, or `md`. */
-  readonly engine: string;
+  /** The engine kind, or `md`, or null for cells that nothing can run. */
+  readonly engine: string | null;
   readonly cells: ReadonlyArray<string>;
   /** The earlier steps that have to end before this one begins, by their index. */
   readonly after: ReadonlyArray<number>;
@@ -293,7 +293,7 @@ export function make(input: Input): Planned {
     return placed;
   };
   const reaches = (id: string) =>
-    reachesOutside(engineOf(analysis, id) ?? "blocked", input.contained);
+    reachesOutside(engineOf(analysis, id), input.contained);
 
   // Two cells can share something that no name tells, such as a file, so the cells that
   // reach outside the document run in document order as far as dataflow allows. The others
@@ -315,13 +315,16 @@ export function make(input: Input): Planned {
     return free.find((id) => engineOf(analysis, id) === engine) ?? free[0];
   });
 
-  const steps: Array<{ readonly engine: string; readonly cells: Array<string> }> = [];
+  const steps: Array<{
+    readonly engine: string | null;
+    readonly cells: Array<string>;
+  }> = [];
   const placed = new Map<string, number>();
   /** The steps of other engines that the last step waits for. */
   let waits = new Set<number>();
 
   for (const id of cells) {
-    const kind = engineOf(analysis, id) ?? "blocked";
+    const kind = engineOf(analysis, id);
     const last = steps.at(-1);
     const foreign = parentsOf(id).flatMap((parent) => {
       const step = placed.get(parent);
@@ -347,12 +350,14 @@ export function make(input: Input): Planned {
   };
 }
 
-/** What the composite does by itself, which reaches nothing outside the document. */
-const own = new Set(["md", "blocked"]);
-
-/** Whether the cells of `engine` can reach something that no name tells, as links do. */
-const reachesOutside = (engine: string, contained: (engine: string) => boolean) =>
-  !own.has(engine) && !contained(engine);
+/**
+ * Whether the cells of `engine` can reach something that no name tells, as links do.
+ * Markdown is the composite's own work, and a cell that nothing runs does none.
+ */
+const reachesOutside = (
+  engine: string | null,
+  contained: (engine: string) => boolean,
+) => engine !== null && engine !== "md" && !contained(engine);
 
 /**
  * Names the steps each one waits for: the last one of its engine, which works on one

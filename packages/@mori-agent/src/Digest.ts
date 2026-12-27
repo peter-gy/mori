@@ -665,7 +665,7 @@ export function runs(
           state.segments
             .values()
             .filter((segment) => ids.has(segment.run_id))
-            .map((segment) => segment.engine),
+            .flatMap(({ engine }) => (engine === null ? [] : [engine])),
         ),
       ],
     }),
