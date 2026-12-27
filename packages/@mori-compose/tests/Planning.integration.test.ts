@@ -327,16 +327,14 @@ function total(
   );
 }
 
-/** What a run evaluated, and how each cell ended. */
+/** What a run evaluated, and how each cell ended, or why it was skipped. */
 const ended = (state: Served.State, runId: string) =>
   state.executions
     .filter(({ run_id }) => run_id === runId)
     .map(({ cell_id, state: { status, ...rest } }) => {
       const outcome = status === "completed" && "outcome" in rest ? rest.outcome : null;
 
-      const waits = outcome?.kind === "skipped" && outcome.reason === "manual";
-
-      return `${cell_id} ${waits ? "waits" : outcome?.kind}`;
+      return `${cell_id} ${outcome?.kind === "skipped" ? outcome.reason : outcome?.kind}`;
     })
     .toSorted();
 
@@ -483,7 +481,22 @@ it("skips every cell below a disabled one", async () => {
     "autorun",
   );
 
-  expect(runs.at(-1)).toEqual(["x1 skipped", "x2 skipped", "x3 skipped"]);
+  expect(runs.at(-1)).toEqual(["x1 disabled", "x2 disabled", "x3 disabled"]);
+}, 60_000);
+
+it("names the disabled parent of a cell, though another one failed before", async () => {
+  const runs = await agree(
+    [
+      { kind: "write", id: "x1", slot: { ...plain(1), broken: true } },
+      { kind: "write", id: "x2", slot: { ...plain(10), disabled: true } },
+      { kind: "write", id: "x3", slot: plain(100, "x1", "x2") },
+      { kind: "run", ids: ["x1", "x2", "x3"] },
+    ],
+    {},
+    "autorun",
+  );
+
+  expect(runs).toEqual([["x1 failed", "x2 disabled", "x3 disabled"]]);
 }, 60_000);
 
 it("runs the outdated cell between two that a lazy run names", async () => {
@@ -507,7 +520,7 @@ it("fails every cell of a cycle and skips the cells that read from it", async ()
     "autorun",
   );
 
-  expect(runs.at(-1)).toEqual(["x1 failed", "x2 failed", "x3 skipped"]);
+  expect(runs.at(-1)).toEqual(["x1 failed", "x2 failed", "x3 upstream-failed"]);
 }, 60_000);
 
 it("fails the cell whose name is gone, and skips the cells below it", async () => {
@@ -521,7 +534,7 @@ it("fails the cell whose name is gone, and skips the cells below it", async () =
     "autorun",
   );
 
-  expect(runs.at(-1)).toEqual(["x2 failed", "x3 skipped"]);
+  expect(runs.at(-1)).toEqual(["x2 failed", "x3 upstream-failed"]);
 }, 60_000);
 
 it("runs a cell again once another one defines the name it lacked", async () => {
@@ -571,7 +584,7 @@ it("holds a cell back that reads from one that only a named run changes", async 
 
   expect(runs).toEqual([
     ["x1 succeeded"],
-    ["x3 waits"],
+    ["x3 manual"],
     ["x2 succeeded", "x3 succeeded"],
     ["x1 succeeded"],
   ]);

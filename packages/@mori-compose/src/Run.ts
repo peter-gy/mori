@@ -189,14 +189,11 @@ export const prevented = (
       error: { ...blocking, name: null, traceback: null },
     };
   }
-  const parents = run.analysis?.cells[source.id]?.parents ?? [];
-  const disabled = parents.find(
-    (parent) => run.document.cells.get(parent)?.config.disabled === true,
+  const cause = Graph.foremost(
+    (run.analysis?.cells[source.id]?.parents ?? []).flatMap(
+      (parent) => obstacle(run, parent) ?? [],
+    ),
   );
-  const cause =
-    disabled === undefined
-      ? parents.flatMap((parent) => obstacle(run, parent) ?? [])[0]
-      : { reason: "disabled", cause: disabled };
 
   return cause === undefined
     ? undefined

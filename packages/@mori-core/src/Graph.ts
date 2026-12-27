@@ -896,6 +896,22 @@ export type Skip =
       readonly changes: string;
     };
 
+/** The reasons that are known before a run evaluates anything, the lasting one first. */
+const known = ["disabled", "manual"];
+
+/**
+ * The reason a cell gives when several of its parents did not complete.
+ *
+ * A disabled cell comes before a manual one, and both before a cell that failed, since
+ * mending that one would not let the cell run. It depends on no order in which the parents
+ * ended.
+ */
+export const foremost = <S extends { readonly reason: string }>(
+  skips: ReadonlyArray<S>,
+): S | undefined =>
+  known.flatMap((reason) => skips.find((skip) => skip.reason === reason) ?? [])[0] ??
+  skips[0];
+
 /**
  * Whether a run skips `cell`, given the ancestors in `ended` that failed or were skipped,
  * and the cells that wait for a manual one, as {@link plan} answers them.
@@ -903,7 +919,7 @@ export type Skip =
  * A cell's own blocking diagnostic comes before the skips of its parents, so every
  * member of a cycle fails with its diagnostic.
  */
-export function skip<S>(
+export function skip<S extends { readonly reason: string }>(
   cell: Document.Cell,
   analysis: Protocol.CellAnalysis | undefined,
   ended: ReadonlyMap<string, S>,
@@ -922,15 +938,9 @@ export function skip<S>(
     return undefined;
   }
 
-  for (const parent of analysis?.parents ?? []) {
-    const found = ended.get(parent);
-
-    if (found !== undefined) {
-      return found;
-    }
-  }
-
-  return undefined;
+  return foremost(
+    (analysis?.parents ?? []).flatMap((parent) => ended.get(parent) ?? []),
+  );
 }
 
 /** The outcome of a cell a run skipped. */
