@@ -3,38 +3,62 @@ import * as Analysis from "../src/Analysis.ts";
 
 describe("manual cells", () => {
   it.each([
-    ["GET {{github}}/repos/marimo-team/marimo\nHTTP 200", false],
-    ["HEAD {{github}}/repos/marimo-team/marimo", false],
-    ['POST {{js_api}}/notebooks\n{"project_id": "js", "path": "a.js"}\nHTTP 201', true],
-    ["DELETE {{js_api}}/notebooks/{{notebook}}\nHTTP 204", true],
-    ["GET {{github}}/a\nHTTP 200\n\nPUT {{github}}/b\nHTTP 200", true],
+    ["GET {{github}}/repos/marimo-team/marimo\nHTTP 200", null],
+    ["HEAD {{github}}/repos/marimo-team/marimo", null],
+    [
+      'POST {{js_api}}/notebooks\n{"project_id": "js", "path": "a.js"}\nHTTP 201',
+      "sends a POST request",
+    ],
+    ["DELETE {{js_api}}/notebooks/{{notebook}}\nHTTP 204", "sends a DELETE request"],
+    ["GET {{github}}/a\nHTTP 200\n\nPUT {{github}}/b\nHTTP 200", "sends a PUT request"],
     [
       "POST {{github}}/graphql\n```graphql\nquery { viewer { login } }\n```\nHTTP 200",
-      false,
+      null,
     ],
     [
       "POST {{github}}/graphql\n```graphql\n# a comment\nmutation { addStar(input: { starrableId: $id }) { clientMutationId } }\n```",
-      true,
+      "sends a GraphQL mutation",
     ],
-    ["# POST {{js_api}}/notebooks\n# a note", false],
-    ["GET {{github}}/x\nETAG : abc\nHTTP 200", false],
-    ["DELETE {{github}}/graphql\n```graphql\nquery { viewer { login } }\n```", true],
-    ["PUT {{github}}/graphql\n```graphql\nquery { viewer { login } }\n```", true],
+    ["# POST {{js_api}}/notebooks\n# a note", null],
+    ["GET {{github}}/x\nETAG : abc\nHTTP 200", null],
+    [
+      "DELETE {{github}}/graphql\n```graphql\nquery { viewer { login } }\n```",
+      "sends a DELETE request",
+    ],
+    [
+      "PUT {{github}}/graphql\n```graphql\nquery { viewer { login } }\n```",
+      "sends a PUT request",
+    ],
     [
       "POST {{github}}/graphql\n```graphql\nquery A { id } mutation B { addStar(input: { starrableId: $id }) { clientMutationId } }\n```",
-      true,
+      "sends a GraphQL mutation",
     ],
     [
       'POST {{github}}/graphql\n```graphql\nquery { search(text: "mutation") } # mutation\n```',
-      false,
+      null,
     ],
     [
       'POST {{github}}/graphql\n```graphql\nquery { a }\nvariables { "mutation": true }\n```',
-      false,
+      null,
     ],
-  ])("%s is manual: %s", (code, manual) => {
+    // A string of several lines ends at the next three backticks, wherever it began.
+    [
+      "GET {{a}}\nHTTP 200\n[Asserts]\nbody == ```\none\n```\n\nPOST {{a}}\nHTTP 200",
+      "sends a POST request",
+    ],
+    [
+      "GET {{a}}\nHTTP 200\n[Asserts]\nbody == ```json\n{}```\n\nPOST {{a}}\nHTTP 200",
+      "sends a POST request",
+    ],
+    ["GET {{a}}\nHTTP 200\n[Asserts]\nbody == ```\nPOST x\n```", null],
+    ["GET {{a}} # not a string: ```\n\nPOST {{a}}", "sends a POST request"],
+    [
+      "POST {{a}}\n{}\nHTTP 200\n[Asserts]\nbody == ```graphql\nquery { a }\n```",
+      "sends a POST request",
+    ],
+  ])("%s: %s", (code, manual) => {
     expect(Analysis.manual(code)).toBe(manual);
-    expect(Analysis.describe(code).manual).toBe(manual);
+    expect(Analysis.outline(code).manual).toBe(manual);
   });
 });
 
@@ -53,7 +77,6 @@ describe("description", () => {
     expect(Analysis.describe(code)).toEqual({
       language: "hurl",
       sql: null,
-      manual: false,
       parameters: [
         {
           name: "per_page",
@@ -143,7 +166,7 @@ describe("description", () => {
     expect(cell.reads).toEqual(["github", "count"]);
   });
 
-  it("holds back a cell whose parsed entries change the server", () => {
+  it("keeps a cell from running whose entries hold a change that its lines do not show", () => {
     const cell = Analysis.parseCell("GET {{github}}/a", {
       kind: "parsed",
       entries: [
@@ -158,6 +181,9 @@ describe("description", () => {
       strings: [],
     });
 
-    expect(cell.changes).toBe("the server");
+    expect(cell).toMatchObject({
+      manual: "sends a DELETE request",
+      error: { kind: "hidden-request", severity: "error" },
+    });
   });
 });

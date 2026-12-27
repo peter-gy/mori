@@ -18,12 +18,13 @@
  * A request whose method is not GET, HEAD, OPTIONS, or TRACE changes something on the
  * server, unless it is a POST whose GraphQL document holds no mutation. Its cell is
  * manual: it runs only when a run names it, never as a dependent or an ancestor
- * another cell needs. {@link describe} reads the methods from the cell's lines and
- * reports them to clients through `mori.syntax`, and {@link parseCell} also reads the
- * entries `hurlfmt` read, so a run holds a cell back when either finds a change.
+ * another cell needs. {@link manual} reads the requests from the cell's lines, since
+ * clients are told before `hurlfmt` ran. When `hurlfmt` finds a change that the lines do
+ * not show, the cell has an error that keeps it from running.
  *
  * @module
  */
+import type * as Cells from "@mori/core/Cells";
 import type * as Graph from "@mori/core/Graph";
 import type * as Syntax from "@mori/protocol/Syntax";
 import type * as Hurl from "./Hurl.ts";
@@ -46,8 +47,8 @@ export interface Cell extends Graph.Cell {
   readonly defs: ReadonlyArray<string>;
   /** Names its templates read that it does not define. */
   readonly reads: ReadonlyArray<string>;
-  /** `the server`, when running the cell changes something on it. */
-  readonly changes: "the server" | null;
+  /** The request that changes something, such as `sends a POST request`. */
+  readonly manual: string | null;
   /** The error that keeps the cell from running. */
   readonly error: Diagnostic | null;
 }
@@ -83,35 +84,51 @@ interface Line {
   readonly language: string | null;
 }
 
+/**
+ * The language of the multiline string that a line opens, or null when it opens none. It
+ * is empty for a value, such as the one of `body == ```json`, which is no request body.
+ *
+ * Hurl reads the string to the next three backticks, and only a language may follow the
+ * opening ones on their line.
+ */
+function opened(text: string): string | null {
+  const found = /^(.*?)```([\w,]*)\s*$/.exec(text);
+
+  if (found === null) {
+    return null;
+  }
+  // Three backticks in a comment that ends the line open nothing.
+  const before = (found[1] ?? "").replaceAll(/"(?:\\.|[^"\\])*"/g, "");
+
+  return /(?:^|\s)#/.test(before) ? null : before.trim() === "" ? (found[2] ?? "") : "";
+}
+
 /** Splits a cell into lines, marking comments and multiline strings. */
 function lines(code: string): ReadonlyArray<Line> {
   const found: Array<Line> = [];
   let fence: string | null = null;
 
   for (const [index, text] of code.split("\n").entries()) {
-    const trimmed = text.trim();
+    if (fence === null) {
+      const comment = text.trim().startsWith("#");
 
-    if (fence !== null) {
-      if (trimmed === "```") {
-        found.push({ index, text, comment: false, fenced: false, language: null });
-        fence = null;
-      } else {
-        found.push({ index, text, comment: false, fenced: true, language: fence });
-      }
+      found.push({ index, text, comment, fenced: false, language: null });
+      fence = opened(text);
       continue;
     }
-    const opening = /^```(\w*)/.exec(trimmed);
+    const end = text.indexOf("```");
+    const fenced = end === -1 || text.slice(0, end).trim() !== "";
 
-    if (opening !== null && !trimmed.slice(3).includes("```")) {
-      fence = opening[1] ?? "";
-    }
     found.push({
       index,
       text,
-      comment: trimmed.startsWith("#"),
-      fenced: false,
-      language: null,
+      comment: false,
+      fenced,
+      language: fenced ? fence : null,
     });
+    if (end !== -1) {
+      fence = null;
+    }
   }
 
   return found;
@@ -197,15 +214,18 @@ function mutates(document: string): boolean {
 }
 
 /**
- * Whether one request changes something on the server: any method RFC 9110 does not
- * call safe, other than a POST whose GraphQL document sends no mutation.
+ * What one request does that changes something on the server, as `sends a POST request`:
+ * any method RFC 9110 does not call safe, other than a POST whose GraphQL document sends
+ * no mutation. Null for a request that only reads.
  */
 const changes = (method: string, graphql: string | null) =>
   safeMethods.has(method)
-    ? false
+    ? null
     : method === "POST" && graphql !== null
       ? mutates(graphql)
-      : true;
+        ? "sends a GraphQL mutation"
+        : null
+      : `sends a ${method} request`;
 
 /** Every request of the code: its method, and the GraphQL document it sends, if any. */
 function requests(code: string) {
@@ -231,23 +251,28 @@ function requests(code: string) {
 }
 
 /**
- * Whether running the code changes something on the server: a request whose method
- * is not safe, other than a POST that sends a GraphQL query.
+ * The first thing running the code changes on the server, from its lines alone, or null
+ * when it only reads.
  */
-export function manual(code: string): boolean {
-  return requests(code).some(({ method, graphql }) => changes(method, graphql));
+export function manual(code: string): string | null {
+  return (
+    requests(code).flatMap(
+      ({ method, graphql }) => changes(method, graphql) ?? [],
+    )[0] ?? null
+  );
 }
 
 /** {@link manual}, from the entries `hurlfmt` read. */
-const changesServer = (entries: ReadonlyArray<Hurl.Entry>) =>
-  entries.some(({ request }) =>
-    changes(
-      request.method,
-      request.body?.type === "graphql" && typeof request.body.value === "string"
-        ? request.body.value
-        : null,
-    ),
-  );
+const sent = (entries: ReadonlyArray<Hurl.Entry>) =>
+  entries.flatMap(
+    ({ request }) =>
+      changes(
+        request.method,
+        request.body?.type === "graphql" && typeof request.body.value === "string"
+          ? request.body.value
+          : null,
+      ) ?? [],
+  )[0] ?? null;
 
 const loadForm =
   /^#\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*mori\.load\((null|"[^"\\]*")\)\s*$/;
@@ -341,7 +366,7 @@ export function parseCell(code: string, parsed: Hurl.Parsed): Cell {
       form: found,
       defs: found.kind === "load" ? [found.name] : [],
       reads: found.kind === "export" ? [found.name] : [],
-      changes: null,
+      manual: null,
       error: null,
     };
   }
@@ -363,12 +388,14 @@ export function parseCell(code: string, parsed: Hurl.Parsed): Cell {
       form: null,
       defs: [],
       reads,
-      changes: manual(code) ? "the server" : null,
+      manual: manual(code),
       error: error("syntax-error", message, range),
     };
   }
   const defs = definitions(parsed.entries);
   const reserved = defs.find((name) => functions.has(name));
+  const scanned = manual(code);
+  const hidden = scanned === null ? sent(parsed.entries) : null;
   // A comment can end any line, as in `GET {{github}}/a # see {{b}}`, and `hurlfmt`
   // leaves it out. A name reads only when a value it kept spells its template, or is
   // the name alone, as `hurlfmt` writes an assert's bare placeholder.
@@ -394,15 +421,23 @@ export function parseCell(code: string, parsed: Hurl.Parsed): Cell {
     reads: reads.filter(
       (name) => !defs.includes(name) && (spelled.has(name) || bare.has(name)),
     ),
-    changes: manual(code) || changesServer(parsed.entries) ? "the server" : null,
+    manual: scanned ?? hidden,
     error:
-      reserved === undefined
-        ? null
-        : error(
+      reserved !== undefined
+        ? error(
             "reserved-name",
             reserved + " is a Hurl function, so a variable cannot take its name",
             null,
-          ),
+          )
+        : hidden !== null
+          ? // Clients learn from the lines whether a cell runs unasked, so what the lines
+            // do not show is never sent.
+            error(
+              "hidden-request",
+              `This cell ${hidden} that mori cannot tell from its lines. Put that request in a cell of its own`,
+              null,
+            )
+          : null,
   };
 }
 
@@ -435,7 +470,7 @@ function literalOf(text: string): Syntax.Literal | undefined {
  * set to a number, a boolean, or a quoted string, such as `variable: per_page=5`, and
  * whether the cell is manual.
  */
-export function describe(code: string): Syntax.Description {
+export function describe(code: string): Cells.Description {
   const parameters: Array<Syntax.Parameter> = [];
   let options = false;
 
@@ -474,5 +509,5 @@ export function describe(code: string): Syntax.Description {
     }
   }
 
-  return { language: "hurl", parameters, sql: null, manual: manual(code) };
+  return { language: "hurl", parameters, sql: null };
 }

@@ -2293,12 +2293,11 @@ function parameterLiteral(code: string, node: Expr): Syntax.Literal | undefined 
  * Describes an R cell for clients: `"r"`, with a parameter for each literal of a cell
  * whose every statement assigns a scalar number, string, or boolean literal to a name.
  */
-export function describe(code: string): Syntax.Description {
-  const description: Syntax.Description = {
+export function describe(code: string): Cells.Description {
+  const description: Cells.Description = {
     language: "r",
     parameters: [],
     sql: null,
-    manual: false,
   };
   let statements: Array<Expr>;
 

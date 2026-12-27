@@ -436,6 +436,29 @@ it("skips a cell for its own setting first, then for a parent that did not compl
   expect(skip("c")).toBeUndefined();
 });
 
+it("says that a skipped cell reads from the cause only when it does", () => {
+  const [m, c] = [Protocol.Schemas.CellId.make("m"), Protocol.Schemas.CellId.make("c")];
+  const skip = { reason: "manual", cause: m, does: "sends a POST request" };
+  const readers = (parents: ReadonlyArray<string>, given: Graph.Skip = skip) => {
+    const outcome = Graph.skipped(given, c, parents);
+
+    return outcome.kind === "skipped"
+      ? [outcome.message, ...outcome.related.map(({ cell_id }) => cell_id)]
+      : [];
+  };
+  const message = "Cell m sends a POST request, so it runs only when a run names it.";
+
+  expect(readers(["m"])).toEqual([message, "m", "c"]);
+  expect(readers(["b"])).toEqual([message, "m"]);
+  expect(readers(["b"], { reason: "disabled", cause: m })).toEqual([
+    "A cell above this one is disabled.",
+    "m",
+  ]);
+  expect(readers([], { reason: "disabled", cause: c })).toEqual([
+    "This cell is disabled.",
+  ]);
+});
+
 it("gives the reason that lasts when several parents did not complete, in any order", () => {
   const failed = { reason: "upstream-failed" };
   const manual = { reason: "manual" };
@@ -598,7 +621,7 @@ it("runs a manual cell only when a run names it, and nothing that would wait for
         notebook,
         (code) => ({
           ...parse(code),
-          changes: code.startsWith(manual) ? "the server" : null,
+          manual: code.startsWith(manual) ? "sends a POST request" : null,
         }),
         options,
       );

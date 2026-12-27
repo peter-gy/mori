@@ -120,7 +120,6 @@ describe("R analysis", () => {
     const desc = Analysis.describe('alpha <- 0.05\nlabel <- "control"\nflag <- TRUE\n');
 
     expect(desc.language).toBe("r");
-    expect(desc.manual).toBe(false);
     expect(
       desc.parameters.map((p) => [p.name, p.literal.kind, p.literal.value]),
     ).toEqual([

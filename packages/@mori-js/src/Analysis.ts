@@ -472,12 +472,11 @@ function parameterLiteral(
  * whose every statement assigns a number, string, or boolean literal to a name, such as
  * `const growth = 0.08;`.
  */
-export function describe(code: string): Syntax.Description {
+export function describe(code: string): Cells.Description {
   const description = {
     language: "javascript",
     parameters: [],
     sql: null,
-    manual: false,
   };
   let program: Acorn.Program;
 

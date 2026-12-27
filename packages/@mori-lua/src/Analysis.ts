@@ -926,8 +926,8 @@ function parameterLiteral(
  * every statement assigns number, string, or boolean literals to names, such as
  * `local floor = 160`.
  */
-export function describe(code: string): Syntax.Description {
-  const description = { language: "lua", parameters: [], sql: null, manual: false };
+export function describe(code: string): Cells.Description {
+  const description = { language: "lua", parameters: [], sql: null };
   let chunk: Lua.Chunk;
   let text: string;
 

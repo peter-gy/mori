@@ -716,7 +716,7 @@ export const makeRuntime = Effect.fnUntraced(function* (
 
     return Graph.plan(
       run,
-      { cells: graph },
+      { cells: graph, sources: new Map() },
       bindings,
       options.onCellChange ?? "autorun",
       // A cell that writes to the database runs when someone names it.
@@ -810,7 +810,7 @@ export const makeRuntime = Effect.fnUntraced(function* (
           Backend.Event.Completed({
             executionId,
             dependsOn: bindings.inputs(node.refs),
-            outcome: Graph.skipped(skip, cell.id),
+            outcome: Graph.skipped(skip, cell.id, node.parents ?? []),
           }),
         );
         continue;

@@ -61,11 +61,15 @@ it("sends GitHub only reads, and holds every request that changes a host for a n
         await NodeFs.readFile(NodePath.join(directory, file), "utf8"),
       );
       const described = cells.flatMap((cell) =>
-        prose(cell.code) ? [] : [{ name: cell.name, ...Analysis.describe(cell.code) }],
+        prose(cell.code)
+          ? []
+          : [{ name: cell.name, code: cell.code, ...Analysis.describe(cell.code) }],
       );
 
       shapes.set(file, {
-        manual: described.flatMap((cell) => (cell.manual ? [cell.name ?? ""] : [])),
+        manual: described.flatMap((cell) =>
+          Analysis.manual(cell.code) !== null ? [cell.name ?? ""] : [],
+        ),
         parameters: described.flatMap((cell) =>
           cell.parameters.map((parameter) => `${cell.name ?? ""}.${parameter.name}`),
         ),
