@@ -1120,9 +1120,10 @@ function scratch(
     );
     const now = variable(binding, name);
 
+    // The name held one revision from the run's start to its end, so its value is why.
     if (answer._tag === "Refused") {
       return yield* Effect.fail(
-        unavailable("The sampler's scratch run failed: " + answer.message),
+        unreadable("The sampler's scratch run failed: " + answer.message),
       );
     }
     if (answer._tag === "Stopped") {

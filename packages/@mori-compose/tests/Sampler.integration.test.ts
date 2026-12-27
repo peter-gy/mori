@@ -77,6 +77,33 @@ async function source(scope: Scope.Closeable) {
     return rates.settled(submitted.data.id, 60_000);
   };
   await run();
+  /** Gives the source's cell other code and runs it. */
+  const bind = async (code: string) => {
+    const [cell] = Session.cells(rates.state);
+    const id = cell?.id ?? "";
+    const edited = await rates.client.edit([
+      {
+        kind: "replace_cell",
+        cell: {
+          id,
+          code,
+          name: "_",
+          config: {
+            column: null,
+            disabled: false,
+            hide_code: false,
+            expand_output: false,
+          },
+        },
+        base_etag: cell?.etag ?? "",
+      },
+    ]);
+    if (!edited.ok) {
+      throw new Error(edited.problem.title);
+    }
+    // The stream may not show the edit yet, so run the etag the edit returned.
+    await run(edited.data.cells[id]?.etag);
+  };
   const grant = (operations: ComposeHost.Grant["operations"]): ComposeHost.Grant => ({
     name: "marimo",
     engine: "python",
@@ -85,7 +112,7 @@ async function source(scope: Scope.Closeable) {
     paths: [NodePath.join(root, "rates.py")],
     operations,
   });
-  return { root, host, rates, run, grant, path: NodePath.join(root, "rates.py") };
+  return { root, host, rates, bind, grant, path: NodePath.join(root, "rates.py") };
 }
 
 live("the stock marimo sampler", () => {
@@ -144,29 +171,7 @@ live("the stock marimo sampler", () => {
             ).toBe(true);
 
             // A new source revision becomes a new sample, and autorun carries it on.
-            const [cell] = Session.cells(marimo.rates.state);
-            const edited = await marimo.rates.client.edit([
-              {
-                kind: "replace_cell",
-                cell: {
-                  id: cell?.id ?? "",
-                  code: "rate = 5",
-                  name: "_",
-                  config: {
-                    column: null,
-                    disabled: false,
-                    hide_code: false,
-                    expand_output: false,
-                  },
-                },
-                base_etag: cell?.etag ?? "",
-              },
-            ]);
-            if (!edited.ok) {
-              throw new Error(edited.problem.title);
-            }
-            // The stream may not show the edit yet, so run the etag the edit returned.
-            await marimo.run(edited.data.cells[cell?.id ?? ""]?.etag);
+            await marimo.bind("rate = 5");
             const updated = await session.waitFor(
               (s) => preview(s, "total") === "10",
               30_000,
@@ -182,6 +187,61 @@ live("the stock marimo sampler", () => {
           await compose.close();
         }
       } finally {
+        marimo.rates.close();
+        marimo.host.close();
+        await NodeFs.rm(marimo.root, { recursive: true, force: true });
+      }
+    } finally {
+      await Effect.runPromise(Scope.close(scope, Exit.void));
+    }
+  }, 180_000);
+
+  it("goes on with the other names when one holds a value that cannot leave", async () => {
+    const scope = Scope.makeUnsafe();
+    try {
+      const marimo = await source(scope);
+      const compose = await open(
+        {
+          "linked.mori": document({
+            link: "%%link python:" + marimo.path + "\nlevel = rate\nnote = label",
+            total: "%%js\nconst total = level * 2;",
+          }),
+        },
+        { grants: [marimo.grant(["runtime.execute"])] },
+      );
+      try {
+        await marimo.bind('rate = 4\nlabel = "four"');
+        const nb = await compose.notebook("linked.mori");
+        const session = new Session.NotebookSession(
+          Session.connect({ url: compose.client.url, token: "compose" }).notebook(
+            nb.id,
+          ),
+        );
+        try {
+          await session.ready;
+          await nb.start();
+          await nb.run("link");
+          await session.waitFor((s) => preview(s, "total") === "8", 30_000);
+
+          await marimo.bind("rate = 5\nlabel = object()");
+          // The name keeps the value it had, and the link says why.
+          const moved = await session.waitFor(
+            (s) =>
+              preview(s, "total") === "10" &&
+              s.links?.links.link?.message?.includes("JSON cannot carry") === true,
+            30_000,
+          );
+
+          expect(preview(moved, "note")).toContain("four");
+          expect(moved.links?.links.link?.names).toMatchObject({
+            level: { state: "held" },
+            note: { state: "disconnected" },
+          });
+        } finally {
+          session.close();
+        }
+      } finally {
+        await compose.close();
         marimo.rates.close();
         marimo.host.close();
         await NodeFs.rm(marimo.root, { recursive: true, force: true });
