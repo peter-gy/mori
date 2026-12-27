@@ -114,6 +114,7 @@
   "packages/@mori-compose/tests/Lua.integration.test.ts": 3.3,
   "packages/@mori-compose/tests/Malloy.integration.test.ts": 3.7,
   "packages/@mori-compose/tests/Plan.test.ts": 0.9,
+  "packages/@mori-compose/tests/Planning.integration.test.ts": 10.9,
   "packages/@mori-compose/tests/Python.integration.test.ts": 80.1,
   "packages/@mori-compose/tests/PythonProcess.integration.test.ts": 60,
   "packages/@mori-compose/tests/R.integration.test.ts": 11.3,

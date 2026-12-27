@@ -709,16 +709,24 @@ export class Results {
   }
 }
 
+/** What {@link plan} asks about the results a runtime holds, as {@link Results} answers it. */
+export type Held = Pick<Results, "currency" | "waiting">;
+
 /**
  * The cells a run evaluates, in order: the requested ones, with `autorun` the cells that
- * read from them or were skipped while they did, and every ancestor whose result is not current or that reads from a
- * cell the run evaluates.
+ * read from them or were skipped while they did, and every ancestor whose result is not
+ * current or that reads from a cell the run evaluates.
+ *
+ * `joins` answers whether such an ancestor runs though nobody named it. An engine answers
+ * false for a cell that changes something outside the values of its runtime, such as a
+ * table of a database file. Defaults to every ancestor.
  */
 export function plan(
   run: Pick<Backend.CellRun, "document" | "cellIds">,
   graph: Pick<Graph, "cells">,
-  results: Results,
+  results: Held,
   onCellChange: "autorun" | "lazy",
+  joins: (cellId: string) => boolean = () => true,
 ): Array<Document.Cell> {
   const selected = new Set<string>(run.cellIds);
 
@@ -740,7 +748,7 @@ export function plan(
   // Only outdated ancestors join, so what the rule answered so far stays right.
   for (const id of selected) {
     for (const parent of graph.cells[id]?.parents ?? []) {
-      if (!isCurrent(parent)) {
+      if (!isCurrent(parent) && joins(parent)) {
         selected.add(parent);
       }
     }

@@ -3,6 +3,7 @@
  * @module
  */
 import type * as Document from "@mori/core/Document";
+import * as Graph from "@mori/core/Graph";
 import * as Memo from "@mori/core/Memo";
 import type * as Protocol from "@mori/core/Protocol";
 import { fingerprint, parseSqlCell } from "./SqlCell.ts";
@@ -1065,45 +1066,11 @@ export function analyzeDocument(
     }
   }
 
-  const indices = new Map<string, number>();
+  const parents = new Map(
+    [...document.cells.keys()].map((id) => [id, cells[id].parents ?? []]),
+  );
 
-  const stack: Array<string> = [],
-    active = new Set<string>();
-
-  function visit(id: string): number {
-    const index = indices.size;
-    indices.set(id, index);
-    let low = index;
-    stack.push(id);
-    active.add(id);
-
-    for (const parent of cells[id].parents ?? []) {
-      const parentIndex = indices.get(parent);
-      if (parentIndex === undefined) {
-        low = Math.min(low, visit(parent));
-      } else if (active.has(parent)) {
-        low = Math.min(low, parentIndex);
-      }
-    }
-
-    if (low !== index) {
-      return low;
-    }
-    const members: Array<string> = [];
-
-    for (let member = stack.pop(); member !== undefined; member = stack.pop()) {
-      active.delete(member);
-      members.push(member);
-
-      if (member === id) {
-        break;
-      }
-    }
-
-    if (members.length === 1 && !cells[id].parents?.some((p) => p === id)) {
-      return low;
-    }
-
+  for (const members of Graph.cycles(parents)) {
     const foreignKeys = members.every(
       (member) =>
         relations.get(member)?.kind === "table" &&
@@ -1125,76 +1092,7 @@ export function analyzeDocument(
         diagnostics: [...cells[member].diagnostics, issue],
       };
     }
-    return low;
-  }
-
-  for (const cell of document.cells.values()) {
-    if (!indices.has(cell.id)) {
-      visit(cell.id);
-    }
   }
 
   return cells;
-}
-
-/**
- * Orders the requested cells and any prerequisites the runtime needs to evaluate first.
- *
- * With `descendants`, which is the default, the cells that read from the requested
- * ones join as well.
- */
-export function executionOrder(
-  graph: Readonly<Record<string, Protocol.CellAnalysis>>,
-  requested: ReadonlyArray<string>,
-  needsParent?: (id: string) => boolean,
-  descendants = true,
-) {
-  const children = new Map<string, Array<string>>();
-
-  for (const [id, cell] of Object.entries(graph)) {
-    for (const p of cell.parents ?? []) {
-      const list = children.get(p) ?? [];
-      list.push(id);
-      children.set(p, list);
-    }
-  }
-
-  const selected = new Set(requested);
-
-  for (const id of descendants ? selected : []) {
-    for (const child of children.get(id) ?? []) {
-      selected.add(child);
-    }
-  }
-
-  if (needsParent) {
-    for (const id of selected) {
-      for (const parent of graph[id]?.parents ?? []) {
-        if (needsParent(parent)) {
-          selected.add(parent);
-        }
-      }
-    }
-  }
-
-  const seen = new Set<string>(),
-    sorted: Array<string> = [];
-
-  function visit(id: string) {
-    if (seen.has(id) || !selected.has(id)) {
-      return;
-    }
-    seen.add(id);
-
-    for (const p of graph[id]?.parents ?? []) {
-      visit(p);
-    }
-    sorted.push(id);
-  }
-
-  for (const id of selected) {
-    visit(id);
-  }
-
-  return sorted;
 }
