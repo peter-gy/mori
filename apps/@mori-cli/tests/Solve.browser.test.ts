@@ -45,6 +45,7 @@ const names = [
   "theme",
   "tab",
   "rushed",
+  "stopped",
 ].flatMap((name) => [`${name}-chromium`, `${name}-webkit`]);
 const browsers = new Map<string, Playwright.Browser>();
 let directory: string;
@@ -390,6 +391,23 @@ describe.each(["chromium", "webkit"])("in %s", (engine) => {
                 text: "$120,000",
               },
             }),
+      );
+      const { x, y } = await middle(pot);
+
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.mouse.move(x + 100, y, { steps: 5 });
+      await page.mouse.up();
+      await expect.poll(state).toEqual(["$140,000", 1167]);
+    }));
+
+  it("arrives where the hand let go, though a run got in the way of the question", () =>
+    visit(engine, "stopped", async (page, { pot, state }) => {
+      // As when the run of the value before reaches the host after the last question.
+      await page.route(/\/solve$/, (route) =>
+        /"time_ms"/.test(route.request().postData() ?? "")
+          ? route.continue()
+          : route.fulfill({ json: { kind: "stopped" } }),
       );
       const { x, y } = await middle(pot);
 

@@ -4,13 +4,15 @@
  *
  * `Moving` decides what is asked and what the input takes, and the spec calls it as
  * `ResultMover` does. A target is its own answer here, so the input should end where the
- * hand let go. The notebook follows a value some time after the input took it.
+ * hand let go. The notebook follows a value some time after the input took it. The host can
+ * end a question without an answer, as when the run of the value before gets in its way,
+ * unless it was asked once more after everything came to rest.
  *
- * @covers apps/@mori-web/src/views/results/Moving.ts 45975c70c88490aa
+ * @covers apps/@mori-web/src/views/results/Moving.ts 3b0fb7eed9297f21
  * @bounds two gestures, two targets each, answers and runs that come at any time
  * @omits a refused commit, which ends the gesture with a message, and what `Sent.ts` does
- *   with several values, which ValueWrites.tla.ts checks. A target without an answer, which
- *   gives the input no value.
+ *   with several values, which ValueWrites.tla.ts checks. A target that no input gives, which
+ *   leaves the input as it is.
  * @mutation asksAtOnce oneQuestionIsOut the wait for the answer before the next question,
  *   so the host works for one target at a time
  * @mutation takesAnyAnswer nothingMovesAfterEscape the number of the question, so an answer
@@ -18,6 +20,7 @@
  * @mutation commitsAtOnce everyPictureShows the wait for the notebook, so each value is seen
  *   before the next
  * @mutation dropsTheLast endsWhereTheHandLetGo the target that waits as the hand lets go
+ * @mutation givesUpEarly endsWhereTheHandLetGo the last try for a question that ended early
  * @mutation forgetsTheAnswer releasedGestureEnds the end of a question, so the next one goes out
  * @module
  */
@@ -29,6 +32,7 @@ const variant = "none" as
   | "takesAnyAnswer"
   | "commitsAtOnce"
   | "dropsTheLast"
+  | "givesUpEarly"
   | "forgetsTheAnswer";
 
 type Target = 1 | 2 | 3 | 4;
@@ -39,7 +43,11 @@ let questions = 0;
 
 // What is out at the host, by its number and target: the question of the gesture, and the
 // last one of a gesture that was taken back.
-let out: { readonly question: number; readonly target: number } | null = null;
+let out: {
+  readonly question: number;
+  readonly target: number;
+  readonly again: boolean;
+} | null = null;
 let old: { readonly question: number; readonly target: number } | null = null;
 
 // The input's value, and whether the notebook shows what became of it.
@@ -134,6 +142,16 @@ export const answer = () => {
       ? gesture
       : Moving.answered(gesture, reply.question, reply.target),
   );
+};
+
+/** The host ends the question before it is through. */
+export const endEarly = () => {
+  const reply = out;
+  if (reply === null || gesture === null || reply.again) {
+    return;
+  }
+  out = null;
+  go(Moving.answered(gesture, reply.question, null, variant !== "givesUpEarly"));
 };
 
 /** The answer to a question of a gesture that was taken back. @fair */
