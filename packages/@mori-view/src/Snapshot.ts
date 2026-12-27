@@ -322,8 +322,8 @@ export type SegmentState = typeof SegmentState.Type;
 /** A stretch of a composite run that one engine evaluated. */
 export const Segment = Schema.Struct({
   id: Schema.String,
-  /** `sql`, `js`, `python`, `link`, `md`, or another kind the host names. */
-  engine: Schema.String,
+  /** `sql`, `js`, `link`, `md`, or another kind, or null for cells nothing evaluated. */
+  engine: Schema.NullOr(Schema.String),
   /** The public executions the segment evaluated, in plan order. */
   executions: Schema.Array(Schema.String),
   state: SegmentState,
@@ -901,7 +901,7 @@ function projectHistory(
   const requestsByRun = Map.groupBy(requests.keys(), (key) => requests.get(key));
 
   /** The engine each execution's segment ran it in. */
-  const evaluatedBy = new Map<string, string>();
+  const evaluatedBy = new Map<string, string | null>();
 
   const runs = [...runItems.values()]
     .map((run): Run => {
@@ -969,11 +969,13 @@ function projectHistory(
     const previous = observed.get(id);
     const cell =
       item === undefined || item.cell_id === null ? undefined : cells.get(item.cell_id);
+    const evaluated = evaluatedBy.get(id);
     const engine =
-      evaluatedBy.get(id) ??
-      (cell !== undefined && cell.code_fingerprint === item?.code_fingerprint
-        ? (engines.get(cell.id) ?? null)
-        : (previous?.engine ?? null));
+      evaluated !== undefined
+        ? evaluated
+        : cell !== undefined && cell.code_fingerprint === item?.code_fingerprint
+          ? (engines.get(cell.id) ?? null)
+          : (previous?.engine ?? null);
     const execution = item === undefined ? previous : executionOf(item, engine);
 
     if (execution !== undefined) {

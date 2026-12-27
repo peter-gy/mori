@@ -10,7 +10,7 @@
  *
  * @covers packages/@mori-compose/src/Spool.ts#serial 37e63235230e331a
  * @covers packages/@mori-compose/src/Spool.ts#cancellable 4b01d07debe189a7
- * @covers packages/@mori-compose/src/Coordinator.ts#evaluate 5d51290de3e67250
+ * @covers packages/@mori-compose/src/Coordinator.ts#evaluate 87ad04a4f4aae9ab
  * @covers packages/@mori-compose/src/Coordinator.ts#revoke 70ea95be417c58cd
  * @covers packages/@mori-compose/src/Coordinator.ts#make.take 6a8f8a10f9dd3885
  * @covers packages/@mori-compose/src/Coordinator.ts#unlessFenced e3a05ad107787a6b

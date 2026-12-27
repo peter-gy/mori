@@ -228,9 +228,9 @@ export const Segment = Schema.Struct({
     description: "Identifies the segment within its notebook.",
   }),
   run_id: RunId.annotateKey({ description: "The run whose plan holds the segment." }),
-  engine: Schema.String.annotateKey({
+  engine: Schema.NullOr(Schema.String).annotateKey({
     description:
-      "What evaluates the segment: an engine's marker kind, such as `sql`, or `link`, `md`, or `blocked` for cells that cannot run.",
+      "What evaluates the segment: an engine's kind, such as `sql`, or `link` or `md` for the composite itself. Null for cells that nothing evaluates, because they name no engine that can run or an error keeps them from it.",
   }),
   execution_ids: Schema.Array(ExecutionId).annotateKey({
     description: "The public executions the segment evaluates, in plan order.",

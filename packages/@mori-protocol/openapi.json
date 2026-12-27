@@ -3139,8 +3139,15 @@
             "description": "The run whose plan holds the segment."
           },
           "engine": {
-            "type": "string",
-            "description": "What evaluates the segment: an engine's marker kind, such as `sql`, or `link`, `md`, or `blocked` for cells that cannot run."
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What evaluates the segment: an engine's kind, such as `sql`, or `link` or `md` for the composite itself. Null for cells that nothing evaluates, because they name no engine that can run or an error keeps them from it."
           },
           "execution_ids": {
             "type": "array",
