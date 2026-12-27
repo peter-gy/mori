@@ -470,16 +470,19 @@ export const make =
 
           run.done = true;
 
-          return Effect.forEach(
-            run.segments,
-            (segment) =>
-              complete(
-                run,
-                segment,
-                message === undefined ? undefined : { kind: "failed", message },
+          return settle(run, true).pipe(
+            Effect.andThen(
+              Effect.forEach(
+                run.segments,
+                (segment) =>
+                  complete(
+                    run,
+                    segment,
+                    message === undefined ? undefined : { kind: "failed", message },
+                  ),
+                { discard: true },
               ),
-            { discard: true },
-          ).pipe(
+            ),
             Effect.andThen(
               report(Backend.Event.RunDone({ runId: run.id, outcome, message })),
             ),
@@ -912,8 +915,43 @@ export const make =
         });
 
       /**
-       * Completes cells a step cannot run: disabled, waiting for a manual ancestor,
-       * kept from running by an error in the run's analysis, or below a cell that did
+       * Completes the cells of `run` that a step could not run, once every cell above them
+       * ended, with the revisions they would have read. At the end of a run nothing more
+       * can end, so `last` completes the rest as well.
+       */
+      const settle = (run: RunState, last = false) =>
+        Effect.gen(function* () {
+          for (const [cell, outcome] of run.settling) {
+            const exec = run.executions.get(cell);
+            const node = run.analysis?.cells[cell];
+            const waits = (node?.parents ?? []).some((parent) => {
+              const above = run.executions.get(parent);
+
+              return above !== undefined && above.state.status !== "completed";
+            });
+
+            if (waits && !last) {
+              continue;
+            }
+            run.settling.delete(cell);
+            if (exec !== undefined) {
+              yield* results.complete(
+                exec,
+                outcome,
+                Object.fromEntries(
+                  (node?.refs ?? []).map((name) => [
+                    name,
+                    results.binding(name)?.revision ?? null,
+                  ]),
+                ),
+              );
+            }
+          }
+        });
+
+      /**
+       * The executions of `cells` that a step can run. The others are disabled, wait for a
+       * manual ancestor, have an error in the run's analysis, or read from a cell that did
        * not succeed.
        */
       const gate = (run: RunState, cells: ReadonlyArray<string>) =>
@@ -931,90 +969,14 @@ export const make =
             ) {
               continue;
             }
+            const outcome = Run.kept(run, source);
 
-            if (source.config.disabled) {
-              yield* results.complete(exec, {
-                kind: "skipped",
-                reason: "disabled",
-                message: "This cell is disabled.",
-                related: [],
-              });
-              continue;
+            if (outcome === undefined) {
+              runnable.push(exec);
+            } else {
+              run.settling.set(cell, outcome);
+              yield* settle(run);
             }
-
-            const held = run.waiting.get(cell);
-
-            if (held !== undefined) {
-              yield* results.complete(exec, {
-                kind: "skipped",
-                reason: "manual",
-                message: `Cell ${held} changes something outside the document, so it runs only when you run it. Run it first.`,
-                related: [
-                  {
-                    cell_id: Protocol.Schemas.CellId.make(held),
-                    range: null,
-                    message: "Runs only when you run it",
-                  },
-                  { cell_id: source.id, range: null, message: "Reads from it" },
-                ],
-              });
-              continue;
-            }
-
-            const blocking = Analysis.blocking(run.analysis?.cells[cell]);
-
-            if (blocking !== undefined) {
-              yield* results.complete(exec, {
-                kind: "failed",
-                error: { ...blocking, name: null, traceback: null },
-              });
-              continue;
-            }
-
-            const parents = run.analysis?.cells[cell]?.parents ?? [];
-            const disabled = parents.find(
-              (parent) => run.document.cells.get(parent)?.config.disabled === true,
-            );
-            const upstream = parents.flatMap(
-              (parent) => Run.obstacle(run.executions.get(parent)) ?? [],
-            );
-            const cause =
-              disabled === undefined
-                ? upstream[0]
-                : { reason: "disabled", cause: disabled };
-
-            if (cause !== undefined) {
-              yield* results.complete(
-                exec,
-                {
-                  kind: "skipped",
-                  reason: cause.reason,
-                  message:
-                    cause.reason === "disabled"
-                      ? "A cell this one reads from is disabled."
-                      : cause.reason === "manual"
-                        ? "A cell this one reads from waits for a cell that runs only when you run it."
-                        : "A cell this one reads from did not complete.",
-                  related: [
-                    {
-                      cell_id: Protocol.Schemas.CellId.make(cause.cause),
-                      range: null,
-                      message: "Did not complete",
-                    },
-                    { cell_id: source.id, range: null, message: "Reads from it" },
-                  ],
-                },
-                Object.fromEntries(
-                  (run.analysis?.cells[cell]?.refs ?? []).map((name) => [
-                    name,
-                    results.binding(name)?.revision ?? null,
-                  ]),
-                ),
-              );
-              continue;
-            }
-
-            runnable.push(exec);
           }
 
           return runnable;
@@ -1538,6 +1500,7 @@ export const make =
           yield* segment(run, step, record);
         }
 
+        yield* locked(settle(run));
         yield* complete(run, record);
       });
 
@@ -2258,6 +2221,7 @@ export const make =
               fence: Deferred.makeUnsafe<void>(),
               analysis: null,
               executions: new Map(),
+              settling: new Map(),
               waiting: new Map(),
               transfers: new Map(),
               done: false,

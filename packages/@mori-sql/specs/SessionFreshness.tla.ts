@@ -18,7 +18,7 @@
  * @covers packages/@mori-sql/src/internal/bindings.ts#make.follow 272cd051a51b090d
  * @covers packages/@mori-sql/src/internal/runtime.ts#makeRuntime.publish ecc56c783586f3b9
  * @covers packages/@mori-sql/src/internal/runtime.ts#makeRuntime.account 9eeb333341a2c76b
- * @covers packages/@mori-sql/src/internal/runtime.ts#makeRuntime.discard ae146222d935aa7e
+ * @covers packages/@mori-sql/src/internal/runtime.ts#makeRuntime.discard 2ed6c1436ecf5e08
  * @covers packages/@mori-sql/src/DuckDbBackend.ts#open.statement 8b2bb62620035b82
  * @covers packages/@mori-sql/src/DuckDbBackend.ts#open.guarded c447b60898f8b0f1
  * @covers packages/@mori-sql/src/DuckDbBackend.ts#open.reading 9c02d16d9464f11e
