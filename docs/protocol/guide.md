@@ -2,6 +2,8 @@
 
 mori serves SQL, JavaScript, C++, Lua, Malloy, HTTP, R, and composite notebooks over the [marimo host protocol](https://github.com/marimo-team/marimo/blob/0daeb3a54395f6cc4841ddf96460097daf1cbf15/protocols/host/guide.md), the contract between a program that owns reactive notebooks (the host) and the programs that work with them (clients). marimo's [guide](https://github.com/marimo-team/marimo/blob/0daeb3a54395f6cc4841ddf96460097daf1cbf15/protocols/host/guide.md) and [specification](https://github.com/marimo-team/marimo/blob/0daeb3a54395f6cc4841ddf96460097daf1cbf15/protocols/host/spec.md) define the core: records, streams, operations, etags, and the notebook model. This guide covers what mori adds on top and how each addition keeps the core's rules.
 
+[Principles](../principles.md) defines the reactive document behind the notebook model and decides what becomes a record, a response, or no addition at all.
+
 Everything mori adds is a **host API extension**, named `mori.<name>`. An extension declares the records it publishes and the operations it serves, mounts its routes under `/extensions/mori.<name>/`, and has a spec and conformance tests that run against every mori host that serves it. The contract lives in [@mori/protocol](../../packages/@mori-protocol/README.md).
 
 An extension becomes a candidate for the host protocol itself when a host or a client outside mori needs to rely on the same behavior.
@@ -227,7 +229,7 @@ The contract is Effect [`HttpApi`](https://effect.website/docs/v4/api/effect/htt
 
 ### Adding an extension
 
-1. Start from the notebook objects the addition touches, their lifetimes, and the operations a client requests. Data that belongs to a core object travels inside that object's record, such as metadata in an output's mimebundle. A record of its own names its owner and is removed with it.
+1. Ask [where the behavior belongs](../principles.md#where-new-behavior-belongs). When it needs an extension, start from the notebook objects the addition touches, their lifetimes, and the operations a client requests. Data that belongs to a core object travels inside that object's record, such as metadata in an output's mimebundle. A record of its own names its owner and is removed with it.
 2. Declare it with [`defineHostExtension`](../../packages/@mori-protocol/src/defineHostExtension.ts) in `src/extensions/<name>.ts`, and list it in `Contract.ts`. marimo's helper of the same name takes the `marimo.` namespace and one notebook record, so mori has its own on top of marimo's `defineFeature`.
 3. Give every schema an `identifier` and a description, and every property a description with `annotateKey`. Brand an opaque token by what it identifies.
 4. Write `extensions/<name>/spec.md` with MUST for a requirement, SHOULD for a recommendation, and MAY for an option. Put a conformance test beside it for each MUST on a host, and a TypeScript test for each one only a client can break.

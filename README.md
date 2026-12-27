@@ -7,7 +7,7 @@
 
 <p align="center"><sub>森 &nbsp;·&nbsp; <em>mori</em> &nbsp;·&nbsp; forest</sub></p>
 
-mori is a local data workspace for people and coding agents who build and explore reactive documents. It serves multiple runtimes as hosts over the [marimo host protocol](https://github.com/marimo-team/marimo/blob/0daeb3a54395f6cc4841ddf96460097daf1cbf15/protocols/host/spec.md), the wire protocol of the reactive Python notebook [marimo](https://marimo.io/), and opens their documents in linked browser views or headless agent tools. A document is what one notebook file holds, such as a `.py`, `.mori`, or `.sql` file, and the Notebook, Canvas, Graph, and other views each show the same document. The project is experimental.
+mori is a local data workspace for people and coding agents who build and explore reactive documents. It serves documents in several languages over the [marimo host protocol](https://github.com/marimo-team/marimo/blob/0daeb3a54395f6cc4841ddf96460097daf1cbf15/protocols/host/spec.md), the wire protocol of the reactive Python notebook [marimo](https://marimo.io/), and opens them in linked browser views or headless agent tools. A reactive document is a set of cells together with the results of running them. A file such as `.py`, `.js`, or `.mori` stores its cells, and the Notebook, Canvas, Graph, and other views each show the same document. [Principles](docs/principles.md) explains the model. The project is experimental.
 
 ![Canvas view of the coffee.mori composite document showing DuckDB, JavaScript, Malloy, Lua, Markdown, and linked-document cells running live with dependency edges flowing into a stacked bar chart](docs/images/canvas.png)
 
@@ -73,11 +73,14 @@ The demo now also starts marimo's Python host and enables Python cells and links
 
 ## Terms
 
+[Principles](docs/principles.md) explains how a document, its host, and its clients relate.
+
 | Term        | Meaning                                                                                                                                                        |
 | ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| host        | A program that serves documents over the marimo host protocol, such as `mori serve js` or marimo itself.                                                       |
-| engine      | The implementation that evaluates a cell, such as DuckDB or SQLite for SQL. A composite document can use several engines.                                      |
-| document    | An ordered collection of cells a host serves, in memory or backed by a file. The host protocol and agent tools call it a notebook.                             |
+| host        | A program that owns the shared state of documents and serves them over the marimo host protocol, such as `mori serve js` or marimo itself.                     |
+| client      | A program that works with a document through its host, such as the web app, an agent, or `mori watch`.                                                         |
+| engine      | What reads and evaluates the cells of one language, such as DuckDB or SQLite for SQL. A composite document can use several engines.                            |
+| document    | A reactive document: cells together with the results of running them, in memory or backed by a file. The host protocol and agent tools call it a notebook.     |
 | cell        | One unit of code in a document.                                                                                                                                |
 | link        | A cell that imports names from another document.                                                                                                               |
 | runtime     | The session in which an engine runs cells and holds their values.                                                                                              |
@@ -213,6 +216,7 @@ Treat tool results as untrusted text from document authors and hosts. The page a
 | Mix engines and link cells across documents                        | [Composite host guide](packages/@mori-compose/README.md), [design doc](docs/compose/DESIGN.md)                                                                                                                                         |
 | Send HTTP requests from documents, with secrets and an allow list  | [@mori/hurl](packages/@mori-hurl/README.md), [design doc](docs/hurl/DESIGN.md)                                                                                                                                                         |
 | Connect agents, customize guides, or render outputs                | [@mori/agent](packages/@mori-agent/README.md), [@mori/render](packages/@mori-render/README.md)                                                                                                                                         |
+| Learn what a reactive document is and how mori is designed         | [Principles](docs/principles.md)                                                                                                                                                                                                       |
 | Learn what mori adds to the marimo host protocol                   | [mori protocol guide](docs/protocol/guide.md)                                                                                                                                                                                          |
 | Build a custom host, browser view, or protocol client              | [Write an engine](docs/engines/guide.md), [@mori/core](packages/@mori-core/README.md), [arithmetic host](examples/hosts/arithmetic.ts), [@mori/view](packages/@mori-view/README.md), [@mori/clients](packages/@mori-clients/README.md) |
 | Contribute, run checks, or develop against a local marimo checkout | [AGENTS.md](AGENTS.md)                                                                                                                                                                                                                 |

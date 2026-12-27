@@ -1,5 +1,34 @@
 # Development
 
+## Principles
+
+mori serves reactive documents in many languages over the marimo host protocol, and it
+explores how far that model reaches. [Principles](docs/principles.md) defines the model
+and says where new behavior belongs. Read it before you change a contract, an extension,
+an engine, a runtime, or a view, and hold the change to its closing questions.
+
+A reactive document is a set of cells together with the results of running them. It is an
+API that programs read, change, run, and follow, and a file is one way to store it. It
+exists without a runtime, it names no language, and every view of it is one of many. The
+protocol calls it a notebook. Write document in prose, and keep the protocol's words in
+code and on the wire.
+
+- The host owns the cells, the kept results, and everything else that clients share.
+  Clients ask with operations, and learn what happened from events.
+- Publish facts, such as what an execution read. Clients derive judgments from them, such
+  as whether a result is outdated.
+- Answer the caller in the response. Tell everyone what changed on the stream.
+- List what a client may do as operations. Read what is possible now from the state.
+- Name the version a request was made for, and fail when it is gone.
+- Keep a trial inside the runtime. An alternative that somebody wants to look at is
+  another document.
+- Give every language the same rules for what runs, what is skipped, and what is outdated.
+- Let an engine's abilities follow from the functions it implements.
+- Say only what was established, in results, errors, and summaries.
+- Add to the shared contract when existing records and operations cannot express the need.
+
+When a change does not fit, look for the fact, the owner, or the document it is missing.
+
 ## Setup
 
 Install Git and [pixi](https://pixi.sh/latest/#installation), then run setup:
