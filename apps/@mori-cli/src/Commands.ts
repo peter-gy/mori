@@ -11,6 +11,7 @@ import * as AsciiGraph from "@mori/clients/AsciiGraph";
 import * as Edit from "@mori/clients/Edit";
 import * as Events from "@mori/clients/Events";
 import * as Freshness from "@mori/clients/Freshness";
+import * as Words from "@mori/clients/Words";
 import * as Graph from "@mori/clients/Graph";
 import * as MarimoSyntax from "@mori/clients/MarimoSyntax";
 import * as Session from "@mori/clients/Session";
@@ -188,7 +189,7 @@ export async function inspect(flags: Connect.Flags, workspace?: string): Promise
     const counts = new Map<string, number>();
 
     for (const [cellId, cell] of freshness) {
-      const name = Freshness.describe(cell, residency.get(cellId));
+      const name = Words.describe(cell, residency.get(cellId));
       counts.set(name, (counts.get(name) ?? 0) + 1);
     }
 
@@ -371,7 +372,7 @@ export async function watch(flags: Connect.Flags, workspace?: string): Promise<v
     const now = new Map(
       [...Freshness.compute(state)].map(([cellId, cell]) => [
         cellId,
-        `${Freshness.glyph(cell, residency.get(cellId))} ${Freshness.describe(cell, residency.get(cellId))}`,
+        `${Words.glyph(cell, residency.get(cellId))} ${Words.describe(cell, residency.get(cellId))}`,
       ]),
     );
 

@@ -56,6 +56,7 @@
  * @module
  */
 import * as Freshness from "../src/Freshness.ts";
+import * as Words from "../src/Words.ts";
 import * as Executions from "../src/internal/executions.ts";
 
 const variant = "none" as
@@ -464,7 +465,7 @@ export const upToDateReadsWhatTheRuntimeHolds = () => {
 
 /**
  * The model's observable state, which property tests compare with a real notebook: each
- * cell as `Freshness.describe` words its freshness and residency, and the runtime's
+ * cell as `Words.describe` words its freshness and residency, and the runtime's
  * status with the runtimes and executions the bounds count. It returns a record, not a
  * boolean, so tla-ts evaluates it without treating it as a rule.
  */
@@ -473,7 +474,7 @@ export const observe = () => {
   const freshness = Freshness.compute(state);
   const residency = Freshness.residency(state);
   const of = (cell: CellId) =>
-    Freshness.describe(
+    Words.describe(
       freshness.get(cell) ?? { status: "unexecuted" },
       residency.get(cell),
     );

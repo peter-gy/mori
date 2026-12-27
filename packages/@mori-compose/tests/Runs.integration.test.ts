@@ -1,6 +1,8 @@
 import * as NodeFs from "node:fs/promises";
 import * as NodePath from "node:path";
 import { describe, expect, it } from "@effect/vitest";
+import * as Judgments from "@mori/clients/Judgments";
+import * as Session from "@mori/clients/Session";
 import type * as Engine from "@mori/core/Engine";
 import * as Protocol from "@mori/core/Protocol";
 import { Effect } from "effect";
@@ -45,7 +47,120 @@ const diagnostics = (stream: ReturnType<typeof follow>, cell: string) =>
     (item) => `${item.source}:${item.kind}`,
   );
 
+/** The cells that a client would run, once it knows the document as it is. */
+const stale = async (session: Session.NotebookSession) =>
+  Judgments.of(
+    await session.waitFor(
+      (state) =>
+        Session.analysis(state) !== null &&
+        [...state.runs.values()].every((run) => run.state.status === "completed"),
+    ),
+  ).needs.stale;
+
+const attached = async ({ s, notebook }: Awaited<ReturnType<typeof setup>>) => {
+  const session = new Session.NotebookSession(
+    Session.connect({ url: String(s.client.url), token: "compose" }).notebook(
+      notebook.id,
+    ),
+  );
+
+  await session.ready;
+
+  return session;
+};
+
 describe("composite runs", () => {
+  it("runs a cell again whose engine could not start", async () => {
+    const lua = controlled(Engines.lua, clock());
+
+    const opened = await setup(document({ first: "%%js\nconst first = 1;" }), [
+      Engines.js,
+      lua.engine,
+    ]);
+    const session = await attached(opened);
+
+    try {
+      await ran(opened, "first");
+      lua.inject({ operation: "start", kind: "refuse" });
+      data(
+        await opened.notebook.client.edit([
+          { kind: "create_cell", cell: { id: "a", code: "%%lua\nlocal a = 1" } },
+          { kind: "create_cell", cell: { id: "b", code: "%%lua\nlocal b = a + 1" } },
+        ]),
+      );
+      await ran(opened, "a", "b");
+      const { execution } = latest(opened.stream.state, "a");
+
+      expect(execution?.state).toMatchObject({
+        started_at: null,
+        outcome: { kind: "failed", error: { kind: "engine" } },
+      });
+      const cells = await stale(session);
+
+      expect(cells).toEqual(["a", "b"]);
+      await ran(opened, ...cells);
+      expect(latest(opened.stream.state, "b").outcome?.kind).toBe("succeeded");
+      expect(await stale(session)).toEqual([]);
+    } finally {
+      session.close();
+      opened.stream.close();
+      await opened.s.close();
+    }
+  });
+
+  it("runs a cell again once a value can cross to it", async () => {
+    const opened = await setup(
+      document({ a: "%%js\nconst a = () => 1;", b: "%%lua\nlocal b = a" }),
+      [Engines.js, Engines.lua],
+    );
+    const session = await attached(opened);
+
+    try {
+      await ran(opened, "a", "b");
+      expect(latest(opened.stream.state, "b").outcome).toMatchObject({
+        kind: "failed",
+        error: { kind: "transfer" },
+      });
+      expect(await stale(session)).toEqual([]);
+      await opened.notebook.replace("a", "%%js\nconst a = 7;");
+      await until(() => Judgments.of(session.state).needs.stale.length > 0);
+      expect(await stale(session)).toEqual(["a", "b"]);
+      await ran(opened, "a", "b");
+      expect(latest(opened.stream.state, "b").outcome?.kind).toBe("succeeded");
+    } finally {
+      session.close();
+      opened.stream.close();
+      await opened.s.close();
+    }
+  });
+
+  it("fails the cells of a cycle at once, beside a cell that takes long", async () => {
+    const opened = await setup(
+      document({
+        x: "%%js\nconst x = y + 1;",
+        y: "%%js\nconst y = x + 1;",
+        slow: "%%js\nconst slow = await new Promise((done) => setTimeout(() => done(1), 1500));",
+      }),
+    );
+    const { notebook, stream, s } = opened;
+
+    try {
+      const run = data(
+        await notebook.client.run({
+          cells: ["x", "y", "slow"].map((id) => ({ id })),
+        }),
+      );
+
+      await until(() => latest(stream.state, "x").outcome?.kind === "failed");
+      expect(latest(stream.state, "y").outcome?.kind).toBe("failed");
+      expect(latest(stream.state, "slow").outcome).toBeUndefined();
+      await notebook.finish(run.id);
+    } finally {
+      stream.close();
+      await s.close();
+    }
+  });
+
   it("records what a skipped cell would have read once the cells above it ended", async () => {
     const { s, notebook, stream } = await setup(
       document({

@@ -6,6 +6,7 @@ Follow and drive any marimo host from a terminal, a browser, or an agent through
 import * as AsciiGraph from "@mori/clients/AsciiGraph";
 import * as Freshness from "@mori/clients/Freshness";
 import * as Session from "@mori/clients/Session";
+import * as Words from "@mori/clients/Words";
 
 const client = Session.connect({
   url: "http://127.0.0.1:2718/api/marimo/v1",
@@ -17,7 +18,7 @@ const state = await session.ready;
 
 console.log(AsciiGraph.render(state));
 for (const [cellId, cell] of Freshness.compute(state)) {
-  console.log(cellId, Freshness.glyph(cell), Freshness.describe(cell));
+  console.log(cellId, Words.glyph(cell), Words.describe(cell));
 }
 session.close();
 ```
@@ -78,7 +79,7 @@ A client works with hosts newer than itself. An event name it does not know arri
 
 ## Freshness
 
-`Freshness.compute` applies the protocol's rules for result freshness, including outdated upstream results, and gives an outdated result's reason: `replaced`, `updated`, or `edited`. A notebook keeps its results across a runtime restart, so a result stays current after its runtime stops. `Freshness.residency` says whether the live runtime holds each result's values: `live`, `ended` after a stop or a restart, and `restored` while the notebook has no runtime, such as when a host opened it with a session cache's results. `Session.dependencies` computes freshness, residency and syntax together, and which cells need a run. `Stale.read` decides that for the whole notebook: a cell needs a run when it never ran, is outdated, or lost its values, and also when what kept it from running is gone. `needs.stale` lists the cells to run, without manual cells and the cells that wait for one. A cell that failed on its own code stays out until someone names it, and so do a disabled cell and the cells below it. `Graph.build` lays the analysis out in layers with labelled edges and cycles. `MarimoSyntax` reads marimo's Python cells for hosts that publish no syntax, and writes SQL and Markdown cells with a private marimo import.
+`Freshness.compute` applies the protocol's rules for result freshness, including outdated upstream results, and gives an outdated result's reason: `replaced`, `updated`, or `edited`. A notebook keeps its results across a runtime restart, so a result stays current after its runtime stops. `Freshness.residency` says whether the live runtime holds each result's values: `live`, `ended` after a stop or a restart, and `restored` while the notebook has no runtime, such as when a host opened it with a session cache's results. `Judgments.of` computes freshness, residency and syntax together, and which cells need a run. `Stale.read` decides that for the whole notebook: a cell needs a run when it never ran, is outdated, or lost its values, and also when what kept it from running is gone. `needs.stale` lists the cells to run, without manual cells and the cells that wait for one. A cell that failed on its own code stays out until someone names it, and so do a disabled cell and the cells below it. `Graph.build` lays the analysis out in layers with labelled edges and cycles. `MarimoSyntax` reads marimo's Python cells for hosts that publish no syntax, and writes SQL and Markdown cells with a private marimo import.
 
 ## Read a published value
 

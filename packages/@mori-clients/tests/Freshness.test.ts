@@ -15,6 +15,7 @@
  */
 import { describe, expect, it } from "vite-plus/test";
 import * as Freshness from "../src/Freshness.ts";
+import * as Words from "../src/Words.ts";
 
 const T0 = "2026-10-01T09:20:11Z";
 const T1 = "2026-10-01T09:20:12.500Z";
@@ -357,10 +358,10 @@ it("calls a cancelled run cancelled, and has the cell run again", () => {
   // Nothing it read changed, so the protocol has it current.
   expect(verdict?.status).toBe("current");
   if (verdict !== undefined) {
-    expect(Freshness.describe(verdict, "live")).toBe("cancelled");
-    expect(Freshness.describe(verdict, "ended")).toBe("cancelled, ended");
-    expect(Freshness.tone(verdict, "live")).toBe("cancelled");
-    expect(Freshness.glyph(verdict, "live")).toBe("■");
+    expect(Words.describe(verdict, "live")).toBe("cancelled");
+    expect(Words.describe(verdict, "ended")).toBe("cancelled, ended");
+    expect(Words.tone(verdict, "live")).toBe("cancelled");
+    expect(Words.glyph(verdict, "live")).toBe("■");
     expect(Freshness.needsRun(verdict, "live")).toBe(true);
     expect(Freshness.isFailed(verdict)).toBe(false);
   }

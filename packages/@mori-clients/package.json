@@ -9,11 +9,13 @@
     "./Events": "./src/Events.ts",
     "./Freshness": "./src/Freshness.ts",
     "./Graph": "./src/Graph.ts",
+    "./Judgments": "./src/Judgments.ts",
     "./Session": "./src/Session.ts",
     "./Client": "./src/Client.ts",
     "./MarimoSyntax": "./src/MarimoSyntax.ts",
     "./Mutations": "./src/Mutations.ts",
     "./Stale": "./src/Stale.ts",
+    "./Words": "./src/Words.ts",
     "./testing/Served": "./tests/fixtures.ts"
   },
   "dependencies": {

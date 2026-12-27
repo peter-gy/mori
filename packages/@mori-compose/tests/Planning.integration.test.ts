@@ -7,6 +7,7 @@
  * itself and leave nothing stale.
  */
 import * as Served from "@mori/core/testing/Served";
+import * as Judgments from "@mori/clients/Judgments";
 import * as Session from "@mori/clients/Session";
 import type * as Engine from "@mori/core/Engine";
 import * as Cpp from "@mori/cpp/host";
@@ -324,7 +325,7 @@ async function run(
           [...seen.runs.values()].every((item) => item.state.status === "completed"),
       );
 
-      return Session.dependencies(state).needs.stale.filter((id) => known.has(id));
+      return Judgments.of(state).needs.stale.filter((id) => known.has(id));
     };
     const pressed = await stale();
 
@@ -440,6 +441,19 @@ it("fails the cell whose name is gone, and skips the cells below it", async () =
   expect(runs.at(-1)).toEqual(["x2 failed", "x3 skipped"]);
 }, 60_000);
 
+it("runs a cell again once another one defines the name it lacked", async () => {
+  await agree(
+    [
+      { kind: "write", id: "x2", slot: plain(10, "x1") },
+      { kind: "write", id: "x3", slot: plain(100, "x2") },
+      { kind: "run", ids: ["x2", "x3"] },
+      { kind: "write", id: "x1", slot: plain(1) },
+    ],
+    { x1: 1, x2: 11, x3: 111 },
+    "lazy",
+  );
+}, 60_000);
+
 it("runs a cell again once another one lets go of its name", async () => {
   await agree(
     [
@@ -455,7 +469,7 @@ it("runs a cell again once another one lets go of its name", async () => {
 }, 60_000);
 
 /** `MORI_PLAN_SEEDS` plays other documents, such as `1-40`. */
-const [first = 17, last = first] = (process.env["MORI_PLAN_SEEDS"] ?? "17-19")
+const [first = 17, last = first] = (process.env["MORI_PLAN_SEEDS"] ?? "17-22")
   .split("-")
   .map(Number);
 const seeds = Array.from({ length: last - first + 1 }, (_, at) => first + at);

@@ -36,6 +36,8 @@ import { Effect, Result, Schema } from "effect";
 import * as Edit from "@mori/clients/Edit";
 import * as Freshness from "@mori/clients/Freshness";
 import * as Graph from "@mori/clients/Graph";
+import * as Judgments from "@mori/clients/Judgments";
+import * as Words from "@mori/clients/Words";
 import * as Session from "@mori/clients/Session";
 import * as MarimoSyntax from "@mori/clients/MarimoSyntax";
 
@@ -219,7 +221,7 @@ function inspect(state: Session.NotebookState): Findings {
     .filter((id) => id !== summaryCell);
 
   const graph = Graph.build(order, Session.analysis(state));
-  const { freshness, residency, needs } = Session.dependencies(state);
+  const { freshness, residency, needs } = Judgments.of(state);
   const stale = needs.stale.filter((id) => id !== summaryCell);
 
   return { state, graph, freshness, residency, stale };
@@ -305,7 +307,7 @@ export function report(
       return {
         id,
         name: nameOf(id),
-        freshness: Freshness.describe(cell, residency.get(id)),
+        freshness: Words.describe(cell, residency.get(id)),
         detail: cell.status === "outdated" ? cell.detail : null,
       };
     }),
