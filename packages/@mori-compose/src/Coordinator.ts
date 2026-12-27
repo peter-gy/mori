@@ -147,6 +147,8 @@ interface Runtime {
   readonly bindings: Map<string, Forwarded>;
   /** The committed values whose readers still have to run. */
   readonly changed: Set<string>;
+  /** The requests that changed them, whose runs of the readers are still to be asked for. */
+  readonly requests: Set<string>;
   /** Whether a fiber of the runtime looks for the readers of `changed`. */
   rerunning: boolean;
   /**
@@ -810,14 +812,25 @@ export const make =
                 : [];
             });
 
+            const requests = [...current.requests];
+
             current.changed.clear();
+            current.requests.clear();
 
             if (
-              (yield* schedule(current.id, document.version, readers)) === null &&
+              (yield* schedule(current.id, document.version, readers, requests)) ===
+                null &&
               latest().version !== document.version
             ) {
               for (const id of changed) {
                 current.changed.add(id);
+              }
+              // A commit that came meanwhile is the later one.
+              const later = [...current.requests];
+
+              current.requests.clear();
+              for (const requestId of [...requests, ...later]) {
+                current.requests.add(requestId);
               }
             }
           }
@@ -1908,7 +1921,7 @@ export const make =
                 ),
               );
           }),
-        commitBinding: (id, value) =>
+        commitBinding: (id, value, requestId) =>
           Effect.gen(function* () {
             const current = live();
             const target = current?.bindings.get(id);
@@ -1918,11 +1931,15 @@ export const make =
               return yield* gone(id);
             }
             yield* target.child
-              .commitBinding(id, {
-                runtime_id: target.runtime,
-                revision: held.revision,
-                value,
-              })
+              .commitBinding(
+                id,
+                {
+                  runtime_id: target.runtime,
+                  revision: held.revision,
+                  value,
+                },
+                requestId,
+              )
               .pipe(
                 Effect.catchTags({
                   InvalidRequestProblem: (problem) => Effect.fail(problem),
@@ -1937,6 +1954,9 @@ export const make =
             yield* locked(drain);
 
             current.changed.add(id);
+            if (requestId !== null) {
+              current.requests.add(requestId);
+            }
             yield* rerun;
           }),
         rehearse: has.includes("rehearse")
@@ -2110,6 +2130,7 @@ export const make =
               loaded: new Map(),
               bindings: forwarded,
               changed: new Set(),
+              requests: new Set(),
               rerunning: false,
               phase: "live",
             };

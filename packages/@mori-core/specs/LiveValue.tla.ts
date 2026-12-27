@@ -14,12 +14,12 @@
  * it deleted the reader, the reader that came back is another cell, which shows no result
  * of a run that was accepted before.
  *
- * @covers packages/@mori-core/src/internal/cells.ts#backend.commitBinding dbd2a4b2723b9de0
- * @covers packages/@mori-core/src/internal/cells.ts#assign f5f1828ec017f5de
- * @covers packages/@mori-core/src/internal/cells.ts#rerun 80110eff0a34bc17
- * @covers packages/@mori-core/src/internal/cells.ts#evaluate 2e470721436fe38e
+ * @covers packages/@mori-core/src/internal/cells.ts#backend.commitBinding 624cb6638fb2f3c4
+ * @covers packages/@mori-core/src/internal/cells.ts#assign 9a85e0a32c485963
+ * @covers packages/@mori-core/src/internal/cells.ts#rerun b719feab1555ac2f
+ * @covers packages/@mori-core/src/internal/cells.ts#evaluate 124f1503f507e5b5
  * @covers packages/@mori-core/src/Notebook.ts#reserve 37c568c37ba661b3
- * @covers packages/@mori-core/src/Notebook.ts#schedule 31ec4fc05f0ff39a
+ * @covers packages/@mori-core/src/Notebook.ts#schedule 52f5827ebd3a355a
  * @bounds one live value with one reader, two commits, one edit that changes another cell or deletes the reader, its undo, one rerun of the live cell
  * @omits cancelled and failed runs, which leave the reader without a current result, and the binding's own revision, which `BindingCommit` checks, and a cell that declares the value among other code. It compares what it ran with once it ended, and then is one more reader or assigns the new value in the step that binds the name, as `State.integration.test.ts` of @mori/cpp checks
  * @omits a trial that holds the namespace, which a commit waits for as `CellTrial` checks
@@ -28,6 +28,7 @@
  * @mutation sharesBegunRun lastValueReachesItsReader a request is answered with a run that already began
  * @mutation loadsOnce lastValueReachesItsReader a load does not compare what it loaded with the value there is
  * @mutation alwaysQueues waitingReadersRunOnce every commit queues a run of its own
+ * @mutation joinsSilently commitsNameTheirRun a commit that finds a waiting run does not have it published under its key
  * @mutation keepsDocument commitsSettle a declined run is asked for again with the document that was replaced
  * @mutation comparesContent lastValueReachesItsReader documents are the same when they read the same, whatever happened in between
  * @module
@@ -39,6 +40,7 @@ const variant = "none" as
   | "sharesBegunRun"
   | "loadsOnce"
   | "alwaysQueues"
+  | "joinsSilently"
   | "keepsDocument"
   | "comparesContent";
 
@@ -86,6 +88,11 @@ let step: "load" | "loaded" | "read" | "reading" = "read";
 // What the worker was sent: the value to load, or the one the reader works with.
 let loaded = 0;
 let recorded = 0;
+
+// The commits, by their value, whose readers a run evaluates, and those a run was
+// published for, by whose key a client finds it.
+let served: ReadonlyArray<number> = [];
+let named: ReadonlyArray<number> = [];
 
 // commitBinding: the binding takes the value. The name may be out of the namespace.
 export const begin = () => {
@@ -157,6 +164,10 @@ export const schedule = () => {
     (variant === "sharesBegunRun" && active !== "none" && serves(active));
   if (!waits || variant === "alwaysQueues") {
     pending = [...pending, { cells: "reader", document }];
+  }
+  served = [...served, value];
+  if (!waits || variant !== "joinsSilently") {
+    named = [...named, value];
   }
   commit = "none";
 };
@@ -276,6 +287,10 @@ export const waitingReadersRunOnce = () =>
         (run) => run.cells === "reader" && run.document.version === version,
       ).length <= 1,
   );
+
+/** The run that evaluates the readers of a commit is published under its key. */
+export const commitsNameTheirRun = () =>
+  served.every((committed) => named.includes(committed));
 
 /**
  * Commits are taken and their readers run, whatever edits land meanwhile.

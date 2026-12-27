@@ -305,7 +305,7 @@ export class Executions {
         if (previous) {
           if (previous.execution.state.status === "completed") {
             this.#previous.set(entry.cellId, previous.execution.id);
-            changes.push(...this.#clearVariables(previous));
+            changes.push(...this.#clearVariables(previous, tracked.requestId));
           } else {
             const queued = previous.execution.state.status === "queued";
             const outcome: Protocol.ExecutionOutcome = queued
@@ -316,9 +316,18 @@ export class Executions {
                   related: [],
                 }
               : { kind: "cancelled" };
-            changes.push(...this.complete(previous.execution.id, outcome, {}, now));
+            changes.push(
+              ...this.complete(
+                previous.execution.id,
+                outcome,
+                {},
+                now,
+                undefined,
+                tracked.requestId,
+              ),
+            );
             if (!queued) {
-              changes.push(...this.#retire(previous.execution.id));
+              changes.push(...this.#retire(previous.execution.id, tracked.requestId));
             }
           }
         }
@@ -408,7 +417,8 @@ export class Executions {
    *
    * Without `dependsOn`, the result depends on the current revision of each name its
    * own source reads, as the analysis of that source reported, so an analysis of a
-   * later edit never stamps another source's references on it.
+   * later edit never stamps another source's references on it. `requestId` is the request
+   * that removes what the completion retires, by default the one of the execution's run.
    */
   complete(
     executionId: string,
@@ -416,6 +426,7 @@ export class Executions {
     dependsOn: Readonly<Record<string, Protocol.Revision | null>> | undefined,
     now: Protocol.Timestamp,
     sources: Sources = () => undefined,
+    requestId = this.requestOf(this.runOf(executionId) ?? null),
   ): Array<Change> {
     const result = this.#results.get(executionId);
 
@@ -435,9 +446,9 @@ export class Executions {
     const cellId = result.execution.cell_id;
     if (cellId !== null) {
       if (outcome.kind === "skipped" && outcome.reason === "superseded") {
-        changes.push(...this.#retire(executionId));
+        changes.push(...this.#retire(executionId, requestId));
       } else if (this.#cells.get(cellId) === executionId) {
-        changes.push(...this.#retirePrevious(cellId));
+        changes.push(...this.#retirePrevious(cellId, requestId));
       }
     }
 
@@ -605,7 +616,7 @@ export class Executions {
     if (!result) {
       return [];
     }
-    const requestId = this.#request(result.execution.run_id);
+    const requestId = this.requestOf(result.execution.run_id);
     const changes: Array<Change> = [...result.console.entries.keys()].map((id) => ({
       _tag: "Removed",
       kind: "console",
@@ -659,6 +670,7 @@ export class Executions {
     type: string | null | undefined,
     preview: string | null | undefined,
     exemptCell: Protocol.CellId | undefined,
+    requestId: string | null,
   ): Array<Change> {
     const bound = this.#names.get(name);
     const result = bound && this.#results.get(bound.executionId);
@@ -676,7 +688,9 @@ export class Executions {
     };
 
     result.variables.set(item.id, item);
-    const changes: Array<Change> = [this.#item("variable", result, item)];
+    const changes: Array<Change> = [
+      { _tag: "Item", kind: "variable", item, requestId },
+    ];
 
     if (exemptCell !== undefined) {
       changes.push(...this.#keepCurrent(exemptCell, previous.revision, item));
@@ -711,7 +725,7 @@ export class Executions {
     );
   }
 
-  unbind(name: string): Array<Change> {
+  unbind(name: string, requestId: string | null): Array<Change> {
     const bound = this.#names.get(name);
     const result = bound && this.#results.get(bound.executionId);
 
@@ -720,16 +734,8 @@ export class Executions {
     }
     this.#names.delete(name);
     result.variables.delete(bound.itemId);
-    const runId = result.execution.run_id;
 
-    return [
-      {
-        _tag: "Removed",
-        kind: "variable",
-        id: bound.itemId,
-        requestId: this.#request(runId),
-      },
-    ];
+    return [{ _tag: "Removed", kind: "variable", id: bound.itemId, requestId }];
   }
 
   request(
@@ -896,7 +902,7 @@ export class Executions {
    * Removes a deleted cell's completed result. One that has not completed, or that an
    * unfinished run has yet to plan, stays until its run ends.
    */
-  removeCell(cellId: string): Array<Change> {
+  removeCell(cellId: string, requestId: string | null): Array<Change> {
     for (const { run, deleted } of this.#runs.values()) {
       if (run.state.status !== "completed") {
         deleted.add(cellId);
@@ -904,12 +910,12 @@ export class Executions {
     }
     const current = this.#cells.get(cellId);
     this.#cells.delete(cellId);
-    const changes = this.#retirePrevious(cellId);
+    const changes = this.#retirePrevious(cellId, requestId);
     if (
       current !== undefined &&
       this.#results.get(current)?.execution.state.status === "completed"
     ) {
-      changes.push(...this.#retire(current));
+      changes.push(...this.#retire(current, requestId));
     }
     return changes;
   }
@@ -928,27 +934,27 @@ export class Executions {
 
     for (const id of tracked.executions) {
       if (this.#results.get(id)?.execution.cell_id === null) {
-        changes.push(...this.#remove(id));
+        changes.push(...this.#remove(id, null));
       }
     }
 
     if (tracked.executions.size === 0) {
-      changes.push(...this.#release(tracked));
+      changes.push(...this.#release(tracked, null));
     }
 
     return changes;
   }
 
-  /** Removes every execution with its items, then the runs. */
-  clear(): Array<Change> {
+  /** Removes every execution with its items, then the runs, for the request that closes the notebook. */
+  clear(requestId: string | null): Array<Change> {
     const changes: Array<Change> = [];
 
     for (const id of this.#results.keys()) {
-      changes.push(...this.#remove(id));
+      changes.push(...this.#remove(id, requestId));
     }
 
     for (const tracked of this.#runs.values()) {
-      changes.push(...this.#release(tracked));
+      changes.push(...this.#release(tracked, requestId));
     }
 
     return changes;
@@ -977,7 +983,8 @@ export class Executions {
     }
   }
 
-  #request(runId: string | null): string | null {
+  /** The key of the request that made the run, or null when none did. */
+  requestOf(runId: string | null): string | null {
     return runId === null ? null : (this.#runs.get(runId)?.requestId ?? null);
   }
 
@@ -985,7 +992,7 @@ export class Executions {
     return {
       _tag: "Execution",
       execution: result.execution,
-      requestId: this.#request(result.execution.run_id),
+      requestId: this.requestOf(result.execution.run_id),
     };
   }
 
@@ -996,7 +1003,7 @@ export class Executions {
   ): Extract<Change, { _tag: "Item" }> {
     const runId = result.execution.run_id;
 
-    return { _tag: "Item", kind, item, requestId: this.#request(runId) };
+    return { _tag: "Item", kind, item, requestId: this.requestOf(runId) };
   }
 
   #cancelInputs(result: Result, requestId: string | null | undefined): Array<Change> {
@@ -1010,7 +1017,7 @@ export class Executions {
       result.inputs.set(item.id, cancelled);
       changes.push({
         ...this.#item("input", result, cancelled),
-        requestId: requestId ?? this.#request(result.execution.run_id),
+        requestId: requestId ?? this.requestOf(result.execution.run_id),
       });
     }
 
@@ -1057,9 +1064,8 @@ export class Executions {
     return [this.#execution(result)];
   }
 
-  #clearVariables(result: Result): Array<Change> {
+  #clearVariables(result: Result, requestId: string | null): Array<Change> {
     const changes: Array<Change> = [];
-    const runId = result.execution.run_id;
     for (const item of result.variables.values()) {
       if (this.#names.get(item.name)?.itemId === item.id) {
         this.#names.delete(item.name);
@@ -1068,28 +1074,28 @@ export class Executions {
         _tag: "Removed",
         kind: "variable",
         id: item.id,
-        requestId: this.#request(runId),
+        requestId,
       });
     }
     result.variables.clear();
     return changes;
   }
 
-  #retirePrevious(cellId: string): Array<Change> {
+  #retirePrevious(cellId: string, requestId: string | null): Array<Change> {
     const id = this.#previous.get(cellId);
     this.#previous.delete(cellId);
-    return id === undefined ? [] : this.#retire(id);
+    return id === undefined ? [] : this.#retire(id, requestId);
   }
 
-  #retire(executionId: string): Array<Change> {
+  #retire(executionId: string, requestId: string | null): Array<Change> {
     const result = this.#results.get(executionId);
     if (!result) {
       return [];
     }
     const tracked = this.#tracked(result);
-    const changes = this.#remove(executionId);
+    const changes = this.#remove(executionId, requestId);
     if (tracked) {
-      changes.push(...this.#close(tracked));
+      changes.push(...this.#close(tracked, requestId));
     }
     return changes;
   }
@@ -1107,17 +1113,17 @@ export class Executions {
         this.#cells.get(execution.cell_id) !== id &&
         this.#previous.get(execution.cell_id) !== id
       ) {
-        changes.push(...this.#remove(id));
+        changes.push(...this.#remove(id, tracked.requestId));
       }
     }
 
-    changes.push(...this.#close(tracked));
+    changes.push(...this.#close(tracked, tracked.requestId));
 
     return changes;
   }
 
   /** Removes a completed run that had executions once none remain. */
-  #close(tracked: TrackedRun): Array<Change> {
+  #close(tracked: TrackedRun, requestId: string | null): Array<Change> {
     if (
       tracked.run.state.status !== "completed" ||
       tracked.executions.size > 0 ||
@@ -1126,21 +1132,21 @@ export class Executions {
       return [];
     }
 
-    return this.#release(tracked);
+    return this.#release(tracked, requestId);
   }
 
-  #release(tracked: TrackedRun): Array<Change> {
+  #release(tracked: TrackedRun, requestId: string | null): Array<Change> {
     this.#runs.delete(tracked.run.id);
     const runId = tracked.run.id;
 
     return [
-      { _tag: "Removed", kind: "run", id: runId, requestId: tracked.requestId },
+      { _tag: "Removed", kind: "run", id: runId, requestId },
       { _tag: "Released", runId },
     ];
   }
 
   /** The execution removal also retires its output, console, variables and inputs. */
-  #remove(executionId: string): Array<Change> {
+  #remove(executionId: string, requestId: string | null): Array<Change> {
     const result = this.#results.get(executionId);
     if (!result) {
       return [];
@@ -1159,18 +1165,10 @@ export class Executions {
         this.#previous.delete(cellId);
       }
     }
-    const runId = result.execution.run_id;
     const tracked = this.#tracked(result);
     tracked?.executions.delete(executionId);
     tracked?.retired.add(executionId);
     this.#results.delete(executionId);
-    return [
-      {
-        _tag: "Removed",
-        kind: "execution",
-        id: executionId,
-        requestId: this.#request(runId),
-      },
-    ];
+    return [{ _tag: "Removed", kind: "execution", id: executionId, requestId }];
   }
 }

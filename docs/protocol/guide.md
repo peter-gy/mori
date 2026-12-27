@@ -146,7 +146,7 @@ Idempotency-Key: adjust-gravity-1
 {"runtime_id":"rt-1","revision":0,"value":300}
 ```
 
-The host publishes the binding at revision 1 with the request key and reruns its readers through the ordinary runtime queue. A gesture from a superseded revision or runtime answers `412` with the current binding. [Spec](../../packages/@mori-protocol/extensions/bindings/spec.md)
+The host publishes the binding at revision 1 with the request key and reruns its readers through the ordinary runtime queue. The new revision of the variable and the run carry the key too, so a client waits for the run of its own commit and for no other. A gesture from a superseded revision or runtime answers `412` with the current binding. [Spec](../../packages/@mori-protocol/extensions/bindings/spec.md)
 
 ### Trying a cell
 

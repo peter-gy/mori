@@ -431,7 +431,7 @@ group("runs", () => {
         ]);
         expect(finished.at(-2)?.data).toMatchObject({
           id: previous.id,
-          request_id: "first",
+          request_id: "second",
         });
       }).pipe(Effect.scoped),
   );
@@ -851,6 +851,121 @@ group("runs", () => {
         "execution.removed",
         "run.removed",
       ]);
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("names what changed a value, and never the request that bound it", () =>
+    Effect.gen(function* () {
+      const { host, instance } = yield* setup({ cells: [cell("a", "let x = 1")] });
+      const stream = yield* startReady(host);
+      const run = yield* host.run({
+        key: "binds",
+        notebookId: n1,
+        body: { cells: [{ id: cellId("a") }] },
+      });
+      yield* stream.until((entry) => describe(entry) === "run:completed:succeeded");
+      const runtimeId = Schemas.RuntimeId.make(instance.runtime() ?? "");
+      const updated = (cause?: Backend.Cause) =>
+        Effect.andThen(
+          instance.report(
+            Backend.Event.VariableUpdated({ runtimeId, name: "x", cause }),
+          ),
+          Effect.map(
+            stream.until((entry) => entry.event === "variable"),
+            (events) => events.at(-1)?.data["request_id"],
+          ),
+        );
+
+      expect(yield* updated({ requestId: "commit" })).toBe("commit");
+      expect(yield* updated({ runId: run.id })).toBe("binds");
+      expect(yield* updated()).toBeUndefined();
+      yield* instance.report(Backend.Event.VariableUnbound({ runtimeId, name: "x" }));
+      const unbound = yield* stream.until(
+        (entry) => entry.event === "variable.removed",
+      );
+      expect(unbound.at(-1)?.data).not.toHaveProperty("request_id");
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("runs what a refused try cut off again for the request that cut it", () =>
+    Effect.gen(function* () {
+      const plain = { parameters: [], sql: null, manual: false };
+      const mock = MockBackend.make({
+        syntax: {
+          engine: "mock",
+          language: "mock",
+          describe: () => ({ ...plain, language: "mock", reversible: true }),
+        },
+      });
+      const backend: Backend.Make = (context) =>
+        Effect.map(mock.backend(context), (made): Backend.Backend<unknown> => ({
+          ...made,
+          rehearse: ({ admit, cellId: id, document }) =>
+            Effect.gen(function* () {
+              if (document.cells.get(id)?.code !== "refuse me") {
+                return Backend.Rehearsed.Fits({ drop: Effect.void });
+              }
+              yield* admit;
+
+              return Backend.Rehearsed.Refused({
+                cellId: id,
+                error: {
+                  source: "mock",
+                  kind: "refused",
+                  severity: "error",
+                  message: "No",
+                  range: null,
+                  related: [],
+                },
+              });
+            }),
+        }));
+      const host = yield* Host.make();
+      yield* host.addProject(project, { backend });
+      yield* host.registerNotebook({
+        projectId,
+        id: Schemas.NotebookId.make(n1),
+        name: "Tries",
+        cells: [cell("a", "let x = 1")],
+        backend,
+      });
+      const stream = yield* startReady(host);
+      const type = (key: string, code: string) =>
+        host.tryCell({
+          key,
+          notebookId: n1,
+          body: { id: cellId("a"), base_etag: Schemas.Etag.make("*"), code },
+        });
+
+      expect((yield* type("first", "ask name?")).kind).toBe("accepted");
+      yield* stream.until((entry) => entry.event === "input");
+      expect((yield* type("second", "refuse me")).kind).toBe("refused");
+      const again = yield* stream.until((entry) => describe(entry) === "run:queued");
+      expect(again.at(-1)?.data).toMatchObject({ request_id: "second" });
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("removes a deleted cell's result for the request that deleted it", () =>
+    Effect.gen(function* () {
+      const { host } = yield* setup({ cells: [cell("a", "let x = 1")] });
+      const stream = yield* startReady(host);
+      yield* host.run({
+        key: "binds",
+        notebookId: n1,
+        body: { cells: [{ id: cellId("a") }] },
+      });
+      yield* stream.until((entry) => describe(entry) === "run:completed:succeeded");
+      yield* host.edit({
+        key: "deletes",
+        notebookId: n1,
+        body: {
+          changes: [{ kind: "delete_cell", id: cellId("a"), base_etag: "*" }],
+        },
+      });
+      const removed = yield* stream.until(
+        (entry) => entry.event === "execution.removed",
+      );
+      expect(removed.at(-1)?.data).toMatchObject({ request_id: "deletes" });
     }).pipe(Effect.scoped),
   );
 

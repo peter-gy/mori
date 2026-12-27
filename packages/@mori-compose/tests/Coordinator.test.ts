@@ -346,7 +346,7 @@ describe("the readers of a committed value", () => {
         Protocol.Schemas.RuntimeId.make("rt-1"),
         yield* backend.prepare(undefined),
       );
-      yield* backend.commitBinding?.("a", 2) ?? Effect.void;
+      yield* backend.commitBinding?.("a", 2, null) ?? Effect.void;
       yield* Effect.sleep(100);
 
       expect(reading(3).etag).toBe(reading(1).etag);

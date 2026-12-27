@@ -311,6 +311,7 @@ export const makeRuntime = Effect.fnUntraced(function* (
   const resettle = (
     runtimeId: Protocol.RuntimeId,
     by?: { readonly cell: Document.Cell; readonly executionId: Protocol.ExecutionId },
+    cause?: Backend.Cause,
   ): Array<Backend.Event> => {
     const name = Bindings.settings;
     const bound = bindings.revision(name) !== null;
@@ -320,7 +321,7 @@ export const makeRuntime = Effect.fnUntraced(function* (
     }
     bindings.bind(name, by.cell, by.executionId);
     return [
-      ...(bound ? [Backend.Event.VariableUnbound({ runtimeId, name })] : []),
+      ...(bound ? [Backend.Event.VariableUnbound({ runtimeId, name, cause })] : []),
       Backend.Event.VariableBound({
         executionId: by.executionId,
         name,
@@ -332,25 +333,37 @@ export const makeRuntime = Effect.fnUntraced(function* (
 
   /**
    * Tells clients which names hold other values than their readers saw. The cell `by`
-   * made the changes, so its result stays current. Answers the names it changed.
+   * of the run `runId` made the changes, so its result stays current. Answers the names it
+   * changed.
    */
-  const publish = (by?: {
-    readonly cell: Document.Cell;
-    readonly executionId: Protocol.ExecutionId;
-  }) =>
+  const publish = (
+    runId?: Protocol.RunId,
+    by?: {
+      readonly cell: Document.Cell;
+      readonly executionId: Protocol.ExecutionId;
+    },
+  ) =>
     Effect.suspend(() => {
       const { updated, unbound, rewritten, restored, resettled } = bindings.publish();
       const runtimeId = current;
+      const cause = runId && { runId };
       if (!live || runtimeId === null) {
         return Effect.succeed(updated);
       }
       return Effect.forEach(
         [
-          ...unbound.map((name) => Backend.Event.VariableUnbound({ runtimeId, name })),
-          ...[...updated].map((name) =>
-            Backend.Event.VariableUpdated({ runtimeId, name, exemptCell: by?.cell.id }),
+          ...unbound.map((name) =>
+            Backend.Event.VariableUnbound({ runtimeId, name, cause }),
           ),
-          ...(resettled ? resettle(runtimeId, by) : []),
+          ...[...updated].map((name) =>
+            Backend.Event.VariableUpdated({
+              runtimeId,
+              name,
+              exemptCell: by?.cell.id,
+              cause,
+            }),
+          ),
+          ...(resettled ? resettle(runtimeId, by, cause) : []),
           ...age(rewritten, restored),
         ],
         report,
@@ -402,15 +415,11 @@ export const makeRuntime = Effect.fnUntraced(function* (
   /** Ends the active run and whatever else the session is running. */
   const interrupt = Effect.andThen(cancel, driver.interrupt);
 
-  const update = Effect.fnUntraced(function* (
-    name: string,
-    exemptCell?: Protocol.CellId,
-  ) {
+  /** Tells clients that something outside the notebook changed what `name` holds. */
+  const update = Effect.fnUntraced(function* (name: string) {
     bindings.update(name);
     if (current !== null) {
-      yield* report(
-        Backend.Event.VariableUpdated({ runtimeId: current, name, exemptCell }),
-      );
+      yield* report(Backend.Event.VariableUpdated({ runtimeId: current, name }));
     }
   });
 
@@ -511,9 +520,10 @@ export const makeRuntime = Effect.fnUntraced(function* (
    */
   const account = Effect.fnUntraced(function* (
     mutating: boolean,
-    by?: Parameters<typeof publish>[0],
+    runId: Protocol.RunId,
+    by?: Parameters<typeof publish>[1],
   ) {
-    const own = yield* publish(by);
+    const own = yield* publish(runId, by);
     if (mutating && driver.external) {
       // The run holds the session.
       yield* look(refresh(Effect.map(Option.some)));
@@ -733,7 +743,10 @@ export const makeRuntime = Effect.fnUntraced(function* (
    * every read as well. A name that now holds a table someone made refuses too. Such
    * names stay listed, and the next cell's turn tries again.
    */
-  const discard = Effect.fnUntraced(function* (graph: ReturnType<typeof graphOf>) {
+  const discard = Effect.fnUntraced(function* (
+    graph: ReturnType<typeof graphOf>,
+    runId: Protocol.RunId,
+  ) {
     for (const [name, owner] of bindings.views()) {
       if (
         bindings.has(owner) &&
@@ -748,7 +761,9 @@ export const makeRuntime = Effect.fnUntraced(function* (
       bindings.drop(name);
 
       if (bound && current !== null) {
-        yield* report(Backend.Event.VariableUnbound({ runtimeId: current, name }));
+        yield* report(
+          Backend.Event.VariableUnbound({ runtimeId: current, name, cause: { runId } }),
+        );
       }
     }
   });
@@ -759,10 +774,10 @@ export const makeRuntime = Effect.fnUntraced(function* (
   ): Effect.fn.Return<Runner.Outcome> {
     bindings.keep(run.document);
     const graph = graphOf(run.document);
-    yield* discard(graph);
+    yield* discard(graph, run.runId);
     const cells = plan(run, graph);
     bindings.replace(new Set(cells.map((c) => c.id)));
-    yield* discard(graph);
+    yield* discard(graph, run.runId);
 
     const executions = cells.map((c) => ({
       id: Ids.execution(),
@@ -778,7 +793,7 @@ export const makeRuntime = Effect.fnUntraced(function* (
     for (const [index, cell] of cells.entries()) {
       const executionId = executions[index].id;
       // A rollback brings names back that this run or an earlier one had dropped.
-      yield* discard(graph);
+      yield* discard(graph, run.runId);
 
       const node = graph[cell.id];
       const skip = Graph.skip(cell, node, ended);
@@ -850,7 +865,10 @@ export const makeRuntime = Effect.fnUntraced(function* (
             }),
       );
 
-      const own = yield* account(!relation && info.mutating, { cell, executionId });
+      const own = yield* account(!relation && info.mutating, run.runId, {
+        cell,
+        executionId,
+      });
 
       if (executed === undefined) {
         yield* abandon(executionId);
@@ -1010,7 +1028,7 @@ export const makeRuntime = Effect.fnUntraced(function* (
       }),
     );
 
-    yield* account(info.mutating);
+    yield* account(info.mutating, run.runId);
 
     if (result === undefined) {
       yield* abandon(executionId);
@@ -1114,7 +1132,7 @@ export const makeRuntime = Effect.fnUntraced(function* (
             // A run can end before a cell accounts for what dropping its views left.
             Effect.suspend(() => {
               holdsSession = false;
-              return publish();
+              return publish(runId);
             }),
           ),
           permit.withPermits(1),

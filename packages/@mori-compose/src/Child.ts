@@ -55,7 +55,12 @@ export type Record =
   | { readonly _tag: "Output"; readonly output: Protocol.Output }
   | { readonly _tag: "Console"; readonly console: Protocol.Console }
   | { readonly _tag: "Input"; readonly input: Protocol.Input }
-  | { readonly _tag: "Variable"; readonly variable: Protocol.Variable }
+  | {
+      readonly _tag: "Variable";
+      readonly variable: Protocol.Variable;
+      /** The request that changed it, when the child names one, such as a commit. */
+      readonly requestId: string | null;
+    }
   | { readonly _tag: "VariableRemoved"; readonly id: Protocol.ItemId }
   /** A live value left the child's runtime, or the runtime that declared it ended. */
   | { readonly _tag: "BindingRemoved"; readonly id: string }
@@ -121,12 +126,14 @@ export interface Child {
   /** The bindings the child's runtime holds, at their current values. */
   readonly bindings?: Effect.Effect<ReadonlyArray<Bindings.Binding>>;
   /**
-   * Commits a value to a binding of the child's runtime. A refusal is the problem the
+   * Commits a value to a binding of the child's runtime, under the key of the request that
+   * asked for it, which the child's records of the change carry. A refusal is the problem the
    * child answered with, and a `ChildError` leaves the outcome unknown.
    */
   readonly commitBinding?: (
     id: string,
     commit: Bindings.Commit,
+    requestId: string | null,
   ) => Effect.Effect<
     Bindings.Binding,
     | ChildError
@@ -225,7 +232,10 @@ const decoders = {
   ),
   input: Schema.decodeUnknownResult(Schema.Struct({ input: Protocol.Schemas.Input })),
   variable: Schema.decodeUnknownResult(
-    Schema.Struct({ variable: Protocol.Schemas.Variable }),
+    Schema.Struct({
+      variable: Protocol.Schemas.Variable,
+      request_id: Schema.optionalKey(Schema.String),
+    }),
   ),
   analysis: Schema.decodeUnknownResult(
     Schema.Struct({ analysis: Protocol.Schemas.Analysis }),
@@ -296,9 +306,10 @@ export function decodeSafely(entry: Entry): Decoded | undefined {
         input,
       }));
     case "variable":
-      return unwrap(event, decoders.variable(data), ({ variable }) => ({
+      return unwrap(event, decoders.variable(data), ({ variable, request_id }) => ({
         _tag: "Variable",
         variable,
+        requestId: request_id ?? null,
       }));
     case "variable.removed":
       return unwrap(event, decoders.itemRemoved(data), ({ id }) => ({
@@ -650,9 +661,9 @@ const embedded = Effect.fnUntraced(function* (
     }),
     ...(operations.includes("mori.binding.commit") && {
       bindings: handle.bindings,
-      commitBinding: (id, commit) =>
+      commitBinding: (id, commit, key) =>
         host
-          .commitBinding({ key: null, notebookId, body: { id, ...commit } })
+          .commitBinding({ key, notebookId, body: { id, ...commit } })
           .pipe(
             Effect.catch(
               (
@@ -805,8 +816,10 @@ export const traced = (child: Child, engine: string): Child => {
         .readValue(name, revision, accept)
         .pipe(span("readValue", { execution_id: revision.execution_id })),
     ...(commitBinding && {
-      commitBinding: (id, commit) =>
-        commitBinding(id, commit).pipe(span("commitBinding", { binding_id: id })),
+      commitBinding: (id, commit, requestId) =>
+        commitBinding(id, commit, requestId).pipe(
+          span("commitBinding", { binding_id: id }),
+        ),
     }),
     ...(rehearse && {
       rehearse: (cell, admit) =>

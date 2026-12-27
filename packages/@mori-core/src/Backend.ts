@@ -73,6 +73,15 @@ export interface PlannedExecution {
 }
 
 /**
+ * What changed a value: a run, whose own request the change belongs to, or a request that
+ * is no run, such as a commit. A report leaves it out when nobody asked for the change, as
+ * for a new sample of a link.
+ */
+export type Cause =
+  | { readonly runId: Protocol.RunId }
+  | { readonly requestId: string | null };
+
+/**
  * What a backend reports about its runtimes and runs. The cells belong to the host, so no
  * report changes them.
  *
@@ -224,6 +233,7 @@ export type Event = Data.TaggedEnum<{
     readonly type?: string | null | undefined;
     readonly preview?: string | null | undefined;
     readonly exemptCell?: Protocol.CellId | undefined;
+    readonly cause?: Cause | undefined;
   };
   /**
    * The completed execution's own code updated `name` after it completed, so its
@@ -241,7 +251,11 @@ export type Event = Data.TaggedEnum<{
     readonly name: string;
   };
   /** The name left the namespace. A report for a runtime that is no longer live is dropped. */
-  VariableUnbound: { readonly runtimeId: Protocol.RuntimeId; readonly name: string };
+  VariableUnbound: {
+    readonly runtimeId: Protocol.RuntimeId;
+    readonly name: string;
+    readonly cause?: Cause | undefined;
+  };
   /**
    * A live value the runtime declared when it became ready left it, as when its cell was
    * deleted or ran with code that declares no live value.
@@ -249,7 +263,11 @@ export type Event = Data.TaggedEnum<{
    * The notebook withdraws the binding, so a later commit to it finds none. A report for
    * a runtime that is no longer live is dropped.
    */
-  BindingRemoved: { readonly runtimeId: Protocol.RuntimeId; readonly id: string };
+  BindingRemoved: {
+    readonly runtimeId: Protocol.RuntimeId;
+    readonly id: string;
+    readonly cause?: Cause | undefined;
+  };
   /** A running execution asked for a line of text. */
   InputRequested: {
     readonly executionId: Protocol.ExecutionId;
@@ -438,18 +456,21 @@ export interface Backend<Prepared = void> {
    */
   readonly services?: Services.Context<never> | undefined;
   /**
-   * Applies a value to the named live binding. A successful return acknowledges the
+   * Applies a value to the named live binding for the request `requestId`, or null for
+   * one without a key. A successful return acknowledges the
    * mutation. An InvalidRequestProblem leaves the previous value intact, and a
    * NotFoundProblem says that the live value left the runtime, which the backend also
    * reports as {@link Event.BindingRemoved}. Core advances the binding's revision. A
    * backend that changes a bound variable of the same name reports it as
    * {@link Event.VariableUpdated} before it returns, since only it knows whether the
-   * name was bound as the value arrived. A backend owns dependent scheduling.
+   * name was bound as the value arrived. A backend owns dependent scheduling, and passes
+   * the request on to what it reports and schedules for the value.
    */
   readonly commitBinding?:
     | ((
         id: string,
         value: Protocol.Json,
+        requestId: string | null,
       ) => Effect.Effect<
         void,
         Protocol.Problems.InvalidRequestProblem | Protocol.Problems.NotFoundProblem
@@ -635,11 +656,16 @@ export interface Context {
    * that is taken back leaves the same etag and another version. A request for the
    * same cells of the same document as a scheduled run that the backend has yet to
    * receive answers with that run, which reads what changed until it begins.
+   *
+   * `requestIds` are the requests the run serves, oldest first, such as the commits whose
+   * readers it runs. A run it queues belongs to the first. The notebook publishes the run
+   * once more under the key of every other, so each request finds its run.
    */
   readonly schedule?: (
     runtimeId: Protocol.RuntimeId,
     version: Document.State["version"],
     cells: ReadonlyArray<Protocol.CellId>,
+    requestIds?: ReadonlyArray<string>,
   ) => Effect.Effect<Scheduled | null>;
   readonly notebookId: Protocol.NotebookId;
   /** The document as the notebook starts with it. */

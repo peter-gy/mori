@@ -12,7 +12,7 @@
  * @covers packages/@mori-core/src/internal/cells.ts#takeOver a370161457149181
  * @covers packages/@mori-core/src/internal/cells.ts#attempt 0cab69bfd5bb56ab
  * @covers packages/@mori-core/src/internal/cells.ts#rehearse c22383f3d47d29f9
- * @covers packages/@mori-core/src/internal/cells.ts#assign f5f1828ec017f5de
+ * @covers packages/@mori-core/src/internal/cells.ts#assign 9a85e0a32c485963
  * @bounds one cell that reads one slider, two moves of it, two trials
  * @omits how the session tries a cell, which `WorkerTrial` checks, and what a client reads meanwhile, which waits as a move of the slider does
  * @mutation assignsDuringTrial movedValueStays the wait in `assign`, so a trial that is taken back takes the slider's value with it

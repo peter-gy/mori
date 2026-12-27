@@ -215,7 +215,11 @@ const setup = Effect.fnUntraced(function* (
   const edit = (changes: ReadonlyArray<Protocol.Change>) =>
     host.edit({ key: null, notebookId: n1, body: { changes } });
   /** Commits a value to a binding at the revision it has now. */
-  const commit = Effect.fnUntraced(function* (id: string, value: Protocol.Json) {
+  const commit = Effect.fnUntraced(function* (
+    id: string,
+    value: Protocol.Json,
+    key: string | null = null,
+  ) {
     const binding = (yield* notebook.bindings).find((item) => item.id === id);
 
     if (binding === undefined) {
@@ -224,7 +228,7 @@ const setup = Effect.fnUntraced(function* (
     const { runtime_id, revision } = binding;
 
     return yield* host.commitBinding({
-      key: null,
+      key,
       notebookId: n1,
       body: { id, runtime_id, revision, value },
     });
@@ -516,6 +520,70 @@ group("a live value", () => {
       expect(s.ran.at(-1)).toBe("1 c pick=3 y=b");
       expect(pick?.revision.update).toBe(1);
       expect(read?.state).toMatchObject({ depends_on: { pick: { update: 0 } } });
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("names a commit on its value and on the run it queued or joined", () =>
+    Effect.gen(function* () {
+      const held = gate();
+      let gated = false;
+      const s = yield* setup(
+        { a: "live pick 3", b: "y <- pick", c: "z <-" },
+        { running: (label) => (gated && label === "c" ? held.pass : Effect.void) },
+      );
+
+      yield* s.host.run({
+        key: "somebody",
+        notebookId: n1,
+        body: { cells: [{ id: cellId("a") }, { id: cellId("c") }] },
+      });
+      yield* quiet;
+      const seen: Array<Records.Entry> = [];
+      const events = yield* s.host.events({ notebookId: n1 });
+      yield* events.pipe(
+        Stream.runForEach((entry) => Effect.sync(() => void seen.push(entry))),
+        Effect.forkScoped,
+      );
+      yield* quiet;
+      seen.length = 0;
+      gated = true;
+      yield* s.run("c");
+      yield* held.entered;
+      yield* s.commit("pick", 4, "first");
+      yield* s.commit("pick", 5, "second");
+      yield* held.open;
+      yield* quiet;
+
+      const keyed = (key: string, event: string) =>
+        seen.filter(
+          (entry) => entry.event === event && entry.data["request_id"] === key,
+        );
+      const runOf = (key: string) =>
+        keyed(key, "run").map((e) => body<Protocol.Run>(e).id);
+      const [run] = runOf("first");
+
+      // One run read both values. It is the first commit's, and the second one finds it.
+      expect(new Set(runOf("first"))).toEqual(new Set([run]));
+      expect(runOf("second")).toEqual([run]);
+      expect(
+        ["first", "second"].map((key) =>
+          keyed(key, "variable")
+            .map((entry) => body<Protocol.Variable>(entry))
+            .flatMap(({ name, preview }) => (name === "pick" ? [preview] : [])),
+        ),
+      ).toEqual([["4"], ["5"]]);
+      const executions = seen
+        .filter((entry) => entry.event === "execution")
+        .filter((entry) => body<Protocol.Execution>(entry).run_id === run);
+      expect(executions.map((entry) => entry.data["request_id"])).toEqual([
+        "first",
+        "first",
+        "first",
+      ]);
+      expect(body<Protocol.Execution>(executions.at(-1)!).state).toMatchObject({
+        depends_on: { pick: { update: 2 } },
+      });
+      expect(seen.some((entry) => entry.data["request_id"] === "somebody")).toBe(false);
     }).pipe(Effect.scoped),
   );
 

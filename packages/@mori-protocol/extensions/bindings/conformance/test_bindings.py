@@ -83,6 +83,52 @@ async def test_commit_publishes_the_binding_with_the_request_key(host, scratch, 
     assert frames[-1].message()["request_id"] == key
 
 
+async def test_each_commit_finds_its_value_and_its_run(host, scratch, program):
+    require(scratch, "mori.binding.commit")
+    record = await binding(host, scratch, program)
+    await ran(host, scratch, program("reader"))
+    keys = [uuid4().hex for _ in range(3)]
+
+    async with host.watch(notebook_path(scratch) + "/events") as watch:
+        await watch.ready()
+        for key, value in zip(keys, (0.6, 0.7, 0.8), strict=True):
+            committed = await commit(host, scratch, record, value, key=key)
+            assert committed.status_code == 200, committed.text
+            record = committed.json()
+        runs = {}
+        waiting = set(keys)
+
+        def followed(frame):
+            message = frame.message()
+            if frame.event == "run":
+                run = message["run"]
+                if message.get("request_id") in keys:
+                    runs.setdefault(message["request_id"], run["id"])
+                if run["state"]["status"] == "completed":
+                    waiting.difference_update(key for key in keys if runs.get(key) == run["id"])
+            return not waiting
+
+        frames = await watch.until(followed)
+
+    messages = [(frame.event, frame.message()) for frame in frames]
+    changes = [
+        message
+        for event, message in messages
+        if event == "variable" and message["variable"]["name"] == record["id"]
+    ]
+    assert [change["request_id"] for change in changes] == keys
+    revisions = [change["variable"]["revision"] for change in changes]
+    executions = [message for event, message in messages if event == "execution"]
+    for key, revision in zip(keys, revisions, strict=True):
+        own = [each for each in executions if each["execution"]["run_id"] == runs[key]]
+        assert own, "the run of a commit evaluates no cell"
+        # The run keeps the key of the commit that queued it, and no older one.
+        assert {each["request_id"] for each in own} <= set(keys)
+        read = own[-1]["execution"]["state"]["depends_on"][record["id"]]
+        assert read["execution_id"] == revision["execution_id"]
+        assert read["update"] >= revision["update"], "the run read an earlier value"
+
+
 async def test_commit_of_the_current_value_keeps_the_revision(host, scratch, program):
     require(scratch, "mori.binding.commit")
     record = await binding(host, scratch, program)
