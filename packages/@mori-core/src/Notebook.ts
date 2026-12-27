@@ -181,8 +181,7 @@ export interface Interface {
    * Sets and removes top-level app config keys if the app config is still the one
    * `baseEtag` names, and publishes the document.
    *
-   * `mori.canvas` and `mori.guide` must match their schemas. Other `mori.` keys belong
-   * to the host and are refused.
+   * `mori.canvas` and `mori.guide` must match their schemas.
    */
   readonly configure: (
     baseEtag: string,
@@ -192,7 +191,6 @@ export interface Interface {
     Protocol.EditResponse,
     | Problems.NotFoundProblem
     | Problems.InvalidRequestProblem
-    | Problems.ForbiddenProblem
     | Problems.PreconditionFailedProblem
   >;
   /**
@@ -661,24 +659,6 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     document: options.document,
     awaitUse: Deferred.await(used),
     currentDocument: () => Ref.getUnsafe(document),
-    updateConfig: (change) =>
-      locked(
-        Effect.gen(function* () {
-          if (state._tag === "Closed") {
-            return;
-          }
-          const previous = Ref.getUnsafe(document);
-          const appConfig = change(previous);
-          if (!appConfig) {
-            return;
-          }
-          const applied = Document.replace(previous, {
-            cells: [...previous.cells.values()].map(Document.cellInput),
-            appConfig,
-          });
-          yield* publishChanged(previous, applied, null);
-        }),
-      ),
     schedule: (runtimeId, version, cellIds) =>
       locked(
         Effect.gen(function* () {

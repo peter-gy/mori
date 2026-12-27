@@ -146,12 +146,11 @@ const Link = Schema.Struct({
     "resolved",
     "unresolved",
     "ambiguous",
-    "replaced",
     "disconnected",
     "cyclic",
   ]).annotateKey({
     description:
-      "Where the link stands. It is `unresolved` until its cell runs the code the document holds, `ambiguous` when more than one granted notebook matches, `replaced` when the path names a notebook with other code, and `cyclic` when a sample would feed the notebook its own output.",
+      "Where the link stands. It is `unresolved` until its cell runs the code the document holds, `ambiguous` when more than one granted notebook matches, and `cyclic` when a sample would feed the notebook its own output.",
   }),
   message: Schema.NullOr(Schema.String).annotateKey({
     description: "Why the link is not resolved, or null when there is nothing to say.",

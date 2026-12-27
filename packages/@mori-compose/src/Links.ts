@@ -33,10 +33,8 @@ import type * as Document from "@mori/core/Document";
 import * as Protocol from "@mori/core/Protocol";
 import * as Trace from "@mori/core/Trace";
 import * as Freshness from "@mori/clients/Freshness";
-import * as Crypto from "node:crypto";
-import * as Session from "@mori/clients/Session";
 import type { Duration } from "effect";
-import { Cause, Data, Effect, Queue, Scope, Semaphore, Schema, Result } from "effect";
+import { Cause, Data, Effect, Queue, Scope, Semaphore, Result } from "effect";
 import * as Grammar from "./Grammar.ts";
 import * as Rerun from "./internal/rerun.ts";
 import * as Results from "./Results.ts";
@@ -80,7 +78,6 @@ interface Link {
   /** The source revisions a refresh failed to commit, and the wait before it tries again. */
   readonly refused: Backoff & { revisions: string };
   binding?: Sources.Binding;
-  generation?: string | undefined;
   /** The runs the link owes: of its own cell, and of the cells that read its names. */
   readonly owed: { link: Rerun.State; readers: Rerun.State };
   /** Whether its run failed on a read of a name the source binds, and is to be made up. */
@@ -112,7 +109,7 @@ export class LinkError extends Data.TaggedError("@mori/compose/LinkError")<{
 export interface Options {
   readonly sources: Sources.Sources;
   readonly spool: Spool.Spool;
-  readonly context: Pick<Backend.Context, "notebookId" | "schedule" | "updateConfig">;
+  readonly context: Pick<Backend.Context, "notebookId" | "schedule">;
   readonly document: () => Document.State;
   readonly runtime: () => Protocol.RuntimeId | undefined;
   readonly publish: Effect.Effect<void>;
@@ -141,46 +138,11 @@ const blank = (source: string): Name => ({
   samples: [],
 });
 
-const Expected = Schema.Struct({
-  fingerprint: Schema.String,
-  host: Schema.String,
-  /** The digest of the source's cells and their code, from {@link codeOf}. */
-  code: Schema.String,
-});
-const expected = Schema.decodeUnknownResult(Expected);
-function expectations(document: Document.State) {
-  const saved = document.appConfig["mori.links"];
-  return Schema.is(Schema.Record(Schema.String, Schema.Json))(saved) ? saved : {};
-}
-/**
- * What a source computes: its cells in order with their code fingerprints.
- *
- * Settings and `app_config` stay out, so a composite source that records its own link
- * expectations still computes what it did.
- */
-function codeOf(binding: Sources.Binding) {
-  return Crypto.createHash("sha256")
-    .update(
-      JSON.stringify(
-        Session.cells(binding.session.state).map((cell) => [
-          cell.id,
-          cell.code_fingerprint,
-        ]),
-      ),
-    )
-    .digest("hex");
-}
-const replacedMessage =
-  "The source document changed. Edit the link to confirm the binding.";
 /** Names a source revision of `name`, so a link recognizes a want it already served. */
 const revisionOf = (
   name: string,
   revision: { readonly execution_id: string; readonly update: number },
 ) => `${name}@${revision.execution_id}:${revision.update}`;
-/** The source notebook a binding names within one source host session. */
-const identity = (binding: Sources.Binding) =>
-  JSON.stringify([binding.grant.name, binding.notebook.id]);
-
 export const make = Effect.fnUntraced(function* (options: Options) {
   const scope = yield* Scope.Scope;
   const results = options.results;
@@ -191,27 +153,8 @@ export const make = Effect.fnUntraced(function* (options: Options) {
   const links = new Map<string, Link>();
   /** What the ended links of each cell sampled that something still reads, by name. */
   const past = new Map<string, Map<string, Past>>();
-  /** The source notebook each link cell last committed a sample of in this session. */
-  const committed = new Map<string, string>();
   /** The waits before a link cell whose run failed to read its source runs again. */
   const reruns = new Map<string, Backoff>();
-  /**
-   * Whether a binding names a notebook other than the one the saved expectation
-   * describes. A notebook the link committed from in this session is the same notebook
-   * whatever it computes now, since notebook ids last as long as their host's session.
-   */
-  const replaced = (document: Document.State, link: Link, binding: Sources.Binding) => {
-    if (committed.get(link.cell.id) === identity(binding)) {
-      return false;
-    }
-    const saved = expected(expectations(document)[link.cell.id]);
-    return (
-      Result.isSuccess(saved) &&
-      saved.success.fingerprint === link.cell.code_fingerprint &&
-      (saved.success.host !== binding.grant.name ||
-        saved.success.code !== codeOf(binding))
-    );
-  };
   const wake = yield* Queue.sliding<void>(1);
   const changed = () => {
     Queue.offerUnsafe(wake, undefined);
@@ -529,41 +472,6 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     yield* options.spool.release(Results.owner(link.execution.id), held(link));
     link.status = "resolved";
     link.message = null;
-    link.generation = binding.session.state.runtime?.id;
-    committed.set(link.cell.id, identity(binding));
-    const code = codeOf(binding);
-    if (options.context.updateConfig) {
-      yield* options.context.updateConfig((document) => {
-        if (
-          document.cells.get(link.cell.id)?.code_fingerprint !==
-          link.cell.code_fingerprint
-        ) {
-          return undefined;
-        }
-        const saved = expectations(document);
-        const previous = expected(saved[link.cell.id]);
-        if (
-          Result.isSuccess(previous) &&
-          previous.success.host === binding.grant.name &&
-          previous.success.code === code &&
-          previous.success.fingerprint === link.cell.code_fingerprint
-        ) {
-          return undefined;
-        }
-        const entries = Object.entries(saved).filter(([id]) => document.cells.has(id));
-        return {
-          ...document.appConfig,
-          "mori.links": {
-            ...Object.fromEntries(entries),
-            [link.cell.id]: {
-              fingerprint: link.cell.code_fingerprint,
-              host: binding.grant.name,
-              code,
-            },
-          },
-        };
-      });
-    }
     yield* options.publish;
     if (options.autorun && readers.size) {
       yield* ask(link, "readers", { key: fresh.join(" "), cells: [...readers] });
@@ -650,14 +558,6 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       return yield* problem(resolved.message);
     }
     const binding = resolved.binding;
-    if (replaced(options.document(), link, binding)) {
-      link.status = "replaced";
-      link.message = replacedMessage;
-      // The source may yet come to hold the code the link expects, as an undone edit does.
-      awaitNames(link);
-      yield* options.publish;
-      return yield* problem(link.message);
-    }
     const names = [...definition.names].map(([local, source]) => ({ local, source }));
     const sources = names.map(({ source }) => source);
     const read = Sources.prepare(binding, sources, reader).pipe(
@@ -870,7 +770,6 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       return clear(link);
     }
     yield* trim(link);
-    const before = link.binding;
     if (lost(link)) {
       yield* recover(link);
       if (!current(link)) {
@@ -884,21 +783,6 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     const state = binding.session.state;
     const connected =
       binding.admitted() && state.status === "connected" && state.phase === "live";
-    if (
-      binding !== before ||
-      link.status === "replaced" ||
-      (connected &&
-        link.generation &&
-        state.runtime &&
-        state.runtime.id !== link.generation)
-    ) {
-      if (replaced(options.document(), link, binding)) {
-        link.status = "replaced";
-        link.message = replacedMessage;
-        return;
-      }
-      committed.set(link.cell.id, identity(binding));
-    }
     // A refused sample keeps the link cyclic until a later sample commits.
     if (!connected) {
       link.status = "disconnected";
@@ -1144,11 +1028,6 @@ export const make = Effect.fnUntraced(function* (options: Options) {
   /** Refreshes every link that is not running, and drops what no cell or result needs. */
   const pass = Effect.gen(function* () {
     const { cells } = options.document();
-    for (const id of committed.keys()) {
-      if (!cells.has(Protocol.Schemas.CellId.make(id))) {
-        committed.delete(id);
-      }
-    }
     for (const id of reruns.keys()) {
       if (!cells.has(Protocol.Schemas.CellId.make(id))) {
         reruns.delete(id);

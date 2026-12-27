@@ -128,7 +128,7 @@ budgets = budgets
 
 A SQLite table arrives as a table in every engine, like a DuckDB one. `rule` is a Lua live value: dragging it in `automata.lua` advances its revision and reruns any composite cell that reads it. The demo grants each of these paths and runs the cells that bind them, including the `hourly` query of `coffee.mori` on the composite host itself.
 
-The link publishes a sample when its source revision changes. While a source cell reruns, the link keeps the previous sample. An unbound name leaves the local namespace. A disconnected source or an ended runtime leaves the sample available with its status. Under autorun, a changed sample queues the cells that read it behind previously accepted runs. The composite saves its expected source host and a digest of the source's cells and code in `app_config["mori.links"]`. When the host starts again and finds different code at the path, the link reports `replaced`. Edit the link to confirm its new binding.
+The link publishes a sample when its source revision changes. While a source cell reruns, the link keeps the previous sample. An unbound name leaves the local namespace. A disconnected source or an ended runtime leaves the sample available with its status. Under autorun, a changed sample queues the cells that read it behind previously accepted runs. A link reads the document at its path, also after somebody put another one there, and what that document computes arrives as a new sample. Each sample names the source revision it was read at.
 
 ### Composite and stock marimo sources
 

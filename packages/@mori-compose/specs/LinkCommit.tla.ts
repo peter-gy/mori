@@ -8,10 +8,10 @@
  * one moment, one run of the source runs their readers once, and a source that failed a
  * read and then stays quiet is read again once it answers.
  *
- * @covers packages/@mori-compose/src/Links.ts#refresh 48aa15a2a4edaa27
+ * @covers packages/@mori-compose/src/Links.ts#refresh ee2acf1168daf362
  * @covers packages/@mori-compose/src/Links.ts#make.advance abf1528887140a44
  * @covers packages/@mori-compose/src/Links.ts#commit 08941d26420d0019
- * @covers packages/@mori-compose/src/Links.ts#install 57feba7a1cc647b2
+ * @covers packages/@mori-compose/src/Links.ts#install adfd506d2c4f3c87
  * @covers packages/@mori-compose/src/Links.ts#follow 2d7c23594ec187a0
  * @covers packages/@mori-compose/src/Links.ts#later bff87274779fb5bd
  * @bounds two names, three source runs, each of both names or of the second alone, two
