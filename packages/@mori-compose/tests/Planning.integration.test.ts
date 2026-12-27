@@ -6,13 +6,16 @@
  * client then runs the stale cells once, which has to show the sums that the test adds up
  * itself and leave nothing stale.
  */
+import * as NodeHttp from "node:http";
 import * as Served from "@mori/core/testing/Served";
 import * as Judgments from "@mori/clients/Judgments";
 import * as Session from "@mori/clients/Session";
 import type * as Engine from "@mori/core/Engine";
 import * as Cpp from "@mori/cpp/host";
+import * as Hurl from "@mori/hurl/host";
 import * as Js from "@mori/js/host";
 import * as Lua from "@mori/lua/host";
+import * as Malloy from "@mori/malloy/host";
 import * as R from "@mori/r/host";
 import * as Sql from "@mori/sql/host";
 import { expect, it } from "vite-plus/test";
@@ -51,20 +54,17 @@ const sum = ({ number, reads }: Slot) => [number, ...reads].join(" + ");
 const query = (id: string, slot: Slot, error: string) =>
   `${id} = mo.sql(f"""SELECT ${[slot.broken ? error : slot.number, ...slot.reads.map((name) => `(SELECT v FROM ${name})`)].join(" + ")} AS v""")`;
 
-/** An engine whose documents are files of marked cells. */
+/** An engine whose documents are files, which start with a cell that only holds a note. */
 const file = (
   engine: Engine.Implementation,
   path: string,
   comment: string,
   write: Language["write"],
+  text = Served.cellFile(comment)({ note: comment }),
 ): Language => ({
   write,
   serve: async (onCellChange) => {
-    const served = await Served.open(
-      engine,
-      { [path]: Served.cellFile(comment)({ note: comment }) },
-      { onCellChange },
-    );
+    const served = await Served.open(engine, { [path]: text }, { onCellChange });
 
     const notebook = await served.notebook(path);
 
@@ -112,6 +112,56 @@ const composite = (write: Language["write"]): Language => ({
   },
 });
 
+/** Requests to a server that adds the numbers of a query, `/sum?of=1&of=2`. */
+const requests: Language = {
+  write: (id, { number, reads, broken }) => {
+    const terms = [number, ...reads.map((name) => `{{${name}}}`)];
+
+    return [
+      `GET {{server}}/${broken ? "broken" : "sum"}?${terms.map((term) => `of=${term}`).join("&")}`,
+      "HTTP 200",
+      "[Captures]",
+      `${id}: jsonpath "$.sum"`,
+    ].join("\n");
+  },
+  serve: async (onCellChange) => {
+    const server = NodeHttp.createServer((request, response) => {
+      const { pathname, searchParams } = new URL(
+        request.url ?? "/",
+        "http://localhost",
+      );
+      const total = searchParams
+        .getAll("of")
+        .reduce((left, of) => left + Number(of), 0);
+
+      response.statusCode = pathname === "/sum" ? 200 : 500;
+      response.setHeader("content-type", "application/json");
+      response.end(JSON.stringify({ sum: total }));
+    });
+
+    await new Promise<void>((resolve) => {
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    const address = server.address();
+    const port = address !== null && typeof address === "object" ? address.port : 0;
+    const engine = Hurl.make({ variables: { server: `http://127.0.0.1:${port}` } });
+    const { close, ...served } = await file(
+      engine,
+      "sums.hurl",
+      "#",
+      requests.write,
+    ).serve(onCellChange);
+
+    return {
+      ...served,
+      close: async () => {
+        await close();
+        server.close();
+      },
+    };
+  },
+};
+
 const js: Language["write"] = (id, slot) =>
   `const ${id} = ${slot.broken ? `(() => { throw new Error("broken"); })() + ` : ""}${sum(slot)};`;
 const duckdb: Language["write"] = (id, slot) =>
@@ -139,6 +189,20 @@ const languages = {
     (id, slot) =>
       `double ${id} = ${slot.broken ? "vector<double>{}.at(9) + " : ""}${sum(slot)};`,
   ),
+  // A cell is a query of one row, which joins the rows of the cells it reads.
+  Malloy: file(
+    Malloy.implementation,
+    "sums.malloynb",
+    "",
+    (id, { number, reads, broken }) =>
+      [
+        `query: ${id} is duckdb.sql("""SELECT ${broken ? "error('broken')::INTEGER" : number} AS n""")`,
+        ...(reads.length === 0 ? [] : [` extend { join_cross: ${reads.join(", ")} }`]),
+        ` -> { select: v is ${["n", ...reads.map((name) => name + ".v")].join(" + ")} }`,
+      ].join(""),
+    ">>>markdown // @cell note\nSums\n",
+  ),
+  Hurl: requests,
   DuckDB: database("duckdb", duckdb),
   SQLite: database("sqlite", (id, slot) =>
     query(id, slot, "abs(-9223372036854775807 - 1)"),
