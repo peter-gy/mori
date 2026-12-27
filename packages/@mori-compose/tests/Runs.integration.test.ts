@@ -397,6 +397,10 @@ describe("composite runs", () => {
         python: "x = 1",
         unknown: "%%rust\nlet x = 1;",
         form: "%%js\nconst taken = await mori.load(null);",
+        north: "%%link ./north.mori\nrate = rate",
+        south: "%%link ./south.mori\nrate = rate\nlevel = level",
+        level: "%%js\nconst level = 1;",
+        east: "%%link ./east.mori\nlevel = level\nalone = alone",
       }),
     );
 
@@ -409,6 +413,14 @@ describe("composite runs", () => {
       expect(diagnostics(stream, "python")).toEqual(["mori:engine-unavailable"]);
       expect(diagnostics(stream, "unknown")).toEqual(["mori:unknown-engine"]);
       expect(diagnostics(stream, "form")).toEqual(["mori:private-form"]);
+      for (const cell of ["north", "south", "level", "east"]) {
+        expect([cell, diagnostics(stream, cell)]).toEqual([
+          cell,
+          cell === "south"
+            ? ["mori:multiple-definitions", "mori:multiple-definitions"]
+            : ["mori:multiple-definitions"],
+        ]);
+      }
       expect(stream.state.analysis?.cells["right"]?.parents).toEqual(["left"]);
 
       // The conformance suite's `x = 1` cell runs this way on a host without Python.

@@ -390,7 +390,8 @@ export const make = Effect.fnUntraced(function* (
     for (const [name, ids] of definers) {
       const kinds = new Set(ids.map((id) => info.get(id)?.engine));
 
-      if (ids.length < 2 || kinds.size < 2) {
+      // An engine reports two of its own cells itself, and no engine sees a link.
+      if (ids.length < 2 || (kinds.size < 2 && !kinds.has("link"))) {
         continue;
       }
 
@@ -404,7 +405,7 @@ export const make = Effect.fnUntraced(function* (
               ...current.diagnostics,
               diagnostic(
                 "multiple-definitions",
-                `Cells of more than one engine define ${name}`,
+                `More than one cell defines ${name}`,
                 ids.map((other) => ({
                   cell_id: Protocol.Schemas.CellId.make(other),
                   range: null,
