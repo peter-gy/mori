@@ -1142,10 +1142,6 @@ export const make = (options: Options): Backend.Make =>
           }
         }),
       interrupt: Effect.sync(halt),
-      replyInput: (inputId) =>
-        Effect.fail(
-          new Protocol.Problems.NotFoundProblem({ detail: `No input ${inputId}` }),
-        ),
       forget: (runId) =>
         Effect.promise(async () => {
           for (const [executionId, entry] of relations) {

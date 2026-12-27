@@ -4,7 +4,7 @@ A client runs code while someone types it, and most of what is typed on the way 
 
 Capitalized MUST, MUST NOT, SHOULD, and MAY follow [RFC 2119](https://www.rfc-editor.org/rfc/rfc2119). The [Effect module](../../src/extensions/cells.ts) defines the schemas.
 
-A client checks for `mori.cell.try` in the notebook's operations and for `reversible` in the cell's [syntax](../syntax/spec.md). It sends the code with the etag of the cell it was typed over.
+A try edits the document and runs a cell, so a host MUST list `mori.cell.try` only for a notebook that also lists `notebook.edit` and `runtime.run`. A client checks for `mori.cell.try` in the notebook's operations and for `reversible` in the cell's [syntax](../syntax/spec.md). It sends the code with the etag of the cell it was typed over.
 
 ```http
 POST /extensions/mori.cell/notebooks/n1/cells/rate/try
@@ -18,7 +18,7 @@ Idempotency-Key: rate-17
 
 - The host MUST refuse code whose run could not be taken back as an `invalid-request`.
 - The host MUST answer `refused` when the code does not compile, when it fails as it runs, or when another cell that could run would no longer be able to. `cell_id` names the cell the error is in, and `error` is a diagnostic of that cell's code.
-- A `refused` or `stopped` try MUST leave the document, the runtime's values, and every record of the stream as they were.
+- A `refused` or `stopped` try MUST leave the document, the runtime's values, and every record of the stream as they were, apart from the run of an earlier try that made room for it, whose remaining cells run again.
 - Code that fits MUST become one edit of the cell and one run of it, with the request's key, as if the client had sent `notebook.edit` and `runtime.run`. The answer is `accepted`, with the edit's answer in `edit` and the run in `run_id`.
 - The run SHOULD report what the trial did as its first execution, so the code runs once.
 - Code the cell already has MUST answer `accepted` with a null `run_id`, whatever `base_etag` says, and changes nothing.
@@ -35,7 +35,7 @@ Idempotency-Key: rate-17
 | Status | Problem                 | Condition                                                                                                                                     |
 | ------ | ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
 | 400    | `invalid-request`       | A malformed request, or code whose run could not be taken back.                                                                               |
-| 403    | `forbidden`             | The host offers tries and this notebook does not permit them.                                                                                 |
+| 403    | `forbidden`             | The host offers tries and this notebook does not permit them, or permits no edits or runs.                                                    |
 | 404    | `not-found`             | No such notebook.                                                                                                                             |
 | 409    | `no-runtime`            | The notebook has no runtime. A client MAY start one for a notebook that never had one, and SHOULD leave a runtime that someone stopped alone. |
 | 409    | `conflict`              | The runtime is starting or stopping, or the key was used with another try.                                                                    |

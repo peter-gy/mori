@@ -168,7 +168,11 @@ const world = Effect.fnUntraced(function* () {
             ? undefined
             : (run) => held("execute", `execute ${run.runId}`, execute(run)),
         replyInput: (inputId, value) =>
-          held("reply", `reply ${inputId} ${value}`, engine.replyInput(inputId, value)),
+          held(
+            "reply",
+            `reply ${inputId} ${value}`,
+            engine.replyInput?.(inputId, value) ?? Effect.void,
+          ),
         cancel: (runId) => held("cancel", `cancel ${runId}`, engine.cancel(runId)),
         interrupt: held("interrupt", "interrupt", engine.interrupt),
         forget: (runId) =>

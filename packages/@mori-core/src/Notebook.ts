@@ -2673,8 +2673,9 @@ export const make = Effect.fnUntraced(function* (options: Options) {
           Effect.gen(function* () {
             yield* require;
             const input = executions.input(inputId);
+            const deliver = engine.replyInput;
 
-            if (input === undefined) {
+            if (input === undefined || deliver === undefined) {
               return yield* new Problems.NotFoundProblem({
                 detail: `No input ${inputId}`,
               });
@@ -2686,17 +2687,17 @@ export const make = Effect.fnUntraced(function* (options: Options) {
               });
             }
 
-            return input;
+            return { input, deliver };
           }),
           // The backend arranges delivery first and the input is answered once it
           // has, so the reply is accepted. A delivery whose outcome is unknown is
           // accepted too, and ends the input's run. The backend's reports wait until
           // the delivery ends, so `answered` comes before what the answer led to.
-          (input) =>
+          ({ input, deliver }) =>
             Effect.suspend(() => {
               delivering = true;
 
-              return engine.replyInput(input.id, value);
+              return deliver(input.id, value);
             }).pipe(
               Effect.matchEffect({
                 onSuccess: () => Effect.as(publishAnswer(input, requestId), null),
@@ -2714,7 +2715,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
             ),
         ),
       ).pipe(
-        Effect.flatMap(([input, refused]) =>
+        Effect.flatMap(([{ input }, refused]) =>
           refused === null
             ? Effect.succeed({ ...input, status: "answered" as const })
             : Effect.fail(refused),

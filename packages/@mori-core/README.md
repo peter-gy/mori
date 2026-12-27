@@ -41,8 +41,6 @@ const echo: Backend.Make = ({ report }) =>
       }),
     cancel: () => Effect.void,
     interrupt: Effect.void,
-    replyInput: (inputId) =>
-      Effect.fail(new Problems.NotFoundProblem({ detail: `No input ${inputId}` })),
     forget: () => Effect.void,
   });
 

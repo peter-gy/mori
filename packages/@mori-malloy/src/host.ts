@@ -42,6 +42,9 @@ const operationsOf = (options: Engine.Options) =>
   Host.operations.filter(
     (operation) =>
       operation !== "notebook.open" &&
+      operation !== "input.reply" &&
+      operation !== "mori.cell.try" &&
+      operation !== "mori.result.solve" &&
       (options.spool !== undefined || operation !== "mori.output.read"),
   );
 

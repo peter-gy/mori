@@ -259,7 +259,7 @@ export const make = Effect.fnUntraced(function* (
       Effect.suspend(() => {
         ledger.answers.set(inputId, [...(ledger.answers.get(inputId) ?? []), value]);
 
-        return engine.replyInput(inputId, value);
+        return engine.replyInput?.(inputId, value) ?? Effect.void;
       }),
     // Any cell can be tried, and one that fails does not fit.
     syntax: {

@@ -122,13 +122,15 @@ export interface Engine {
   readonly interrupt: Effect.Effect<void, Fault>;
   readonly cancel: (runId: Protocol.RunId) => Effect.Effect<void, Fault>;
   /** Delivers an answer. A refusal passes through as it is. */
-  readonly replyInput: (
-    inputId: Protocol.ItemId,
-    value: string,
-  ) => Effect.Effect<
-    void,
-    Fault | Protocol.Problems.ConflictProblem | Protocol.Problems.NotFoundProblem
-  >;
+  readonly replyInput:
+    | ((
+        inputId: Protocol.ItemId,
+        value: string,
+      ) => Effect.Effect<
+        void,
+        Fault | Protocol.Problems.ConflictProblem | Protocol.Problems.NotFoundProblem
+      >)
+    | undefined;
   readonly forget: (runId: Protocol.RunId) => Effect.Effect<void, Fault>;
   readonly syntax: Backend.Backend["syntax"];
   readonly analyze:
@@ -284,12 +286,14 @@ export const make = (
     const solve = backend.solve;
     const analyze = backend.analyze;
     const save = backend.save;
+    const replyInput = backend.replyInput;
 
     const services = backend.services ?? Services.empty();
 
     return {
       serves: {
         "runtime.execute": execute !== undefined,
+        "input.reply": replyInput !== undefined,
         "mori.binding.commit": commitBinding !== undefined,
         "mori.cell.try": rehearse !== undefined,
         "mori.result.solve": solve !== undefined,
@@ -385,19 +389,21 @@ export const make = (
               call("solve", { cell_id: question.cellId }, () => solve(question)),
       interrupt: call("interrupt", {}, () => backend.interrupt),
       cancel: (runId) => call("cancel", { run_id: runId }, () => backend.cancel(runId)),
-      replyInput: (inputId, value) =>
-        call(
-          "replyInput",
-          { input_id: inputId },
-          () => backend.replyInput(inputId, value),
-          (
-            error,
-          ): error is
-            | Protocol.Problems.ConflictProblem
-            | Protocol.Problems.NotFoundProblem =>
-            Predicate.isTagged(error, "ConflictProblem") ||
-            Predicate.isTagged(error, "NotFoundProblem"),
-        ),
+      replyInput:
+        replyInput &&
+        ((inputId, value) =>
+          call(
+            "replyInput",
+            { input_id: inputId },
+            () => replyInput(inputId, value),
+            (
+              error,
+            ): error is
+              | Protocol.Problems.ConflictProblem
+              | Protocol.Problems.NotFoundProblem =>
+              Predicate.isTagged(error, "ConflictProblem") ||
+              Predicate.isTagged(error, "NotFoundProblem"),
+          )),
       forget: (runId) => call("forget", { run_id: runId }, () => backend.forget(runId)),
       analyze:
         analyze === undefined

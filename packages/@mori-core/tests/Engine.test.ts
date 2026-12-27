@@ -111,7 +111,9 @@ const world = Effect.fnUntraced(function* () {
         replyInput: (inputId, value) => {
           const kind = trip("replyInput");
 
-          return kind === undefined ? engine.replyInput(inputId, value) : broken(kind);
+          return kind === undefined
+            ? (engine.replyInput?.(inputId, value) ?? Effect.void)
+            : broken(kind);
         },
         forget: (runId) => {
           const kind = trip("forget");

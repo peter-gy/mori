@@ -127,7 +127,7 @@ const traced =
         interrupt: call("interrupt", backend.interrupt),
         cancel: (runId) => call("cancel", backend.cancel(runId)),
         replyInput: (inputId, value) =>
-          call("reply", backend.replyInput(inputId, value)),
+          call("reply", backend.replyInput?.(inputId, value) ?? Effect.void),
         runCells: (run) => call("run", backend.runCells(run)),
       };
     });
@@ -998,7 +998,7 @@ group("no deadlock across the host, notebook and coordinator locks", () => {
                   ? undefined
                   : (run) => held("execute", execute(run)),
               replyInput: (inputId, value) =>
-                held("reply", backend.replyInput(inputId, value)),
+                held("reply", backend.replyInput?.(inputId, value) ?? Effect.void),
               cancel: (runId) => held("cancel", backend.cancel(runId)),
               interrupt: held("interrupt", backend.interrupt),
               stop: (runtimeId) => held("stop", backend.stop(runtimeId)),
@@ -1144,7 +1144,7 @@ group("no deadlock across the host, notebook and coordinator locks", () => {
                 ? undefined
                 : (run) => callback("execute", execute(run)),
             replyInput: (inputId, value) =>
-              callback("reply", backend.replyInput(inputId, value)),
+              callback("reply", backend.replyInput?.(inputId, value) ?? Effect.void),
             cancel: (runId) => callback("cancel", backend.cancel(runId)),
             interrupt: callback("interrupt", backend.interrupt),
             stop: (runtimeId) => callback("stop", backend.stop(runtimeId)),

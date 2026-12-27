@@ -938,10 +938,6 @@ export const make = (options: Options): Backend.Make =>
           runner.active()?.runId === runId ? runner.halt : Effect.void,
         ),
       interrupt: runner.halt,
-      replyInput: (inputId) =>
-        Effect.fail(
-          new Protocol.Problems.NotFoundProblem({ detail: `No input ${inputId}` }),
-        ),
       forget: tables.forget,
       analyze: (document) =>
         Effect.map(graphOf(document), (graph) => {

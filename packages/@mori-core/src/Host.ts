@@ -764,15 +764,22 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
               ),
             ),
           ]);
+          const listed = requested.filter(
+            (operation) =>
+              (served.get(operation) ?? true) &&
+              (!served.has(operation) || offered.includes(operation)),
+          );
           const record: Protocol.NotebookRecord = {
             id,
             project_id: registration.projectId,
             path: registration.path ?? null,
             name: registration.name,
-            operations: requested.filter(
+            // A try that fits edits the document and runs the cell, so only a client that
+            // may do both may try.
+            operations: listed.filter(
               (operation) =>
-                (served.get(operation) ?? true) &&
-                (!served.has(operation) || offered.includes(operation)),
+                operation !== "mori.cell.try" ||
+                (listed.includes("notebook.edit") && listed.includes("runtime.run")),
             ),
             modified_at: registration.modifiedAt ?? null,
           };

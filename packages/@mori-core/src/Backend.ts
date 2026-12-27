@@ -36,7 +36,6 @@
  *       }),
  *     cancel: () => Effect.void,
  *     interrupt: Effect.void,
- *     replyInput: () => Effect.void,
  *     forget: () => Effect.void,
  *   });
  * ```
@@ -550,18 +549,23 @@ export interface Backend<Prepared = void> {
   /**
    * Delivers `value` to the pending prompt `inputId` alone.
    *
+   * Omit it when the engine's cells never ask for input. Its notebooks then do not list
+   * `input.reply`.
+   *
    * The notebook publishes the input `answered` once it returns. Fail with a problem
    * when the engine refuses the answer, as a mirrored prompt the engine already
    * answered or removed is, and the notebook answers the reply with it and leaves the
    * input pending.
    */
-  readonly replyInput: (
-    inputId: Protocol.ItemId,
-    value: string,
-  ) => Effect.Effect<
-    void,
-    Protocol.Problems.ConflictProblem | Protocol.Problems.NotFoundProblem
-  >;
+  readonly replyInput?:
+    | ((
+        inputId: Protocol.ItemId,
+        value: string,
+      ) => Effect.Effect<
+        void,
+        Protocol.Problems.ConflictProblem | Protocol.Problems.NotFoundProblem
+      >)
+    | undefined;
   /** Releases a run the notebook no longer retains. Later reports about it are dropped. */
   readonly forget: (runId: Protocol.RunId) => Effect.Effect<void>;
   /**
