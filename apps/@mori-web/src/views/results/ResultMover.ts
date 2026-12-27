@@ -88,7 +88,8 @@ const Mover = Html.component({
     /** Whether the page shows the notebook as it is now. */
     ready: Schema.Boolean,
     /** Whether a run is queued or active, which the next value waits for. */
-    busy: Schema.Boolean,
+    /** The requests whose run is not over, by key. */
+    awaited: Schema.Array(Schema.String),
   }),
   model: Schema.Struct({
     gesture: Schema.NullOr(Gesture),
@@ -167,7 +168,11 @@ const inputOf = (
 };
 
 /** The input as the page knows it, and whether it follows the last change. */
-const stateOf = (work: Sent.Work, target: Notebook.Target, shown: Snapshot.Binding) => {
+const stateOf = (
+  work: Sent.Work,
+  { target, awaited }: Pick<Props, "target" | "awaited">,
+  shown: Snapshot.Binding,
+) => {
   const entry = Sent.at(work, target, placeOf(shown));
   const taken = entry?.binding ?? null;
   const binding = taken !== null && taken.revision > shown.revision ? taken : shown;
@@ -178,7 +183,8 @@ const stateOf = (work: Sent.Work, target: Notebook.Target, shown: Snapshot.Bindi
     settled:
       entry === undefined ||
       (entry.writes.sending === null &&
-        (entry.writes.taken?.revision.version ?? 0) <= shown.revision),
+        (entry.writes.taken?.revision.version ?? 0) <= shown.revision &&
+        !awaited.includes(entry.key)),
   };
 };
 
@@ -208,7 +214,7 @@ export const ResultMover = Mover.make({
   onPropsChange: () => Message.Followed(),
   update: ($, message) => {
     const { props, model } = $;
-    const { target, cell, etag, results, bindings, busy, ready } = props;
+    const { target, cell, etag, results, bindings, ready } = props;
     type Held = NonNullable<typeof model.gesture>;
 
     const commit = (held: Held, value: number) => {
@@ -235,7 +241,7 @@ export const ResultMover = Mover.make({
         return $.evolve({ gesture: held.state.released ? null : held });
       }
       const binding = bindings.find(({ id }) => id === held.input);
-      const now = binding && stateOf($.reads.sent, target, binding);
+      const now = binding && stateOf($.reads.sent, props, binding);
 
       // The runtime ended, or someone else moved the input. Their value stays.
       if (now === undefined || (held.state.moved && now.refused !== null)) {
@@ -253,7 +259,7 @@ export const ResultMover = Mover.make({
         });
       }
       const question = model.questions + 1;
-      const follows = ready && now.settled && !busy;
+      const follows = ready && now.settled;
       const { state } = held;
       const step = Moving.next(
         // The notebook has nothing to follow when the input holds the value already.
@@ -265,7 +271,7 @@ export const ResultMover = Mover.make({
       );
       const [value, ask] = [step.commit, step.ask];
       const final = held.final || ask?.again === true;
-      const done = Moving.isDone(step.state) && value === null && now.settled && !busy;
+      const done = Moving.isDone(step.state) && value === null && now.settled;
       const sent = value === null ? [] : commit(held, value);
       const evolved = $.evolve({
         ...changes,
@@ -323,7 +329,7 @@ export const ResultMover = Mover.make({
       if (binding === undefined || !ready) {
         return null;
       }
-      const { binding: now } = stateOf($.reads.sent, target, binding);
+      const { binding: now } = stateOf($.reads.sent, props, binding);
 
       return typeof now.value !== "number"
         ? null

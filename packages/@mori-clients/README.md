@@ -63,7 +63,7 @@ const first = await run().catch(() => undefined);
 const reply = first ?? (await run());
 ```
 
-Keys start with the client's `sessionId`, so `client.isOwnRequest` and `session.isOwnEvent` recognize the events a client's own requests caused. `state.requests` maps each run to the key of the request that made it. `mayHaveRun` from `@mori/clients/Mutations` says whether an answer's status leaves open that the host did the work.
+Keys start with the client's `sessionId`, so `client.isOwnRequest` and `session.isOwnEvent` recognize the events a client's own requests caused. `state.requests` gives the run of each request by its key, also when several commits share one that waited. `mayHaveRun` from `@mori/clients/Mutations` says whether an answer's status leaves open that the host did the work.
 
 ## Streams that end
 

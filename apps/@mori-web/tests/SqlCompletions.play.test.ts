@@ -62,6 +62,7 @@ const finished: Snapshot.Run = {
   completedAt: 2004,
   executions: [],
   segments: [],
+  requests: [],
 };
 
 const catalog: Sql.Catalog = {

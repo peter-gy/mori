@@ -349,6 +349,8 @@ export const Run = Schema.Struct({
   executions: Schema.Array(Schema.String),
   /** A composite run's engine segments in plan order, empty for other hosts. */
   segments: Schema.Array(Segment),
+  /** The keys of the requests that made or joined it, as far as the stream named them. */
+  requests: Schema.Array(Schema.String),
 });
 export type Run = typeof Run.Type;
 
@@ -861,6 +863,7 @@ function segmentOf(segment: SegmentOutput, state: SegmentState): Segment {
 
 function projectHistory(
   runItems: State["runs"],
+  requests: State["requests"],
   segmentItems: State["segments"],
   items: State["executions"],
   latest: ReadonlyMap<string, ExecutionOutput>,
@@ -894,6 +897,8 @@ function projectHistory(
       segmentsByRun.set(segment.run_id, [segment]);
     }
   }
+
+  const requestsByRun = Map.groupBy(requests.keys(), (key) => requests.get(key));
 
   /** The engine each execution's segment ran it in. */
   const evaluatedBy = new Map<string, string>();
@@ -940,6 +945,7 @@ function projectHistory(
           progress.status === "completed" ? millis(progress.completed_at) : null,
         executions: executions.map((execution) => execution.id),
         segments,
+        requests: requestsByRun.get(run.id) ?? [],
       };
     })
     .sort((a, b) => b.createdAt - a.createdAt)
@@ -1042,6 +1048,7 @@ export function projector() {
   const historyOf = memoizeLast(
     (
       runs: State["runs"],
+      requests: State["requests"],
       segments: State["segments"],
       executions: State["executions"],
       latest: ReadonlyMap<string, ExecutionOutput>,
@@ -1051,6 +1058,7 @@ export function projector() {
     ) => {
       const history = projectHistory(
         runs,
+        requests,
         segments,
         executions,
         latest,
@@ -1086,6 +1094,7 @@ export function projector() {
     const engines = enginesOf(described, composite);
     const { runs, executions } = historyOf(
       state.runs,
+      state.requests,
       state.segments,
       state.executions,
       latest,
@@ -1512,6 +1521,16 @@ export function ran(
 ): ReadonlyMap<string, string> {
   return new Map(
     [...after].filter(([cell, execution]) => before.get(cell) !== execution),
+  );
+}
+
+/**
+ * The keys of the requests whose run is still queued or running, by which a page tells
+ * whether the notebook followed its own change.
+ */
+export function awaited(snapshot: Snapshot): ReadonlyArray<string> {
+  return snapshot.runs.flatMap((run) =>
+    run.status === "completed" ? [] : run.requests,
   );
 }
 

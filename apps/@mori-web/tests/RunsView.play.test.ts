@@ -57,6 +57,7 @@ const run = (id: string, cells: ReadonlyArray<string>, at: number) => ({
   completedAt: at + 4,
   executions: cells.map((cell) => `${id}-${cell}`),
   segments: [],
+  requests: [],
 });
 /** A completed execution of `cell` in the run its id starts with. */
 const execution = (id: string, cell: string, at: number) => ({

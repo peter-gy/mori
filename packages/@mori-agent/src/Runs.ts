@@ -1,11 +1,12 @@
 /**
  * The runs an agent's call waits for: the one it started, or the ones its change caused.
  *
- * A host tags a run with the `Idempotency-Key` of the request that made it. A run
- * without one is the runtime's own, as when a reactive runtime reruns the readers of a
- * value that changed. {@link caused} counts the runs that carry the change's key and the
- * runtime's own runs of the cells the change reaches, and leaves out every run another
- * request made, so an agent never reports a person's run as its own.
+ * A host tags a run with the `Idempotency-Key` of the request that made it, and a mori
+ * host names every commit whose readers a run evaluates. So {@link caused} finds the runs
+ * of a change by its key, and an agent never reports a person's run as its own.
+ *
+ * A stock marimo kernel can rerun cells after an edit without saying whose edit it was.
+ * Such a run counts when it is of cells that the edit reaches.
  *
  * @module
  */
@@ -241,46 +242,44 @@ export const finished = (
 
 /** A change an agent made. */
 export interface Change {
-  /** The runs there were before it. */
-  readonly before: ReadonlySet<string>;
   /** The key the host took it under. */
   readonly requestId: string | null;
-  /** The cells it changed, and the ones that read them. */
-  readonly cells: ReadonlySet<string>;
+  /** What an edit reaches, for a kernel whose own reruns name no request. */
+  readonly edit?: {
+    /** The runs there were before it. */
+    readonly before: ReadonlySet<string>;
+    /** The cells it changed, and the ones that read them. */
+    readonly cells: ReadonlySet<string>;
+  };
 }
-
-/**
- * The runs that began before a commit, which `before` names. A host answers a commit with
- * a rerun of the same cells that still waits, and that run reads the new value.
- */
-export const begun = ({ runs }: Pick<NotebookState, "runs">): ReadonlySet<string> =>
-  new Set(
-    runs
-      .values()
-      .filter((run) => run.state.status !== "queued")
-      .map((run) => run.id),
-  );
 
 /** The runs `change` caused so far, oldest first. */
 export const caused = (
-  state: Pick<NotebookState, "runs" | "requests" | "executions">,
-  { before, requestId, cells }: Change,
-) =>
-  [...state.runs.values()].filter((run) => {
-    if (before.has(run.id)) {
-      return false;
-    }
-    const key = state.requests.get(run.id);
-    return key === undefined
-      ? run.origin.kind === "runtime" &&
-          state.executions
-            .values()
-            .some(
-              ({ run_id, cell_id }) =>
-                run_id === run.id && cell_id !== null && cells.has(cell_id),
-            )
-      : key === requestId;
-  });
+  {
+    runs,
+    requests,
+    executions,
+  }: Pick<NotebookState, "runs" | "requests" | "executions">,
+  { requestId, edit }: Change,
+) => {
+  const own = requestId === null ? undefined : requests.get(requestId);
+  const named = new Set(requests.values());
+
+  return [...runs.values()].filter(
+    (run) =>
+      run.id === own ||
+      (edit !== undefined &&
+        !edit.before.has(run.id) &&
+        !named.has(run.id) &&
+        run.origin.kind === "runtime" &&
+        executions
+          .values()
+          .some(
+            ({ run_id, cell_id }) =>
+              run_id === run.id && cell_id !== null && edit.cells.has(cell_id),
+          )),
+  );
+};
 
 /** The runs `change` causes on a host that reruns cells itself, as one run, or null. */
 export const followups = (
