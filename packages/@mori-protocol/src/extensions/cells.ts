@@ -60,11 +60,15 @@ const Refused = Schema.Struct({
   description: "The code does not fit, and nothing changed.",
 });
 
+/** What stopped a try before its end. */
+export const StoppedBy = Schema.Literals(["interrupt", "newer-try", "other-work"]);
+export type StoppedBy = typeof StoppedBy.Type;
+
 const Stopped = Schema.Struct({
   kind: kind("stopped", "The code did not run to its end, and nothing changed."),
-  again: Schema.Boolean.annotateKey({
+  by: StoppedBy.annotateKey({
     description:
-      "Whether to send the code again, as when something else went first. False when someone interrupted or stopped the runtime.",
+      "What stopped it: `interrupt` when someone interrupted, stopped, or restarted the runtime, `newer-try` when a later try of the cell took its place, and `other-work` when it kept a run, a binding, or the try of another cell waiting.",
   }),
 }).annotate({
   identifier: "MoriTryStopped",

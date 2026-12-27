@@ -8,8 +8,8 @@
  * comes or after it. Someone can ask to run the code as it is, leave the cell, or interrupt
  * the runtime, at any moment. The peer is anyone else on the cell.
  *
- * @covers apps/@mori-web/src/views/notebook/Typing.ts 6fdaa5487e8a63b3
- * @covers apps/@mori-web/src/views/notebook/Typist.ts#Typist 8e84a7aa6fc31219
+ * @covers apps/@mori-web/src/views/notebook/Typing.ts ccfe15adfb85b87a
+ * @covers apps/@mori-web/src/views/notebook/Typist.ts#Typist db40dbe5e2d0bfb8
  * @bounds one cell, two texts typed one after the other of which one stops another cell, two tries, and one event: someone asks to run the code (also beside a peer with `--full`, over one text), a peer changes its code or settings, an answer never comes, others stop a try, or someone interrupts it
  * @omits The time that passes: a try has waited too long at any moment or it has not. What becomes of the code once `Sent.ts` has it.
  * @mutation sendsOnce lastTextSettles the look at the newest text after an answer
@@ -20,6 +20,7 @@
  * @mutation goesOnInConflict peersAreNotOverwritten the rest in `next` while there is a conflict, so asking to run the code replaces a peer's
  * @mutation keepsSettings settingsStay the settings in `seen`, so code goes out with the settings the cell had at the last key
  * @mutation asksAgain refusedCodeRests the refusal in `next`, so code that someone stopped goes out for as long as the page is open
+ * @mutation triesInterrupted refusedCodeRests the reason in `stopped`, so code that someone interrupted goes out again as if other work had stopped it
  * @mutation judgesByText whatFitsIsSaved what the host says of the document, so an answer that comes after the stream saves nothing
  * @module
  */
@@ -35,6 +36,7 @@ const variant = "none" as
   | "goesOnInConflict"
   | "keepsSettings"
   | "asksAgain"
+  | "triesInterrupted"
   | "judgesByText";
 
 const tier = "quick" as "quick" | "full";
@@ -63,8 +65,11 @@ type Reply =
       readonly ran: boolean;
     }
   | { readonly key: Key; readonly kind: "refused" }
-  | { readonly key: Key; readonly kind: "halted" }
-  | { readonly key: Key; readonly kind: "stopped" }
+  | {
+      readonly key: Key;
+      readonly kind: "stopped";
+      readonly by: "interrupt" | "newer-try" | "other-work";
+    }
   | { readonly key: Key; readonly kind: "lost" }
   | { readonly key: Key; readonly kind: "stale" };
 
@@ -244,7 +249,7 @@ export const arrive = (key: Key) => {
   }
   wire = wire.filter((each) => each.key !== key);
   if (running !== null) {
-    reply({ key: running.key, kind: "stopped" });
+    reply({ key: running.key, kind: "stopped", by: "newer-try" });
     running = null;
   }
   if (request.code === code) {
@@ -303,7 +308,7 @@ export const interrupt = () => {
     return;
   }
   happened = true;
-  reply({ key: running.key, kind: "stopped" });
+  reply({ key: running.key, kind: "stopped", by: "other-work" });
   running = null;
 };
 
@@ -313,7 +318,7 @@ export const halt = () => {
     return;
   }
   happened = true;
-  reply({ key: running.key, kind: "halted" });
+  reply({ key: running.key, kind: "stopped", by: "interrupt" });
   running = null;
 };
 
@@ -344,6 +349,13 @@ export const lose = (key: Key) => {
   );
 };
 
+const turnDown = (key: Key, own: string, stays: boolean) => {
+  if (lane.last === key && own === lane.text.code) {
+    turnedDown = own;
+    halted = stays;
+  }
+};
+
 /** `Answered` and `Failed` in Typist.ts. @fair */
 export const respond = (key: Key) => {
   const answer = replies.find((each) => each.key === key);
@@ -365,20 +377,24 @@ export const respond = (key: Key) => {
       },
       0,
     );
-  } else if (answer.kind === "refused" || answer.kind === "halted") {
-    const stays = answer.kind === "halted";
-
-    if (lane.last === key && own === lane.text.code) {
-      turnedDown = own;
-      halted = stays;
-    }
-    lane = Typing.refused(lane, key, { cell: stays ? "cell" : "other" }, stays);
+  } else if (answer.kind === "refused") {
+    turnDown(key, own, false);
+    lane = Typing.refused(lane, key, { cell: "other" });
   } else if (answer.kind === "stopped") {
-    lane = Typing.stopped(lane, key, 0);
+    if (answer.by === "interrupt") {
+      turnDown(key, own, true);
+    }
+    lane = Typing.stopped(
+      lane,
+      key,
+      variant === "triesInterrupted" ? "other-work" : answer.by,
+      { cell: "cell" },
+      0,
+    );
   } else if (answer.kind === "lost") {
     lane =
       variant === "forgetsLost"
-        ? Typing.stopped(lane, key, 0)
+        ? Typing.delayed(lane, key, 0)
         : Typing.lost(lane, key, 0);
   } else {
     const stale = Typing.stale(lane, key);

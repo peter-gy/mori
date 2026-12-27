@@ -6052,14 +6052,19 @@
             ],
             "description": "The code did not run to its end, and nothing changed."
           },
-          "again": {
-            "type": "boolean",
-            "description": "Whether to send the code again, as when something else went first. False when someone interrupted or stopped the runtime."
+          "by": {
+            "type": "string",
+            "enum": [
+              "interrupt",
+              "newer-try",
+              "other-work"
+            ],
+            "description": "What stopped it: `interrupt` when someone interrupted, stopped, or restarted the runtime, `newer-try` when a later try of the cell took its place, and `other-work` when it kept a run, a binding, or the try of another cell waiting."
           }
         },
         "required": [
           "kind",
-          "again"
+          "by"
         ],
         "description": "The code did not run to its end, and nothing changed."
       },

@@ -1307,6 +1307,22 @@ export const layer = Tools.toolkit.toLayer(
         };
       });
 
+    /** Why a try was stopped, and what the agent can do about it. */
+    const stoppedBy = {
+      interrupt: {
+        detail: "Someone interrupted or stopped the runtime.",
+        next: "Nothing changed. Ask before you try it again.",
+      },
+      "newer-try": {
+        detail: "A later try of the cell took its place.",
+        next: "Nothing changed. Read the cell before you call again.",
+      },
+      "other-work": {
+        detail: "Someone else needed the runtime.",
+        next: "Nothing changed. Call again.",
+      },
+    } as const;
+
     /** Replaces a cell's code if it works, and says why nothing changed if it does not. */
     const tryCell = (notebook: Open, edit: Input<typeof Tools.Edit, "cells">) =>
       Effect.gen(function* () {
@@ -1362,8 +1378,8 @@ export const layer = Tools.toolkit.toLayer(
                 data.kind === "stopped"
                   ? Failure.local(
                       "The code did not get to run",
-                      "Someone else needed the runtime.",
-                      "Nothing changed. Call again.",
+                      stoppedBy[data.by].detail,
+                      stoppedBy[data.by].next,
                     )
                   : Failure.local(
                       "The code does not work",

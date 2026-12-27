@@ -637,7 +637,10 @@ group("a trial", () => {
       const done = yield* notebook.awaitRun(id).pipe(Effect.timeoutOption("5 seconds"));
 
       expect(done).toMatchObject({ _tag: "Some" });
-      expect(yield* Fiber.join(tried)).toEqual({ kind: "stopped", again: true });
+      expect(yield* Fiber.join(tried)).toEqual({
+        kind: "stopped",
+        by: "other-work",
+      });
       expect(ran).toEqual(["1 tried price", "1 took back", "1 tax"]);
     }).pipe(Effect.scoped),
   );

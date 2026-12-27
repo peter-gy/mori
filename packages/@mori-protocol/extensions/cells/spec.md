@@ -27,10 +27,13 @@ Idempotency-Key: rate-17
 ## Which try goes first
 
 - A later try of the same cell MUST stop the earlier one, which answers `stopped`. A client therefore sends the next text beside a try that takes long.
-- A try MUST NOT keep others waiting for long who want to run cells or change a binding. The host stops it and answers `stopped`, and the client sends the code again.
-- Interrupting, stopping, or restarting the runtime MUST stop every try. `again` is then false, and a client MUST NOT send the code again before someone changes it or asks for it. It is true for a try that something else kept from running to its end.
+- A try MUST NOT keep others waiting for long who want to run cells or change a binding. The host stops it and answers `stopped`.
+- Interrupting, stopping, or restarting the runtime MUST stop every try.
+- `by` MUST name what stopped the try first: `interrupt` for someone who interrupted, stopped, or restarted the runtime, `newer-try` for a later try of the same cell, and `other-work` for anything else that needed the runtime.
 - A run that an earlier try started makes room for the next one. The cells it did not get to MUST run again, whatever comes of that try, unless someone stopped it.
 - A host SHOULD end a try that takes more than some seconds and answer `refused`, since nobody may be typing any more.
+
+The host says what happened, and the client decides whether to try again. After an `interrupt` somebody wants nothing to run, so a client MUST NOT send the code again before someone changes it or asks for it. After `other-work` a client MAY send the code again once a moment passed. After `newer-try` it MAY do so when it has no later try of its own out.
 
 | Status | Problem                 | Condition                                                                                                                                     |
 | ------ | ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -42,4 +45,4 @@ Idempotency-Key: rate-17
 | 412    | `precondition-failed`   | The cell changed or is gone. `cell` is the cell as it now is, or null.                                                                        |
 | 501    | `unsupported-operation` | The host does not offer the operation.                                                                                                        |
 
-A [model of the client](../../../../apps/@mori-web/specs/Typing.tla.ts) checks answers that come late, out of order, or never. A [model of the backend](../../../@mori-core/specs/CellTrial.tla.ts) checks a trial beside a slider that moves. The [conformance tests](conformance/test_cells.py) hold a host to these requirements.
+A [model of the client](../../../../apps/@mori-web/specs/Typing.tla.ts) checks answers that come late, out of order, or never, and that code someone interrupted rests. A [model of the backend](../../../@mori-core/specs/CellTrial.tla.ts) checks a trial beside a slider that moves. The [conformance tests](conformance/test_cells.py) hold a host to these requirements.

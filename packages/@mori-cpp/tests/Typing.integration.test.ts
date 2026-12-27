@@ -115,7 +115,7 @@ Vitest.it("stops code that never ends for the next key", async () => {
     const start = performance.now();
     const next = await living.type("rate", `int rate = 5; // ${code.length}`);
 
-    Vitest.expect((await endless).kind).toBe("stopped");
+    Vitest.expect(await endless).toEqual({ kind: "stopped", by: "newer-try" });
     Vitest.expect(next.kind).toBe("accepted");
     Vitest.expect(performance.now() - start).toBeLessThan(2000);
     Vitest.expect(await shown(living, "twice")).toEqual(["succeeded 10"]);
@@ -132,7 +132,7 @@ Vitest.it.each(["interrupt", "stop"] as const)(
     const start = performance.now();
 
     await living.client[what]();
-    Vitest.expect(await endless).toEqual({ kind: "stopped", again: false });
+    Vitest.expect(await endless).toEqual({ kind: "stopped", by: "interrupt" });
     Vitest.expect(performance.now() - start).toBeLessThan(2000);
     Vitest.expect(await shown(living, "twice")).toEqual(["succeeded 6"]);
   },
@@ -186,12 +186,12 @@ Vitest.it("makes room for others who wait", async () => {
 
   await NodeTimers.setTimeout(100);
   await living.run("c");
-  Vitest.expect((await endless).kind).toBe("stopped");
+  Vitest.expect(await endless).toEqual({ kind: "stopped", by: "other-work" });
   const again = living.type("a", "int a = 1; for (;;) { }");
 
   await NodeTimers.setTimeout(100);
   Vitest.expect((await living.type("b", "int b = 5;")).kind).toBe("accepted");
-  Vitest.expect((await again).kind).toBe("stopped");
+  Vitest.expect(await again).toEqual({ kind: "stopped", by: "other-work" });
   Vitest.expect(await shown(living, "c")).toEqual(["succeeded 6"]);
 });
 

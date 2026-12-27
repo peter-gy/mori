@@ -399,17 +399,29 @@ export const Typist = Html.component({
               Typing.refused(lane, key, { cell, message, range }),
             );
           }
-          case "Halted":
+          case "Ended":
             return answer(slot, key, (lane, { cell }) =>
               Typing.refused(
                 lane,
                 key,
-                { cell, message: tried.message, range: null },
+                {
+                  cell,
+                  message: "The runtime is stopped. Run the cell to start it",
+                  range: null,
+                },
                 true,
               ),
             );
           case "Stopped":
-            return answer(slot, key, (lane) => Typing.stopped(lane, key, now));
+            return answer(slot, key, (lane, { cell }) =>
+              Typing.stopped(
+                lane,
+                key,
+                tried.by,
+                { cell, message: "This was stopped before its end", range: null },
+                now,
+              ),
+            );
           case "Accepted": {
             const { accepted, changed } = tried;
             const entry = lanes.get(slot);
@@ -453,7 +465,7 @@ export const Typist = Html.component({
               return Typing.lost(lane, key, Date.now());
             // The runtime is on its way, or on its way out.
             case 409:
-              return Typing.stopped(lane, key, Date.now());
+              return Typing.delayed(lane, key, Date.now());
             case 412:
               return Typing.stale(lane, key);
             default:

@@ -1,4 +1,7 @@
-/** What typing does when several answers are lost, which the model of it leaves out. */
+/**
+ * What typing does when several answers are lost, which the model of it leaves out, and
+ * after a try that the host stopped.
+ */
 import { describe, expect, it } from "@effect/vitest";
 import * as Typing from "../src/views/notebook/Typing.ts";
 
@@ -52,5 +55,29 @@ describe("typing whose answers are lost", () => {
     expect(Typing.due(lane, 1000, false)).toBeNull();
     expect(Typing.due(lane, 3000, false)).toBe("d2");
     expect(Typing.due(Typing.saves(lane, "d2"), 3000, false)).toBeNull();
+  });
+});
+
+describe("typing whose try was stopped", () => {
+  const out = Typing.sent(Typing.typed(begun, "ab"), "k1", 0);
+  const mistake = { cell: "one" };
+
+  it.each(["newer-try", "other-work"] as const)(
+    "goes out again a moment after a stop by %s",
+    (by) => {
+      const lane = Typing.stopped(out, "k1", by, mistake, 1000);
+
+      expect(lane.refusal).toBeNull();
+      expect(Typing.next(lane, 1000)).toEqual({ _tag: "Wait", for: 300 });
+      expect(Typing.next(lane, 1300)).toEqual({ _tag: "Try" });
+    },
+  );
+
+  it("rests after an interrupt until the text changes, whatever the document does", () => {
+    const lane = Typing.stopped(out, "k1", "interrupt", mistake, 1000);
+
+    expect(lane.refusal?.error).toBe(mistake);
+    expect(Typing.next(Typing.moved(lane, 9), 60_000)).toEqual({ _tag: "Rest" });
+    expect(Typing.next(Typing.typed(lane, "abc"), 60_000)).toEqual({ _tag: "Try" });
   });
 });
