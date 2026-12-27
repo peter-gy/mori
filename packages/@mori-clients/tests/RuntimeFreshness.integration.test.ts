@@ -7,6 +7,8 @@
 import { describe, expect, it, vi } from "@effect/vitest";
 import { Arbitrary, Effect, Schema } from "effect";
 import * as Freshness from "../src/Freshness.ts";
+import * as Judgments from "../src/Judgments.ts";
+import * as Words from "../src/Words.ts";
 import * as Session from "../src/Session.ts";
 import { notebookId, serve, token } from "./fixtures.ts";
 
@@ -38,12 +40,12 @@ const fresh = () => {
   return import("../specs/RuntimeFreshness.tla.ts");
 };
 
-/** Each cell as `Freshness.describe` words its freshness and residency. */
+/** Each cell as `Words.describe` words its freshness and residency. */
 const words = (state: Session.NotebookState) => {
   const freshness = Freshness.compute(state);
   const residency = Freshness.residency(state);
   const of = (cell: string) =>
-    Freshness.describe(
+    Words.describe(
       freshness.get(cell) ?? { status: "unexecuted" },
       residency.get(cell),
     );
@@ -282,7 +284,7 @@ describe("cell freshness across runtimes", () => {
         (state) => Freshness.compute(state).get("a")?.status === "current",
       );
       expect(words(session.state).a).toBe("cancelled");
-      expect(Session.dependencies(session.state).needs.stale).toEqual(["a"]);
+      expect(Judgments.of(session.state).needs.stale).toEqual(["a"]);
     } finally {
       session.close();
       await served.close();

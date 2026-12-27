@@ -22,43 +22,50 @@ const cell = (id: string, fields: Partial<Stale.Cell> = {}): Stale.Cell => ({
   manual: false,
   freshness: ended("succeeded"),
   residency: "live",
-  cause: null,
-  errors: [],
+  started: true,
+  skipped: null,
+  blocked: false,
   ...fields,
 });
-const failed = (id: string, cause: string, fields: Partial<Stale.Cell> = {}) =>
-  cell(id, { freshness: ended("failed"), cause, ...fields });
-const skipped = (id: string, cause: string, ...parents: ReadonlyArray<string>) =>
-  cell(id, { freshness: ended("skipped"), cause, parents });
+const failed = (id: string, fields: Partial<Stale.Cell> = {}) =>
+  cell(id, { freshness: ended("failed"), ...fields });
+const skipped = (id: string, reason: string, ...parents: ReadonlyArray<string>) =>
+  cell(id, { freshness: ended("skipped"), started: false, skipped: reason, parents });
 const stale = (...cells: ReadonlyArray<Stale.Cell>) => Stale.read(cells).stale;
 
 describe("a cell that failed", () => {
   it("is left alone while its own code is what fails", () => {
-    expect(
-      stale(failed("a", "exception"), skipped("b", "upstream-failed", "a")),
-    ).toEqual([]);
+    expect(stale(failed("a"), skipped("b", "upstream-failed", "a"))).toEqual([]);
   });
 
   it("runs once the cell that broke it lets go of its name", () => {
-    const twice = ["multiple-definitions"];
-
     expect(
       stale(
-        failed("a", "multiple-definitions", { errors: twice }),
+        failed("a", { started: false, blocked: true }),
         skipped("b", "upstream-failed", "a"),
       ),
     ).toEqual([]);
     expect(
       stale(
-        failed("a", "multiple-definitions"),
+        failed("a", { started: false }),
         skipped("b", "upstream-failed", "a"),
         skipped("c", "upstream-failed", "b"),
       ),
     ).toEqual(["a", "b", "c"]);
   });
 
+  it("runs with a cell above it that needs a run", () => {
+    expect(
+      stale(
+        cell("later", { freshness: { status: "unexecuted" } }),
+        failed("a", { parents: ["later"] }),
+        skipped("b", "upstream-failed", "a"),
+      ),
+    ).toEqual(["later", "a", "b"]);
+  });
+
   it("is left alone while the host has not analyzed the document", () => {
-    expect(stale(failed("a", "multiple-definitions", { parents: null }))).toEqual([]);
+    expect(stale(failed("a", { started: false, parents: null }))).toEqual([]);
   });
 });
 
@@ -94,14 +101,27 @@ describe("a cell that was skipped", () => {
     expect(
       stale(
         cell("mended", { freshness: outdated }),
-        failed("broken", "exception"),
+        failed("broken"),
         skipped("reader", "upstream-failed", "mended", "broken"),
       ),
     ).toEqual(["mended"]);
   });
 
-  it("is left alone for a reason a client does not know", () => {
-    expect(stale(cell("a"), skipped("b", "upstream-stopped", "a"))).toEqual([]);
+  it("runs for a reason a client does not know only with a cell above it", () => {
+    const below = skipped("b", "upstream-stopped", "a");
+
+    expect(stale(cell("a"), below)).toEqual([]);
+    expect(stale(cell("a", { freshness: outdated }), below)).toEqual(["a", "b"]);
+  });
+
+  it("is left alone below a disabled cell of a cycle, in any order", () => {
+    const cells = [
+      cell("a", { parents: ["b"], disabled: true }),
+      cell("b", { parents: ["a"], freshness: outdated }),
+    ];
+
+    expect(stale(...cells)).toEqual([]);
+    expect(stale(...cells.toReversed())).toEqual([]);
   });
 });
 

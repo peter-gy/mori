@@ -35,6 +35,7 @@ import * as MarimoSyntax from "@mori/clients/MarimoSyntax";
 import * as Canvas from "@mori/protocol/Canvas";
 import * as Guide from "@mori/protocol/Guide";
 import * as Graph from "@mori/clients/Graph";
+import * as Stale from "@mori/clients/Stale";
 import * as Session from "@mori/clients/Session";
 import { DateTime, Option, Schema } from "effect";
 import { Attachment, Runtime } from "@mori/clients/Catalog";
@@ -1073,7 +1074,7 @@ export function projector() {
     const inputs = byExecution(state.inputs);
 
     const described = syntaxOf(state.cells, state.syntax);
-    const needs = Session.needsOf(ordered, {
+    const needs = Stale.of(ordered, {
       freshness,
       residency,
       descriptions: described,

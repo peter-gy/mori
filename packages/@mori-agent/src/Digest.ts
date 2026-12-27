@@ -12,6 +12,8 @@ import { Schema } from "effect";
 import * as Freshness from "@mori/clients/Freshness";
 import * as Graph from "@mori/clients/Graph";
 import * as MarimoSyntax from "@mori/clients/MarimoSyntax";
+import * as Judgments from "@mori/clients/Judgments";
+import * as Words from "@mori/clients/Words";
 import * as Session from "@mori/clients/Session";
 import * as Bundle from "@mori/protocol/Bundle";
 import * as Canvas from "@mori/protocol/Canvas";
@@ -469,7 +471,7 @@ function shownLine(state: State, execution: Events.Execution): string | null {
 
 /** The cells in document order with what each needs, read once for the whole notebook. */
 const described = (state: State) => {
-  const { freshness, residency, descriptions, needs } = Session.dependencies(state);
+  const { freshness, residency, descriptions, needs } = Judgments.of(state);
   const executions = Freshness.cellExecutions(state.executions);
   const label = (id: string) => {
     const cell = state.cells.get(id);
@@ -521,7 +523,7 @@ const outline = (state: State, entry: Described) =>
     id: entry.cell.id,
     name: entry.cell.name,
     language: entry.description?.language ?? MarimoSyntax.language,
-    status: Freshness.describe(entry.fresh, entry.held),
+    status: Words.describe(entry.fresh, entry.held),
     ...said({
       defines: entry.defines,
       reads: entry.reads,
@@ -546,7 +548,7 @@ const detail = (state: State, entry: Described) =>
     language: entry.description?.language ?? MarimoSyntax.language,
     code: entry.cell.code,
     etag: entry.cell.etag,
-    status: Freshness.describe(entry.fresh, entry.held),
+    status: Words.describe(entry.fresh, entry.held),
     ...said({
       config: settings(entry.cell.config),
       outdated_because: entry.fresh.status === "outdated" ? entry.fresh.detail : null,
@@ -705,7 +707,7 @@ export function runs(
  * `@mori/clients/Stale` decides for every client.
  */
 export function stale(state: State): ReadonlyArray<string> {
-  return Session.dependencies(state).needs.stale;
+  return Judgments.of(state).needs.stale;
 }
 
 /** `ids` and every cell that reads them, directly or through another cell. */

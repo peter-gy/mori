@@ -44,9 +44,6 @@ import type {
   NotebookStreamEvent,
   Problem,
 } from "./Client.ts";
-import * as Freshness from "./Freshness.ts";
-import * as Graph from "./Graph.ts";
-import * as Stale from "./Stale.ts";
 import * as Executions from "./internal/executions.ts";
 import * as Lost from "./internal/lost.ts";
 import { Owned } from "./internal/owned.ts";
@@ -1246,77 +1243,6 @@ export function describe(
   }
 
   return described;
-}
-
-/** What {@link needsOf} reads of a notebook, by cell id. */
-export interface Readings {
-  readonly freshness: ReadonlyMap<string, Freshness.Freshness>;
-  readonly residency: ReadonlyMap<string, Freshness.Residency>;
-  readonly descriptions: ReadonlyMap<string, Syntax.Description>;
-  /**
-   * The graph of the document as it is, by cell id, or null while its analysis has not
-   * come.
-   */
-  readonly nodes: ReadonlyMap<
-    string,
-    Pick<Graph.Node, "parents" | "diagnostics">
-  > | null;
-  /** The latest execution of each cell. */
-  readonly latest: ReadonlyMap<string, Execution>;
-}
-
-/** Which of `cells` need a run, in the order given. */
-export const needsOf = (
-  cells: Iterable<Pick<CellOutput, "id" | "config">>,
-  { freshness, residency, descriptions, nodes, latest }: Readings,
-): Stale.Needs =>
-  Stale.read(
-    [...cells].map(({ id, config }): Stale.Cell => {
-      const state = latest.get(id)?.state;
-      const outcome = state?.status === "completed" ? state.outcome : undefined;
-      const node = nodes?.get(id);
-
-      return {
-        id,
-        parents: node?.parents ?? null,
-        disabled: config.disabled,
-        manual: descriptions.get(id)?.manual === true,
-        freshness: freshness.get(id) ?? { status: "unexecuted" },
-        residency: residency.get(id),
-        cause:
-          outcome?.kind === "failed"
-            ? outcome.error.kind
-            : outcome?.kind === "skipped"
-              ? outcome.reason
-              : null,
-        errors: (node?.diagnostics ?? []).flatMap(({ kind, severity }) =>
-          severity === "error" ? [kind] : [],
-        ),
-      };
-    }),
-  );
-
-/** Resolves cell syntax, freshness and what needs a run once for a notebook revision. */
-export function dependencies(state: NotebookState) {
-  const freshness = Freshness.compute(state);
-  const residency = Freshness.residency(state);
-  const descriptions = describe(state);
-  const ordered = cells(state);
-  const analyzed = analysis(state);
-  const graph = Graph.build(
-    ordered.map((cell) => cell.id),
-    analyzed,
-  );
-  const needs = needsOf(ordered, {
-    freshness,
-    residency,
-    descriptions,
-    nodes:
-      analyzed === null ? null : new Map(graph.nodes.map((node) => [node.id, node])),
-    latest: Freshness.cellExecutions(state.executions).current,
-  });
-
-  return { freshness, residency, descriptions, needs };
 }
 
 /** The output, console, and inputs one execution produced. */

@@ -2,14 +2,17 @@
  * Decides which cells of a notebook need a run, for every client that offers one.
  *
  * A cell needs a run when it never ran, its run was cancelled, its result is outdated, or
- * the live runtime does not hold its values. It also needs one when it was kept from
- * running and nothing stands in its way any more: a skipped cell once every cell above it
- * can succeed, and a cell that another one broke, by defining the same name for example,
- * once the analysis no longer says so.
+ * the live runtime does not hold its values. A cell that has no result because something
+ * kept it from running, or because it failed, needs one as well once that can change:
  *
- * A cell that failed on its own code is left alone, since running it again gives the same
- * failure until something it reads changes. So are a disabled cell and the cells below it,
- * which every run skips. They keep the results they have.
+ * - It failed without starting, and the analysis finds no error in it now, as when another
+ *   cell let go of the name both defined.
+ * - It was skipped, and every cell above it can succeed now.
+ * - A cell above it needs a run itself.
+ *
+ * A cell that failed on its own code stays out until something it reads changes, since
+ * running it again gives the same failure. A disabled cell and the cells below it stay out
+ * too and keep the results they have, because every run skips them.
  *
  * {@link read} answers this for all cells at once, because what stands in the way of one
  * cell is a fact about the cells above it. Running {@link Needs.stale} leaves nothing
@@ -17,9 +20,9 @@
  *
  * @example
  * ```ts
- * import * as Session from "@mori/clients/Session";
+ * import * as Judgments from "@mori/clients/Judgments";
  *
- * const { needs } = Session.dependencies(session.state);
+ * const { needs } = Judgments.of(session.state);
  *
  * needs.stale; // the cells Run stale runs
  * needs.held.get("summary"); // the manual cell that `summary` waits for, if any
@@ -27,7 +30,11 @@
  *
  * @module
  */
+import type { CellOutput } from "@mori/protocol/Schemas";
+import type * as Syntax from "@mori/protocol/Syntax";
+import type { Execution } from "./Events.ts";
 import * as Freshness from "./Freshness.ts";
+import type * as Graph from "./Graph.ts";
 
 /** What {@link read} knows of a cell. */
 export interface Cell {
@@ -39,10 +46,12 @@ export interface Cell {
   readonly manual: boolean;
   readonly freshness: Freshness.Freshness;
   readonly residency: Freshness.Residency | undefined;
-  /** The kind of error its latest execution failed with, or why that was skipped. */
-  readonly cause: string | null;
-  /** The kinds of the errors that keep it from running now. */
-  readonly errors: ReadonlyArray<string>;
+  /** Whether its latest execution began to evaluate it. */
+  readonly started: boolean;
+  /** Why its latest execution was skipped, or null when it was not. */
+  readonly skipped: string | null;
+  /** Whether an error in the analysis keeps it from running now. */
+  readonly blocked: boolean;
 }
 
 /** Which cells need a run. */
@@ -61,41 +70,32 @@ export interface Needs {
   readonly stale: ReadonlyArray<string>;
 }
 
-/** The errors that another cell causes, which an edit of that cell can take away. */
-const caused = new Set([
-  "multiple-definitions",
-  "cycle-dependencies",
-  "unbound-parameter",
-]);
 /** The skips that end with what stood in the way. A client leaves others as they are. */
 const passing = new Set(["disabled", "upstream-failed", "manual"]);
 
 /** Reads which of `cells` need a run. */
 export function read(cells: Iterable<Cell>): Needs {
   const byId = new Map([...cells].map((cell) => [cell.id, cell]));
-  const answers = new Map<string, boolean>();
+  const above = (cell: Cell) =>
+    (cell.parents ?? []).flatMap((id) => byId.get(id) ?? []);
 
-  const idle = new Map<string, boolean>();
-  /** Whether every run skips `cell`, because it or a cell above it is disabled. */
-  const isIdle = (cell: Cell): boolean => {
-    const known = idle.get(cell.id);
+  const children = new Map<string, Array<string>>();
 
-    if (known !== undefined) {
-      return known;
+  for (const cell of byId.values()) {
+    for (const parent of cell.parents ?? []) {
+      children.set(parent, [...(children.get(parent) ?? []), cell.id]);
     }
-    idle.set(cell.id, false);
-    const found =
-      cell.disabled ||
-      (cell.parents ?? []).some((id) => {
-        const parent = byId.get(id);
+  }
+  /** The disabled cells and every cell below one, which each run skips. */
+  const idle = new Set(
+    [...byId.values()].flatMap((cell) => (cell.disabled ? [cell.id] : [])),
+  );
 
-        return parent !== undefined && isIdle(parent);
-      });
-
-    idle.set(cell.id, found);
-
-    return found;
-  };
+  for (const id of idle) {
+    for (const child of children.get(id) ?? []) {
+      idle.add(child);
+    }
+  }
 
   /** Whether a run of the cells below `cell` skips them, however often it is repeated. */
   const blocks = (cell: Cell): boolean =>
@@ -104,6 +104,20 @@ export function read(cells: Iterable<Cell>): Needs {
       cell.freshness.status === "current" &&
       (cell.freshness.outcome === "failed" || cell.freshness.outcome === "skipped"));
 
+  /** Whether a run can give a result to a cell that ended without one. */
+  const canRecover = (cell: Cell): boolean => {
+    const parents = above(cell);
+
+    return (
+      cell.parents !== null &&
+      !cell.blocked &&
+      !parents.some(blocks) &&
+      ((cell.skipped === null ? !cell.started : passing.has(cell.skipped)) ||
+        parents.some(isNeeded))
+    );
+  };
+
+  const answers = new Map<string, boolean>();
   const isNeeded = (cell: Cell): boolean => {
     const known = answers.get(cell.id);
 
@@ -111,22 +125,13 @@ export function read(cells: Iterable<Cell>): Needs {
       return known;
     }
     answers.set(cell.id, false);
-    const { freshness, residency, cause, errors, parents } = cell;
+    const { freshness, residency } = cell;
     const needed =
-      !isIdle(cell) &&
+      !idle.has(cell.id) &&
       (Freshness.needsRun(freshness, residency) ||
         (freshness.status === "current" &&
-          cause !== null &&
-          parents !== null &&
-          (freshness.outcome === "failed"
-            ? caused.has(cause) && !errors.includes(cause)
-            : freshness.outcome === "skipped" &&
-              passing.has(cause) &&
-              !parents.some((id) => {
-                const parent = byId.get(id);
-
-                return parent !== undefined && blocks(parent);
-              }))));
+          (freshness.outcome === "failed" || freshness.outcome === "skipped") &&
+          canRecover(cell)));
 
     answers.set(cell.id, needed);
 
@@ -143,20 +148,18 @@ export function read(cells: Iterable<Cell>): Needs {
   const free = new Set<string>();
 
   /** The first pending manual cell above `cell`, not looking again at the cells `seen`. */
-  const above = (cell: Cell, seen: Set<string>): string | undefined => {
+  const holder = (cell: Cell, seen: Set<string>): string | undefined => {
     seen.add(cell.id);
 
-    for (const id of cell.parents ?? []) {
-      const parent = byId.get(id);
-
-      if (parent === undefined || !isPending(parent)) {
+    for (const parent of above(cell)) {
+      if (!isPending(parent)) {
         continue;
       }
       if (parent.manual) {
         return parent.id;
       }
       const found =
-        seen.has(parent.id) || free.has(parent.id) ? undefined : above(parent, seen);
+        seen.has(parent.id) || free.has(parent.id) ? undefined : holder(parent, seen);
 
       if (found !== undefined) {
         return found;
@@ -167,7 +170,7 @@ export function read(cells: Iterable<Cell>): Needs {
 
   for (const cell of byId.values()) {
     const seen = new Set<string>();
-    const found = above(cell, seen);
+    const found = holder(cell, seen);
 
     if (found === undefined) {
       // Everything above a free cell is free too, which a cell of a cycle that is held
@@ -196,3 +199,45 @@ export function read(cells: Iterable<Cell>): Needs {
     }),
   };
 }
+
+/** What {@link of} reads of a notebook, by cell id. */
+export interface Readings {
+  readonly freshness: ReadonlyMap<string, Freshness.Freshness>;
+  readonly residency: ReadonlyMap<string, Freshness.Residency>;
+  readonly descriptions: ReadonlyMap<string, Syntax.Description>;
+  /**
+   * The graph of the document as it is, by cell id, or null while its analysis has not
+   * come.
+   */
+  readonly nodes: ReadonlyMap<
+    string,
+    Pick<Graph.Node, "parents" | "diagnostics">
+  > | null;
+  /** The latest execution of each cell. */
+  readonly latest: ReadonlyMap<string, Execution>;
+}
+
+/** Which of `cells` need a run, in the order given. */
+export const of = (
+  cells: Iterable<Pick<CellOutput, "id" | "config">>,
+  { freshness, residency, descriptions, nodes, latest }: Readings,
+): Needs =>
+  read(
+    [...cells].map(({ id, config }): Cell => {
+      const state = latest.get(id)?.state;
+      const outcome = state?.status === "completed" ? state.outcome : undefined;
+      const node = nodes?.get(id);
+
+      return {
+        id,
+        parents: node?.parents ?? null,
+        disabled: config.disabled,
+        manual: descriptions.get(id)?.manual === true,
+        freshness: freshness.get(id) ?? { status: "unexecuted" },
+        residency: residency.get(id),
+        started: state?.status === "completed" && state.started_at !== null,
+        skipped: outcome?.kind === "skipped" ? outcome.reason : null,
+        blocked: (node?.diagnostics ?? []).some(({ severity }) => severity === "error"),
+      };
+    }),
+  );

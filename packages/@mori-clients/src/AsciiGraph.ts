@@ -29,6 +29,7 @@
 import * as NodeUtil from "node:util";
 import type { CellOutput, VariableOutput } from "@mori/protocol/Schemas";
 import * as Freshness from "./Freshness.ts";
+import * as Words from "./Words.ts";
 import * as Graph from "./Graph.ts";
 import * as Session from "./Session.ts";
 
@@ -142,7 +143,7 @@ export function draw(
       }
       const state = freshness.get(id) ?? { status: "unexecuted" as const };
       const held = residency.get(id);
-      const tone = Freshness.tone(state, held);
+      const tone = Words.tone(state, held);
 
       const facts = [
         node.defs.length > 0
@@ -161,12 +162,12 @@ export function draw(
         column === 0 ? "" : `  ${(engines.get(id) ?? "").padEnd(column - 2)}`;
 
       lines.push(
-        `  ${paint(tone, Freshness.glyph(state, held))} ${paint("bold", name.padEnd(width))}${paint("dim", engine)}  ${facts.join(" · ")}`.trimEnd(),
+        `  ${paint(tone, Words.glyph(state, held))} ${paint("bold", name.padEnd(width))}${paint("dim", engine)}  ${facts.join(" · ")}`.trimEnd(),
       );
 
       if (state.status === "outdated") {
         lines.push(
-          `${indent}${paint(tone, Freshness.describe(state, held))}: ${terminalLabel(state.detail)}`,
+          `${indent}${paint(tone, Words.describe(state, held))}: ${terminalLabel(state.detail)}`,
         );
       } else if (
         tone === "failed" ||
@@ -176,7 +177,7 @@ export function draw(
         tone === "ended" ||
         tone === "restored"
       ) {
-        lines.push(`${indent}${paint(tone, Freshness.describe(state, held))}`);
+        lines.push(`${indent}${paint(tone, Words.describe(state, held))}`);
       }
 
       for (const diagnostic of node.diagnostics) {

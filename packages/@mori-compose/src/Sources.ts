@@ -25,6 +25,7 @@
 import * as Path from "node:path";
 import * as Crypto from "node:crypto";
 import * as Freshness from "@mori/clients/Freshness";
+import * as Judgments from "@mori/clients/Judgments";
 import * as Session from "@mori/clients/Session";
 import { Schemas } from "@mori/core/Protocol";
 import type * as Protocol from "@mori/core/Protocol";
@@ -798,7 +799,7 @@ export const prepare = (
     }
     // A manual cell changes something outside the notebook, so a link never runs it,
     // nor a cell it holds, which a run could only skip.
-    const { descriptions, needs } = Session.dependencies(state);
+    const { descriptions, needs } = Judgments.of(state);
     const cells = Object.entries(analysis.cells)
       .filter(
         ([id, cell]) =>

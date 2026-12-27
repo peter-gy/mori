@@ -3,6 +3,7 @@ import { Schemas } from "@mori/protocol/Schemas";
 import * as Backend from "@mori/core/Backend";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 import * as Freshness from "../src/Freshness.ts";
+import * as Words from "../src/Words.ts";
 import * as Session from "../src/Session.ts";
 import { notebookId, serve, token } from "./fixtures.ts";
 import type { Served } from "./fixtures.ts";
@@ -78,7 +79,7 @@ describe("freshness over a live host", () => {
     expect(residency().get("a")).toBe("ended");
     expect(residency().get("b")).toBe("ended");
     expect(Freshness.needsRun(freshness().get("b")!, residency().get("b"))).toBe(true);
-    expect(Freshness.describe(freshness().get("b")!, residency().get("b"))).toBe(
+    expect(Words.describe(freshness().get("b")!, residency().get("b"))).toBe(
       "current, ended",
     );
   });
@@ -237,7 +238,7 @@ describe("freshness over a live host", () => {
     const cell = freshness().get("boom")!;
     expect(cell).toMatchObject({ status: "current", outcome: "failed" });
     expect(Freshness.isFailed(cell)).toBe(true);
-    expect(Freshness.glyph(cell)).toBe("✕");
+    expect(Words.glyph(cell)).toBe("✕");
   });
 });
 
@@ -326,10 +327,8 @@ describe("freshness rules", () => {
     expect(result.get("b")).toMatchObject({ status: "current" });
     expect(held.get("a")).toBe("restored");
     expect(Freshness.needsRun(result.get("a")!, held.get("a"))).toBe(true);
-    expect(Freshness.describe(result.get("a")!, held.get("a"))).toBe(
-      "current, restored",
-    );
-    expect(Freshness.glyph(result.get("a")!, held.get("a"))).toBe("○");
+    expect(Words.describe(result.get("a")!, held.get("a"))).toBe("current, restored");
+    expect(Words.glyph(result.get("a")!, held.get("a"))).toBe("○");
   });
 
   it("reads a result from another runtime as ended beside the live one", () => {
