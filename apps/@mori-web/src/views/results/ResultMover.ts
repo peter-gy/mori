@@ -57,9 +57,6 @@ const Gesture = Schema.Struct({
    * may then take longer, and the answer is told in words also when it is close.
    */
   final: Schema.Boolean,
-  /** The last target, and whether time ran out for its answer. */
-  aimed: Schema.Number,
-  short: Schema.Boolean,
   /** What a pixel of the chart is worth, or null for a number. */
   within: Schema.NullOr(Schema.Number),
   /**
@@ -70,6 +67,8 @@ const Gesture = Schema.Struct({
   state: Schema.Struct({
     start: Schema.Number,
     target: Schema.NullOr(Schema.Number),
+    last: Schema.NullOr(Schema.Number),
+    short: Schema.Boolean,
     asked: Schema.NullOr(Schema.Number),
     value: Schema.NullOr(Schema.Number),
     moved: Schema.Boolean,
@@ -141,7 +140,8 @@ const saidOf = (
     case "unrelated":
       return Results.say(solved, label);
     case "refused":
-      return solved.message;
+      // The run of the value before comes first, and the place is asked for once more.
+      return solved.reason === "outdated" && !final ? null : solved.message;
     case "stopped":
       return final ? "Something else ran first. Try again" : null;
   }
@@ -253,14 +253,23 @@ export const ResultMover = Mover.make({
         });
       }
       const question = model.questions + 1;
-      const step = Moving.next(held.state, question, ready && now.settled && !busy);
+      const follows = ready && now.settled && !busy;
+      const { state } = held;
+      const step = Moving.next(
+        // The notebook has nothing to follow when the input holds the value already.
+        follows && state.value === now.binding.value
+          ? { ...state, value: null }
+          : state,
+        question,
+        follows,
+      );
       const [value, ask] = [step.commit, step.ask];
+      const final = held.final || ask?.again === true;
       const done = Moving.isDone(step.state) && value === null && now.settled && !busy;
-      const sent =
-        value === null || value === now.binding.value ? [] : commit(held, value);
+      const sent = value === null ? [] : commit(held, value);
       const evolved = $.evolve({
         ...changes,
-        gesture: done ? null : { ...held, state: step.state },
+        gesture: done ? null : { ...held, final, state: step.state },
         ...(done && { axes: new Map() }),
         ...(ask !== null && { questions: question }),
       });
@@ -276,8 +285,8 @@ export const ResultMover = Mover.make({
                   place: held.place,
                   target: ask.target,
                   ...(held.within !== null && { within: held.within }),
-                  // Who typed a number can wait longer than a hand that moves.
-                  ...(held.final && { time_ms: 1000 }),
+                  // Who typed a number or let go can wait longer than a hand that moves.
+                  ...(final && { time_ms: 1000 }),
                   input: held.input,
                 },
               }).pipe(
@@ -308,11 +317,7 @@ export const ResultMover = Mover.make({
       return (high - low) / (bottom - top) / 2;
     };
     /** A new gesture at `place` that starts from the input as it is. */
-    const begin = (
-      place: Results.Place,
-      aimed: number,
-      final: boolean,
-    ): Held | null => {
+    const begin = (place: Results.Place, final: boolean): Held | null => {
       const binding = inputOf(props, $.reads.sent, model.input);
 
       if (binding === undefined || !ready) {
@@ -327,25 +332,11 @@ export const ResultMover = Mover.make({
             input: now.id,
             seen: { name: String(now.revision), version: now.revision },
             final,
-            aimed,
-            short: false,
             within: pixelOf(place),
             broken: false,
             state: Moving.begin(now.value),
           };
     };
-    /**
-     * Asks once more for the place where the hand let go, when the time of a drag was too
-     * short for it. Nobody waits for the next picture then.
-     */
-    const insist = (held: Held): Held =>
-      held.short &&
-      !held.final &&
-      held.state.released &&
-      held.state.asked === null &&
-      held.state.target === null
-        ? { ...held, final: true, state: Moving.aim(held.state, held.aimed) }
-        : held;
     /** The axes of all charts, which hold still while a hand moves something. */
     const axes = () =>
       new Map(
@@ -360,12 +351,12 @@ export const ResultMover = Mover.make({
     return Message.match(message, {
       Moved: ({ place, target: to }) => {
         const going = holding(place);
-        const held = going ?? begin(place, to, false);
+        const held = going ?? begin(place, false);
 
         return held === null
           ? model
           : go(
-              { ...held, aimed: to, short: false, state: Moving.aim(held.state, to) },
+              { ...held, state: Moving.aim(held.state, to) },
               {
                 draft: null,
                 note: going === null ? null : model.note,
@@ -376,12 +367,7 @@ export const ResultMover = Mover.make({
       Released: () =>
         model.gesture === null
           ? model
-          : go(
-              insist({
-                ...model.gesture,
-                state: Moving.release(model.gesture.state),
-              }),
-            ),
+          : go({ ...model.gesture, state: Moving.release(model.gesture.state) }),
       Escaped: () => {
         const { gesture } = model;
 
@@ -415,7 +401,7 @@ export const ResultMover = Mover.make({
             note: { part: draft.part, text: "Enter a number, such as 1,000,000 or 1m" },
           });
         }
-        const held = begin({ part: draft.part }, to, true);
+        const held = begin({ part: draft.part }, true);
 
         return held === null
           ? $.evolve({ draft: null })
@@ -442,14 +428,24 @@ export const ResultMover = Mover.make({
           gesture.final,
         );
 
-        const state = Moving.answered(gesture.state, question, value);
         const short =
+          solved.kind === "stopped" ||
           ("shown" in solved && solved.shown === "rushed") ||
-          ("reason" in solved && solved.reason === "too-long");
+          ("reason" in solved &&
+            (solved.reason === "too-long" || solved.reason === "outdated"));
+        const state = Moving.answered(
+          gesture.state,
+          question,
+          value,
+          short && !gesture.final,
+        );
 
-        return go(insist({ ...gesture, short, state }), {
-          note: said === null ? null : { part: gesture.place.part, text: said },
-        });
+        return go(
+          { ...gesture, state },
+          {
+            note: said === null ? null : { part: gesture.place.part, text: said },
+          },
+        );
       },
       Failed: ({ question, error }) => {
         const { gesture } = model;
