@@ -136,7 +136,7 @@ export const embed = (
       guide: Declared.cellGuide(declaration),
       forms: implementation.forms,
       contained: declaration.contained === true,
-      solves: declaration.solves === true,
+      solves: implementation.solves === true,
       describe: implementation.describe,
       launch: ({ root, directory, spool }) =>
         Effect.gen(function* () {

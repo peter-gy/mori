@@ -16,14 +16,15 @@
  * @covers packages/@mori-core/src/internal/executions.ts#removeCell 1cf3d281529a98cc
  * @covers packages/@mori-core/src/internal/executions.ts#bind cfc7f1e0c38493eb
  * @covers packages/@mori-core/src/internal/executions.ts##settle bdfe9d2963c2c48e
- * @covers packages/@mori-core/src/internal/cells.ts#runCells 35ae089045f9f75d
- * @covers packages/@mori-core/src/internal/cells.ts#prune 34d3440625699c41
+ * @covers packages/@mori-core/src/internal/cells.ts#runCells 5a8f1c2ceef1609f
+ * @covers packages/@mori-core/src/internal/cells.ts#prune 2ffda7cfd0623c47
  * @covers packages/@mori-core/src/Graph.ts#Results 1d376637589736fa
- * @covers packages/@mori-core/src/Graph.ts#plan a45e1d8e535211f0
+ * @covers packages/@mori-core/src/Graph.ts#plan e8cd717bd6ea5a6d
  * @covers packages/@mori-core/src/Document.ts#commit 65f95975de539705
  * @bounds two cells, two runs, one deletion of `a` and one undo of it
  * @omits failed and skipped cells and `lazy` runs, which release results the same way, and the result a rerun replaces, which stays only until the rerun completes
  * @omits a run that takes over a trial, whose names `CellTrial` follows
+ * @omits ancestors that an engine keeps out of a run through `joins`, whose results stay as they were
  * @mutation forgetsDeletions noResultOutlivesItsCell plan() retains a result for a cell deleted since the run was accepted
  * @mutation sameCellAgain engineReusesOnlyWhatTheStreamShows an undo brings a cell back with the `created` it had
  * @mutation prunesByAnalysis undeletedCellKeepsItsResult a run does not say which revision it came with, so an older analysis prunes what it bound

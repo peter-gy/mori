@@ -76,19 +76,6 @@ export interface Engine {
    * order. Defaults to false.
    */
   readonly contained?: boolean | undefined;
-  /**
-   * Whether a run of the engine's cells can be taken back: it is quick, it can be stopped
-   * at any moment, and it touches nothing but the values of the document. Clients may run
-   * such a cell while its code is typed, since code that turns out wrong leaves nothing
-   * behind. Its sessions have `Cells.Trials`. Defaults to false.
-   */
-  readonly reversible?: boolean | undefined;
-  /**
-   * Whether the engine finds the input that gives a result, by running the cells between
-   * the two many times where nobody sees it. Its sessions have `Cells.Session.solve`.
-   * Defaults to false.
-   */
-  readonly solves?: boolean | undefined;
   /** What an agent needs to know about the engine's documents, as Markdown. */
   readonly guides: {
     /**
@@ -179,6 +166,12 @@ export interface Implementation {
   /** Describes one cell's code for clients, as its host publishes it in `mori.syntax`. */
   readonly describe: (code: string) => Syntax.Description;
   readonly forms: Forms;
+  /**
+   * Whether the host answers `mori.result.solve`, which a composite host then offers for
+   * the engine's cells. `Cells.implement` answers true for a spec with `solve`. Defaults
+   * to false.
+   */
+  readonly solves?: boolean | undefined;
   /**
    * Writes the engine's example documents into `directory`, which exists and holds no
    * files. `FileHost.examples` calls it.

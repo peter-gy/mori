@@ -20,11 +20,13 @@ import * as Session from "./internal/session.ts";
 import * as Reader from "./Reader.ts";
 
 /** What is particular to C++. */
-export const spec: Cells.Spec<Reader.Cell> = {
+export const spec: Cells.Spec<Reader.Cell, Session.Session> = {
   comment: "//",
   parse: Reader.read,
   refine: Session.refine,
   launch: Session.launch,
+  trials: (session) => session.trials,
+  solve: (session, question) => session.solve(question),
   // C++ has no private names of a cell, and `_x` is an ordinary one.
   isPrivate: () => false,
   forms: {

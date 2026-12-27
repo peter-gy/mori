@@ -178,6 +178,12 @@ function missing(
 }
 
 /** Starts the worker of one runtime, which closing the scope stops. */
+/** The program of one runtime, which can take a cell back and look for an input. */
+export interface Session extends Cells.Session<Reader.Cell> {
+  readonly trials: Cells.Trials<Reader.Cell>;
+  readonly solve: (question: Cells.Question) => Effect.Effect<Cells.Solved | null>;
+}
+
 export const launch = (context: Cells.Launch<Reader.Cell>) => {
   void Compiler.warm();
 
@@ -195,7 +201,7 @@ const start = (context: Cells.Launch<Reader.Cell>) =>
           ? null
           : { source: JSON.stringify(cell.task), payload: cell.program },
     }),
-    (worker): Cells.Session<Reader.Cell> => {
+    (worker): Session => {
       /** The program the worker has, and its number. */
       let adopted: Program.Assembly = {
         build: null,

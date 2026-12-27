@@ -744,7 +744,7 @@ group("runs", () => {
       const answered = yield* host.reply({
         key: "reply",
         notebookId: n1,
-        body: { inputId: input.id, value: "Trevor" },
+        body: { inputId: input.id, value: "Ada" },
       });
 
       expect(answered).toEqual({ ...input, status: "answered" });
@@ -758,7 +758,7 @@ group("runs", () => {
         data: { request_id: "reply" },
       });
       expect(events.find((entry) => entry.event === "output")?.data).toMatchObject({
-        output: { media: { data: "Trevor" } },
+        output: { media: { data: "Ada" } },
       });
 
       const again = yield* host

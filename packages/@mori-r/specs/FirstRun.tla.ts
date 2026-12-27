@@ -7,7 +7,7 @@
  * @covers packages/@mori-r/src/internal/engine.ts#spawn.handleLine 73461be33402e10c
  * @covers packages/@mori-r/src/internal/session.ts#launch 2c21d94b1f69c60b
  * @covers packages/@mori-core/src/internal/cells.ts#make.shutdown d4aeb8223ee4e34e
- * @covers packages/@mori-core/src/internal/cells.ts#make.launch 6298be4275330d31
+ * @covers packages/@mori-core/src/internal/cells.ts#make.launch 64e3c75aebefc2de
  * @covers packages/@mori-clients/src/Session.ts#until 4c7b1745626154bb
  * @covers packages/@mori-clients/src/Session.ts#changing e5d8265d1f355c80
  * @covers packages/@mori-clients/src/Session.ts#readyRuntime cc1d957a853d346e
