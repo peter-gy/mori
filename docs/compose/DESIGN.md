@@ -72,7 +72,7 @@ A document has one namespace. A name belongs to one defining cell, whichever eng
 
 The merge keeps the `parents` that each engine reports, because an engine can know an edge that no name tells. marimo orders a Python cell that deletes `x` after the cells that read `x`, for example. A parent that is a placeholder becomes the cell that defines the name.
 
-The composite adds the errors that no engine can see. Two engines that define one name make `multiple-definitions`, and a cycle through several engines makes `cycle-dependencies`. A marker that names no engine is `unknown-engine`, an engine this host does not run is `engine-unavailable`, and a link cell that does not parse is `invalid-link`. A cell with an error fails when it runs, and the cells that read from it skip.
+The composite adds the errors that no engine can see. A name that cells of two engines define makes `multiple-definitions`, and so does one that a link cell and any other cell define. A cycle through several engines makes `cycle-dependencies`. A marker that names no engine is `unknown-engine`, an engine this host does not run is `engine-unavailable`, and a link cell that does not parse is `invalid-link`. A cell with an error fails when it runs, and the cells that read from it skip.
 
 A name that an engine cannot use, such as `day` in Malloy, gets no placeholder there. The cell that mentions it then means the engine's own `day`.
 
@@ -139,9 +139,11 @@ Two more rules exist only because values cross between engines:
 
 The plan is cut into **steps**. A step holds cells of one engine that can run together, and clients see each one as a `mori.segment`. A step waits for the step before it on the same engine, and for every step with a cell that it reads from. Steps that nothing orders run side by side.
 
-Two cells can also share something that no name tells: a file that Python writes and R reads, or a service that a POST changes. So the steps of engines that reach outside the document run one after the other, and link cells count among them. An engine whose cells reach nothing but the names they read sets `contained` in its [declaration](../../packages/@mori-core/src/Engine.ts), which is off by default. SQL, C++, and Lua do. `RunSteps.tla.ts` checks that a step waits for what it needs.
+Two cells can also share something that no name tells: a file that Python writes and R reads, or a service that a POST changes. So the cells of engines that reach outside the document run in document order as far as the names allow, one step after the other. Link cells count among them. An engine whose cells reach nothing but the names they read sets `contained` in its [declaration](../../packages/@mori-core/src/Engine.ts), which is off by default. SQL, C++, and Lua do. `RunSteps.tla.ts` checks that a step waits for what it needs.
 
-The plan stays with one engine as long as it can, because each change of engine costs a child run. A Python cell can therefore run before an R cell that stands above it when no name connects the two. Cells that depend on each other through a file need a name that says so.
+Each change of engine costs a child run, so the plan stays with one engine wherever this order leaves it a choice. A Python cell, an R cell, and another Python cell with no names between them take three child runs.
+
+The order is all that the plan keeps for a shared file. When the cell that writes the file runs again, a cell that reads it runs again only if a name connects the two.
 
 Before each step, cells that cannot run are completed without the engine. A disabled cell and everything below it skip, and so does what reads from a cell that failed. A cell with an error in its analysis fails with that error.
 
@@ -249,7 +251,7 @@ Asking a person to confirm a source whose code changed was rejected. While the h
 
 The names of one link come from one state of the source. When a link cell runs and the source binds a name again between two reads, the link reads all of them again, twice at most, and then fails. While a link follows its source and the source still computes one of the names, the link waits and then takes all that changed, so the cells that read them run once. `LinkCommit.tla.ts` checks the link that follows.
 
-A name can also turn into something that the link cannot take, such as a function. A link that follows a mori host then keeps the older sample of that name and goes on with the others. A link to stock marimo stops at such a name and takes none of the changes. A link cell that runs fails as a whole, because it binds all of its names or none.
+A name can also turn into something that the link cannot take, such as a function. A link that follows its source then keeps the older sample of that name and goes on with the others. A link cell that runs fails as a whole, because it binds all of its names or none.
 
 A source takes a variable away when its cell starts to run again, before the new value exists. A link must not treat that as the name being gone, or each run of the source would take the value away from the cells that read it. It keeps its sample as `pending` until the source settles. Only then does a name that did not come back become unbound.
 
@@ -338,9 +340,6 @@ These limits are known:
 
 - **Changes in place.** A cell that appends to a list of another cell changes the value without a new revision, in JavaScript and in Python. The first reader in another engine gets what the list holds then, and all later readers get the same. No engine tracks such changes, and the composite cannot see them either.
 - **Two sources.** The names of one link belong together, apart from one that the link cannot take. Those of two links do not, and a source can change more often than a link samples it.
-- **Names that a marimo source cannot send.** One such name holds up the others of its link, unlike with a mori host.
-- **Two links with one name.** Two link cells that bind the same name are not reported as `multiple-definitions`, unlike two engines. The name then belongs to neither, and a cell that reads it finds nothing.
-- **Order that no name tells.** Cells of one engine are grouped, so two cells that share a file across engines need a name between them.
 - **One process.** The hosts of all engines but Python share one process, and a crash there takes every document along.
 - **No scratch code.** A composite document cannot run code outside a cell. It would need its own idea of which engine's values the code sees.
 - **Twice the notebooks.** Two child notebooks for each engine cost memory, and an engine analyzes an edited cell up to three times before it runs.
