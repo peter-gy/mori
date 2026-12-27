@@ -568,10 +568,12 @@ remaining ties by document order, so independent cells of one engine share a seg
 A cell's result is **current** when its latest execution succeeded in the live composite
 runtime, ran the code `D` holds, `D` neither disables the cell nor holds an error in its
 analysis, it still binds every name it defines, it read exactly the names its analysis now
-lists at the revisions they still hold, and every parent's result is current. Presentation
-settings, such as a cell's column or `hide_code`, do not change what a cell computes, so they
-leave its result current, as the protocol's freshness, which compares code fingerprints,
-does. Two more rules close the plan, so that every value a consumer
+lists at the revisions they still hold, and the results of its parents and of the cells that
+bound those names are current. A builtin that marimo recorded beside them counts while no
+cell binds it. Presentation settings, such as a cell's column or `hide_code`, do not change
+what a cell computes, so they leave its result current, as the protocol's freshness, which
+compares code fingerprints, does. `Graph.currency` holds this rule for the composite and for
+the engines on the shared loop. Two more rules close the plan, so that every value a consumer
 reads exists as bytes and no child needs work the plan left out:
 
 - **Values that are gone.** A cell of another engine reads a value from the engine that

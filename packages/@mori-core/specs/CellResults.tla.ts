@@ -18,7 +18,8 @@
  * @covers packages/@mori-core/src/internal/executions.ts##settle bdfe9d2963c2c48e
  * @covers packages/@mori-core/src/internal/cells.ts#runCells ab22a0a7382cd755
  * @covers packages/@mori-core/src/internal/cells.ts#prune 2ffda7cfd0623c47
- * @covers packages/@mori-core/src/Graph.ts#Results 1d376637589736fa
+ * @covers packages/@mori-core/src/Graph.ts#Results 0bd9714569951fd9
+ * @covers packages/@mori-core/src/Graph.ts#currency c923c465c49cab56
  * @covers packages/@mori-core/src/Graph.ts#plan 046ab1bf77e7f8b9
  * @covers packages/@mori-core/src/Document.ts#commit 65f95975de539705
  * @bounds two cells, two runs, one deletion of `a` and one undo of it

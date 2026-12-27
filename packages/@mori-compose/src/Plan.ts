@@ -3,10 +3,10 @@
  *
  * A plan starts from the requested cells, adds their descendants across engines under
  * `autorun`, with the cells that were skipped while they read from one, and adds every
- * ancestor whose result is not {@link current} or that reads from a cell the plan runs,
- * whose new value would outdate it. `Graph.select` holds a manual cell, such as a
- * `%%hurl` POST, back until a run names it. Two rules close the plan, so every value a
- * consumer reads can be read and no child needs work the plan left out:
+ * ancestor whose result does not hold, as `Graph.currency` says, or would not once the
+ * plan ran. `Graph.select` holds a manual cell, such as a `%%hurl` POST, back until a run
+ * names it. Two rules close the plan, so every value a consumer reads can be read and no
+ * child needs work the plan left out:
  *
  * - A current producer in another engine joins the plan when the revision its name holds
  *   is gone, as when the disk lost the bytes that its readers got. Otherwise the
@@ -29,7 +29,7 @@
 import type * as Document from "@mori/core/Document";
 import * as Graph from "@mori/core/Graph";
 import type * as Protocol from "@mori/core/Protocol";
-import * as Analysis from "./Analysis.ts";
+import type * as Analysis from "./Analysis.ts";
 import type * as Results from "./Results.ts";
 
 /** What the coordinator knows about the notebook's results and values. */
@@ -38,6 +38,8 @@ interface State {
   readonly latest: (cell: string) => Results.Execution | undefined;
   /** The revision a bound name holds. */
   readonly revision: (name: string) => Protocol.Revision | undefined;
+  /** The cell whose execution bound a name. */
+  readonly binder: (name: string) => string | undefined;
   /** Whether a cell of another engine can still get the value `name` had at `revision`. */
   readonly readable: (name: string, revision: Protocol.Revision) => boolean;
   /** Whether the engine's bridge of `name` already holds `revision`. */
@@ -70,17 +72,6 @@ export interface Input {
   readonly contained: (engine: string) => boolean;
 }
 
-const same = (
-  a: Protocol.Revision | undefined,
-  b: Protocol.Revision | null | undefined,
-) =>
-  a === undefined
-    ? b === null || b === undefined
-    : b !== null &&
-      b !== undefined &&
-      a.execution_id === b.execution_id &&
-      a.update === b.update;
-
 /** What runs a cell: its engine kind, `md`, or null when nothing can. */
 const engineOf = (analysis: Analysis.Result, id: string) => {
   const info = analysis.info.get(id);
@@ -89,68 +80,26 @@ const engineOf = (analysis: Analysis.Result, id: string) => {
 };
 
 /**
- * Whether a cell's latest result still holds for the plan's document.
- *
- * A result holds when it succeeded in the live runtime, ran the code the document
- * holds, the cell was not deleted and created again since, the document does not disable the cell or keep it from running with an
- * error, it still binds every name it defines, it read exactly the names it reads
- * now at the revisions they hold, and every parent's result holds. Presentation
- * settings such as a cell's column do not change what a cell computes, so they leave
- * its result current, as they leave its public freshness.
+ * The composite's executions in the live runtime, as the core's rules ask about them. An
+ * execution of an earlier runtime left nothing that a run could use.
  */
-function current(input: Pick<Input, "document" | "analysis" | "state">) {
-  const { document, analysis, state } = input;
-  const memo = new Map<string, boolean>();
+const executed = ({ latest, revision, binder, runtimeId }: State): Graph.Executed => ({
+  last: (id) => {
+    const execution = latest(id);
 
-  const check = (id: string): boolean => {
-    const known = memo.get(id);
-
-    if (known !== undefined) {
-      return known;
+    if (execution?.state.status !== "completed" || execution.runtime !== runtimeId) {
+      return undefined;
     }
+    const { fingerprint, created, state } = execution;
+    const { kind } = state.outcome;
 
-    memo.set(id, false);
-    const cell = document.cells.get(id);
-    const result = state.latest(id);
-    const cellAnalysis = analysis.cells[id];
-    const refs = cellAnalysis?.refs ?? [];
-    const dependsOn =
-      result?.state.status === "completed" && result.state.outcome.kind === "succeeded"
-        ? result.state.dependsOn
-        : undefined;
-    const valid =
-      cell !== undefined &&
-      result !== undefined &&
-      dependsOn !== undefined &&
-      cellAnalysis !== undefined &&
-      result.runtime === state.runtimeId &&
-      result.fingerprint === cell.code_fingerprint &&
-      result.created === cell.created &&
-      !cell.config.disabled &&
-      Analysis.blocking(cellAnalysis) === undefined &&
-      refs.every(
-        (name) =>
-          Object.hasOwn(dependsOn, name) && same(state.revision(name), dependsOn[name]),
-      ) &&
-      // marimo also records the builtins a cell read, such as `max`, without a
-      // revision. Such a read holds while no cell binds the name.
-      Object.entries(dependsOn).every(
-        ([name, revision]) =>
-          refs.includes(name) ||
-          (revision === null && state.revision(name) === undefined),
-      ) &&
-      cellAnalysis.defs.every(
-        (name) => state.revision(name)?.execution_id === result.id,
-      ) &&
-      (cellAnalysis.parents ?? []).every(check);
-
-    memo.set(id, valid);
-
-    return valid;
-  };
-
-  return check;
-}
+    return kind === "succeeded" || kind === "skipped"
+      ? { outcome: kind, fingerprint, created, inputs: state.dependsOn }
+      : undefined;
+  },
+  revision,
+  binder,
+});
 
 /** A run's plan: its cells in order, and the steps they run in. */
 export interface Planned {
@@ -174,31 +123,21 @@ export function make(input: Input): Planned {
   }
 
   const requested = input.requested.filter((id) => document.cells.has(id));
-  const isCurrent = current(input);
+  const ran = executed(state);
+  /** The cells that run after each cell: its children, and those skipped as they read it. */
+  const followers = new Map(children);
+
+  for (const [reader, names] of Graph.waiting(ran, document)) {
+    for (const name of names) {
+      const definer = analysis.definers.get(name);
+
+      if (definer !== undefined) {
+        followers.set(definer, [...(followers.get(definer) ?? []), reader]);
+      }
+    }
+  }
   /** The cells that read from one of `roots`, directly or through other cells. */
   const readersOf = (roots: Iterable<string>) => Graph.descendants(analysis, roots);
-  /**
-   * The cells that were skipped with the code they have while they read a name of `id`.
-   *
-   * An engine may read more into a cell while another one is broken, such as a name that
-   * only its text mentions, so the analysis need not name `id` as a parent any more.
-   */
-  const waitingFor = (id: string) =>
-    order.filter((reader) => {
-      const cell = document.cells.get(reader);
-      const last = state.latest(reader);
-
-      return (
-        last?.state.status === "completed" &&
-        last.state.outcome.kind === "skipped" &&
-        last.runtime === state.runtimeId &&
-        last.fingerprint === cell?.code_fingerprint &&
-        last.created === cell.created &&
-        Object.keys(last.state.dependsOn).some(
-          (name) => analysis.definers.get(name) === id,
-        )
-      );
-    });
   const foreignReads = (id: string) => {
     const engine = engineOf(analysis, id);
 
@@ -272,16 +211,14 @@ export function make(input: Input): Planned {
 
   const { selected, waiting } = Graph.select(analysis, {
     requested,
-    dependents: (id) =>
-      input.mode === "autorun" ? [...(children.get(id) ?? []), ...waitingFor(id)] : [],
+    dependents: (id) => (input.mode === "autorun" ? (followers.get(id) ?? []) : []),
     manual: (id) => analysis.info.get(id)?.manual === true,
     needs: (cells) => {
-      const outdated = readersOf(cells);
+      const isCurrent = Graph.currency(ran, document, analysis, cells);
       const reloaded = reloadedBy(cells);
 
       return (id, parent) =>
         !isCurrent(parent) ||
-        outdated.has(parent) ||
         (engineOf(analysis, parent) === engineOf(analysis, id)
           ? reloaded.has(parent)
           : isGone(id, parent));
