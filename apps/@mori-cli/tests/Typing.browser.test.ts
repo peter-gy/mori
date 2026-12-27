@@ -363,14 +363,13 @@ describe.each(Object.keys(engines))("in %s", (engine) => {
         await expect
           .poll(async () => (await told(mine)) + (await told(theirs)))
           .toBe(0);
-        await expect
-          .poll(
-            async () =>
-              (await mine.twice.innerText()) === (await theirs.twice.innerText()),
-          )
-          .toBe(true);
       }
-      expect(await mine.twice.innerText()).toBe(await theirs.twice.innerText());
+      // Both show what the code they agree on says, which may still be on its way.
+      const rate = Number(/rate = (\d+);/.exec(await code(mine))?.[1]);
+
+      for (const { twice } of [mine, theirs]) {
+        await expect.poll(() => twice.innerText()).toBe(String(2 * rate));
+      }
     } finally {
       await Promise.all([mine.page.close(), theirs.page.close()]);
     }
