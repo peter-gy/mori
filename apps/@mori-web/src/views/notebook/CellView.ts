@@ -22,6 +22,7 @@ import { Button, Icon, Kbd, Logo, TipButton } from "@mori/design";
 import type { IconName } from "@mori/design";
 import { cellEngineLabel, cellLogo } from "../../engines.ts";
 import { CodeTokens, codeHeight, editorSize, languageOf } from "@mori/design/Code";
+import * as Marker from "@mori/protocol/Marker";
 import type * as Sql from "@mori/protocol/Sql";
 import * as Syntax from "@mori/protocol/Syntax";
 import type * as Composite from "@mori/view/Composite";
@@ -114,7 +115,8 @@ export const MenuEntries = NotebookViewDef.fragment(
 const EngineBadge = NotebookViewDef.fragment(
   (h, engine: string, code: string | null) => {
     const logo = cellLogo(engine);
-    const marker = code?.startsWith("%%") ? `%%${engine}` : cellEngineLabel(engine);
+    const marked = code !== null && Marker.line(code) !== null;
+    const marker = marked ? `%%${engine}` : cellEngineLabel(engine);
 
     return h.span
       .class("nb-engine md-mono")

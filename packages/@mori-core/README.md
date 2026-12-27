@@ -159,7 +159,7 @@ its backend has it: `runtime.execute` with `execute`, `mori.value.read` with
 `queryRelation`, and `mori.relation.export` with `exportRelation`. Give the host the same
 answer with `operations: Host.operationsOf(["execute", "queryRelation"])`, so that a
 client reads there what its notebooks can do. Add `analyze` to publish each cell's definitions,
-references, and parents, `syntax` to declare each cell's language, source
+references, and parents, `syntax` to declare the document's engine and each cell's language, source
 parameters, and SQL span as `mori.syntax`, and `save` to write revisions to a store.
 
 A `save` that wrote the revision in another form answers `rewritten` with the content for

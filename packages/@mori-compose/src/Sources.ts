@@ -468,7 +468,7 @@ function trace(
   const state = binding.session.state;
   const published = state.links;
 
-  if (state.composite !== null && published === null) {
+  if (Session.isComposite(state) && published === null) {
     return { owed: "its links" };
   }
 

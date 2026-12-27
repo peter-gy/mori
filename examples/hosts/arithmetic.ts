@@ -63,6 +63,7 @@ const analyze = (document: Document.State) => {
 
 /** Declares a cell that sets a name to a number, such as `price = 120`, as a parameter. */
 const syntax: Backend.Backend["syntax"] = {
+  engine: "arithmetic",
   language: "plaintext",
   describe: (code) => {
     const [, name, equals, literal] = /^(\w+)(\s*=\s*)([\d.]+)\s*$/.exec(code) ?? [];

@@ -15,7 +15,7 @@ it("puts the toolkit's instructions before the notebook's guidance", () => {
       },
     ],
     projectId: "p1",
-    languages: ["sql"],
+    engines: ["sql"],
     notebook: "Keep the totals cell last.",
   });
 

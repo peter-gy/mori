@@ -15,7 +15,7 @@
  * const guide = Guide.compose({
  *   guides: [...catalog.guides.values()],
  *   projectId: notebook.project_id,
- *   languages: ["sql"],
+ *   engines: ["sql"],
  *   notebook: document.app_config["mori.guide"],
  * });
  * console.log(guide.text);
@@ -41,9 +41,9 @@ const text = {
   body: Schema.String.annotateKey({ description: "The guidance as Markdown." }),
 };
 
-const languages = Schema.NullOr(Schema.Array(Schema.String)).annotateKey({
+const engines = Schema.NullOr(Schema.Array(Schema.String)).annotateKey({
   description:
-    "The cell languages the guide covers, as `mori.syntax` names them, or null for every notebook of the host.",
+    "The engines whose cells the guide covers, as `mori.syntax` names them, or null for every notebook of the host.",
 });
 
 const layer = <const Name extends string>(name: Name) =>
@@ -52,15 +52,15 @@ const layer = <const Name extends string>(name: Name) =>
       "Whose notebooks the guide covers: those of the `host`, or those of one `project`.",
   });
 
-/** Guidance for the notebooks of a host, or for those with cells in some languages. */
+/** Guidance for the notebooks of a host, or for those with cells of some engines. */
 export const HostGuide = Schema.Struct({
   layer: layer("host"),
-  languages,
+  engines,
   ...text,
 }).annotate({
   identifier: "MoriHostGuide",
   description:
-    "Guidance for the notebooks of a host, or for those with cells in some languages.",
+    "Guidance for the notebooks of a host, or for those with cells of some engines.",
 });
 
 /** Guidance for every notebook of one project. */
@@ -100,8 +100,8 @@ export interface Input {
   readonly guides: Iterable<Guide>;
   /** The notebook's project, which selects its `project` guide. */
   readonly projectId: string | null;
-  /** The languages of the notebook's cells, which select the host's guides. */
-  readonly languages: Iterable<string>;
+  /** The engines of the notebook's cells, which select the host's guides. */
+  readonly engines: Iterable<string>;
   /** The notebook's own guidance, `app_config["mori.guide"]`, when it is Markdown. */
   readonly notebook?: unknown;
 }
@@ -117,18 +117,17 @@ export interface Composed {
  * Composes the guidance for one notebook: the host's guides, the project guide, and the
  * notebook's own guide.
  *
- * A guide with languages applies when the notebook has a cell in one of them. The host's
+ * A guide with engines applies when the notebook has a cell of one of them. The host's
  * guides keep the order it published them in, the broadest first.
  */
 export function compose(input: Input): Composed {
-  const languages = new Set(input.languages);
+  const engines = new Set(input.engines);
   const guides = [...input.guides];
   const published = [
     ...guides.filter(
       (guide) =>
         guide.layer === "host" &&
-        (guide.languages === null ||
-          guide.languages.some((language) => languages.has(language))),
+        (guide.engines === null || guide.engines.some((kind) => engines.has(kind))),
     ),
     ...guides.filter(
       (guide) => guide.layer === "project" && guide.project_id === input.projectId,

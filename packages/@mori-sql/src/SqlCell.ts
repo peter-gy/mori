@@ -440,7 +440,7 @@ function parameterOf(
  * Describes a cell the way the SQL host reads it: a parameter cell's literal, the SQL
  * of a query cell, and the string literal a `mo.sql` call holds it in.
  */
-export function describeSqlCell(code: string): Syntax.Description {
+export function describeSqlCell(code: string): Omit<Syntax.Description, "engine"> {
   const cell = parseSqlCell(code);
 
   switch (cell.kind) {
@@ -494,4 +494,4 @@ export function describeSqlCell(code: string): Syntax.Description {
 }
 
 /** The syntax a SQL notebook declares, whose new cells hold SQL. */
-export const syntax = { language: "sql", describe: describeSqlCell };
+export const syntax = { engine: "sql", language: "sql", describe: describeSqlCell };

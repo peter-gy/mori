@@ -12,9 +12,9 @@ import * as Edit from "@mori/clients/Edit";
 import * as Events from "@mori/clients/Events";
 import * as Freshness from "@mori/clients/Freshness";
 import * as Words from "@mori/clients/Words";
-import * as Graph from "@mori/clients/Graph";
 import * as MarimoSyntax from "@mori/clients/MarimoSyntax";
 import * as Session from "@mori/clients/Session";
+import * as Marker from "@mori/protocol/Marker";
 import type { MediaOutput } from "@mori/protocol/Schemas";
 import * as Json from "@mori/relations/Json";
 import { Effect, Result } from "effect";
@@ -461,11 +461,11 @@ function refuseStart(state: Session.NotebookState, flags: QueryFlags) {
  * describes no syntax receives the text as typed, as does every other language.
  */
 function queryCode(state: Session.NotebookState, text: string) {
-  if (Graph.engine(text.trimStart()) !== null || !MarimoSyntax.looksLikeSql(text)) {
+  if (Marker.line(text.trimStart()) !== null || !MarimoSyntax.looksLikeSql(text)) {
     return text;
   }
-  if (state.composite !== null) {
-    return `%%sql\n${text}`;
+  if (Session.isComposite(state)) {
+    return Marker.write("sql", text);
   }
   return Session.language(state) === MarimoSyntax.language
     ? MarimoSyntax.sql(text)

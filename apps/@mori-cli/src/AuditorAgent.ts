@@ -39,6 +39,7 @@ import * as Graph from "@mori/clients/Graph";
 import * as Judgments from "@mori/clients/Judgments";
 import * as Words from "@mori/clients/Words";
 import * as Session from "@mori/clients/Session";
+import * as Marker from "@mori/protocol/Marker";
 import * as MarimoSyntax from "@mori/clients/MarimoSyntax";
 
 /** The custom event type the auditor publishes its report under. */
@@ -508,13 +509,13 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     for (let attempts = 1; attempts <= 5; attempts++) {
       bases.push(base.document?.etag ?? "");
       const language = Session.language(base);
-      const composite = base.composite !== null;
+      const composite = Session.isComposite(base);
       if (!composite && language !== MarimoSyntax.language && language !== "sql") {
         return { ...written, summary: null };
       }
       const text = summarize(written);
       const code = composite
-        ? `%%md\n${text}`
+        ? Marker.write("md", text)
         : MarimoSyntax.markdown(text, language === "sql" ? "sql" : "python");
 
       const request = yield* changes(base, code);

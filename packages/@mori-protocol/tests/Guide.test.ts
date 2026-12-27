@@ -12,10 +12,10 @@ const project = (id: string, projectId: string): Guide.Guide => ({
 describe("Guide.compose", () => {
   const guides: ReadonlyArray<Guide.Guide> = [
     project("project-a", "a"),
-    { ...text("host"), layer: "host", languages: null },
-    { ...text("sql-cells"), layer: "host", languages: ["sql"] },
-    { ...text("lua-cells"), layer: "host", languages: ["lua"] },
-    { ...text("js-cells"), layer: "host", languages: ["javascript"] },
+    { ...text("host"), layer: "host", engines: null },
+    { ...text("sql-cells"), layer: "host", engines: ["sql"] },
+    { ...text("lua-cells"), layer: "host", engines: ["lua"] },
+    { ...text("js-cells"), layer: "host", engines: ["js"] },
     project("project-b", "b"),
   ];
 
@@ -23,7 +23,7 @@ describe("Guide.compose", () => {
     const composed = Guide.compose({
       guides,
       projectId: "a",
-      languages: ["javascript", "sql", "markdown"],
+      engines: ["js", "sql", "md"],
       notebook: "Use notebook_interact for in_person.",
     });
     expect(composed.sections.map((section) => section.title)).toEqual([
@@ -45,7 +45,7 @@ describe("Guide.compose", () => {
     const composed = Guide.compose({
       guides: [],
       projectId: null,
-      languages: [],
+      engines: [],
       notebook: { not: "text" },
     });
     expect(composed.sections).toEqual([]);

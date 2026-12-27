@@ -82,6 +82,7 @@ const scripted = () => {
       replyInput: () => Effect.void,
       forget: () => Effect.void,
       syntax: {
+        engine: "mock",
         language: "mock",
         describe: () => ({
           language: "mock",

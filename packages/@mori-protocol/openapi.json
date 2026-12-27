@@ -3115,51 +3115,6 @@
         ],
         "description": "The data of the `mori.segment.removed` event. The id of the mori.segment to delete from the client's view."
       },
-      "MoriCompositeRemovedEvent": {
-        "type": "object",
-        "properties": {
-          "event": {
-            "type": "string",
-            "enum": [
-              "mori.composite.removed"
-            ]
-          },
-          "id": {
-            "type": "string",
-            "minLength": 1,
-            "description": "The resume cursor. Omitted on snapshot and reset events."
-          },
-          "data": {
-            "$ref": "#/components/schemas/MoriCompositeRemovedMessage"
-          }
-        },
-        "required": [
-          "event",
-          "data"
-        ],
-        "description": "The `mori.composite.removed` event, carried by the catalog and notebook streams."
-      },
-      "MoriCompositeRemovedMessage": {
-        "type": "object",
-        "properties": {
-          "request_id": {
-            "type": "string",
-            "description": "The `Idempotency-Key` of the request that caused this event. Omitted when no request did, and on snapshots unless that request's work is still in progress."
-          },
-          "time": {
-            "$ref": "#/components/schemas/Timestamp",
-            "description": "When the host published this event. Present on live and replayed events; omitted on snapshots."
-          },
-          "id": {
-            "$ref": "#/components/schemas/NotebookId",
-            "description": "The id of the notebook whose engines the record lists."
-          }
-        },
-        "required": [
-          "id"
-        ],
-        "description": "The data of the `mori.composite.removed` event. The id of the mori.composite to delete from the client's view."
-      },
       "MoriBindingRemovedEvent": {
         "type": "object",
         "properties": {
@@ -3711,76 +3666,6 @@
         ],
         "description": "The notebook a link resolved its locator to."
       },
-      "MoriCompositeEvent": {
-        "type": "object",
-        "properties": {
-          "event": {
-            "type": "string",
-            "enum": [
-              "mori.composite"
-            ]
-          },
-          "id": {
-            "type": "string",
-            "minLength": 1,
-            "description": "The resume cursor. Omitted on snapshot and reset events."
-          },
-          "data": {
-            "$ref": "#/components/schemas/MoriCompositeMessage"
-          }
-        },
-        "required": [
-          "event",
-          "data"
-        ],
-        "description": "The `mori.composite` event, carried by the catalog and notebook streams."
-      },
-      "MoriCompositeMessage": {
-        "type": "object",
-        "properties": {
-          "request_id": {
-            "type": "string",
-            "description": "The `Idempotency-Key` of the request that caused this event. Omitted when no request did, and on snapshots unless that request's work is still in progress."
-          },
-          "time": {
-            "$ref": "#/components/schemas/Timestamp",
-            "description": "When the host published this event. Present on live and replayed events; omitted on snapshots."
-          },
-          "mori.composite": {
-            "$ref": "#/components/schemas/MoriComposite"
-          }
-        },
-        "required": [
-          "mori.composite"
-        ],
-        "description": "The data of the `mori.composite` event. The mori.composite as it now is."
-      },
-      "MoriComposite": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "$ref": "#/components/schemas/NotebookId",
-            "description": "The id of the notebook whose engines the record lists."
-          },
-          "document_etag": {
-            "$ref": "#/components/schemas/Etag",
-            "description": "The document revision whose engine markers the entries describe. Equal to the document's `etag` while the record is current."
-          },
-          "engines": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            },
-            "description": "The marker kind of each engine the document's cells name, such as `sql`, in the order the cells first name them."
-          }
-        },
-        "required": [
-          "id",
-          "document_etag",
-          "engines"
-        ],
-        "description": "The engines one revision of a composite document uses."
-      },
       "MoriSyntaxEvent": {
         "type": "object",
         "properties": {
@@ -3836,6 +3721,17 @@
             "$ref": "#/components/schemas/Etag",
             "description": "The document revision the record describes."
           },
+          "engine": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The kind of the one engine that runs every cell of the notebook, such as `js`, or null when each cell names its own, as in a composite document."
+          },
           "language": {
             "type": "string",
             "description": "The language of a cell the record does not describe, such as a new one, and of the code `runtime.execute` runs."
@@ -3851,6 +3747,7 @@
         "required": [
           "notebook_id",
           "document_etag",
+          "engine",
           "language",
           "cells"
         ],
@@ -3862,6 +3759,17 @@
           "etag": {
             "$ref": "#/components/schemas/Etag",
             "description": "The etag of the cell this description belongs to. A cell with another etag has none."
+          },
+          "engine": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The kind of the engine the cell belongs to, such as `sql`, also when this host cannot start it. `md` and `link` name the Markdown and link cells that a composite host evaluates itself. Null when the cell names no engine the host knows, so nothing can run it."
           },
           "language": {
             "type": "string",
@@ -3896,6 +3804,7 @@
         },
         "required": [
           "etag",
+          "engine",
           "language",
           "parameters",
           "sql",
@@ -4513,6 +4422,51 @@
         "minLength": 1,
         "description": "Identifies a project. Unique within the host and unchanged while the project exists."
       },
+      "MoriCompositeRemovedEvent": {
+        "type": "object",
+        "properties": {
+          "event": {
+            "type": "string",
+            "enum": [
+              "mori.composite.removed"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The resume cursor. Omitted on snapshot and reset events."
+          },
+          "data": {
+            "$ref": "#/components/schemas/MoriCompositeRemovedMessage"
+          }
+        },
+        "required": [
+          "event",
+          "data"
+        ],
+        "description": "The `mori.composite.removed` event, carried by the catalog stream."
+      },
+      "MoriCompositeRemovedMessage": {
+        "type": "object",
+        "properties": {
+          "request_id": {
+            "type": "string",
+            "description": "The `Idempotency-Key` of the request that caused this event. Omitted when no request did, and on snapshots unless that request's work is still in progress."
+          },
+          "time": {
+            "$ref": "#/components/schemas/Timestamp",
+            "description": "When the host published this event. Present on live and replayed events; omitted on snapshots."
+          },
+          "id": {
+            "$ref": "#/components/schemas/NotebookId",
+            "description": "The id of the notebook whose engines the record lists."
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "description": "The data of the `mori.composite.removed` event. The id of the mori.composite to delete from the client's view."
+      },
       "MoriGuideRemovedEvent": {
         "type": "object",
         "properties": {
@@ -4558,6 +4512,76 @@
           "id"
         ],
         "description": "The data of the `mori.guide.removed` event. The id of the mori.guide to delete from the client's view."
+      },
+      "MoriCompositeEvent": {
+        "type": "object",
+        "properties": {
+          "event": {
+            "type": "string",
+            "enum": [
+              "mori.composite"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The resume cursor. Omitted on snapshot and reset events."
+          },
+          "data": {
+            "$ref": "#/components/schemas/MoriCompositeMessage"
+          }
+        },
+        "required": [
+          "event",
+          "data"
+        ],
+        "description": "The `mori.composite` event, carried by the catalog stream."
+      },
+      "MoriCompositeMessage": {
+        "type": "object",
+        "properties": {
+          "request_id": {
+            "type": "string",
+            "description": "The `Idempotency-Key` of the request that caused this event. Omitted when no request did, and on snapshots unless that request's work is still in progress."
+          },
+          "time": {
+            "$ref": "#/components/schemas/Timestamp",
+            "description": "When the host published this event. Present on live and replayed events; omitted on snapshots."
+          },
+          "mori.composite": {
+            "$ref": "#/components/schemas/MoriComposite"
+          }
+        },
+        "required": [
+          "mori.composite"
+        ],
+        "description": "The data of the `mori.composite` event. The mori.composite as it now is."
+      },
+      "MoriComposite": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/NotebookId",
+            "description": "The id of the notebook whose engines the record lists."
+          },
+          "document_etag": {
+            "$ref": "#/components/schemas/Etag",
+            "description": "The document revision whose cells the entries describe. Equal to the document's `etag` while the record is current."
+          },
+          "engines": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The kind of each engine the document's cells belong to, as `mori.syntax` names them, in the order of the cells."
+          }
+        },
+        "required": [
+          "id",
+          "document_etag",
+          "engines"
+        ],
+        "description": "The engines one revision of a composite document uses."
       },
       "MoriGuideEvent": {
         "type": "object",
@@ -4666,7 +4690,7 @@
             ],
             "description": "Whose notebooks the guide covers: those of the `host`, or those of one `project`."
           },
-          "languages": {
+          "engines": {
             "anyOf": [
               {
                 "type": "array",
@@ -4678,7 +4702,7 @@
                 "type": "null"
               }
             ],
-            "description": "The cell languages the guide covers, as `mori.syntax` names them, or null for every notebook of the host."
+            "description": "The engines whose cells the guide covers, as `mori.syntax` names them, or null for every notebook of the host."
           },
           "id": {
             "type": "string",
@@ -4700,13 +4724,13 @@
         },
         "required": [
           "layer",
-          "languages",
+          "engines",
           "id",
           "source",
           "title",
           "body"
         ],
-        "description": "Guidance for the notebooks of a host, or for those with cells in some languages."
+        "description": "Guidance for the notebooks of a host, or for those with cells of some engines."
       },
       "MoriFileFormats": {
         "type": "object",

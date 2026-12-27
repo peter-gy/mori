@@ -12,6 +12,7 @@
  *
  * @module
  */
+import type * as Backend from "@mori/core/Backend";
 import * as NodeFs from "node:fs/promises";
 import * as Declared from "@mori/core/Engine";
 import * as Host from "@mori/core/Host";
@@ -19,7 +20,6 @@ import * as Protocol from "@mori/core/Protocol";
 import type * as Transfer from "@mori/core/Transfer";
 import * as MarimoSyntax from "@mori/clients/MarimoSyntax";
 import type * as Guide from "@mori/protocol/Guide";
-import type * as Syntax from "@mori/protocol/Syntax";
 import { Cause, Effect, Predicate, Scope } from "effect";
 import type * as Child from "../Child.ts";
 import * as Marimo from "../Marimo.ts";
@@ -93,7 +93,7 @@ export interface Engine {
   /** Whether its cells reach nothing but the names they read. */
   readonly contained: boolean;
   /** Describes one cell's body for clients, as the engine's own host does. */
-  readonly describe: (code: string) => Syntax.Description;
+  readonly describe: (code: string) => Backend.Described;
   /** What an agent needs to know about this engine's cells, published as `mori.guide`. */
   readonly guide: Guide.Guide;
 }

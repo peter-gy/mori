@@ -22,8 +22,8 @@ async def test_guides_decode_and_name_their_projects(catalog):
             assert "project_id" not in guide, guide["id"]
     assert len({guide["id"] for guide in guides}) == len(guides)
     # A client reads them in this order, and the later one wins.
-    narrows = [guide["languages"] is not None for guide in guides if guide["layer"] == "host"]
-    assert narrows == sorted(narrows), "a guide for some languages comes before a broader one"
+    narrows = [guide["engines"] is not None for guide in guides if guide["layer"] == "host"]
+    assert narrows == sorted(narrows), "a guide for some engines comes before a broader one"
 
 
 async def test_a_project_guide_follows_its_agents_file(host, catalog):

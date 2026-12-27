@@ -18,6 +18,7 @@
  * @module
  */
 import type * as Protocol from "@mori/core/Protocol";
+import * as Marker from "@mori/protocol/Marker";
 
 /** A composite cell's code, split by the grammar. */
 export interface Parsed {
@@ -33,13 +34,13 @@ export interface Parsed {
 
 /** Splits a cell's code into its marker and body. */
 export function parse(code: string): Parsed {
-  if (!code.startsWith("%%")) {
+  const line = Marker.line(code);
+
+  if (line === null) {
     return { kind: "python", marker: null, argument: null, body: code };
   }
 
-  const end = code.indexOf("\n");
-  const line = end === -1 ? code : code.slice(0, end);
-  const body = end === -1 ? "" : code.slice(end + 1);
+  const body = code.slice(line.length + 1);
   const space = line.indexOf(" ");
   const marker = space === -1 ? line.slice(2) : line.slice(2, space);
   const argument = space === -1 ? null : line.slice(space + 1).trim() || null;

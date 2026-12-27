@@ -577,8 +577,6 @@ export function requestIdOf(
 
 /** Everything a notebook stream has said about one notebook. */
 export interface NotebookState {
-  /** The engines of a composite notebook. */
-  readonly composite: typeof Composite.Type | null;
   /** The link cells of a composite notebook and the samples they hold. */
   readonly links: typeof Links.Type | null;
   /**
@@ -640,7 +638,6 @@ const emptyNotebook = (): NotebookReduced => ({
   document: null,
   analysis: null,
   runtime: null,
-  composite: null,
   links: null,
   syntax: null,
   breakpoints: null,
@@ -676,10 +673,6 @@ function reduceNotebook(
       return { ...s, document: e.data.document };
     case "analysis":
       return { ...s, analysis: e.data.analysis };
-    case "mori.composite":
-      return { ...s, composite: e.data["mori.composite"] };
-    case "mori.composite.removed":
-      return { ...s, composite: null };
     case "mori.binding":
       return { ...s, bindings: maps.put(s.bindings, e.data["mori.binding"]) };
     case "mori.binding.removed":
@@ -1207,7 +1200,8 @@ export const language = (state: Pick<NotebookState, "syntax" | "configuration">)
  * takes the record's description at its current etag. A cell the record does not
  * describe at that etag, such as one the host has not described yet, reads as code in
  * the notebook's language, and as SQL throughout in a SQL notebook. A cell whose source
- * the host withholds has no parameters or SQL.
+ * the host withholds has no parameters or SQL. Its engine is null when no record says
+ * which one it belongs to, as in a stock marimo notebook.
  */
 export function describe(
   state: Pick<NotebookState, "cells" | "syntax">,
@@ -1218,19 +1212,23 @@ export function describe(
   for (const cell of state.cells.values()) {
     const held = syntax?.cells[cell.id];
 
+    const known = held?.etag === cell.etag ? held : undefined;
+
     if (cell.code === null) {
       described.set(cell.id, {
-        language: syntax?.language ?? MarimoSyntax.language,
+        engine: known?.engine ?? syntax?.engine ?? null,
+        language: known?.language ?? syntax?.language ?? MarimoSyntax.language,
         parameters: [],
         sql: null,
-        manual: false,
+        manual: known?.manual ?? false,
       });
     } else if (syntax === null) {
-      described.set(cell.id, MarimoSyntax.describe(cell.code));
-    } else if (held?.etag === cell.etag) {
-      described.set(cell.id, held);
+      described.set(cell.id, { ...MarimoSyntax.describe(cell.code), engine: null });
+    } else if (known !== undefined) {
+      described.set(cell.id, known);
     } else {
       described.set(cell.id, {
+        engine: syntax.engine,
         language: syntax.language,
         parameters: [],
         sql:
@@ -1244,6 +1242,23 @@ export function describe(
 
   return described;
 }
+
+/**
+ * Whether each cell names an engine of its own, as in a composite document. False while
+ * the host has not said so.
+ */
+export const isComposite = ({ syntax }: Pick<NotebookState, "syntax">): boolean =>
+  syntax !== null && syntax.engine === null;
+
+/** The engines that the cells belong to, in the order of the cells. */
+export const engines = (
+  state: Pick<NotebookState, "cells" | "syntax">,
+): ReadonlyArray<string> => [
+  ...new Set([
+    ...(state.syntax?.engine ? [state.syntax.engine] : []),
+    ...[...describe(state).values()].flatMap(({ engine }) => engine ?? []),
+  ]),
+];
 
 /** The output, console, and inputs one execution produced. */
 export interface Results {

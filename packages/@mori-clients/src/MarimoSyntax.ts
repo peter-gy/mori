@@ -118,8 +118,8 @@ function sqlOf(code: string): Syntax.Embedded | null {
   };
 }
 
-/** Describes one marimo cell by the marimo convention. */
-export function describe(code: string): Syntax.Description {
+/** Describes one marimo cell by the marimo convention, which names no engine. */
+export function describe(code: string): Omit<Syntax.Description, "engine"> {
   return { language, parameters: parametersOf(code), sql: sqlOf(code), manual: false };
 }
 

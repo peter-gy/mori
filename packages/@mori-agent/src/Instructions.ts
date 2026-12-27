@@ -14,7 +14,7 @@
  * const guide = Instructions.compose({
  *   guides: [...catalog.guides.values()],
  *   projectId: notebook.project_id,
- *   languages: ["sql"],
+ *   engines: ["sql"],
  * });
  * console.log(guide.text);
  * ```

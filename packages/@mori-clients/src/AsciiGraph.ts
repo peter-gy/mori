@@ -27,6 +27,7 @@
  * @module
  */
 import * as NodeUtil from "node:util";
+import * as Marker from "@mori/protocol/Marker";
 import type { CellOutput, VariableOutput } from "@mori/protocol/Schemas";
 import * as Freshness from "./Freshness.ts";
 import * as Words from "./Words.ts";
@@ -81,17 +82,39 @@ export function render(state: Session.NotebookState, options: Options = {}): str
     Freshness.residency(state),
     state.cells,
     state.variables,
+    markers(state),
     options,
   );
 }
 
-/** Renders a graph with the freshness, residency, cells, and variables it describes. */
+/**
+ * The marker of each cell that names its engine, such as `%%sql`. Python needs none in a
+ * composite document, so a Python cell shows one only when its code does.
+ */
+const markers = (state: Session.NotebookState): ReadonlyMap<string, string> =>
+  new Map(
+    [...(Session.isComposite(state) ? Session.describe(state) : [])].flatMap(
+      ([id, { engine }]) => {
+        const code = state.cells.get(id)?.code ?? null;
+        const isMarked =
+          code === null ? engine !== "python" : Marker.line(code) !== null;
+
+        return engine !== null && isMarked ? [[id, `%%${engine}`] as const] : [];
+      },
+    ),
+  );
+
+/**
+ * Renders a graph with the freshness, residency, cells, and variables it describes, and
+ * the marker of each cell that names its engine.
+ */
 export function draw(
   graph: Graph.Graph,
   freshness: ReadonlyMap<string, Freshness.Freshness>,
   residency: ReadonlyMap<string, Freshness.Residency>,
   cells: ReadonlyMap<string, CellOutput>,
   variables: ReadonlyMap<string, VariableOutput>,
+  engines: ReadonlyMap<string, string>,
   options: Options = {},
 ): string {
   const paint = (style: keyof typeof ansi, text: string) =>
@@ -103,14 +126,6 @@ export function draw(
       terminalLabel(label(cells.get(node.id), node.id)),
     ]),
   );
-  const engines = new Map(
-    graph.nodes.flatMap((node) => {
-      const engine = Graph.engine(cells.get(node.id)?.code ?? null);
-
-      return engine === null ? [] : [[node.id, `%%${engine}`] as const];
-    }),
-  );
-
   const width = Math.max(8, ...[...names.values()].map((name) => name.length));
   // A column for engines only when a cell names one, so other notebooks read as before.
   const column =

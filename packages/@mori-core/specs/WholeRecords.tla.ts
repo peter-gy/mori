@@ -30,7 +30,7 @@
  * @covers packages/@mori-core/src/Notebook.ts#make.publishChanged d5129422c93bb1c9
  * @covers packages/@mori-clients/src/Session.ts#NotebookSession.#view e2c5f303c07c5c6e
  * @covers packages/@mori-clients/src/internal/records.ts#grouped f37115ed026a4a61
- * @covers packages/@mori-clients/src/Session.ts#describe afa821c538a86397
+ * @covers packages/@mori-clients/src/Session.ts#describe 43efd5f234613cf7
  * @bounds one edit in either order, one rerun that displays tables r2 and r3 and media at most once each, then retires the first execution
  * @omits removed cells and other kinds of records, which a client draws on their own, and resumes, whose events are the same ones
  * @mutation exposesEachRecord clientShowsOnlyHostViews a client draws a cell and its syntax before the document that ends their group

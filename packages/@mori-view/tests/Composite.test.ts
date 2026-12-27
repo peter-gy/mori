@@ -12,7 +12,9 @@ const summary = cell("summary", "summary = tier");
 const sql = ran("e-sql", threshold);
 const js = ran("e-js", tier, { threshold: { execution_id: sql.id, update: 2 } });
 const py = ran("e-py", summary, { tier: { execution_id: js.id, update: 0 } });
+const engines = { threshold: "sql", tier: "js", summary: "python" };
 const initial = state({
+  engines,
   cells: [threshold, tier, summary],
   graph: {
     threshold: { defs: ["threshold"], refs: [] },
@@ -66,6 +68,7 @@ describe("Composite notebooks", () => {
     const snapshot = Snapshot.fromState({
       ...initial,
       cells: new Map([...initial.cells, [threshold.id, changed]]),
+      syntax: state({ engines, cells: [changed, tier, summary], graph: {} }).syntax,
     });
 
     expect(snapshot.cells.map(({ engine, status }) => [engine, status])).toEqual([
