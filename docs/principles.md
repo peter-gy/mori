@@ -25,7 +25,7 @@ Five properties follow from this definition.
 
 **It is an API.** A program reads the cells and results, asks for changes, runs cells, and follows what happens. A `.js`, `.cpp`, or `.mori` file is one way to store the cells.
 
-**It exists without a runtime.** A runtime produces results. The cells can be read and edited, and the results a host kept can be viewed, while no runtime is there. An edit makes a kept result outdated at once, because telling so takes only the record of that result.
+**It exists without a runtime.** A runtime produces results. The cells can be read and edited, and the results a host kept can be viewed, while no runtime is there. An edit that changes what a cell does makes its kept result outdated at once, because telling so takes only the record of that result.
 
 **It has one identity.** A document has one set of cells, at most one runtime, and one stream of events that describes them. A copy whose cells can go their own way, or a second runtime beside the first, is another document.
 
@@ -85,6 +85,8 @@ client A                         host                         client B
 
 Client A learns from the response that its edit was accepted, and learns the new state the way client B does. A client therefore needs one way to apply a change, whoever made it.
 
+An accepted operation has been taken on, and what comes of it arrives as events. The answer to a run says that the run is queued, and the answer to an interrupt says that the host will stop the work. An operation whose purpose is the answer, such as reading a value, trying a cell, or finding an input, responds once it has it.
+
 A stream begins with every record that exists, marks the end of that snapshot with `ready`, and goes on with changes. A client that lost its connection reaches the state a new client would see. The host may leave out steps in between, so nothing a client relies on may exist only in a passing event.
 
 ## Principles
@@ -95,7 +97,7 @@ Decide which program answers when two disagree. The host owns the cells, the res
 
 ### Publish facts and derive judgments
 
-A host publishes a cell's code fingerprint, the code an execution ran, and the revisions it read. Whether the result is outdated follows from those, so each client works it out with [`Freshness.compute`](../packages/@mori-clients/src/Freshness.ts), and it works for a document that has no runtime. A runtime chooses what to run from the same facts.
+A host publishes a cell's code fingerprint, the code an execution ran, and the revisions it read. Whether the result is outdated follows from those, so each client works it out with [`Freshness.compute`](../packages/@mori-clients/src/Freshness.ts), also for a document that has no runtime. Which cells need a run follows as well, and [`Stale.read`](../packages/@mori-clients/src/Stale.ts) answers it for every client. A runtime chooses what to run from the same facts.
 
 When clients cannot derive what they need, a fact is missing. Publish the fact, such as the `skipped` outcome of a cell whose parent failed, and let each client judge.
 
@@ -105,11 +107,21 @@ A page of a table, the text behind a capped output, and the input that gives a w
 
 ### Keep permission apart from possibility
 
-The operations a host lists say what a client may do. Whether it can be done right now follows from the state, such as a runtime that is still starting. Running a cell, running new code, and editing are separate permissions, so a client can hold one without the others. A list of operations describes a viewer, an editor, and an agent, and leaves no need for modes.
+The operations a host lists say what a client may do. Whether it can be done right now follows from the state, such as a runtime that is still starting. Running a cell, running new code, and editing are separate permissions, so a client can hold one without the others. A list of operations describes a viewer, an editor, and an agent, and leaves no need for modes. An operation that does what others do needs their permission too: trying a cell edits it and runs it, so only a client that may do both may try.
 
 ### Name exactly what was read
 
-A request says which version the client looked at. An edit carries the cell's etag, a commit to a binding carries the runtime and the revision, and a read of a value names the revision it wants. When that version is gone, the request fails with the current record, and the person or agent decides again. Nothing is overwritten that its author never saw.
+A request says which version the client looked at. An edit carries the cell's etag, a commit to a binding carries the runtime and the revision, and a read of a value names the revision it wants. When that version is gone, the request fails with the current record, and the person or agent decides again. Replacing a version that the author never saw takes a request that says so.
+
+Versions belong to single cells, so two people can edit different cells at once. When both edit the same cell, the second one sees what the first one wrote.
+
+### Make a retry safe and a choice explicit
+
+A response can get lost after the work was done. Every request that changes something carries a key, and the host answers a repeated key with the first answer, so sending it again does the work once. When a request needs a decision, such as saving over a file that another program changed, the host answers with the options and changes nothing until the client has chosen.
+
+### Let a field answer one question
+
+An etag says whether a cell is still the one a client read. A version says which of two records is newer. A fingerprint says whether a result came from the current code. One value for all three would call a result outdated after a cell was formatted. When a field needs a rule about how to read it, look for the second question in it.
 
 ### Keep unknown, missing, and empty apart
 
@@ -121,7 +133,7 @@ Words shown to a person are part of the contract. A search for an input says `fo
 
 ### Keep trials private, and make alternatives documents
 
-An engine that can take a run back may try code while somebody types, or run cells with other inputs to answer a question. A trial that is dropped leaves no value, record, or event behind, and one that is kept becomes an ordinary edit and an ordinary run.
+An engine that can take a run back may try code while somebody types, or run cells with other inputs to answer a question. A trial that is dropped leaves no value, record, or event of its own, and one that is kept becomes an ordinary edit and an ordinary run.
 
 An alternative that somebody wants to see, compare, or share is another document, with its own cells, runtime, and stream. `Host.forkNotebook` makes one.
 
@@ -129,11 +141,11 @@ An alternative that somebody wants to see, compare, or share is another document
 
 The same document behaves the same way in every language. [`Graph.plan`](../packages/@mori-core/src/Graph.ts) decides which cells a run evaluates and `Graph.skip` which of them it leaves out, and the [plan](../packages/@mori-compose/src/Plan.ts) of a composite run follows the same rules across engines. An engine adds what its language alone knows, such as how names resolve and which cells write to a database.
 
-[Planning.integration.test.ts](../packages/@mori-compose/tests/Planning.integration.test.ts) writes random documents in JavaScript, Lua, R, C++, DuckDB, SQLite, and as composite cells, plays the same edits and runs on each, and expects the same cells to run and the same numbers to come out.
+[Planning.integration.test.ts](../packages/@mori-compose/tests/Planning.integration.test.ts) writes random documents in JavaScript, Lua, R, C++, DuckDB, SQLite, and as composite cells, and plays the same edits and runs on each. It expects the same cells to run, the same numbers to come out, and nothing to be stale once a client ran the stale cells.
 
 ### Let an ability follow from its function
 
-An engine can do what it implements. One that supplies `trials` gets results while somebody types, and one that supplies `solve` lets a person move a result. mori lists the operation because the function exists, so an engine never declares an ability in a second place that could disagree.
+An engine can do what it implements. One that supplies `trials` gets results while somebody types, and one that supplies `solve` lets a person move a result. The functions set the most a document can offer, and its permissions decide what it lists. An engine declares no ability in a second place that could disagree.
 
 ### Promise what an observer can rely on
 
