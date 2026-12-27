@@ -66,7 +66,7 @@ function parse(code: string): Cells.Cell {
 
 /** A runtime's namespace of numbers, which each execution reads and binds. */
 const launch = () =>
-  Effect.sync((): Cells.Session<Cells.Cell> => {
+  Effect.sync((): Cells.Live<Cells.Cell> => {
     const values = new Map<string, number>();
     const bind = (name: string, value: number): Cells.Done => {
       values.set(name, value);
@@ -132,6 +132,7 @@ const implementation = Cells.implement(sums, {
   formats: [CellFile.make("#")],
   parse,
   launch,
+  assign: (session) => session.assign,
   forms: {
     accepts: (name) => /^[a-z]\w*$/.test(name),
     load: (name, handle) => `${name} = mori.load(${JSON.stringify(handle)})`,
@@ -147,10 +148,18 @@ const implementation = Cells.implement(sums, {
 The session's side of the work comes with three promises, which `@mori/core/testing/CellsContract` checks against the engine's own cells:
 
 - Send what an execution prints through `launch`'s `console` while it runs, joined into entries, and everything it printed before its result. `Console.merge` from `@mori/core/Console` joins the output of a process into one entry per 10 milliseconds or 16 KiB, and a `Console.Budget` per execution drops what passes the 1 MiB of text or the 10,000 entries a host keeps. An engine on `Worker.session` writes with `Console.writer` instead, so text arrives while the worker is busy.
-- Answer `cancelled` for an execution that `interrupt` or `cancel` stopped, with the namespace as it was. When the engine has to end its worker, call `reset`, and report nothing for that runtime afterwards.
+- Answer `cancelled` for an execution that `interrupt` or `cancel` stopped, with the namespace as it was. When the engine has to end its worker, call `reset`, and report nothing for that runtime afterwards. A session without `interrupt`, as those of Malloy and Hurl are, has the effect of its execution interrupted instead. The effect then ends its query or process before it completes, and the session's scope closes after that.
 - Decode what a worker or a process sends with a `Schema`, and end the runtime with `exit` when it does not match.
 
-A language whose cells only make sense together, such as one with types, adds `refine` to its specification. It gets all cells of a document with the readings of `parse` and answers better ones, and it may take its time. A session's `plan` hears which cells a run evaluates before the first of them, so an engine can compile them once. C++ does both.
+A language whose cells only make sense together, such as one with types, adds `refine` to its specification. It gets all cells of a document with the readings of `parse` and answers better ones, and it may take its time, as Hurl does to ask `hurlfmt` and Malloy to read imported files. A session's `plan` hears which cells a run evaluates before the first of them, with the parents of every cell, so C++ compiles them once and Malloy builds each one's model.
+
+A language whose cells declare live values adds `assign`, which takes the runtime's session and answers how it puts a committed value in place. Without it, documents offer no commit.
+
+An engine that has to know where a document is supplies `open` in place of `refine` and `launch`, and answers both for one document. `open` gets the document's place, with the directory of the project's files and the document's path in it, and what it acquires lives until the host lets go of the document. Malloy keeps the tables of its results there, so clients page through them after the runtime ended.
+
+A cell whose reading has `changes`, such as `the server` for an HTTP POST, changes something outside its runtime. It is manual: it runs only when a run names it, and a cell that reads from it is held back until then.
+
+A result carries what the engine has to say about it. A table's `rows` are a snapshot in memory, or a `Kept` table that the engine pages itself and that the `exportTable` of `open` writes as a file. A failure can name its `kind`, such as `timeout`, and show an `output`, such as the response that an assert refused. `launch`'s `show` adds HTML or another medium to the console. A session with `tables` takes a table of another engine as SQL, where one without gets JSON records.
 
 An engine whose runs can be taken back adds `trials` to its specification, and its cells then run while someone types them. A run is quick, it can be stopped at any moment, and it touches nothing but the values of the document. `trials` takes the runtime's session and answers three functions. `run` evaluates a cell of a document that nobody else has seen, and leaves nothing behind unless the cell succeeds. `keep` then makes what it did count, and `undo` takes it back. The runtime calls nothing else of the session in between. C++ copies its memory before a trial and goes back to the copy.
 
@@ -160,7 +169,7 @@ A worker that keeps its namespace in shared memory sends `saved` with what anoth
 
 `forms` writes the import and export cells a composite host puts into the engine's private documents, which `parse` reads back as the cell's `form`.
 
-The declaration carries what clients show without loading the engine: its name, the LSP language of its cells, the logos `@mori/design` draws for it, the extensions of its files, and the guides agents read through `catalog` (`guide`). `comment` gives the line comment of its files, so a Sums document is a plain file whose cells start at `# @cell` lines:
+The declaration carries what clients show without loading the engine: its name, the LSP language of its cells, the logos `@mori/design` draws for it, the extensions of its files, and the guides agents read through `catalog` (`guide`). `formats` lists the kinds of file the engine reads, and a new document takes the first. `CellFile.make("#")` makes a Sums document a plain file whose cells start at `# @cell` lines:
 
 ```text
 # @cell price
@@ -238,21 +247,22 @@ const doubled = total * 2;
 
 ## When the shared pieces do not fit
 
-`Cells.implement` serves engines whose documents are files of marked cells and whose cells share one namespace per runtime, as JavaScript, C++, Lua, and R do. An engine that evaluates in a worker thread starts its session with `Worker.session` from `@mori/core/Worker`, which owns the thread and stops a busy cell, as JavaScript, C++, and Lua do. An engine of another shape implements `Engine.Implementation` itself, with the same list of `operations` for its host and its implementation, and takes the pieces it can use:
+`Cells.implement` serves engines whose documents are files and whose cells share one namespace per runtime, as those of JavaScript, C++, Lua, R, Malloy, and Hurl do. An engine that evaluates in a worker thread starts its session with `Worker.session` from `@mori/core/Worker`, which owns the thread and stops a busy cell, as JavaScript, C++, and Lua do. An engine of another shape implements `Engine.Implementation` itself, with the same list of `operations` for its host and its implementation, and takes the pieces it can use:
 
 | Piece                           | Module                | Used by                                    |
 | ------------------------------- | --------------------- | ------------------------------------------ |
-| Cell file format                | `@mori/core/CellFile` | JavaScript, C++, Lua, R, Hurl              |
+| Run loop over a session         | `@mori/core/Cells`    | JavaScript, C++, Lua, R, Hurl, Malloy      |
 | Documents as files in a project | `@mori/core/FileHost` | JavaScript, C++, Lua, R, Hurl, Malloy      |
-| Cycles, order, and skips        | `@mori/core/Graph`    | JavaScript, C++, Lua, R, Hurl, Malloy, SQL |
+| Cell file format                | `@mori/core/CellFile` | JavaScript, C++, Lua, R, Hurl              |
 | Name resolution and currency    | `@mori/core/Graph`    | JavaScript, C++, Lua, R, Hurl, Malloy      |
+| Cycles, order, and skips        | `@mori/core/Graph`    | JavaScript, C++, Lua, R, Hurl, Malloy, SQL |
 | Which cells a run evaluates     | `@mori/core/Graph`    | JavaScript, C++, Lua, R, Hurl, Malloy, SQL |
+| Which cells wait to be named    | `@mori/core/Graph`    | Hurl, composite documents                  |
 | One end for every run           | `@mori/core/Runner`   | JavaScript, C++, Lua, R, Hurl, Malloy, SQL |
-| Rows of displayed tables        | `@mori/core/Retained` | JavaScript, C++, Lua, R, Hurl              |
+| Tables of displayed results     | `@mori/core/Retained` | JavaScript, C++, Lua, R, Hurl, Malloy      |
 | Console entries                 | `@mori/core/Console`  | JavaScript, C++, Lua, R, Hurl              |
-| Run loop over a session         | `@mori/core/Cells`    | JavaScript, C++, Lua, R                    |
 | Worker thread supervisor        | `@mori/core/Worker`   | JavaScript, C++, Lua                       |
 
-A run that never reports `RunDone` blocks every later run of its notebook, so an engine with a run loop of its own hands each run to `Runner.accept`, which reports the end once, however the work ends. `Graph.Results` holds what a runtime's executions bound and read, and `Graph.plan` and `Graph.skip` decide what a run evaluates from it, so the same document [behaves the same way](../principles.md#give-every-language-the-same-rules) in every language. A cell that changes something outside its runtime says what in its reading's `changes`. It is then manual, and `Graph.plan` holds it back until a run names it, with the cells that read from it. Register `EngineContract.runs` from `@mori/core/testing/EngineContract` in the engine's tests, which stops runs at different moments and breaks them, and `EngineContract.suite` when its variables also change outside runs.
+A run that never reports `RunDone` blocks every later run of its notebook, so an engine with a run loop of its own hands each run to `Runner.accept`, which reports the end once, however the work ends. `Graph.Results` holds what a runtime's executions bound and read, and `Graph.plan` and `Graph.skip` decide what a run evaluates from it, so the same document [behaves the same way](../principles.md#give-every-language-the-same-rules) in every language. `Graph.select` holds back the cells that wait to be named, for an engine that plans in a way of its own as the composite host does. Register `EngineContract.runs` from `@mori/core/testing/EngineContract` in the engine's tests, which stops runs at different moments and breaks them, and `EngineContract.suite` when its variables also change outside runs.
 
-Hurl runs each cell as one `hurl` process and holds back requests that change a server, so it keeps its own run loop. Malloy compiles its models whole on DuckDB and keeps its notebook format. SQL serves database files with sidecars and scratch databases, and its results change with transactions, so it keeps its own host and record of what is current. It plans its runs with `Graph.plan` like the others. Python cells run in a stock `marimo edit` that the composite host starts.
+SQL serves database files with sidecars and scratch databases, and its results change with transactions, so it keeps its own host and record of what is current. It plans its runs with `Graph.plan` like the others. Python cells run in a stock `marimo edit` that the composite host starts.

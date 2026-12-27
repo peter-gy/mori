@@ -139,9 +139,9 @@ An alternative that somebody wants to see, compare, or share is another document
 
 ### Give every language the same rules
 
-The same document behaves the same way in every language. [`Graph.plan`](../packages/@mori-core/src/Graph.ts) decides which cells a run evaluates and `Graph.skip` which of them it leaves out, and the [plan](../packages/@mori-compose/src/Plan.ts) of a composite run follows the same rules across engines. An engine adds what its language alone knows, such as how names resolve and which cells write to a database.
+The same document behaves the same way in every language. [`Graph.plan`](../packages/@mori-core/src/Graph.ts) decides which cells a run evaluates and `Graph.skip` which of them it leaves out, and the [plan](../packages/@mori-compose/src/Plan.ts) of a composite run follows the same rules across engines. An engine adds what its language alone knows, such as how names resolve and which cells change something outside the document.
 
-[Planning.integration.test.ts](../packages/@mori-compose/tests/Planning.integration.test.ts) writes random documents in JavaScript, Lua, R, C++, Malloy, Hurl, DuckDB, SQLite, and as composite cells, and plays the same edits and runs on each. It expects the same cells to run, the same numbers to come out, and nothing to be stale once a client ran the stale cells.
+[Planning.integration.test.ts](../packages/@mori-compose/tests/Planning.integration.test.ts) writes random documents in JavaScript, Lua, R, C++, Malloy, Hurl, DuckDB, SQLite, and as composite cells, and plays the same edits and runs on each. It expects the same cells to run, the others to be skipped for the same reasons, the same numbers to come out, and nothing to be stale once a client ran the stale cells.
 
 ### Let an ability follow from its function
 
