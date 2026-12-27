@@ -18,11 +18,14 @@
  *   directly or through other cells of the engine. Such a cell that is an ancestor
  *   of a planned cell joins the plan.
  *
- * The cells are ordered so each follows its parents, staying in the current engine
- * when it can and breaking the remaining ties by document order, and grouped into
- * steps of one engine each. A cell that has to wait for another engine longer than the
- * cells before it begins a step of its own. A step names the ones it has to wait for, so
- * steps of different engines that share no value go on side by side.
+ * The cells are ordered so each follows its parents. Two cells can share something that no
+ * name tells, such as a file, so the ones whose engines reach outside the document, links
+ * among them, keep the document's order as far as dataflow allows. The plan otherwise stays
+ * in the current engine when it can and breaks the remaining ties by document order.
+ *
+ * The cells are grouped into steps of one engine each. A cell that has to wait for another
+ * engine longer than the cells before it begins a step of its own. A step names the ones it
+ * has to wait for, so steps of different engines that share no value go on side by side.
  *
  * @module
  */
@@ -225,51 +228,92 @@ export function make(input: Input): Planned {
     },
   });
 
-  // Kahn's order over the selected cells, preferring the engine of the last cell placed.
-  const remaining = new Map<string, Set<string>>(
-    [...selected].map((id) => [
-      id,
-      new Set<string>(
-        parentsOf(id).filter((parent) => selected.has(parent) && parent !== id),
-      ),
-    ]),
-  );
-  const cells: Array<string> = [];
-  let engine: string | null = null;
+  const place = new Map(order.map((id, index) => [id, index]));
+  /**
+   * The selected cells in an order in which each follows its parents. `choose` names the
+   * next one of those that are ready, which it gets in document order with the cells
+   * placed so far.
+   */
+  const arranged = (
+    choose: (
+      ready: ReadonlyArray<string>,
+      placed: ReadonlyArray<string>,
+    ) => string | undefined,
+  ) => {
+    const left = new Map(
+      [...selected].map((id) => [
+        id,
+        parentsOf(id).filter((parent) => selected.has(parent) && parent !== id).length,
+      ]),
+    );
+    const ready = order.filter((id) => left.get(id) === 0);
+    const placed: Array<string> = [];
 
-  while (remaining.size > 0) {
-    const ready = order.filter((id) => remaining.get(id)?.size === 0);
-    const next =
-      ready.find((id) => engineOf(analysis, id) === engine) ??
-      ready[0] ??
-      // A cycle leaves no cell ready, so its cells follow in document order, before
-      // the cells that read from it.
-      order.find((id) => {
-        const readers = readersOf([id]);
+    while (left.size > 0) {
+      const next =
+        choose(ready, placed) ??
+        // A cycle leaves no cell ready, so its cells follow in document order, before
+        // the cells that read from it.
+        order.find((id) => {
+          const readers = readersOf([id]);
 
-        return (
-          remaining.has(id) &&
-          order.every(
-            (other) =>
-              !remaining.has(other) ||
-              readers.has(other) ||
-              !readersOf([other]).has(id),
-          )
-        );
-      });
+          return (
+            left.has(id) &&
+            order.every(
+              (other) =>
+                !left.has(other) || readers.has(other) || !readersOf([other]).has(id),
+            )
+          );
+        });
 
-    if (next === undefined) {
-      break;
+      if (next === undefined) {
+        break;
+      }
+      placed.push(next);
+      left.delete(next);
+      if (ready.includes(next)) {
+        ready.splice(ready.indexOf(next), 1);
+      }
+      for (const child of children.get(next) ?? []) {
+        const waits = (left.get(child) ?? 0) - 1;
+
+        if (left.has(child)) {
+          left.set(child, waits);
+        }
+        if (waits === 0) {
+          const after = ready.findIndex(
+            (id) => (place.get(id) ?? 0) > (place.get(child) ?? 0),
+          );
+
+          ready.splice(after === -1 ? ready.length : after, 0, child);
+        }
+      }
     }
 
-    cells.push(next);
-    engine = engineOf(analysis, next);
-    remaining.delete(next);
+    return placed;
+  };
+  const reaches = (id: string) =>
+    reachesOutside(engineOf(analysis, id) ?? "blocked", input.contained);
 
-    for (const unplaced of remaining.values()) {
-      unplaced.delete(next);
+  // Two cells can share something that no name tells, such as a file, so the cells that
+  // reach outside the document run in document order as far as dataflow allows. The others
+  // come first here, so none of them is why such a cell has to wait.
+  const outside = arranged(
+    (ready) => ready.find((id) => !reaches(id)) ?? ready[0],
+  ).filter(reaches);
+  let reached = 0;
+  const cells = arranged((ready, placed) => {
+    const last = placed.at(-1);
+
+    if (last !== undefined && last === outside[reached]) {
+      reached += 1;
     }
-  }
+    const free = ready.filter((id) => !reaches(id) || id === outside[reached]);
+    const engine = last === undefined ? null : engineOf(analysis, last);
+
+    // Each change of the engine costs a child run.
+    return free.find((id) => engineOf(analysis, id) === engine) ?? free[0];
+  });
 
   const steps: Array<{ readonly engine: string; readonly cells: Array<string> }> = [];
   const placed = new Map<string, number>();
@@ -306,6 +350,10 @@ export function make(input: Input): Planned {
 /** What the composite does by itself, which reaches nothing outside the document. */
 const own = new Set(["md", "blocked"]);
 
+/** Whether the cells of `engine` can reach something that no name tells, as links do. */
+const reachesOutside = (engine: string, contained: (engine: string) => boolean) =>
+  !own.has(engine) && !contained(engine);
+
 /**
  * Names the steps each one waits for: the last one of its engine, which works on one
  * thing at a time, and every one with a cell it reads from. Two cells can share something
@@ -320,7 +368,7 @@ function ordered(
   const place = new Map(
     steps.flatMap(({ cells }, index) => cells.map((cell) => [cell, index] as const)),
   );
-  const reaches = steps.map(({ engine }) => !own.has(engine) && !contained(engine));
+  const reaches = steps.map(({ engine }) => reachesOutside(engine, contained));
 
   return steps.map((step, index) => {
     const after = new Set<number>();

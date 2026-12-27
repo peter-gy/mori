@@ -238,6 +238,87 @@ describe("a run's plan", () => {
     ]);
   });
 
+  it("keeps document order among the cells of engines that reach outside", () => {
+    const { cells, steps } = plan(
+      {
+        parents: { write: [], table: [], read: [], wipe: [], view: ["table"] },
+        engines: {
+          write: "python",
+          table: "sql",
+          read: "r",
+          wipe: "python",
+          view: "sql",
+        },
+      },
+      ["write", "table", "read", "wipe", "view"],
+      "lazy",
+    );
+
+    expect(cells.filter((id) => id !== "table" && id !== "view")).toEqual([
+      "write",
+      "read",
+      "wipe",
+    ]);
+    expect(steps.map(({ engine, cells: held }) => [engine, held])).toEqual([
+      ["python", ["write"]],
+      ["sql", ["table", "view"]],
+      ["r", ["read"]],
+      ["python", ["wipe"]],
+    ]);
+  });
+
+  it("orders cells that reach outside by the document in every notebook of four", () => {
+    const ids = ["a", "b", "c", "d"];
+    const kinds = ["python", "link", "sql"];
+    const pairs = ids.flatMap((to, at) => ids.slice(0, at).map((from) => [from, to]));
+    const broken: Array<unknown> = [];
+
+    for (const edges of subsets(pairs)) {
+      const parentsOf = (id: string): ReadonlyArray<string> =>
+        edges.flatMap(([from = "", to]) => (to === id ? [from] : []));
+      const above = (id: string): ReadonlyArray<string> =>
+        parentsOf(id).flatMap((parent) => [parent, ...above(parent)]);
+
+      for (const order of [ids, ids.toReversed(), ["c", "a", "d", "b"]]) {
+        for (let mix = 0; mix < kinds.length ** ids.length; mix++) {
+          const engines = Object.fromEntries(
+            ids.map((id, at) => [
+              id,
+              kinds[Math.floor(mix / kinds.length ** at) % kinds.length] ?? "sql",
+            ]),
+          );
+          const shape = {
+            parents: Object.fromEntries(order.map((id) => [id, parentsOf(id)])),
+            engines,
+          };
+          const { cells } = plan(shape, ids, "lazy");
+          const outside = cells.filter((id) => engines[id] !== "sql");
+
+          // Each one is the first of the document that waits for none of the others.
+          const isOrdered = outside.every((id, at) => {
+            const rest = new Set(outside.slice(at));
+
+            return (
+              order.find(
+                (other) =>
+                  rest.has(other) && !above(other).some((parent) => rest.has(parent)),
+              ) === id
+            );
+          });
+          const isReadable = cells.every((id, at) =>
+            parentsOf(id).every((parent) => cells.indexOf(parent) < at),
+          );
+
+          if (cells.length !== ids.length || !isOrdered || !isReadable) {
+            broken.push({ ...shape, cells });
+          }
+        }
+      }
+    }
+
+    expect(broken.slice(0, 3)).toEqual([]);
+  });
+
   it("leaves a dependent out when the requested cell it reads waits for a manual one", () => {
     const { cells, waiting } = plan(
       {

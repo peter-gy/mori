@@ -21,7 +21,7 @@
  * @covers packages/@mori-compose/src/Coordinator.ts#make.orchestrate 5ee88a88e715fd19
  * @covers packages/@mori-compose/src/Coordinator.ts#make.work 8fa8c5d74be3b989
  * @covers packages/@mori-compose/src/Coordinator.ts#make.collect 01144d8ea0235f78
- * @covers packages/@mori-compose/src/Plan.ts#ordered 677aa70cdfffa639
+ * @covers packages/@mori-compose/src/Plan.ts#ordered e31645bbc54adf87
  * @bounds three steps on two engines, one cancellation
  * @omits the values read before any step begins, when every engine is at rest
  * @omits what one step does with its engine, which CompositeRuntime.tla.ts covers, and the

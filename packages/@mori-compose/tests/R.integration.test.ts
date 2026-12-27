@@ -1,4 +1,5 @@
 import * as NodeFs from "node:fs/promises";
+import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
 import { describe, expect, it } from "vite-plus/test";
 import { Engines } from "../src/index.ts";
@@ -67,6 +68,42 @@ it("hands SQL tables into R for modeling and ggplot2, then returns R tables to S
   } finally {
     stream.close();
     await source.close();
+  }
+}, 60_000);
+
+it("runs cells that share a file in document order, though no name connects them", async () => {
+  const directory = await NodeFs.mkdtemp(NodePath.join(NodeOs.tmpdir(), "mori-file-"));
+  const path = JSON.stringify(NodePath.join(directory, "shared.txt"));
+  const writes = (name: string, text: string) =>
+    `%%js\nconst ${name} = process.getBuiltinModule("node:fs").writeFileSync(${path}, "${text}\\n");`;
+  const source = await open(
+    {
+      "shared.mori": document({
+        write: writes("first", "first"),
+        read: `%%r\nfound <- readLines(${path})\nfound`,
+        again: writes("second", "second"),
+      }),
+    },
+    { engines },
+  );
+  const notebook = await source.notebook("shared.mori");
+  const stream = follow(notebook.client);
+
+  try {
+    await until(() => stream.state.ready);
+    await notebook.start();
+    const run = await notebook.run("write", "read", "again");
+
+    expect(run.state).toMatchObject({ outcome: { kind: "succeeded" } });
+    await until(() => latest(stream.state, "read").variables.length > 0);
+    expect(latest(stream.state, "read").variables[0]?.preview).toContain("first");
+    expect(await NodeFs.readFile(NodePath.join(directory, "shared.txt"), "utf8")).toBe(
+      "second\n",
+    );
+  } finally {
+    stream.close();
+    await source.close();
+    await NodeFs.rm(directory, { recursive: true, force: true });
   }
 }, 60_000);
 
