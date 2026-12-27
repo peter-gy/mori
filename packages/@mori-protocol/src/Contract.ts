@@ -65,6 +65,16 @@ export const events = contract.events;
 /** The stream event schemas a client recognizes, including stock marimo extensions. */
 export const clientEvents = clientContract.events;
 
+/**
+ * The kinds of object a mori host publishes beside those of marimo's stable protocol:
+ * its extensions' own, and marimo's experimental `analysis`.
+ */
+export const addedKinds: ReadonlySet<string> = new Set(
+  [...upstream, ...extensions].flatMap(({ objects: added }) =>
+    added.map(({ kind }) => kind),
+  ),
+);
+
 /** Objects served by mori hosts and the streams that carry each one. */
 export const objectDefinitions = [
   ...objects,

@@ -82,7 +82,7 @@ const read = HttpApiEndpoint.get("read", "/outputs/:output_id/text", {
     }),
   }),
   success: Schema.String,
-  error: Problems.Common.members,
+  error: [...Problems.Common.members, Problems.UnsupportedOperationProblem],
 })
   .annotate(OpenApi.Identifier, "mori.output.read")
   .annotate(OpenApi.Summary, "Read the full text behind a retained output preview")

@@ -583,6 +583,16 @@
                 }
               }
             }
+          },
+          "501": {
+            "description": "The host does not offer this operation. Its `operations` list says which it does.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnsupportedOperationProblem"
+                }
+              }
+            }
           }
         },
         "description": "Answers the full text as a JSON string. An output that was replaced or is no longer retained answers `not-found`.",
@@ -4105,6 +4115,115 @@
           "step"
         ],
         "description": "A finite number between two bounds, on a grid or not."
+      },
+      "AnalysisEvent": {
+        "type": "object",
+        "properties": {
+          "event": {
+            "type": "string",
+            "enum": [
+              "analysis"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The resume cursor. Omitted on snapshot and reset events."
+          },
+          "data": {
+            "$ref": "#/components/schemas/AnalysisMessage"
+          }
+        },
+        "required": [
+          "event",
+          "data"
+        ],
+        "description": "The `analysis` event, carried by the notebook stream."
+      },
+      "AnalysisMessage": {
+        "type": "object",
+        "properties": {
+          "request_id": {
+            "type": "string",
+            "description": "The `Idempotency-Key` of the request that caused this event. Omitted when no request did, and on snapshots unless that request's work is still in progress."
+          },
+          "time": {
+            "$ref": "#/components/schemas/Timestamp",
+            "description": "When the host published this event. Present on live and replayed events; omitted on snapshots."
+          },
+          "analysis": {
+            "$ref": "#/components/schemas/Analysis"
+          }
+        },
+        "required": [
+          "analysis"
+        ],
+        "description": "The data of the `analysis` event. The analysis as it now is."
+      },
+      "Analysis": {
+        "type": "object",
+        "properties": {
+          "notebook_id": {
+            "$ref": "#/components/schemas/NotebookId",
+            "description": "The notebook this analysis belongs to."
+          },
+          "document_etag": {
+            "$ref": "#/components/schemas/Etag",
+            "description": "The document revision this analysis describes. Equal to the document's `etag` while the analysis is current."
+          },
+          "cells": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/CellAnalysis"
+            },
+            "description": "Every cell of that revision, by id."
+          }
+        },
+        "required": [
+          "notebook_id",
+          "document_etag",
+          "cells"
+        ],
+        "description": "What a document's cells imply, computed together over one\nrevision of the document so that cross-cell errors agree. One\nper notebook, and removed with it. It follows the document it\ndescribes, and `document_etag` says which revision that is.\n"
+      },
+      "CellAnalysis": {
+        "type": "object",
+        "properties": {
+          "defs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Names this cell defines."
+          },
+          "refs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Names this cell reads from other cells."
+          },
+          "parents": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CellId"
+            },
+            "description": "Cell IDs of the direct dependencies in this revision. An empty list means no parents. Omitted when the host does not provide the graph."
+          },
+          "diagnostics": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CellDiagnostic"
+            },
+            "description": "Diagnostics about the code. Only an `error` affects scheduling. `multiple-definitions` lists the definers in `related`, each `range` at its definition; `cycle-dependencies` lists the cycle. Both are reported on every cell involved, differing only in `range`. Every other kind belongs to the analyzer named in `source`."
+          }
+        },
+        "required": [
+          "defs",
+          "refs",
+          "diagnostics"
+        ],
+        "description": "The definitions, references, direct dependencies, and diagnostics for one cell at this document revision."
       },
       "CellDiagnostic": {
         "type": "object",

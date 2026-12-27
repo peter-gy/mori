@@ -7,7 +7,7 @@
 import { referencePolicy } from "@marimo-team/host-protocol/Host";
 import { Context, Option, Schema } from "effect";
 import { HttpApi, OpenApi } from "effect/http-api";
-import { Api, basePath, FilesApi, kindOf, SqlApi } from "./Contract.ts";
+import { addedKinds, Api, basePath, FilesApi, kindOf, SqlApi } from "./Contract.ts";
 import { Canvas } from "./config/canvas.ts";
 import { Exchange } from "./extensions/http.ts";
 import { Preview } from "./extensions/output.ts";
@@ -61,11 +61,11 @@ const isEvent = Schema.is(
   }),
 );
 
-/** The component schemas of the stream events that carry mori's records. */
+/** The component schemas of the events of records marimo's stable protocol does not have. */
 export const events: ReadonlyArray<string> = Object.entries(
   complete.components.schemas,
 ).flatMap(([name, schema]) =>
-  isEvent(schema) && kindOf(schema.properties.event.enum[0]).startsWith("mori.")
+  isEvent(schema) && addedKinds.has(kindOf(schema.properties.event.enum[0]))
     ? [name]
     : [],
 );
@@ -91,8 +91,9 @@ for (const name of used) {
 }
 
 /**
- * What mori adds to marimo's document: its extension routes, its stream events, and
- * every schema they are made of.
+ * What a mori host adds to marimo's stable document: its extension routes, the stream
+ * events of its records and of marimo's experimental `analysis`, and every schema they are
+ * made of.
  *
  * `openapi.json` records it, so a change to the contract shows in review.
  */
