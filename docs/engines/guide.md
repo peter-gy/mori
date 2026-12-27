@@ -153,7 +153,7 @@ A language whose cells only make sense together, such as one with types, adds `r
 
 An engine whose runs can be taken back adds `trials` to its specification, and its cells then run while someone types them. A run is quick, it can be stopped at any moment, and it touches nothing but the values of the document. `trials` takes the runtime's session and answers three functions. `run` evaluates a cell of a document that nobody else has seen, and leaves nothing behind unless the cell succeeds. `keep` then makes what it did count, and `undo` takes it back. The runtime calls nothing else of the session in between. C++ copies its memory before a trial and goes back to the copy.
 
-An engine that can run the same cells many times without a trace adds `solve`, which takes the session and the cells between a live number and a result, runs them with other numbers, and answers the one that gives the target. Clients see both abilities because the functions are there, so there is nothing else to declare. [`Search`](../../packages/@mori-core/src/Search.ts) in `@mori/core` chooses which numbers to try, for results that are rounded, move in steps, or turn around. The cell's result carries what it shows as `parts`, which the web app draws and lets a person move.
+An engine that can run the same cells many times without a trace adds `solve`, which takes the session and the cells between a live number and a result, runs them with other numbers, and answers the one that gives the target. Clients see both abilities because the functions are there, so there is nothing else to declare. `Cells.implement` lists the operations that follow from them in the implementation's `operations`, and a composite host reads there what the engine's cells can do. [`Search`](../../packages/@mori-core/src/Search.ts) in `@mori/core` chooses which numbers to try, for results that are rounded, move in steps, or turn around. The cell's result carries what it shows as `parts`, which the web app draws and lets a person move.
 
 A worker that keeps its namespace in shared memory sends `saved` with what another needs to continue. When it does not stop in time, the supervisor starts the next one from that, the execution ends `cancelled`, and every value stays.
 
@@ -237,7 +237,7 @@ const doubled = total * 2;
 
 ## When the shared pieces do not fit
 
-`Cells.implement` serves engines whose documents are files of marked cells and whose cells share one namespace per runtime, as JavaScript, C++, Lua, and R do. An engine that evaluates in a worker thread starts its session with `Worker.session` from `@mori/core/Worker`, which owns the thread and stops a busy cell, as JavaScript, C++, and Lua do. An engine of another shape implements `Engine.Implementation` itself and takes the pieces it can use:
+`Cells.implement` serves engines whose documents are files of marked cells and whose cells share one namespace per runtime, as JavaScript, C++, Lua, and R do. An engine that evaluates in a worker thread starts its session with `Worker.session` from `@mori/core/Worker`, which owns the thread and stops a busy cell, as JavaScript, C++, and Lua do. An engine of another shape implements `Engine.Implementation` itself, with the same list of `operations` for its host and its implementation, and takes the pieces it can use:
 
 | Piece                           | Module                | Used by                                    |
 | ------------------------------- | --------------------- | ------------------------------------------ |

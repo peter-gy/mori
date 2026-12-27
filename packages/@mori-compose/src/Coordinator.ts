@@ -1736,6 +1736,10 @@ export const make =
             });
       });
 
+      /** Whether an engine offers `operation`, so the document can for its cells. */
+      const offers = (operation: string) =>
+        options.engines.some(({ engine }) => engine.operations.includes(operation));
+
       const backend: Backend.Backend<Prepared> = {
         queryRelation: (executionId, revision, query) =>
           Effect.suspend(() => {
@@ -1837,9 +1841,7 @@ export const make =
             current.changed.add(id);
             yield* rerun;
           }),
-        rehearse: options.engines.some(
-          ({ engine }) => engine.describe("").reversible === true,
-        )
+        rehearse: offers("mori.cell.try")
           ? (rehearsal) =>
               rehearse(rehearsal).pipe(
                 Effect.scoped,
@@ -1848,7 +1850,7 @@ export const make =
                 ),
               )
           : undefined,
-        solve: options.engines.some(({ engine }) => engine.solves)
+        solve: offers("mori.result.solve")
           ? (question) =>
               solve(question).pipe(
                 Effect.scoped,

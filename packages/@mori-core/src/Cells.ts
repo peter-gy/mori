@@ -485,6 +485,7 @@ export function implement<C extends Cell, S extends Session<C>>(
 ): Engine.Implementation {
   const settled = settle(engine, spec);
   const { parse, fingerprint, describe } = settled;
+  const operations = operationsOf(spec);
   const format = CellFile.make(spec.comment);
   /** A cell's reading, or undefined for one that does not parse, which its analysis reports. */
   const readingOf = (code: string) => {
@@ -498,7 +499,7 @@ export function implement<C extends Cell, S extends Session<C>>(
   const make = Effect.fnUntraced(function* (options: Engine.Options) {
     const guide = Engine.hostGuide(engine);
     const host = yield* Host.make({
-      operations: operationsOf(spec),
+      operations,
       guides: guide ? [guide] : [],
     });
     const root = yield* Effect.tryPromise({
@@ -541,7 +542,7 @@ export function implement<C extends Cell, S extends Session<C>>(
         return reading === undefined ? [] : Graph.livesOf(reading);
       },
     },
-    solves: spec.solve !== undefined,
+    operations,
     examples: spec.examples && FileHost.copy(spec.examples),
     requires: spec.requires,
   };
