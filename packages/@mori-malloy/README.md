@@ -42,7 +42,7 @@ A cell defines the sources and queries its `source:` and `query:` statements nam
 
 A cell's model is the chain of its ancestors in dependency order, then the cell itself, as Malloy layers documents with `extendModel`. A cell with model annotations such as `##! experimental.givens` joins the chain of every cell below it, so its flags hold for them.
 
-Running a cell also runs every cell that reads from it, and first runs any ancestor whose result is not current. Pass `onCellChange: "lazy"` to run only the requested cells and those ancestors. A Malloy compile error fails the cell with the message and the range Malloy reports, or with the imported file and line when the problem lies there, and the cells that read it are skipped as `upstream-failed`.
+Running a cell also runs every cell that reads from it, and first runs any ancestor whose result is not current, by the [rules every language shares](../../docs/principles.md#give-every-language-the-same-rules). Pass `onCellChange: "lazy"` to run only the requested cells and those ancestors. A Malloy compile error fails the cell with the message and the range Malloy reports, or with the imported file and line when the problem lies there, and the cells that read it are skipped as `upstream-failed`.
 
 ## Results
 
