@@ -23,7 +23,7 @@ import type * as Relations from "@mori/protocol/Relations";
 import { Effect } from "effect";
 import type * as Child from "./Child.ts";
 
-type Reads = Readonly<Record<string, Protocol.Revision | null>>;
+export type Reads = Readonly<Record<string, Protocol.Revision | null>>;
 
 /** The child table behind the output an execution shows. */
 interface Table {

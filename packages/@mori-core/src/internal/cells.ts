@@ -571,6 +571,7 @@ export const make = <C extends Cells.Cell, S extends Cells.Session<C>>(
     /** Evaluates a cell whose start the run reported, unless `trial` already did. */
     const evaluate = Effect.fnUntraced(function* (
       cell: Document.Cell,
+      parsed: C,
       executionId: Protocol.ExecutionId,
       graph: Graph.Graph<C>,
       work: Work<C, S>,
@@ -578,22 +579,8 @@ export const make = <C extends Cells.Cell, S extends Cells.Session<C>>(
     ) {
       const { runtime, token } = work;
       const { results } = runtime;
-      const parsed = graph.sources.get(cell.id);
       const refs = graph.cells[cell.id]?.refs ?? [];
       const dependsOn = results.inputs(refs);
-      const blocked = Graph.blocking(graph.cells[cell.id]);
-
-      if (blocked !== undefined || parsed === undefined) {
-        complete(
-          cell,
-          executionId,
-          dependsOn,
-          Graph.diagnosed(blocked ?? unparsed("The cell does not parse")),
-        );
-
-        return "failed" as const;
-      }
-
       const { form } = parsed;
       const running = runtime.session;
       let result: Cells.Result;
@@ -889,6 +876,21 @@ export const make = <C extends Cells.Cell, S extends Cells.Session<C>>(
           continue;
         }
 
+        const parsed = graph.sources.get(cell.id);
+        const blocked = Graph.blocking(analysis);
+
+        // A cell that its own diagnostic keeps from running ends without starting.
+        if (blocked !== undefined || parsed === undefined) {
+          outcome = "failed";
+          ended.set(cell.id, { reason: "upstream-failed", cause: cell.id });
+          complete(
+            cell,
+            executionId,
+            results.inputs(analysis?.refs ?? []),
+            Graph.diagnosed(blocked ?? unparsed("The cell does not parse")),
+          );
+          continue;
+        }
         const tried = executionId === trial?.executionId ? trial : null;
 
         // The trial took the time that the execution would have.
@@ -904,7 +906,7 @@ export const make = <C extends Cells.Cell, S extends Cells.Session<C>>(
           }),
         );
 
-        const status = yield* evaluate(cell, executionId, graph, work, tried);
+        const status = yield* evaluate(cell, parsed, executionId, graph, work, tried);
 
         if (status === "cancelled") {
           return status;
