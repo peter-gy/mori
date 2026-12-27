@@ -11,11 +11,12 @@ data: {"mori.guide":{"id":"mori.sql","layer":"host","languages":null,"source":"@
 
 `layer` tags the record.
 
-| `layer`   | Covers                                             | Fields of its own                                                                                  |
-| --------- | -------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
-| `host`    | The notebooks of a whole host.                     | `languages`, the cell languages it covers as LSP language identifiers, or null for every notebook. |
-| `engine`  | The cells one engine runs, as in a composite host. | `languages`, as for `host`.                                                                        |
-| `project` | The notebooks of one project.                      | `project_id`, the project.                                                                         |
+| `layer`   | Covers                        | Fields of its own                                                                                  |
+| --------- | ----------------------------- | -------------------------------------------------------------------------------------------------- |
+| `host`    | The notebooks of the host.    | `languages`, the cell languages it covers as LSP language identifiers, or null for every notebook. |
+| `project` | The notebooks of one project. | `project_id`, the project.                                                                         |
+
+A host MAY publish several `host` guides. A composite host publishes one for all its notebooks and one for the cells of each engine it runs, whose `languages` select it. A host MUST publish a guide before the ones that narrow it, since a client keeps their order.
 
 Every guide also has an `id`, a `source` that says who wrote it, such as `@mori/sql` or `AGENTS.md`, a `title`, and a Markdown `body`. The `id` MUST be unique within the host, such as `mori.sql` or `project:<project id>`. A project guide MUST name a project the catalog carries.
 
@@ -25,12 +26,11 @@ A notebook adds its own guidance as Markdown under `app_config["mori.guide"]`, w
 
 A client MUST compose a notebook's guide in this order:
 
-1. the `host` guides whose `languages` are null or name a language of the notebook's cells,
-2. the `engine` guides, chosen the same way,
-3. the `project` guide of the notebook's project,
-4. the notebook's own guidance.
+1. the `host` guides whose `languages` are null or name a language of the notebook's cells, in the order the host published them,
+2. the `project` guide of the notebook's project,
+3. the notebook's own guidance.
 
-Guides of one layer keep the order the host published them in. Where two disagree, the later one wins. A client MAY put its own instructions first, such as how its tools work.
+Where two disagree, the later one wins. A client MAY put its own instructions first, such as how its tools work.
 
 ## Lifetime
 

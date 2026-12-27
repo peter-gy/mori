@@ -1,8 +1,9 @@
 /**
  * Guidance for agents, declared as data beside each host and composed per notebook.
  *
- * A host publishes a `mori.guide` record on its catalog stream for itself, for each
- * engine it runs, and for each project whose root holds an `AGENTS.md`. A notebook adds
+ * A host publishes a `mori.guide` record on its catalog stream for all its notebooks, one
+ * for the cells of each engine when it runs several, and one for each project whose root
+ * holds an `AGENTS.md`. A notebook adds
  * its own guidance as Markdown in `app_config["mori.guide"]`. {@link compose} layers
  * the ones that apply to a notebook, so every client gives an agent the same guidance
  * for it. A client puts its own instructions, such as how its tools work, before them.
@@ -48,27 +49,18 @@ const languages = Schema.NullOr(Schema.Array(Schema.String)).annotateKey({
 const layer = <const Name extends string>(name: Name) =>
   Schema.Literal(name).annotateKey({
     description:
-      "Where the guide applies, from the broadest layer to the narrowest: `host`, `engine`, then `project`.",
+      "Whose notebooks the guide covers: those of the `host`, or those of one `project`.",
   });
 
-/** Guidance for the notebooks of a whole host. */
+/** Guidance for the notebooks of a host, or for those with cells in some languages. */
 export const HostGuide = Schema.Struct({
   layer: layer("host"),
   languages,
   ...text,
 }).annotate({
   identifier: "MoriHostGuide",
-  description: "Guidance for the notebooks of a whole host.",
-});
-
-/** Guidance for the cells one of the host's engines runs. */
-export const EngineGuide = Schema.Struct({
-  layer: layer("engine"),
-  languages,
-  ...text,
-}).annotate({
-  identifier: "MoriEngineGuide",
-  description: "Guidance for the cells one of the host's engines runs.",
+  description:
+    "Guidance for the notebooks of a host, or for those with cells in some languages.",
 });
 
 /** Guidance for every notebook of one project. */
@@ -82,13 +74,13 @@ export const ProjectGuide = Schema.Struct({
 });
 
 /** Guidance a host declares for agents that work with its notebooks, tagged on `layer`. */
-export const Guide = Schema.Union([HostGuide, EngineGuide, ProjectGuide]).annotate({
+export const Guide = Schema.Union([HostGuide, ProjectGuide]).annotate({
   identifier: "MoriGuide",
   description: "Guidance a host declares for agents that work with its notebooks.",
 });
 export type Guide = typeof Guide.Type;
 
-/** Where a guide applies, from the broadest layer to the narrowest. */
+/** Whose notebooks a guide covers. */
 export type Layer = Guide["layer"];
 
 /** The app config key that holds a notebook's own guidance as Markdown. */
@@ -108,7 +100,7 @@ export interface Input {
   readonly guides: Iterable<Guide>;
   /** The notebook's project, which selects its `project` guide. */
   readonly projectId: string | null;
-  /** The languages of the notebook's cells, which select host and engine guides. */
+  /** The languages of the notebook's cells, which select the host's guides. */
   readonly languages: Iterable<string>;
   /** The notebook's own guidance, `app_config["mori.guide"]`, when it is Markdown. */
   readonly notebook?: unknown;
@@ -121,32 +113,32 @@ export interface Composed {
   readonly text: string;
 }
 
-const order: Record<Layer, number> = { host: 0, engine: 1, project: 2 };
-
 /**
- * Composes the guidance for one notebook: the host's guides, the engine guides whose
- * languages the notebook uses, the project guide, and the notebook's own guide.
+ * Composes the guidance for one notebook: the host's guides, the project guide, and the
+ * notebook's own guide.
  *
- * A guide with languages applies when the notebook has a cell in one of them. Guides
- * of one layer keep the order the host published them in.
+ * A guide with languages applies when the notebook has a cell in one of them. The host's
+ * guides keep the order it published them in, the broadest first.
  */
 export function compose(input: Input): Composed {
   const languages = new Set(input.languages);
-  const applies = (guide: Guide) =>
-    guide.layer === "project"
-      ? guide.project_id === input.projectId
-      : guide.languages === null ||
-        guide.languages.some((language) => languages.has(language));
-  // Sorting is stable, so guides of one layer keep the order the host published.
-  const hosted = [...input.guides]
-    .filter(applies)
-    .sort((a, b) => order[a.layer] - order[b.layer])
-    .map((guide): Section => ({
-      layer: guide.layer,
-      source: guide.source,
-      title: guide.title,
-      body: guide.body,
-    }));
+  const guides = [...input.guides];
+  const published = [
+    ...guides.filter(
+      (guide) =>
+        guide.layer === "host" &&
+        (guide.languages === null ||
+          guide.languages.some((language) => languages.has(language))),
+    ),
+    ...guides.filter(
+      (guide) => guide.layer === "project" && guide.project_id === input.projectId,
+    ),
+  ].map((guide): Section => ({
+    layer: guide.layer,
+    source: guide.source,
+    title: guide.title,
+    body: guide.body,
+  }));
   const own =
     typeof input.notebook === "string" && input.notebook.trim() !== ""
       ? [
@@ -158,7 +150,7 @@ export function compose(input: Input): Composed {
           },
         ]
       : [];
-  const sections: ReadonlyArray<Section> = [...hosted, ...own];
+  const sections: ReadonlyArray<Section> = [...published, ...own];
 
   return { sections, text: markdown(sections) };
 }

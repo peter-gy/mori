@@ -195,7 +195,7 @@ export const hostGuide = (engine: Engine): Guide.Guide | undefined =>
 /** The guide a composite host publishes as `mori.guide` for the engine's cells. */
 export const cellGuide = (engine: Engine): Guide.Guide => ({
   id: "mori.compose." + engine.kind,
-  layer: "engine",
+  layer: "host",
   languages: [engine.language],
   source: "@mori/compose",
   title: "%%" + engine.kind + " cells",
