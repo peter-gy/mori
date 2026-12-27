@@ -85,6 +85,11 @@ interface Script {
   readonly onCellChange?: "autorun" | "lazy";
 }
 
+/** A session of words, which can take a cell back. */
+interface Session extends Cells.Session<Cells.Cell> {
+  readonly trials: Cells.Trials<Cells.Cell>;
+}
+
 const setup = Effect.fnUntraced(function* (
   cells: Readonly<Record<string, string>>,
   script: Script = {},
@@ -92,7 +97,7 @@ const setup = Effect.fnUntraced(function* (
   /** Each execution as `session label reads`, once it ended. */
   const ran: Array<string> = [];
   const launches: Array<Cells.Launch<Cells.Cell>> = [];
-  const launch: Cells.Spec<Cells.Cell>["launch"] = (context) =>
+  const launch: Cells.Spec<Cells.Cell, Session>["launch"] = (context) =>
     Effect.gen(function* () {
       const session = launches.push(context);
 
@@ -146,28 +151,29 @@ const setup = Effect.fnUntraced(function* (
         ...(script.trying && {
           // The cell is done in the moment it is asked to stop, and does not hear of it.
           interrupt: script.trying.open.pipe(Effect.asVoid),
-          trials: {
-            run: ({ label, outputs }) =>
-              Effect.andThen(
-                script.trying?.pass ?? Effect.void,
-                Effect.sync(() => {
-                  ran.push(`${session} tried ${label}`);
-
-                  return succeed(outputs);
-                }),
-              ),
-            keep: () => Effect.succeed(true),
-            undo: Effect.sync(() => void ran.push(`${session} took back`)),
-          },
         }),
+        trials: {
+          run: ({ label, outputs }) =>
+            Effect.andThen(
+              script.trying?.pass ?? Effect.void,
+              Effect.sync(() => {
+                ran.push(`${session} tried ${label}`);
+
+                return succeed(outputs);
+              }),
+            ),
+          keep: () => Effect.succeed(true),
+          undo: Effect.sync(() => void ran.push(`${session} took back`)),
+        },
       };
     });
   const backend = Cells.backend(
-    { ...engine, reversible: script.trying !== undefined },
+    engine,
     {
       comment: "#",
       parse,
       launch,
+      trials: script.trying && ((held: Session) => held.trials),
       forms: { accepts: () => false, load: () => "", export: () => "" },
     },
     { onCellChange: script.onCellChange ?? "autorun", spool: script.spool },

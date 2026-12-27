@@ -23,8 +23,6 @@ export const engine: Engine.Engine = {
   extensions: ["cpp"],
   // The program runs in WebAssembly, whose files live in its own memory.
   contained: true,
-  reversible: true,
-  solves: true,
   guides: {
     host: {
       title: "Live C++ notebooks",

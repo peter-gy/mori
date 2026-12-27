@@ -98,7 +98,7 @@ export type Result =
       readonly status: "succeeded";
       /** The execution's output, or null when it shows nothing. */
       readonly output: Protocol.Media | null;
-      /** What the output shows as data, for an engine with {@link Session.solve}. */
+      /** What the output shows as data, for an engine with {@link Spec.solve}. */
       readonly parts?: ReadonlyArray<Results.Part> | undefined;
       /** The rows of a table the output shows, which clients query. */
       readonly rows?: Rows.Snapshot | undefined;
@@ -213,7 +213,7 @@ export interface Trials<C extends Cell> {
   readonly undo: Effect.Effect<void>;
 }
 
-/** What a {@link Session.solve} is asked, whose place only the engine reads. */
+/** What a {@link Spec.solve} is asked, whose place only the engine reads. */
 export interface Question {
   readonly executionId: Protocol.ExecutionId;
   readonly token: number;
@@ -297,14 +297,6 @@ export interface Session<C extends Cell> {
   readonly interrupt?: Effect.Effect<void> | undefined;
   /** Stops the executions of the run `token` names. */
   readonly cancel?: ((token: number) => Effect.Effect<void>) | undefined;
-  /**
-   * Finds the value of an input that makes a cell show a number. It leaves nothing of the
-   * runs that takes, and answers null when it was stopped. Undefined for an engine that
-   * cannot.
-   */
-  readonly solve?: ((question: Question) => Effect.Effect<Solved | null>) | undefined;
-  /** How an engine that is `reversible` tries a cell. */
-  readonly trials?: Trials<C> | undefined;
 }
 
 /**
@@ -329,8 +321,13 @@ export interface Launch<C extends Cell> {
   readonly exit: (reason: string) => void;
 }
 
-/** What a language particular to an engine brings to {@link implement}. */
-export interface Spec<C extends Cell> {
+/**
+ * What a language particular to an engine brings to {@link implement}.
+ *
+ * {@link Spec.trials} and {@link Spec.solve} are abilities. Clients see an ability once
+ * the spec supplies its function, so no engine offers one that it lacks.
+ */
+export interface Spec<C extends Cell, S extends Session<C> = Session<C>> {
   /** The line comment that starts the cell markers of a document file, such as `//`. */
   readonly comment: string;
   /** Reads one cell's code. It must depend on the code alone. */
@@ -359,7 +356,22 @@ export interface Spec<C extends Cell> {
   /** Starts the evaluator of one runtime, which closing the scope stops. */
   readonly launch: (
     context: Launch<C>,
-  ) => Effect.Effect<Session<C>, Backend.BackendError, Scope.Scope>;
+  ) => Effect.Effect<S, Backend.BackendError, Scope.Scope>;
+  /**
+   * How a session tries a cell, for an engine whose runs can be taken back: each is quick,
+   * can be stopped at any moment, and touches nothing but the values of the document. With
+   * it, every cell's syntax says `reversible`, and clients may run a cell while its code is
+   * typed, since code that turns out wrong leaves nothing behind.
+   */
+  readonly trials?: ((session: S) => Trials<C>) | undefined;
+  /**
+   * Finds the value of an input that makes a cell show a number, by running the cells
+   * between the two many times where nobody sees it. It leaves nothing of those runs, and
+   * answers null when it was stopped. With it, notebooks offer `mori.result.solve`.
+   */
+  readonly solve?:
+    | ((session: S, question: Question) => Effect.Effect<Solved | null>)
+    | undefined;
   /**
    * How a composite host writes the engine's import and export cells, which
    * {@link Spec.parse} reads back as the cell's `form`.
@@ -403,7 +415,10 @@ export interface Run {
 }
 
 /** What an engine's documents share: how a cell reads, which its code alone decides. */
-const settle = <C extends Cell>(engine: Engine.Engine, spec: Spec<C>) => ({
+const settle = <C extends Cell, S extends Session<C>>(
+  engine: Engine.Engine,
+  spec: Spec<C, S>,
+) => ({
   parse: Memo.byText(spec.parse),
   fingerprint: (code: string) =>
     engine.kind + "-v1:" + NodeCrypto.createHash("sha256").update(code).digest("hex"),
@@ -414,23 +429,23 @@ const settle = <C extends Cell>(engine: Engine.Engine, spec: Spec<C>) => ({
       sql: null,
       manual: false,
     }),
-    ...(engine.reversible === true && { reversible: true }),
+    ...(spec.trials !== undefined && { reversible: true }),
   }),
 });
 
 /** Builds the backend of one document of `engine`, as {@link implement}'s host does. */
-export function backend<C extends Cell>(
+export function backend<C extends Cell, S extends Session<C>>(
   engine: Engine.Engine,
-  spec: Spec<C>,
+  spec: Spec<C, S>,
   run: Run,
 ): Backend.Make {
   return backendOf(engine, spec, settle(engine, spec), run);
 }
 
-function backendOf<C extends Cell>(
+function backendOf<C extends Cell, S extends Session<C>>(
   engine: Engine.Engine,
-  spec: Spec<C>,
-  { parse, fingerprint, describe }: ReturnType<typeof settle<C>>,
+  spec: Spec<C, S>,
+  { parse, fingerprint, describe }: ReturnType<typeof settle<C, S>>,
   run: Run,
 ): Backend.Make {
   return Runtime.make({
@@ -446,8 +461,8 @@ function backendOf<C extends Cell>(
     refine: spec.refine,
     launch: spec.launch,
     fingerprint,
-    reversible: engine.reversible === true,
-    solves: engine.solves === true,
+    trials: spec.trials,
+    solve: spec.solve,
     onCellChange: run.onCellChange,
     spool: run.spool,
     save: run.save,
@@ -455,9 +470,9 @@ function backendOf<C extends Cell>(
 }
 
 /** Builds the implementation of `engine` from what is particular to its language. */
-export function implement<C extends Cell>(
+export function implement<C extends Cell, S extends Session<C>>(
   engine: Engine.Engine,
-  spec: Spec<C>,
+  spec: Spec<C, S>,
 ): Engine.Implementation {
   const settled = settle(engine, spec);
   const { parse, fingerprint, describe } = settled;
@@ -514,6 +529,7 @@ export function implement<C extends Cell>(
         return reading === undefined ? [] : Graph.livesOf(reading);
       },
     },
+    solves: spec.solve !== undefined,
     examples: spec.examples && FileHost.copy(spec.examples),
     requires: spec.requires,
   };

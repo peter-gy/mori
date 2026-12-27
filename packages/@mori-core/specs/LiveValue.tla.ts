@@ -15,9 +15,9 @@
  * of a run that was accepted before.
  *
  * @covers packages/@mori-core/src/internal/cells.ts#backend.commitBinding cbf0fae13b682a96
- * @covers packages/@mori-core/src/internal/cells.ts#assign 784a236c501af7ba
- * @covers packages/@mori-core/src/internal/cells.ts#rerun b083d6fc8799b109
- * @covers packages/@mori-core/src/internal/cells.ts#evaluate d5e42bf93ae2cc19
+ * @covers packages/@mori-core/src/internal/cells.ts#assign fb1fedb39b43d573
+ * @covers packages/@mori-core/src/internal/cells.ts#rerun 80110eff0a34bc17
+ * @covers packages/@mori-core/src/internal/cells.ts#evaluate 12336b692b5f98c2
  * @covers packages/@mori-core/src/Notebook.ts#reserve 37c568c37ba661b3
  * @covers packages/@mori-core/src/Notebook.ts#schedule 31ec4fc05f0ff39a
  * @bounds one live value with one reader, two commits, one edit that changes another cell or deletes the reader, its undo, one rerun of the live cell

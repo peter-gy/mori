@@ -32,10 +32,10 @@ import * as Search from "../Search.ts";
 import type * as Transfer from "../Transfer.ts";
 
 /** The run an execution belongs to. */
-interface Work<C extends Cells.Cell> {
+interface Work<C extends Cells.Cell, S extends Cells.Session<C>> {
   readonly runId: Protocol.RunId;
   /** The runtime the run was handed to, which no later one takes over. */
-  readonly runtime: Runtime<C>;
+  readonly runtime: Runtime<C, S>;
   /** What the session cancels the run's executions by. */
   readonly token: number;
   /** Aborts once the run was cancelled or interrupted, or its runtime ended. */
@@ -82,13 +82,13 @@ const longest = 10;
  * One runtime, from its start until it ends, with everything its namespace holds. Work
  * that outlives the runtime, as a transfer under way does, changes nothing of the next.
  */
-interface Runtime<C extends Cells.Cell> {
+interface Runtime<C extends Cells.Cell, S extends Cells.Session<C>> {
   readonly id: Protocol.RuntimeId;
   readonly results: Graph.Results;
   /** The live values it declared when it started, with their current values. */
   readonly live: Map<string, Live<C>>;
   /** Its evaluator, from the end of its launch until the runtime ends. */
-  session: Cells.Session<C> | null;
+  session: S | null;
   /** The scope the session lives in. */
   scope: Scope.Closeable | null;
   launching: Fiber.Fiber<void> | null;
@@ -96,7 +96,7 @@ interface Runtime<C extends Cells.Cell> {
 }
 
 /** What one document's backend needs from its engine and host. */
-export interface Options<C extends Cells.Cell> {
+export interface Options<C extends Cells.Cell, S extends Cells.Session<C>> {
   readonly kind: string;
   readonly syntax: {
     readonly language: string;
@@ -105,12 +105,10 @@ export interface Options<C extends Cells.Cell> {
   readonly parse: (code: string) => C;
   readonly graph: Omit<Graph.Options, "spool">;
   readonly refine?: Cells.Spec<C>["refine"];
-  readonly launch: Cells.Spec<C>["launch"];
+  readonly launch: Cells.Spec<C, S>["launch"];
   readonly fingerprint: (code: string) => string;
-  /** Whether sessions try cells, as `Engine.reversible` says. */
-  readonly reversible: boolean;
-  /** Whether sessions find inputs, as `Engine.solves` says. */
-  readonly solves: boolean;
+  readonly trials?: Cells.Spec<C, S>["trials"];
+  readonly solve?: Cells.Spec<C, S>["solve"];
   readonly onCellChange: "autorun" | "lazy";
   readonly save?: Backend.Backend["save"];
   /** Where import and export forms reach values another engine owns. */
@@ -141,7 +139,9 @@ const refused = (message: string): Cells.Result => ({
 });
 
 /** Builds the backend of one document. */
-export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
+export const make = <C extends Cells.Cell, S extends Cells.Session<C>>(
+  options: Options<C, S>,
+): Backend.Make =>
   Effect.fnUntraced(function* (ctx) {
     const scope = yield* Scope.Scope;
     const report = (event: Backend.Event) => Effect.runSync(ctx.report(event));
@@ -222,7 +222,10 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
       }
     };
     /** The runtime that started last, or null once it ended. */
-    let current: Runtime<C> | null = null;
+    let current: Runtime<C, S> | null = null;
+    /** How the runtime tries cells, once its session is there and when it can. */
+    const trialsOf = ({ session }: Runtime<C, S>) =>
+      session === null ? undefined : options.trials?.(session);
     /** The token of the run accepted last. */
     let token = 0;
     /** The latest revision of the document that a run or an analysis came with. */
@@ -260,7 +263,7 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
       );
 
     /** Takes back what a trial did, or stops one that still runs. */
-    const giveUp = (runtime: Runtime<C>, trial: Trial): Effect.Effect<void> =>
+    const giveUp = (runtime: Runtime<C, S>, trial: Trial): Effect.Effect<void> =>
       Effect.suspend(() => {
         if (runtime.trial !== trial) {
           return Effect.void;
@@ -278,11 +281,11 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
         }
 
         return Effect.andThen(
-          runtime.session?.trials?.undo ?? Effect.void,
+          trialsOf(runtime)?.undo ?? Effect.void,
           settle(runtime, trial),
         );
       });
-    const settle = (runtime: Runtime<C>, trial: Trial) =>
+    const settle = (runtime: Runtime<C, S>, trial: Trial) =>
       Effect.sync(() => {
         if (runtime.trial === trial) {
           runtime.trial = null;
@@ -291,7 +294,7 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
       });
     /** Waits until no trial holds the namespace, for a while, and then ends the one that does. */
     const free = (
-      runtime: Runtime<C>,
+      runtime: Runtime<C, S>,
       who: keyof typeof courtesy = "change",
     ): Effect.Effect<void> =>
       Effect.suspend(() => {
@@ -309,7 +312,7 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
       });
 
     /** Removes `names` from the namespace of a runtime's session, if one runs. */
-    const forget = (runtime: Runtime<C>, names: ReadonlyArray<string>) =>
+    const forget = (runtime: Runtime<C, S>, names: ReadonlyArray<string>) =>
       names.length === 0
         ? Effect.void
         : Effect.andThen(
@@ -324,7 +327,7 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
      * Ends a runtime at once, with the run it works on, and answers the effect that
      * closes its launch and session.
      */
-    const end = (runtime: Runtime<C>) => {
+    const end = (runtime: Runtime<C, S>) => {
       const { launching, scope: opened } = runtime;
 
       if (current === runtime) {
@@ -360,7 +363,7 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
       );
 
     /** What the session of `runtime` reports, until the runtime ends. */
-    const handlers = (runtime: Runtime<C>) => {
+    const handlers = (runtime: Runtime<C, S>) => {
       const lose = (event: Backend.Event) => {
         if (current === runtime) {
           forkDetach(end(runtime));
@@ -387,7 +390,7 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
 
     /** Drops the live values that `leaves` picks, so no client can change them. */
     const retire = (
-      { id: runtimeId, live }: Runtime<C>,
+      { id: runtimeId, live }: Runtime<C, S>,
       leaves: (value: Live<C>, name: string) => boolean,
     ) => {
       for (const [name, value] of live) {
@@ -403,7 +406,7 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
      * no longer defines them.
      */
     const prune = (
-      runtime: Runtime<C>,
+      runtime: Runtime<C, S>,
       document: Document.State,
       graph?: Graph.Graph<C>,
     ) =>
@@ -437,7 +440,7 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
 
     /** The JSON a live cell binds: what its binding holds, or else what its code says. */
     const liveText = (
-      { live }: Runtime<C>,
+      { live }: Runtime<C, S>,
       form: Extract<Graph.Form, { kind: "live" }>,
     ) => {
       const held = live.get(form.name);
@@ -461,7 +464,7 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
       cell: C,
       form: Exclude<Graph.Form, { kind: "live" }>,
       executionId: Protocol.ExecutionId,
-      { runtime, token }: Work<C>,
+      { runtime, token }: Work<C, S>,
     ) {
       const spool = options.spool;
       const running = runtime.session;
@@ -542,7 +545,7 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
 
     /** Puts the value of `live` where the namespace holds `name`, and says so. */
     const assign = Effect.fnUntraced(function* (
-      runtime: Runtime<C>,
+      runtime: Runtime<C, S>,
       name: string,
       { binding: { value }, cell }: Live<C>,
     ) {
@@ -570,7 +573,7 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
       cell: Document.Cell,
       executionId: Protocol.ExecutionId,
       graph: Graph.Graph<C>,
-      work: Work<C>,
+      work: Work<C, S>,
       trial: Trial | null,
     ) {
       const { runtime, token } = work;
@@ -659,7 +662,7 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
                   output: Results.attach(result.output, {
                     parts: result.parts,
                     inputs:
-                      running?.solve === undefined
+                      options.solve === undefined
                         ? []
                         : leading(runtime, graph, cell.id),
                   }),
@@ -703,7 +706,7 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
      * null when it does not lead there or passes through another engine.
      */
     const between = (
-      { live }: Runtime<C>,
+      { live }: Runtime<C, S>,
       graph: Graph.Graph<C>,
       name: string,
       cellId: string,
@@ -733,7 +736,7 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
     };
 
     /** The live numbers that lead to what `cellId` shows. */
-    const leading = (runtime: Runtime<C>, graph: Graph.Graph<C>, cellId: string) =>
+    const leading = (runtime: Runtime<C, S>, graph: Graph.Graph<C>, cellId: string) =>
       [...runtime.live].flatMap(([name, { binding }]) =>
         binding.control.kind === "number" &&
         between(runtime, graph, name, cellId) !== null
@@ -742,12 +745,12 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
       );
 
     /** The JSON of the live values that the code of a cell declares. */
-    const livesOf = (runtime: Runtime<C>, { lives = [] }: C) =>
+    const livesOf = (runtime: Runtime<C, S>, { lives = [] }: C) =>
       new Map(lives.map((live) => [live.name, liveText(runtime, live)] as const));
 
     /** An execution of a document's cell as the session takes it. */
     const executionOf = (
-      { results }: Runtime<C>,
+      { results }: Runtime<C, S>,
       graph: Graph.Graph<C>,
       cell: Document.Cell,
       own: Pick<Cells.Execution<C>, "executionId" | "token" | "live">,
@@ -769,7 +772,7 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
 
     /** The trial that did what `run` is about to do, or null once there is none. */
     const takeOver = Effect.fnUntraced(function* (
-      runtime: Runtime<C>,
+      runtime: Runtime<C, S>,
       run: Pick<Backend.CellRun, "document" | "cellIds">,
       graph: Graph.Graph<C>,
     ) {
@@ -789,7 +792,7 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
       const kept =
         same &&
         (yield* (
-          runtime.session?.trials?.keep(
+          trialsOf(runtime)?.keep(
             partsOf(run.document),
             cells.map(({ id }) => id),
           ) ?? Effect.succeed(false)
@@ -805,7 +808,10 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
       return trial;
     });
 
-    const runCells = Effect.fnUntraced(function* (run: Backend.CellRun, work: Work<C>) {
+    const runCells = Effect.fnUntraced(function* (
+      run: Backend.CellRun,
+      work: Work<C, S>,
+    ) {
       const { runtime } = work;
       const { results } = runtime;
 
@@ -915,7 +921,7 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
 
     /** Tries a cell of `document`, which fits as far as the engine can tell without it. */
     const attempt = Effect.fnUntraced(function* (
-      runtime: Runtime<C>,
+      runtime: Runtime<C, S>,
       trials: Cells.Trials<C>,
       { document, cellId }: Backend.Rehearsal,
       graph: Graph.Graph<C>,
@@ -1033,7 +1039,7 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
       const graph = analyze(document, yield* readTogether(document));
       const refused = yield* refusal(rehearsal, graph);
       const runtime = current;
-      const trials = runtime?.session?.trials;
+      const trials = runtime === null ? undefined : trialsOf(runtime);
 
       if (refused !== null) {
         return refused;
@@ -1111,7 +1117,8 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
       }
       if (
         runtime === null ||
-        !session?.solve ||
+        options.solve === undefined ||
+        !session ||
         only === undefined ||
         held === undefined ||
         !inputs.includes(only) ||
@@ -1134,7 +1141,7 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
         return refuse("outdated", "This result is out of date. Run its cell again");
       }
       asking = ++token;
-      const solved = yield* session.solve({
+      const solved = yield* options.solve(session, {
         executionId: Ids.execution(),
         token: asking,
         patience,
@@ -1199,7 +1206,10 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
       }
     });
 
-    const execute = Effect.fnUntraced(function* (run: Backend.CodeRun, work: Work<C>) {
+    const execute = Effect.fnUntraced(function* (
+      run: Backend.CodeRun,
+      work: Work<C, S>,
+    ) {
       const { runtime } = work;
       const { results } = runtime;
       const executionId = Ids.execution();
@@ -1291,7 +1301,7 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
     /** Hands a run to the runner under a token of its own. */
     const accept = (
       runId: Protocol.RunId,
-      work: (work: Work<C>) => Effect.Effect<Runner.Outcome>,
+      work: (work: Work<C, S>) => Effect.Effect<Runner.Outcome>,
     ) =>
       Effect.suspend(() => {
         const own = ++token;
@@ -1329,7 +1339,7 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
     );
 
     /** Starts the session of `runtime` and reports it running, unless it ends first. */
-    const launch = (runtime: Runtime<C>, graph: Graph.Graph<C>) =>
+    const launch = (runtime: Runtime<C, S>, graph: Graph.Graph<C>) =>
       Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
           const opened = yield* Scope.make();
@@ -1380,7 +1390,7 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
      * The notebook declines a run for a document an edit has replaced meanwhile, and the
      * edit runs nothing, so the readers are then found in the document it left.
      */
-    const rerun = (runtime: Runtime<C>, name: string): Effect.Effect<void> =>
+    const rerun = (runtime: Runtime<C, S>, name: string): Effect.Effect<void> =>
       Effect.suspend(() => {
         const document = ctx.currentDocument?.() ?? committed;
         const graph = analyze(document);
@@ -1409,8 +1419,8 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
       prepare: () => Effect.void,
       start: (runtimeId) =>
         Effect.suspend(() => {
-          const live: Runtime<C>["live"] = new Map();
-          const runtime: Runtime<C> = {
+          const live: Runtime<C, S>["live"] = new Map();
+          const runtime: Runtime<C, S> = {
             id: runtimeId,
             results: new Graph.Results(),
             live,
@@ -1512,8 +1522,8 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
           ),
         ),
       runCells: (run) => accept(run.runId, (work) => runCells(run, work)),
-      rehearse: options.reversible ? rehearse : undefined,
-      solve: options.solves
+      rehearse: options.trials === undefined ? undefined : rehearse,
+      solve: options.solve
         ? (question) =>
             runner.whenIdle(
               // A question that is dropped ends in the worker before anything else runs.

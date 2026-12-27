@@ -212,7 +212,7 @@ it.live("keeps what a new cell bound when its run came before its analysis", () 
       engine,
       {
         comment: "#",
-        parse: () => ({ defs: ["x"], reads: [], error: null, form: null }),
+        parse: (): Cells.Cell => ({ defs: ["x"], reads: [], error: null, form: null }),
         launch: () =>
           Effect.succeed({
             ...session,

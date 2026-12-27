@@ -7,12 +7,12 @@
  * The run of the code that was tried takes the trial over when it would do the same, and
  * otherwise evaluates the cell again.
  *
- * @covers packages/@mori-core/src/internal/cells.ts#free 345b1e76a625b05a
- * @covers packages/@mori-core/src/internal/cells.ts#giveUp ccf3668f1a1a55e6
- * @covers packages/@mori-core/src/internal/cells.ts#takeOver 27134f28925f1d37
- * @covers packages/@mori-core/src/internal/cells.ts#attempt 090f0362fc149d9a
- * @covers packages/@mori-core/src/internal/cells.ts#rehearse d5f2726fb97f234f
- * @covers packages/@mori-core/src/internal/cells.ts#assign 784a236c501af7ba
+ * @covers packages/@mori-core/src/internal/cells.ts#free dc6e5ded86a92e4b
+ * @covers packages/@mori-core/src/internal/cells.ts#giveUp 2f5daaa58987f67a
+ * @covers packages/@mori-core/src/internal/cells.ts#takeOver aca2835a45c9395a
+ * @covers packages/@mori-core/src/internal/cells.ts#attempt 3d0bdda7dfaefb2c
+ * @covers packages/@mori-core/src/internal/cells.ts#rehearse c22383f3d47d29f9
+ * @covers packages/@mori-core/src/internal/cells.ts#assign fb1fedb39b43d573
  * @bounds one cell that reads one slider, two moves of it, two trials
  * @omits how the session tries a cell, which `WorkerTrial` checks, and what a client reads meanwhile, which waits as a move of the slider does
  * @mutation assignsDuringTrial movedValueStays the wait in `assign`, so a trial that is taken back takes the slider's value with it
