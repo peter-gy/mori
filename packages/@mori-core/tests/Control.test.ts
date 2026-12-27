@@ -1611,9 +1611,11 @@ group("no deadlock across the host, notebook and coordinator locks", () => {
       if (instance === undefined) {
         return yield* Effect.die(new Error("The mock backend was not created"));
       }
-      const twice = [cell("a", "show 1"), cell("a", "show 2")];
 
-      yield* instance.report(Backend.Event.DocumentChanged({ cells: twice }));
+      yield* instance.report(
+        // @ts-expect-error SAFETY: a report without its record, as untyped code can make.
+        Backend.Event.Segment({}),
+      );
       yield* host.run({
         key: null,
         notebookId: n1,

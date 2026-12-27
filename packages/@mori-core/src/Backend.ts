@@ -73,7 +73,8 @@ export interface PlannedExecution {
 }
 
 /**
- * What a backend reports about its runtimes, runs, and document.
+ * What a backend reports about its runtimes and runs. The cells belong to the host, so no
+ * report changes them.
  *
  * Runtime reports name the runtime they concern, so a report about a runtime the
  * notebook has replaced is ignored. Reports about unknown executions are ignored too.
@@ -271,16 +272,6 @@ export type Event = Data.TaggedEnum<{
     readonly runId: Protocol.RunId;
     readonly outcome: "succeeded" | "failed" | "cancelled";
     readonly message?: string | null | undefined;
-  };
-  /**
-   * The store changed outside the host, so the document takes this content.
-   *
-   * With `saved`, the content is also the revision the store holds.
-   */
-  DocumentChanged: {
-    readonly cells: ReadonlyArray<Protocol.CellInput>;
-    readonly appConfig?: Readonly<Record<string, Protocol.Json>> | undefined;
-    readonly saved?: boolean | undefined;
   };
 }>;
 

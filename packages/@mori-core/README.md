@@ -161,9 +161,8 @@ effect when it adopts the content, and only then may the store build the next sa
 it. When the document changed during the save, the notebook keeps its edits, the save
 fails with `PreconditionFailedProblem`, and the next save asks again.
 
-A backend reports `DocumentChanged` when the store changes outside the host, and
-`VariableUpdated` when a value changes without a run, which outdates the results
-that read it.
+A backend reports `VariableUpdated` when a value changes without a run, which outdates
+the results that read it.
 
 A command that throws, dies, or fails ends its runtime `failed`, naming the
 command. The notebook publishes an input `answered` once `replyInput` returns, and a
