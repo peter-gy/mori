@@ -1870,5 +1870,5 @@ stdin probe and a bearer-only submission that must fail it.
   could run in a fork of the source database notebook and transfer only the result.
 - Should independent segments run concurrently? The spec allows several running executions
   in one run.
-- Trevor's note in #11252 sketches a per-run execution policy. A `policy` member on run
+- Should a client choose the execution policy of a run? A `policy` member on run
   requests would let a client choose `autorun` or `lazy` per composite run.
