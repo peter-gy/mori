@@ -52,6 +52,7 @@ PROGRAMS: dict[str, dict[str, str | None]] = {
         ),
         "long": 'const long = "x".repeat(20000);\nlong',
         "binding": "const rate = mori.live(0.5, { min: 0, max: 1, step: 0.1 });",
+        "reader": "const twice = rate * 2;",
     },
     "lua": {
         "value": "local price = 17",
@@ -67,6 +68,7 @@ PROGRAMS: dict[str, dict[str, str | None]] = {
         ),
         "long": 'local long = string.rep("x", 20000)\nlong',
         "binding": "local rate = mori.live(0.5, { min = 0, max = 1, step = 0.1 })",
+        "reader": "local twice = rate * 2",
     },
     "cpp": {
         "value": "auto price = 17;",
@@ -84,6 +86,7 @@ PROGRAMS: dict[str, dict[str, str | None]] = {
         ),
         "long": "auto text = string(20000, 'x');\ntext",
         "binding": 'auto rate = slider("Rate", 0, 1, 0.5, 0.1);',
+        "reader": "auto twice = rate * 2;",
         "result": 'auto x = slider("X", 0, 100, 20, 1);\nstat("Twice", 2 * x);',
     },
     "sql": {
@@ -121,6 +124,7 @@ PROGRAMS: dict[str, dict[str, str | None]] = {
         "wide": 'wide <- data.frame(n = 1:6, text = strrep("x", 2^20))\nwide',
         "long": 'long <- strrep("x", 20000L)\nlong',
         "binding": "rate <- mori$live(0.5, min = 0, max = 1, step = 0.1)",
+        "reader": "twice <- rate * 2",
     },
 }
 for engine in ("sql", "malloy"):

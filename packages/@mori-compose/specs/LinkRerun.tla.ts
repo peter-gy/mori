@@ -21,7 +21,7 @@
  * @covers packages/@mori-compose/src/Links.ts#make.ask 36dc20c36d693305
  * @covers packages/@mori-compose/src/Links.ts#refresh ee2acf1168daf362
  * @covers packages/@mori-compose/src/Links.ts#upToDate 004d26d94876f556
- * @covers packages/@mori-core/src/Notebook.ts#schedule 31ec4fc05f0ff39a
+ * @covers packages/@mori-core/src/Notebook.ts#schedule 52f5827ebd3a355a
  * @bounds one link, one name, one reader cell, three source revisions, two edits, one cancellation, one failed link run
  * @omits what a read of the source does, which `LinkCommit` checks, and a request that the
  * notebook answers with a run that waits already, which needs a second link: a link asks

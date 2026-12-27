@@ -13,7 +13,7 @@
  * @covers packages/@mori-compose/src/Links.ts#make.read 261872781ca4d29f
  * @covers packages/@mori-compose/src/Coordinator.ts#segment 7a6dacd510702d85
  * @covers packages/@mori-compose/src/Coordinator.ts#evaluate 5d51290de3e67250
- * @covers packages/@mori-compose/src/Results.ts#make 732f5297defbb206
+ * @covers packages/@mori-compose/src/Results.ts#make 695a18ce23bf36d5
  * @bounds one link with one name, two newer source revisions, one reader cell run twice
  * @omits samples of equal bytes, which share a blob the spool pins once per owner, and
  * the samples of links that ended, which `pastOf` filters by the same `read`

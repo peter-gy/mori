@@ -138,12 +138,17 @@ export interface Results {
     value: Value,
     revision?: Protocol.Revision,
   ) => Effect.Effect<void>;
-  /** Advances a bound name to `update`, publishing each update between. */
-  readonly update: (value: Value, update: number) => Effect.Effect<void>;
+  /** Advances a bound name to `update`, publishing each update between for `cause`. */
+  readonly update: (
+    value: Value,
+    update: number,
+    cause?: Backend.Cause,
+  ) => Effect.Effect<void>;
   /** Unbinds `name` while `execution` binds it. */
   readonly unbind: (
     name: string,
     execution: Protocol.ExecutionId,
+    cause?: Backend.Cause,
   ) => Effect.Effect<void>;
 
   /** Files the capture of `name` at a revision, which bridges read. */
@@ -406,7 +411,7 @@ export function make({ report, release }: Options): Results {
           Backend.Event.VariableBound({ executionId: id, ...value, revision }),
         );
       }),
-    update: (value, update) =>
+    update: (value, update, cause) =>
       Effect.gen(function* () {
         for (
           let binding = bindings.get(value.name);
@@ -420,11 +425,11 @@ export function make({ report, release }: Options): Results {
 
           bindings.set(value.name, { ...binding, revision });
           yield* report(
-            Backend.Event.VariableUpdated({ runtimeId: runtime, ...value }),
+            Backend.Event.VariableUpdated({ runtimeId: runtime, ...value, cause }),
           );
         }
       }),
-    unbind: (name, execution) =>
+    unbind: (name, execution, cause) =>
       Effect.suspend(() => {
         if (runtime === null || bindings.get(name)?.execution !== execution) {
           return Effect.void;
@@ -432,7 +437,9 @@ export function make({ report, release }: Options): Results {
 
         bindings.delete(name);
 
-        return report(Backend.Event.VariableUnbound({ runtimeId: runtime, name }));
+        return report(
+          Backend.Event.VariableUnbound({ runtimeId: runtime, name, cause }),
+        );
       }),
     file: (name, revision, digest, ms) => {
       captures.set(keyOf(name, revision), {

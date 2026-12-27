@@ -82,6 +82,7 @@ export interface Engine {
     | ((
         id: string,
         value: Protocol.Json,
+        requestId: string | null,
       ) => Effect.Effect<
         void,
         | Fault
@@ -324,11 +325,11 @@ export const make = (
           )),
       commitBinding:
         commitBinding &&
-        ((id, value) =>
+        ((id, value, requestId) =>
           call(
             "commitBinding",
             { binding_id: id },
-            () => commitBinding(id, value),
+            () => commitBinding(id, value, requestId),
             (
               error,
             ): error is

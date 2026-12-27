@@ -179,10 +179,10 @@ it.live("loads a live value again when a client commits another during its load"
     yield* Effect.repeat(Effect.yieldNow, { times: 20 });
     yield* backend.runCells({ runId: Ids.run(), document, cellIds: [cellId] });
     yield* Deferred.await(loading);
-    yield* commit("gravity", 5);
+    yield* commit("gravity", 5, null);
     yield* Deferred.succeed(release, undefined);
     yield* Effect.repeat(Effect.yieldNow, { until: ended });
-    yield* commit("gravity", 7);
+    yield* commit("gravity", 7, null);
 
     expect(loaded).toEqual(["1", "5"]);
     expect(assigned).toEqual(["7"]);

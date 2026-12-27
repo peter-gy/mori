@@ -15,8 +15,8 @@
  * after it. Everything else the coordinator does here is fair, and so is an analysis,
  * unless the engine hangs.
  *
- * @covers packages/@mori-compose/src/Coordinator.ts#make.rerun 5b88d540e8d2e53e
- * @covers packages/@mori-compose/src/Coordinator.ts#make.backend f776e98fc912f620
+ * @covers packages/@mori-compose/src/Coordinator.ts#make.rerun 7383371bc4a791fe
+ * @covers packages/@mori-compose/src/Coordinator.ts#make.backend 3a382ffb72f2cc7b
  * @covers packages/@mori-compose/src/Coordinator.ts#newest 43c2ecab13ae4ac3
  * @bounds two commits, two edits of which the second undoes the first, one engine that hangs from any step on, an edited document whose analysis fails from any step on, one stop
  * @omits which cells read the value, because a run of all of them stands for each
@@ -26,6 +26,7 @@
  * @mutation comparesContent readersCatchUp a declined run is noticed by the version of the document
  * @mutation forgetsFailed readersCatchUp an analysis that succeeds after a failed one asks for the run
  * @mutation asksTwice oneLooksAtATime a commit finds the fiber that already looks for the readers
+ * @mutation losesRequests commitsFindTheirRun the requests of a declined run are asked for again with it
  * @mutation onlyNewest commitFailsNoReader a reader finds the value that its run read before a commit
  * @module
  */
@@ -36,6 +37,7 @@ const variant = "none" as
   | "comparesContent"
   | "forgetsFailed"
   | "asksTwice"
+  | "losesRequests"
   | "onlyNewest";
 
 // Whether the engine never finishes an analysis, and whether it fails that of the edited
@@ -58,6 +60,11 @@ let readerFailed = false;
 let changed = false;
 let looking = 0;
 let asked = 0;
+// Runtime.requests: the commits, by their value, whose run is still to be asked for, those
+// the fiber asks for now, and those a run was published for.
+let requests: ReadonlyArray<number> = [];
+let asking: ReadonlyArray<number> = [];
+let named: ReadonlyArray<number> = [];
 let step: "none" | "analyzing" | "analyzed" | "asking" = "none";
 // The latest document the notebook itself had analyzed, whose success looks for readers.
 let analyzed = 0;
@@ -106,6 +113,7 @@ export const commits = () => {
   }
   value += 1;
   changed = true;
+  requests = [...requests, value];
   look();
   if (variant === "commitWaits") {
     control = "commit";
@@ -161,6 +169,8 @@ export const finds = () => {
     return;
   }
   changed = false;
+  asking = requests;
+  requests = [];
   step = "asking";
 };
 
@@ -169,7 +179,13 @@ export const asks = () => {
   if (step !== "asking") {
     return;
   }
-  queued ||= asked === document;
+  if (asked === document) {
+    queued = true;
+    named = [...named, ...asking];
+  } else if (variant !== "losesRequests") {
+    requests = [...asking, ...requests];
+  }
+  asking = [];
   if (replaced() && variant !== "asksOnce") {
     changed = true;
   }
@@ -230,6 +246,13 @@ const answered = () => stopping === "answered";
 
 /** @leadsTo answered */
 export const stopAnswers = () => stopping === "asked";
+
+/** Once nothing looks for readers, every commit found the run of its readers by its key. */
+export const commitsFindTheirRun = () =>
+  changed ||
+  looking > 0 ||
+  stopping !== "none" ||
+  [1, 2].every((commit) => commit > value || named.includes(commit));
 
 /** A commit that lands during a run fails none of its cells. */
 export const commitFailsNoReader = () => !readerFailed;

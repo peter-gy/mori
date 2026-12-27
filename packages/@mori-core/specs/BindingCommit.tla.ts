@@ -11,7 +11,7 @@
  * `prepare` and `commitBinding` are copied from the code, because the schemas they check
  * values with import Effect at runtime.
  *
- * @covers packages/@mori-core/src/Notebook.ts#make.handle.commitBinding d2c6772bf34f378f
+ * @covers packages/@mori-core/src/Notebook.ts#make.handle.commitBinding 50917f782c2486a0
  * @covers packages/@mori-core/src/Notebook.ts#make.clearBindings 39833ec5f31df7bd
  * @covers packages/@mori-core/src/Notebook.ts#make.publish 870b10c5f0aa3976
  * @covers packages/@mori-core/src/internal/bindings.ts#prepare eb80defa30f2424b

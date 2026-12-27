@@ -661,13 +661,22 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       );
     });
 
+  /** Publishes `run` under each of `others` as well, whose requests it serves too. */
+  const share = (run: Protocol.Run, others: ReadonlyArray<string>) => {
+    for (const requestId of others) {
+      records.put("run", run, requestId);
+    }
+
+    return { runId: run.id, completed: Effect.asVoid(awaitRun(run.id)) };
+  };
+
   // The engine holds the backend, and every call goes through it.
   const engine = yield* Engine.make(options.backend, {
     notebookId,
     document: options.document,
     awaitUse: Deferred.await(used),
     currentDocument: () => Ref.getUnsafe(document),
-    schedule: (runtimeId, version, cellIds) =>
+    schedule: (runtimeId, version, cellIds, requestIds = []) =>
       locked(
         Effect.gen(function* () {
           const current = yield* Ref.get(document);
@@ -689,19 +698,19 @@ export const make = Effect.fnUntraced(function* (options: Options) {
             const waiting = held === asked ? executions.run(runId) : undefined;
 
             if (waiting !== undefined) {
-              return { runId: waiting.id, completed: Effect.asVoid(awaitRun(runId)) };
+              return share(waiting, requestIds);
             }
           }
           const run = yield* accept(
             state,
             { kind: "runtime" },
             (runId) => ({ kind: "cells", runId, document: current, cellIds }),
-            null,
+            requestIds[0] ?? null,
           );
 
           pending.set(run.id, asked);
 
-          return { runId: run.id, completed: Effect.asVoid(awaitRun(run.id)) };
+          return share(run, requestIds.slice(1));
         }),
       ),
     report: (event) =>
@@ -940,7 +949,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     }
 
     for (const id of applied.removed) {
-      yield* apply(executions.removeCell(id));
+      yield* apply(executions.removeCell(id, requestId));
       records.remove("cell", id, requestId);
     }
 
@@ -1224,6 +1233,14 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     }
   });
 
+  /** The key of the request behind a change, or null when none caused it. */
+  const requestOf = (cause: Backend.Cause | undefined) =>
+    cause === undefined
+      ? null
+      : "runId" in cause
+        ? executions.requestOf(cause.runId)
+        : cause.requestId;
+
   const observe = Effect.fnUntraced(function* (event: Backend.Event) {
     if (state._tag === "Closed") {
       return;
@@ -1337,6 +1354,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
                 event.type,
                 event.preview,
                 event.exemptCell,
+                requestOf(event.cause),
               ),
             );
       case "Advanced":
@@ -1346,10 +1364,10 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       case "VariableUnbound":
         return liveAs(event.runtimeId) === null
           ? undefined
-          : yield* apply(executions.unbind(event.name));
+          : yield* apply(executions.unbind(event.name, requestOf(event.cause)));
       case "BindingRemoved":
         if (liveAs(event.runtimeId) !== null) {
-          records.remove("mori.binding", event.id);
+          records.remove("mori.binding", event.id, requestOf(event.cause));
         }
 
         return;
@@ -1925,7 +1943,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
           const [cell, ...cells] = left.filter((id) => current.cells.has(id));
 
           if (cell !== undefined && state._tag === "Ready") {
-            typed = (yield* acceptCells(state, [cell, ...cells], null)).id;
+            typed = (yield* acceptCells(state, [cell, ...cells], requestId)).id;
           }
         }),
       ),
@@ -2619,7 +2637,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
                   });
                 }
                 const value = structuredClone(commit.value);
-                yield* write(id, structuredClone(value)).pipe(
+                yield* write(id, structuredClone(value), requestId).pipe(
                   Effect.catchTag("@mori/core/Fault", (fault) =>
                     faulted(before.runtime_id, fault).pipe(
                       Effect.andThen(Effect.fail(internal(fault))),
@@ -2793,7 +2811,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
         }
         const preparation = Lifecycle.preparation(state);
         yield* apply(executions.interrupt(null, now()));
-        yield* apply(executions.clear());
+        yield* apply(executions.clear(requestId));
 
         for (const { id } of records.all("attachment")) {
           records.remove("attachment", id);

@@ -464,16 +464,27 @@ export function make(options: Options): Mirror {
       }
     });
 
+  /** The run whose cells the child has yet to finish, which changes what the child holds. */
+  const underWay = (translation: Translation): Backend.Cause | undefined => {
+    const entry = translation.executions
+      .values()
+      .find((held) => held.kind === "cell" && held.exec.state.status !== "completed");
+
+    return entry?.kind === "cell" ? { runId: entry.exec.run } : undefined;
+  };
+
   /**
    * Brings a public binding to the execution and revision a child record names: a
    * record of another execution binds the name anew, at the revision it carried
    * forward when it kept an earlier execution's value, and each later update of the
-   * binding advances it to the child's revision, one public update at a time.
+   * binding advances it to the child's revision, one public update at a time. The update
+   * is the request's the child names, and else that of the run whose cell the child is at.
    */
   const advance = (
     translation: Translation,
     exec: Results.Execution,
     variable: Protocol.Variable,
+    requestId: string | null,
   ) =>
     Effect.gen(function* () {
       const details = {
@@ -499,7 +510,11 @@ export function make(options: Options): Mirror {
         return yield* results.bind(exec, details, held.revision);
       }
 
-      return yield* results.update(details, update);
+      return yield* results.update(
+        details,
+        update,
+        requestId === null ? underWay(translation) : { requestId },
+      );
     });
 
   /** Mirrors an output, console entry, input, or variable of a child execution. */
@@ -616,7 +631,7 @@ export function make(options: Options): Mirror {
             revision: variable.revision,
           });
 
-          return yield* advance(translation, entry.exec, variable);
+          return yield* advance(translation, entry.exec, variable, record.requestId);
         }
       }
     });
@@ -630,7 +645,7 @@ export function make(options: Options): Mirror {
 
       return bound === undefined
         ? Effect.void
-        : results.unbind(bound.name, bound.exec.id);
+        : results.unbind(bound.name, bound.exec.id, underWay(translation));
     });
 
   const forgetExecution = (translation: Translation, id: string) => {

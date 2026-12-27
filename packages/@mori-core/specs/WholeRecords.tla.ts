@@ -26,8 +26,8 @@
  * tables and media before the first execution retires.
  *
  * @covers packages/@mori-core/src/internal/executions.ts#Executions.display c68bb56d74468feb
- * @covers packages/@mori-core/src/internal/executions.ts#Executions.#retire fe6864b0333ff004
- * @covers packages/@mori-core/src/Notebook.ts#make.publishChanged d5129422c93bb1c9
+ * @covers packages/@mori-core/src/internal/executions.ts#Executions.#retire b1d2674a09ccb07b
+ * @covers packages/@mori-core/src/Notebook.ts#make.publishChanged c05f65f5fb15e6f5
  * @covers packages/@mori-clients/src/Session.ts#NotebookSession.#view e2c5f303c07c5c6e
  * @covers packages/@mori-clients/src/internal/records.ts#grouped f37115ed026a4a61
  * @covers packages/@mori-clients/src/Session.ts#describe 43efd5f234613cf7

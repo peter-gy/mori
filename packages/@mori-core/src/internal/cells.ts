@@ -48,6 +48,8 @@ interface Live<C> {
   /** The cell that declares it. */
   readonly cellId: string;
   readonly cell: C;
+  /** The request that committed the current value, or null for one the code gives. */
+  readonly requestId: string | null;
 }
 
 /** Code the session tried, or tries, that no run has taken over. */
@@ -487,35 +489,38 @@ export const make = <
     const retire = (
       { id: runtimeId, live }: Runtime<C, S>,
       leaves: (value: Live<C>, name: string) => boolean,
+      cause?: Backend.Cause,
     ) => {
       for (const [name, value] of live) {
         if (leaves(value, name)) {
           live.delete(name);
-          report(Backend.Event.BindingRemoved({ runtimeId, id: name }));
+          report(Backend.Event.BindingRemoved({ runtimeId, id: name, cause }));
         }
       }
     };
 
     /**
      * Forgets the names and live values whose cell left `document` or, given its `graph`,
-     * no longer defines them.
+     * no longer defines them. `cause` is the run that found them gone.
      */
     const prune = (
       runtime: Runtime<C, S>,
       document: Document.State,
       graph?: Graph.Graph<C>,
+      cause?: Backend.Cause,
     ) =>
       Effect.suspend(() => {
         const gone = runtime.results.prune(document, graph);
 
         for (const name of gone) {
-          report(Backend.Event.VariableUnbound({ runtimeId: runtime.id, name }));
+          report(Backend.Event.VariableUnbound({ runtimeId: runtime.id, name, cause }));
         }
         retire(
           runtime,
           ({ cellId }, name) =>
             !document.cells.has(cellId) ||
             (graph !== undefined && !(graph.cells[cellId]?.defs ?? []).includes(name)),
+          cause,
         );
 
         return forget(runtime, gone);
@@ -618,7 +623,7 @@ export const make = <
     const assign = Effect.fnUntraced(function* (
       runtime: Runtime<C, S>,
       name: string,
-      { binding: { value }, cell }: Live<C>,
+      { binding: { value }, cell, requestId }: Live<C>,
     ) {
       // The namespace changes before the revision does, so a cell that runs in between
       // can look outdated, and none looks current with the earlier value.
@@ -637,6 +642,7 @@ export const make = <
           runtimeId: runtime.id,
           name,
           preview: typeof value === "string" ? value : JSON.stringify(value),
+          cause: { requestId },
         }),
       );
 
@@ -688,7 +694,9 @@ export const make = <
         const late = changed.find(({ read }) => read);
 
         if (late !== undefined && options.onCellChange === "autorun") {
-          forkDetach(rerun(runtime, late.name));
+          forkDetach(
+            rerun(runtime, late.name, runtime.live.get(late.name)?.requestId ?? null),
+          );
         }
       } else if (form.kind === "live") {
         let loaded: string;
@@ -891,7 +899,9 @@ export const make = <
       const graph = analyze(run.document, readings);
       const trial = yield* takeOver(runtime, run, graph);
 
-      yield* prune(runtime, run.document, graph);
+      const cause = { runId: run.runId };
+
+      yield* prune(runtime, run.document, graph, cause);
       const { cells, waiting } = Graph.plan(run, graph, results, options.onCellChange);
       const executions = cells.map((cell) => ({
         id: cell.id === trial?.cellId ? trial.executionId : Ids.execution(),
@@ -920,7 +930,7 @@ export const make = <
           .release(new Set(cells.map((cell) => cell.id)))
           .filter((name) => !made.has(name)),
       );
-      retire(runtime, (_value, name) => rebound.has(name));
+      retire(runtime, (_value, name) => rebound.has(name), cause);
       report(Backend.Event.Planned({ runId: run.runId, executions }));
       const told = yield* stoppable(
         work,
@@ -1319,7 +1329,9 @@ export const make = <
       if (runtime.trial !== null) {
         yield* giveUp(runtime, runtime.trial);
       }
-      yield* prune(runtime, committed);
+      const cause = { runId: run.runId };
+
+      yield* prune(runtime, committed, undefined, cause);
       report(
         Backend.Event.Planned({
           runId: run.runId,
@@ -1377,7 +1389,13 @@ export const make = <
 
       for (const variable of updated) {
         if (results.update(variable.name)) {
-          report(Backend.Event.VariableUpdated({ runtimeId: runtime.id, ...variable }));
+          report(
+            Backend.Event.VariableUpdated({
+              runtimeId: runtime.id,
+              ...variable,
+              cause,
+            }),
+          );
         }
       }
 
@@ -1483,12 +1501,17 @@ export const make = <
       );
 
     /**
-     * Has the notebook run the cells that read `name`, whose value a client changed.
+     * Has the notebook run the cells that read `name`, whose value the request
+     * `requestId` changed.
      *
      * The notebook declines a run for a document an edit has replaced meanwhile, and the
      * edit runs nothing, so the readers are then found in the document it left.
      */
-    const rerun = (runtime: Runtime<C, S>, name: string): Effect.Effect<void> =>
+    const rerun = (
+      runtime: Runtime<C, S>,
+      name: string,
+      requestId: string | null,
+    ): Effect.Effect<void> =>
       Effect.suspend(() => {
         const document = ctx.currentDocument?.() ?? committed;
         const graph = analyze(document);
@@ -1503,11 +1526,16 @@ export const make = <
         return ctx.schedule === undefined || current !== runtime
           ? Effect.void
           : Effect.flatMap(
-              ctx.schedule(runtime.id, document.version, readers),
+              ctx.schedule(
+                runtime.id,
+                document.version,
+                readers,
+                requestId === null ? [] : [requestId],
+              ),
               (scheduled) =>
                 scheduled === null &&
                 ctx.currentDocument?.().version !== document.version
-                  ? rerun(runtime, name)
+                  ? rerun(runtime, name, requestId)
                   : Effect.void,
             );
       });
@@ -1554,6 +1582,7 @@ export const make = <
                   read: form.read,
                   cellId: id,
                   cell: parsed,
+                  requestId: null,
                 });
               }
             }
@@ -1572,7 +1601,7 @@ export const make = <
         }),
       commitBinding:
         abilities.assign &&
-        ((id, value) =>
+        ((id, value, requestId) =>
           Effect.gen(function* () {
             const runtime = current;
             const held = runtime?.live.get(id);
@@ -1589,23 +1618,20 @@ export const make = <
             }
             const { results, session } = runtime;
 
-            runtime.live.set(id, { ...held, binding: { ...held.binding, value } });
+            const live = { ...held, binding: { ...held.binding, value }, requestId };
+
+            runtime.live.set(id, live);
 
             if (session === null || results.revision(id) === undefined) {
               return;
             }
-            if (
-              !(yield* assign(runtime, id, {
-                ...held,
-                binding: { ...held.binding, value },
-              }))
-            ) {
+            if (!(yield* assign(runtime, id, live))) {
               return;
             }
 
             // Under `lazy`, an owner such as a composite host runs the readers itself.
             if (options.onCellChange === "autorun") {
-              yield* rerun(runtime, id);
+              yield* rerun(runtime, id, requestId);
             }
           })),
       syntax: options.syntax,

@@ -41,11 +41,13 @@ Idempotency-Key: adjust-gravity-1
 
 - A client MUST send the runtime id and revision the gesture started from, and MUST reuse its key when it sends the same commit again.
 - The host MUST refuse a value the `control` does not accept, and MUST refuse a commit whose runtime or revision is no longer the binding's.
-- When the engine accepted the value, the host MUST publish the binding with the next revision and the request's key, and MUST answer `200` with that binding. A bound variable of the same name advances its revision too.
+- When the engine accepted the value, the host MUST publish the binding with the next revision and the request's key, and MUST answer `200` with that binding. A bound variable of the same name advances its revision too, under the same key.
 - A commit of the value the binding already holds MUST answer with the binding at its current revision.
 - The host MUST answer a retry with the same key and body with the first answer, also after a newer revision was published. It MUST refuse the key with another body as a `conflict`.
 
-The engine chooses which cells to evaluate again. The host queues them as a run of runtime origin.
+The engine chooses which cells to evaluate again. The host queues them as a run of runtime origin, or leaves them to a run of the same cells that still waits to begin. It MUST publish that run with the commit's key either way, so a waiting run appears once more for each commit that joins it. A run keeps the key of the request that queued it on its later events and its executions, and `depends_on` says which revision each of them read.
+
+A client finds the run of its commit by the first `run` event with its key. A commit causes no run when no cell reads the value, when the host leaves running to its clients, or when the cell that declares the value is running and binds the new one itself.
 
 | Status | Problem                 | Condition                                                                                                                  |
 | ------ | ----------------------- | -------------------------------------------------------------------------------------------------------------------------- |
