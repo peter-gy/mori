@@ -46,6 +46,7 @@ const run = Effect.fnUntraced(function* (source: string) {
     url: module(source),
     context: {
       cells: new Map(),
+      show: () => undefined,
       console: (_id, stream, text) => {
         told.push(`${stream} ${text}`);
       },
@@ -213,6 +214,7 @@ it.live("continues from the whole copy that a worker saved", () =>
       grace: 5,
       context: {
         cells: new Map(),
+        show: () => undefined,
         console: (_id, _stream, text) => {
           told.push(text);
         },

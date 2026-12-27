@@ -58,9 +58,7 @@ interface Trial {
   readonly code: string;
   /** The JSON of the live values it ran with. */
   readonly live: ReadonlyMap<string, string>;
-  readonly console: Array<
-    Pick<Protocol.ConsoleContent & { kind: "text" }, "stream" | "text">
-  >;
+  readonly console: Array<Protocol.ConsoleContent>;
   /** What it did, or null while it runs. */
   result: Cells.Result | null;
   /** How long that took, in milliseconds. */
@@ -103,11 +101,12 @@ export interface Options<C extends Cells.Cell, S extends Cells.Session<C>> {
   };
   readonly parse: (code: string) => C;
   readonly graph: Omit<Graph.Options, "spool">;
-  readonly refine?: Cells.Spec<C>["refine"];
-  readonly launch: Cells.Spec<C, S>["launch"];
+  /** Opens the document, whose readings and runtimes it answers. */
+  readonly open: Effect.Effect<Cells.Opened<C, S>, Backend.BackendError, Scope.Scope>;
   readonly fingerprint: (code: string) => string;
-  readonly trials?: Cells.Spec<C, S>["trials"];
-  readonly solve?: Cells.Spec<C, S>["solve"];
+  readonly assign?: Cells.Language<C, S>["assign"];
+  readonly trials?: Cells.Language<C, S>["trials"];
+  readonly solve?: Cells.Language<C, S>["solve"];
   readonly onCellChange: "autorun" | "lazy";
   readonly save?: Backend.Backend["save"];
   /** Where import and export forms reach values another engine owns. */
@@ -143,6 +142,7 @@ export const make = <C extends Cells.Cell, S extends Cells.Session<C>>(
 ): Backend.Make =>
   Effect.fnUntraced(function* (ctx) {
     const scope = yield* Scope.Scope;
+    const opened = yield* options.open;
     const report = (event: Backend.Event) => Effect.runSync(ctx.report(event));
     /** The last readings that `refine` gave, each with the code it is of. */
     let refined: ReadonlyMap<string, { readonly code: string; readonly cell: C }> =
@@ -163,7 +163,7 @@ export const make = <C extends Cells.Cell, S extends Cells.Session<C>>(
     const analyze = (document: Document.State, readings?: ReadonlyMap<string, C>) =>
       Graph.analyze(
         document,
-        options.refine === undefined
+        opened.refine === undefined
           ? options.parse
           : new Map(
               [...document.cells.values()].flatMap((cell) => {
@@ -174,7 +174,7 @@ export const make = <C extends Cells.Cell, S extends Cells.Session<C>>(
             ),
         { ...options.graph, spool: options.spool !== undefined },
       );
-    /** The cells of a document as an engine takes them when it reads them together. */
+    /** The cells of a document as their own code reads. */
     const partsOf = (document: Document.State): ReadonlyArray<Cells.Part<C>> =>
       [...document.cells.values()].flatMap(({ id, code }) => {
         try {
@@ -183,6 +183,15 @@ export const make = <C extends Cells.Cell, S extends Cells.Session<C>>(
           return [];
         }
       });
+    /** The cells of an analyzed document, as a session hears of a run. */
+    const placed = (
+      document: Document.State,
+      graph: Graph.Graph<C>,
+    ): ReadonlyArray<Cells.Placed<C>> =>
+      partsOf(document).map((part) => ({
+        ...part,
+        parents: graph.cells[part.id]?.parents ?? [],
+      }));
     /** A failed outcome for an error the session reported, or a refused transfer. */
     const thrown = (
       result: Extract<Cells.Result, { status: "failed" }>,
@@ -190,13 +199,16 @@ export const make = <C extends Cells.Cell, S extends Cells.Session<C>>(
     ): Protocol.ExecutionOutcome => ({
       kind: "failed",
       error: {
-        kind,
+        kind: result.kind ?? kind,
         source: options.kind,
         severity: "error",
         message: result.message,
         range: result.range,
         name: result.name ?? "Error",
-        traceback: { mimetype: "text/plain", data: result.traceback },
+        traceback:
+          result.traceback === null
+            ? null
+            : { mimetype: "text/plain", data: result.traceback },
         related: [],
       },
     });
@@ -214,7 +226,7 @@ export const make = <C extends Cells.Cell, S extends Cells.Session<C>>(
       runId: Protocol.RunId,
       cellId: Protocol.CellId | null,
       executionId: Protocol.ExecutionId,
-      { output: media, rows }: Extract<Cells.Result, { status: "succeeded" }>,
+      { output: media = null, rows }: Exclude<Cells.Result, { status: "cancelled" }>,
     ) => {
       if (media !== null || rows !== undefined) {
         report(tables.show({ executionId, runId, cellId, media, rows }));
@@ -240,13 +252,13 @@ export const make = <C extends Cells.Cell, S extends Cells.Session<C>>(
     /** Reads the cells of `document` together, for an engine whose cells need it. */
     const readTogether = (document: Document.State) =>
       Effect.suspend(() => {
-        const read = current?.session?.refine ?? options.refine;
+        const read = current?.session?.refine ?? opened.refine;
 
         return read === undefined ? Effect.succeed(undefined) : read(partsOf(document));
       });
-    /** Reads the cells of a revision together, for every later look at them. */
-    const refine = (document: Document.State): Effect.Effect<void> =>
-      Effect.flatMap(readTogether(document), (readings) =>
+    /** Reads the cells of a revision together, also for every later look at them. */
+    const refine = (document: Document.State) =>
+      Effect.tap(readTogether(document), (readings) =>
         Effect.sync(() => {
           // A reading that took long gives way to the one of a later revision.
           if (readings !== undefined && document.version >= committed.version) {
@@ -349,17 +361,63 @@ export const make = <C extends Cells.Cell, S extends Cells.Session<C>>(
         FiberSet.awaitEmpty(detaching),
       );
 
+    /**
+     * Waits for what a session does for a run, or answers null once the run was asked to
+     * end. A session that cannot stop its work on its own has it interrupted. The work
+     * ends before the session's scope closes, whoever asks first.
+     */
+    const stoppable = <A>(
+      { runtime, signal }: Work<C, S>,
+      work: Effect.Effect<A>,
+    ): Effect.Effect<A | null> =>
+      Effect.suspend(() => {
+        const { session, scope: held } = runtime;
+
+        if (session === null || held === null) {
+          return Effect.succeed(null);
+        }
+        if (session.interrupt !== undefined) {
+          return work;
+        }
+
+        return Effect.flatMap(Effect.forkIn(work, held), (fiber) => {
+          const stop = () => fiber.interruptUnsafe();
+
+          signal.addEventListener("abort", stop, { once: true });
+          if (signal.aborted) {
+            stop();
+          }
+
+          return Effect.flatMap(Fiber.await(fiber), (exit) => {
+            signal.removeEventListener("abort", stop);
+
+            return Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)
+              ? Effect.succeed(null)
+              : exit;
+          });
+        });
+      });
+    /** An execution in the session of a run's runtime. */
+    const inSession = (
+      work: Work<C, S>,
+      evaluate: (session: S) => Effect.Effect<Cells.Done>,
+    ) =>
+      Effect.map(
+        stoppable(
+          work,
+          Effect.suspend(() => {
+            const { session } = work.runtime;
+
+            return session === null ? Effect.succeed(cancelledRun) : evaluate(session);
+          }),
+        ),
+        (done) => done ?? cancelledRun,
+      );
+
     const print = (
       executionId: Protocol.ExecutionId,
-      stream: "stdout" | "stderr",
-      text: string,
-    ) =>
-      report(
-        Backend.Event.ConsoleAppended({
-          executionId,
-          content: { kind: "text", stream, text },
-        }),
-      );
+      content: Protocol.ConsoleContent,
+    ) => report(Backend.Event.ConsoleAppended({ executionId, content }));
 
     /** What the session of `runtime` reports, until the runtime ends. */
     const handlers = (runtime: Runtime<C, S>) => {
@@ -370,16 +428,21 @@ export const make = <C extends Cells.Cell, S extends Cells.Session<C>>(
         }
       };
 
-      return {
-        console: (executionId: string, stream: "stdout" | "stderr", text: string) => {
-          // Nobody knows the execution of a trial until a run takes it over.
-          if (runtime.trial?.executionId === executionId) {
-            runtime.trial.console.push({ stream, text });
+      const append = (executionId: string, content: Protocol.ConsoleContent) => {
+        // Nobody knows the execution of a trial until a run takes it over.
+        if (runtime.trial?.executionId === executionId) {
+          runtime.trial.console.push(content);
 
-            return;
-          }
-          print(Protocol.Schemas.ExecutionId.make(executionId), stream, text);
-        },
+          return;
+        }
+        print(Protocol.Schemas.ExecutionId.make(executionId), content);
+      };
+
+      return {
+        console: (executionId: string, stream: "stdout" | "stderr", text: string) =>
+          append(executionId, { kind: "text", stream, text }),
+        show: (executionId: string, media: Protocol.Media) =>
+          append(executionId, { kind: "media", media }),
         reset: (reason: string) =>
           lose(Backend.Event.Reset({ runtimeId: runtime.id, reason })),
         exit: (reason: string) =>
@@ -455,18 +518,19 @@ export const make = <C extends Cells.Cell, S extends Cells.Session<C>>(
     };
 
     /**
-     * Runs an import or export form: an import binds the JSON its spool holds for the
-     * handle, and an export captures what the session serialized, whose receipt becomes
+     * Runs an import or export form: an import binds what its spool holds for the handle,
+     * and an export captures what the session serialized, whose receipt becomes
      * the execution's output.
      */
     const transfer = Effect.fnUntraced(function* (
       cell: C,
       form: Exclude<Graph.Form, { kind: "live" }>,
       executionId: Protocol.ExecutionId,
-      { runtime, token }: Work<C, S>,
+      work: Work<C, S>,
     ) {
+      const { token } = work;
       const spool = options.spool;
-      const running = runtime.session;
+      const running = work.runtime.session;
 
       if (running === null) {
         return cancelledRun.result;
@@ -485,31 +549,36 @@ export const make = <C extends Cells.Cell, S extends Cells.Session<C>>(
           );
         }
 
-        const text = yield* Effect.result(
-          spool.load({ notebookId: ctx.notebookId, handle: form.handle }),
-        );
+        const request = { notebookId: ctx.notebookId, handle: form.handle };
+        const own = { executionId, token, name: form.name, cell };
+        const { tables: taken } = running;
+
+        if (taken && spool.loadTable && form.handle.endsWith(".arrow")) {
+          const table = yield* Effect.result(
+            spool.loadTable({ ...request, dialect: taken.dialect }),
+          );
+
+          return Result.isFailure(table)
+            ? refused(table.failure.message)
+            : (yield* inSession(work, () => taken.load({ ...own, ...table.success })))
+                .result;
+        }
+        const text = yield* Effect.result(spool.load(request));
 
         if (Result.isFailure(text)) {
           return refused(text.failure.message);
         }
 
-        const { result } = yield* running.load({
-          executionId,
-          token,
-          name: form.name,
-          cell,
-          text: text.success,
-        });
+        const { result } = yield* inSession(work, (session) =>
+          session.load({ ...own, text: text.success }),
+        );
 
         return result;
       }
 
-      const { result } = yield* running.export({
-        executionId,
-        token,
-        name: form.name,
-        limit: spool.limit,
-      });
+      const { result } = yield* inSession(work, (session) =>
+        session.export({ executionId, token, name: form.name, limit: spool.limit }),
+      );
 
       if (result.status !== "succeeded") {
         return result;
@@ -551,7 +620,13 @@ export const make = <C extends Cells.Cell, S extends Cells.Session<C>>(
       // The namespace changes before the revision does, so a cell that runs in between
       // can look outdated, and none looks current with the earlier value.
       yield* free(runtime);
-      yield* runtime.session?.assign(name, JSON.stringify(value), cell) ?? Effect.void;
+      yield* (
+        (runtime.session && options.assign?.(runtime.session))?.(
+          name,
+          JSON.stringify(value),
+          cell,
+        ) ?? Effect.void
+      );
 
       if (!runtime.results.update(name)) {
         return false;
@@ -581,24 +656,23 @@ export const make = <C extends Cells.Cell, S extends Cells.Session<C>>(
       const refs = graph.cells[cell.id]?.refs ?? [];
       const dependsOn = results.inputs(refs);
       const { form } = parsed;
-      const running = runtime.session;
       let result: Cells.Result;
       let changed: ReadonlyArray<Graph.Declared> = [];
 
-      if (running === null) {
-        result = cancelledRun.result;
-      } else if (form === null) {
+      if (form === null) {
         const lives = parsed.lives ?? [];
         const held = trial?.live ?? livesOf(runtime, parsed);
 
         if (trial?.result) {
           ({ result } = trial);
-          for (const { stream, text } of trial.console) {
-            print(executionId, stream, text);
+          for (const content of trial.console) {
+            print(executionId, content);
           }
         } else {
-          ({ result } = yield* running.run(
-            executionOf(runtime, graph, cell, { executionId, token, live: held }),
+          ({ result } = yield* inSession(work, (session) =>
+            session.run(
+              executionOf(runtime, graph, cell, { executionId, token, live: held }),
+            ),
           ));
         }
         // A client can commit another value while the code runs, which no name holds yet.
@@ -623,13 +697,11 @@ export const make = <C extends Cells.Cell, S extends Cells.Session<C>>(
         // and the binding, and a commit after it assigns the bound name.
         do {
           loaded = liveText(runtime, form);
-          ({ result } = yield* running.load({
-            executionId,
-            token,
-            name: form.name,
-            cell: parsed,
-            text: loaded,
-          }));
+          const text = loaded;
+
+          ({ result } = yield* inSession(work, (session) =>
+            session.load({ executionId, token, name: form.name, cell: parsed, text }),
+          ));
         } while (result.status === "succeeded" && liveText(runtime, form) !== loaded);
       } else {
         result = yield* transfer(parsed, form, executionId, work);
@@ -671,6 +743,7 @@ export const make = <C extends Cells.Cell, S extends Cells.Session<C>>(
           break;
         }
         case "failed":
+          display(work.runId, cell.id, executionId, result);
           complete(
             cell,
             executionId,
@@ -779,7 +852,7 @@ export const make = <C extends Cells.Cell, S extends Cells.Session<C>>(
         same &&
         (yield* (
           trialsOf(runtime)?.keep(
-            partsOf(run.document),
+            placed(run.document, graph),
             cells.map(({ id }) => id),
           ) ?? Effect.succeed(false)
         ));
@@ -802,8 +875,12 @@ export const make = <C extends Cells.Cell, S extends Cells.Session<C>>(
       const { results } = runtime;
 
       seen(run.document);
-      yield* refine(run.document);
-      const graph = analyze(run.document);
+      const readings = yield* stoppable(work, refine(run.document));
+
+      if (readings === null) {
+        return "cancelled" as const;
+      }
+      const graph = analyze(run.document, readings);
       const trial = yield* takeOver(runtime, run, graph);
 
       yield* prune(runtime, run.document, graph);
@@ -839,7 +916,7 @@ export const make = <C extends Cells.Cell, S extends Cells.Session<C>>(
       report(Backend.Event.Planned({ runId: run.runId, executions }));
       yield* (
         runtime.session?.plan?.(
-          partsOf(run.document),
+          placed(run.document, graph),
           cells.map(({ id }) => id),
         ) ?? Effect.void
       );
@@ -1262,21 +1339,20 @@ export const make = <C extends Cells.Cell, S extends Cells.Session<C>>(
           ...(parsed.assigned ?? []),
         ]),
       ].filter((name) => results.revision(name) !== undefined);
-      const running = runtime.session;
-      const { result, updated } = running
-        ? yield* running.run({
-            executionId,
-            id: null,
-            token: work.token,
-            code: run.code,
-            cell: parsed,
-            label: "scratch",
-            inputs,
-            outputs: [],
-            track: inputs,
-            live: new Map(),
-          })
-        : cancelledRun;
+      const { result, updated } = yield* inSession(work, (session) =>
+        session.run({
+          executionId,
+          id: null,
+          token: work.token,
+          code: run.code,
+          cell: parsed,
+          label: "scratch",
+          inputs,
+          outputs: [],
+          track: inputs,
+          live: new Map(),
+        }),
+      );
 
       for (const variable of updated) {
         if (results.update(variable.name)) {
@@ -1284,7 +1360,7 @@ export const make = <C extends Cells.Cell, S extends Cells.Session<C>>(
         }
       }
 
-      if (result.status === "succeeded") {
+      if (result.status !== "cancelled") {
         display(run.runId, null, executionId, result);
       }
 
@@ -1343,13 +1419,13 @@ export const make = <C extends Cells.Cell, S extends Cells.Session<C>>(
     const launch = (runtime: Runtime<C, S>, graph: Graph.Graph<C>) =>
       Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
-          const opened = yield* Scope.make();
+          const session = yield* Scope.make();
           const started = yield* Effect.suspend(() =>
-            options.launch({ cells: graph.sources, ...handlers(runtime) }),
-          ).pipe(Scope.provide(opened), restore, Effect.exit);
+            opened.launch({ cells: graph.sources, ...handlers(runtime) }),
+          ).pipe(Scope.provide(session), restore, Effect.exit);
 
           if (current !== runtime) {
-            yield* Scope.close(opened, Exit.void);
+            yield* Scope.close(session, Exit.void);
 
             return;
           }
@@ -1358,7 +1434,7 @@ export const make = <C extends Cells.Cell, S extends Cells.Session<C>>(
             const error = Cause.squash(started.cause);
 
             current = null;
-            yield* Scope.close(opened, Exit.void);
+            yield* Scope.close(session, Exit.void);
 
             if (Cause.hasDies(started.cause)) {
               yield* Effect.logError("mori.runtime.launch_died", started.cause);
@@ -1373,7 +1449,7 @@ export const make = <C extends Cells.Cell, S extends Cells.Session<C>>(
             return;
           }
           runtime.session = started.value;
-          runtime.scope = opened;
+          runtime.scope = session;
           report(
             Backend.Event.Running({
               runtimeId: runtime.id,
@@ -1417,6 +1493,16 @@ export const make = <C extends Cells.Cell, S extends Cells.Session<C>>(
 
     const backend: Backend.Backend = {
       queryRelation: tables.query,
+      exportRelation:
+        opened.exportTable &&
+        ((executionId, revision, selection, destination) =>
+          Effect.suspend(() => {
+            const relation = tables.kept(executionId, revision);
+
+            return relation && opened.exportTable
+              ? Effect.as(opened.exportTable(relation, selection, destination), true)
+              : Effect.succeed(false);
+          })),
       prepare: () => Effect.void,
       start: (runtimeId) =>
         Effect.suspend(() => {
@@ -1459,42 +1545,44 @@ export const make = <C extends Cells.Cell, S extends Cells.Session<C>>(
             ),
           );
         }),
-      commitBinding: (id, value) =>
-        Effect.gen(function* () {
-          const runtime = current;
-          const held = runtime?.live.get(id);
+      commitBinding:
+        options.assign &&
+        ((id, value) =>
+          Effect.gen(function* () {
+            const runtime = current;
+            const held = runtime?.live.get(id);
 
-          if (runtime === null || held === undefined) {
-            return yield* new Protocol.Problems.NotFoundProblem({
-              detail: `The runtime has no live value ${id}`,
-            });
-          }
-          if (!Bindings.accepts(held.binding.control, value)) {
-            return yield* new Protocol.Problems.InvalidRequestProblem({
-              detail: `The live value ${id} does not accept this value`,
-            });
-          }
-          const { results, session } = runtime;
+            if (runtime === null || held === undefined) {
+              return yield* new Protocol.Problems.NotFoundProblem({
+                detail: `The runtime has no live value ${id}`,
+              });
+            }
+            if (!Bindings.accepts(held.binding.control, value)) {
+              return yield* new Protocol.Problems.InvalidRequestProblem({
+                detail: `The live value ${id} does not accept this value`,
+              });
+            }
+            const { results, session } = runtime;
 
-          runtime.live.set(id, { ...held, binding: { ...held.binding, value } });
+            runtime.live.set(id, { ...held, binding: { ...held.binding, value } });
 
-          if (session === null || results.revision(id) === undefined) {
-            return;
-          }
-          if (
-            !(yield* assign(runtime, id, {
-              ...held,
-              binding: { ...held.binding, value },
-            }))
-          ) {
-            return;
-          }
+            if (session === null || results.revision(id) === undefined) {
+              return;
+            }
+            if (
+              !(yield* assign(runtime, id, {
+                ...held,
+                binding: { ...held.binding, value },
+              }))
+            ) {
+              return;
+            }
 
-          // Under `lazy`, an owner such as a composite host runs the readers itself.
-          if (options.onCellChange === "autorun") {
-            yield* rerun(runtime, id);
-          }
-        }),
+            // Under `lazy`, an owner such as a composite host runs the readers itself.
+            if (options.onCellChange === "autorun") {
+              yield* rerun(runtime, id);
+            }
+          })),
       syntax: options.syntax,
       readValue: (name, revision, accept) =>
         Effect.andThen(

@@ -15,18 +15,20 @@
  *
  * @module
  */
+import * as CellFile from "@mori/core/CellFile";
 import * as Cells from "@mori/core/Cells";
 import * as Analysis from "./Analysis.ts";
 import { engine } from "./index.ts";
 import * as Session from "./internal/session.ts";
 
 /** What is particular to Lua. */
-export const spec: Cells.Spec<Analysis.Cell> = {
-  comment: "--",
+export const spec: Cells.Spec<Analysis.Cell, Cells.Live<Analysis.Cell>> = {
+  formats: [CellFile.make("--")],
   parse: Analysis.parseCell,
   describe: Analysis.describe,
   provided: (name) => Analysis.provided.has(name),
   launch: Session.launch,
+  assign: (session) => session.assign,
   forms: {
     // Lua's standard library and helpers keep their names, so a Python `import math`
     // leaves `math` in Lua cells as Lua's own.

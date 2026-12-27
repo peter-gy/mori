@@ -14,10 +14,10 @@
  * it deleted the reader, the reader that came back is another cell, which shows no result
  * of a run that was accepted before.
  *
- * @covers packages/@mori-core/src/internal/cells.ts#backend.commitBinding cbf0fae13b682a96
- * @covers packages/@mori-core/src/internal/cells.ts#assign fb1fedb39b43d573
+ * @covers packages/@mori-core/src/internal/cells.ts#backend.commitBinding 52ef15ff7dafe46b
+ * @covers packages/@mori-core/src/internal/cells.ts#assign 7c7d5b0a1c1036da
  * @covers packages/@mori-core/src/internal/cells.ts#rerun 80110eff0a34bc17
- * @covers packages/@mori-core/src/internal/cells.ts#evaluate 22671f363aae5931
+ * @covers packages/@mori-core/src/internal/cells.ts#evaluate 2867e2d1ef208746
  * @covers packages/@mori-core/src/Notebook.ts#reserve 37c568c37ba661b3
  * @covers packages/@mori-core/src/Notebook.ts#schedule 31ec4fc05f0ff39a
  * @bounds one live value with one reader, two commits, one edit that changes another cell or deletes the reader, its undo, one rerun of the live cell

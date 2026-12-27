@@ -7,6 +7,7 @@ import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
 import { expect, it } from "@effect/vitest";
 import * as Session from "@mori/clients/Session";
+import * as CellFile from "@mori/core/CellFile";
 import * as Cells from "@mori/core/Cells";
 import type * as Engine from "@mori/core/Engine";
 import * as Host from "@mori/core/Host";
@@ -69,7 +70,7 @@ function parse(code: string): Cells.Cell {
 
 /** A runtime's namespace of numbers, which each execution reads and binds. */
 const launch = () =>
-  Effect.sync((): Cells.Session<Cells.Cell> => {
+  Effect.sync((): Cells.Live<Cells.Cell> => {
     const values = new Map<string, number>();
     const bind = (name: string, value: number): Cells.Done => {
       values.set(name, value);
@@ -132,9 +133,10 @@ const sums: Engine.Engine = {
 };
 
 const implementation = Cells.implement(sums, {
-  comment: "#",
+  formats: [CellFile.make("#")],
   parse,
   launch,
+  assign: (session) => session.assign,
   forms: {
     accepts: (name) => /^[a-z]\w*$/.test(name),
     load: (name, handle) => `${name} = mori.load(${JSON.stringify(handle)})`,

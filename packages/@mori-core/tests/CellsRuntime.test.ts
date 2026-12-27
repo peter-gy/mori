@@ -5,6 +5,7 @@
 import { describe as group, expect, it } from "@effect/vitest";
 import type * as Bindings from "@mori/protocol/Bindings";
 import { Deferred, Effect, Fiber, Stream } from "effect";
+import * as CellFile from "../src/CellFile.ts";
 import * as Cells from "../src/Cells.ts";
 import type * as Engine from "../src/Engine.ts";
 import * as Host from "../src/Host.ts";
@@ -88,7 +89,7 @@ interface Script {
 }
 
 /** A session of words, which can take a cell back. */
-interface Session extends Cells.Session<Cells.Cell> {
+interface Session extends Cells.Live<Cells.Cell> {
   readonly trials: Cells.Trials<Cells.Cell>;
 }
 
@@ -99,7 +100,7 @@ const setup = Effect.fnUntraced(function* (
   /** Each execution as `session label reads`, once it ended. */
   const ran: Array<string> = [];
   const launches: Array<Cells.Launch<Cells.Cell>> = [];
-  const launch: Cells.Spec<Cells.Cell, Session>["launch"] = (context) =>
+  const launch: Cells.Opened<Cells.Cell, Session>["launch"] = (context) =>
     Effect.gen(function* () {
       const session = launches.push(context);
 
@@ -172,9 +173,10 @@ const setup = Effect.fnUntraced(function* (
   const backend = Cells.backend(
     engine,
     {
-      comment: "#",
+      formats: [CellFile.make("#")],
       parse,
       launch,
+      assign: (held: Session) => held.assign,
       trials: script.trying && ((held: Session) => held.trials),
       forms: { accepts: () => false, load: () => "", export: () => "" },
     },
