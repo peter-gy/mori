@@ -170,8 +170,6 @@ const offered = (
 const describe = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
 
-const now = () => Protocol.Schemas.Timestamp.make(new Date().toISOString());
-
 const infoOf = (run: Pick<RunState, "analysis">, cell: string) =>
   run.analysis?.info.get(cell);
 
@@ -387,41 +385,6 @@ export const make =
       const publishSegment = (run: RunState, segment: Segment) =>
         report(Backend.Event.Segment({ segment: Run.record(run, segment) }));
 
-      /** Starts a queued segment. */
-      const begin = (run: RunState, segment: Segment) =>
-        Effect.suspend(() => {
-          if (segment.state.status !== "queued") {
-            return Effect.void;
-          }
-
-          segment.state = { status: "running", started_at: now() };
-
-          return publishSegment(run, segment);
-        });
-
-      /** Completes a segment once. One that never started was cut short. */
-      const complete = (
-        run: RunState,
-        segment: Segment,
-        outcome = Run.outcomeOf(segment),
-      ) =>
-        Effect.suspend(() => {
-          const { state } = segment;
-
-          if (state.status === "completed") {
-            return Effect.void;
-          }
-
-          segment.state = {
-            status: "completed",
-            started_at: state.status === "running" ? state.started_at : null,
-            completed_at: now(),
-            outcome: state.status === "running" ? outcome : { kind: "cancelled" },
-          };
-
-          return publishSegment(run, segment);
-        });
-
       // ---- attempts ------------------------------------------------------
 
       /** Ends an attempt, which lets its run go on and unstages its blobs. */
@@ -472,18 +435,6 @@ export const make =
 
           // What a cancelled run left ends cancelled with it.
           return (run.fenced ? Effect.void : settle(run, true)).pipe(
-            Effect.andThen(
-              Effect.forEach(
-                run.segments,
-                (segment) =>
-                  complete(
-                    run,
-                    segment,
-                    message === undefined ? undefined : { kind: "failed", message },
-                  ),
-                { discard: true },
-              ),
-            ),
             Effect.andThen(
               report(Backend.Event.RunDone({ runId: run.id, outcome, message })),
             ),
@@ -1386,7 +1337,9 @@ export const make =
                 }
               }
 
-              yield* publishSegment(run, record);
+              if (record.inputs.size > 0) {
+                yield* publishSegment(run, record);
+              }
 
               return { _tag: "Admitted", attempt } as const;
             }),
@@ -1469,14 +1422,12 @@ export const make =
         yield* finish(run, "failed", describe(Cause.squash(cause)));
       });
 
-      /** Runs one step of a plan, which its segment's record follows. */
+      /** Runs one step of a plan. */
       const work = Effect.fnUntraced(function* (
         run: RunState,
         step: Plan.Step,
         record: Segment,
       ) {
-        yield* begin(run, record);
-
         if (step.engine === "md") {
           for (const exec of yield* locked(gate(run, step.cells))) {
             // The start reads the fence in the same step, so a cancelled run starts
@@ -1515,7 +1466,6 @@ export const make =
         }
 
         yield* locked(settle(run));
-        yield* complete(run, record);
       });
 
       /** What a plan needs to know of the values that `current` holds. */
@@ -1570,7 +1520,6 @@ export const make =
               id: Ids.make("seg"),
               engine: step.engine,
               executions: step.cells.flatMap((cell) => run.executions.get(cell) ?? []),
-              state: { status: "queued" },
               inputs: new Map(),
             }));
 

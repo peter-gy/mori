@@ -12,7 +12,6 @@ import {
   NotebookId,
   Revision,
   RunId,
-  RunOutcome,
   Timestamp,
 } from "@marimo-team/host-protocol/Schemas";
 import { Schema } from "effect";
@@ -240,58 +239,12 @@ export const Transfer = Schema.Struct({
   identifier: "MoriTransfer",
 });
 
-const SegmentQueued = Schema.Struct({
-  status: Schema.Literal("queued").annotateKey({
-    description: "The segment waits for the ones before it.",
-  }),
-}).annotate({
-  description: "A segment whose run has not reached it.",
-  identifier: "MoriSegmentQueued",
-});
-
-const SegmentRunning = Schema.Struct({
-  status: Schema.Literal("running").annotateKey({
-    description: "The segment's engine works on it.",
-  }),
-  started_at: Timestamp.annotateKey({ description: "When the segment began." }),
-}).annotate({
-  description: "A segment its engine works on.",
-  identifier: "MoriSegmentRunning",
-});
-
-const SegmentCompleted = Schema.Struct({
-  status: Schema.Literal("completed").annotateKey({
-    description: "The segment ended and never changes its state again.",
-  }),
-  started_at: Schema.NullOr(Timestamp).annotateKey({
-    description: "When the segment began. Null if its run ended before it did.",
-  }),
-  completed_at: Timestamp.annotateKey({ description: "When the segment ended." }),
-  outcome: RunOutcome.annotateKey({
-    description:
-      "How the segment ended, by the rules of a run's outcome applied to its own executions. A segment its run never reached is `cancelled`.",
-  }),
-}).annotate({
-  description: "A segment that ended.",
-  identifier: "MoriSegmentCompleted",
-});
-
-/** Where a segment is in its lifecycle, tagged on `status` like a run's state. */
-export const SegmentState = Schema.Union([
-  SegmentQueued,
-  SegmentRunning,
-  SegmentCompleted,
-]).annotate({
-  description:
-    "Where a segment is in its lifecycle, tagged on `status`. A segment is `queued` once its run is planned, `running` while its engine works on it, and `completed` for good once it ended with its `outcome`.",
-  identifier: "MoriSegmentState",
-});
-
 /**
  * One stretch of a composite run's plan that a single engine evaluated.
  *
  * Engine segments run as one child run on a private engine notebook. Link cells and
- * Markdown cells form segments the composite evaluates itself, with no child run.
+ * Markdown cells form segments the composite evaluates itself, with no child run. How far
+ * a segment is and how it ended follow from its executions.
  */
 export const Segment = Schema.Struct({
   id: Schema.String.annotateKey({
@@ -304,9 +257,6 @@ export const Segment = Schema.Struct({
   }),
   execution_ids: Schema.Array(ExecutionId).annotateKey({
     description: "The public executions the segment evaluates, in plan order.",
-  }),
-  state: SegmentState.annotateKey({
-    description: "Where the segment is in its lifecycle.",
   }),
   inputs: Schema.Array(Transfer).annotateKey({
     description: "Each value the segment read from another engine or a link.",

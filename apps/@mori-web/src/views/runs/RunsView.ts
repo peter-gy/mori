@@ -13,8 +13,9 @@
  * composite host. A run's bars are placed on its own time axis, so the order the
  * runtime chose and how long each cell took read side by side. Bars of running
  * executions grow while the run is active. A composite host reports each step of a
- * run's plan as a segment, so its lanes show which engine evaluated which cells, the
- * values each engine received from another, and how long each step took.
+ * run's plan as a segment, so its lanes show which engine evaluated which cells and the
+ * values each engine received from another. How long a step took and how it ended follow
+ * from its executions.
  *
  * A host keeps one result per cell, so a later execution of a cell removes its lane
  * from earlier runs. Each run counts the results it still holds, and a completed run
@@ -102,16 +103,18 @@ const segmentStatus = ({ state }: Snapshot.Segment): SegmentStatus => {
   if (state.status !== "completed") {
     return { tone: state.status, status: state.status };
   }
-  if (state.startedAt === null) {
-    return { tone: "unexecuted", status: "not reached" };
-  }
   switch (state.outcome) {
     case "succeeded":
       return { tone: "current", status: "settled" };
     case "failed":
       return { tone: "failed", status: "failed" };
     case "cancelled":
-      return { tone: "unexecuted", status: "cancelled" };
+      return {
+        tone: "unexecuted",
+        status: state.startedAt === null ? "not reached" : "cancelled",
+      };
+    case null:
+      return { tone: "unexecuted", status: "replaced" };
   }
 };
 

@@ -333,7 +333,6 @@ const play = Effect.fnUntraced(function* (
                 run_id: run,
                 engine: "js",
                 execution_ids: [],
-                state: { status: "queued" },
                 inputs: [],
               },
             }),

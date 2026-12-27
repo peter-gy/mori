@@ -82,20 +82,27 @@ stays. A sample deeper than the host's limit MUST be refused the same way.
 ## Segments
 
 `mori.segment` names its run, the engine that evaluates it, its public executions in plan
-order, and the values it read from other engines. Its `state` is tagged on `status` like a
-run's:
+order, and the values it read from other engines. The host MUST publish every segment of a
+run once it planned the run, and again when it adds an execution or an input changes.
 
-| `status`    | Fields                                  | When                                 |
-| ----------- | --------------------------------------- | ------------------------------------ |
-| `queued`    |                                         | the run was planned                  |
-| `running`   | `started_at`                            | its engine began to work on it       |
-| `completed` | `started_at`, `completed_at`, `outcome` | its work ended, or its run did first |
+How far a segment is and how it ended follow from the executions it names, so the record
+does not say so. A client derives them:
 
-`outcome` follows the rules of a run's outcome over the segment's own executions. It is
-`cancelled` when an execution was cancelled or never finished, `failed` when one failed, and
-`succeeded` otherwise, skipped executions included. When the runtime failed under a running
-segment, `outcome.message` says why. A segment its run never reached MUST complete
-`cancelled` with a null `started_at`. A completed segment MUST NOT change its state again.
+| A segment is | When of its executions              | Times and outcome                                                                                                                                         |
+| ------------ | ----------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| queued       | none started, and not all completed |                                                                                                                                                           |
+| running      | one started, and not all completed  | It began when the first of them started.                                                                                                                  |
+| completed    | all completed                       | It ended when the last one did, `cancelled` if one was cancelled, or else `failed` if one failed, and `succeeded` otherwise, skipped executions included. |
+
+An execution can complete without having started, with `started_at` null, so a completed
+segment whose executions all did never began. It is `failed` when one of its cells has an
+error in the analysis or its engine could not start, and `cancelled` when the run never
+reached it. The work before the first execution starts, which hands values from one engine
+to the other, is in `inputs`: `capture_ms` and `materialize_ms` say how long each value took.
+
+The host keeps the latest execution of each cell, so a segment of an earlier run can name
+executions that are gone. Each of those completed. A client MUST NOT call such a segment
+succeeded unless its run did, since a missing execution may have failed.
 
 ## Lifetime and reset
 
@@ -120,12 +127,11 @@ a snapshot rebuilds them while the host holds the run, and the host MUST send
 
 ## Tests
 
-The [schema tests](../../tests/Composite.test.ts) decode the stream example and each
-segment state. Against a composite host,
+The [schema tests](../../tests/Composite.test.ts) decode the stream example. Against a composite host,
 [LinkLifecycle](../../../@mori-compose/tests/LinkLifecycle.integration.test.ts) covers edited
 links, retained samples, bounded waits, and the records of a failed runtime,
 [Chains](../../../@mori-compose/tests/Chains.integration.test.ts) covers ancestry, depth, and
 refused samples, and [Segments](../../../@mori-compose/tests/Segments.integration.test.ts)
-covers segment states, outcomes, and removal.
+covers what a segment names, when it is published, and its removal.
 [Composite.test.ts](../../../@mori-view/tests/Composite.test.ts) in `@mori/view` covers the
-comparison a client makes.
+comparison a client makes and what it derives for a segment.

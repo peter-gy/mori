@@ -8,7 +8,7 @@
  *
  * @covers packages/@mori-compose/src/Spool.ts#serial 37e63235230e331a
  * @covers packages/@mori-compose/src/Spool.ts#cancellable 4b01d07debe189a7
- * @covers packages/@mori-compose/src/Coordinator.ts#evaluate 885a954055377b4f
+ * @covers packages/@mori-compose/src/Coordinator.ts#evaluate 047c7362fb94d42a
  * @covers packages/@mori-compose/src/Coordinator.ts#revoke 70ea95be417c58cd
  * @covers packages/@mori-compose/src/Mirror.ts#capture 64d643aa187feaeb
  * @bounds one run with one segment, one turn of another notebook ahead of it

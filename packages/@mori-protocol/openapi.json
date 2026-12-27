@@ -3291,10 +3291,6 @@
             },
             "description": "The public executions the segment evaluates, in plan order."
           },
-          "state": {
-            "$ref": "#/components/schemas/MoriSegmentState",
-            "description": "Where the segment is in its lifecycle."
-          },
           "inputs": {
             "type": "array",
             "items": {
@@ -3308,7 +3304,6 @@
           "run_id",
           "engine",
           "execution_ids",
-          "state",
           "inputs"
         ],
         "description": "One stretch of a composite run's plan that a single engine evaluated."
@@ -3410,163 +3405,6 @@
           "update"
         ],
         "description": "A variable's value at a point in time. Two revisions are equal\nwhen `execution_id` and `update` are equal. Clients compare\nrevisions for equality.\n"
-      },
-      "MoriSegmentState": {
-        "anyOf": [
-          {
-            "$ref": "#/components/schemas/MoriSegmentQueued"
-          },
-          {
-            "$ref": "#/components/schemas/MoriSegmentRunning"
-          },
-          {
-            "$ref": "#/components/schemas/MoriSegmentCompleted"
-          }
-        ],
-        "description": "Where a segment is in its lifecycle, tagged on `status`. A segment is `queued` once its run is planned, `running` while its engine works on it, and `completed` for good once it ended with its `outcome`."
-      },
-      "MoriSegmentCompleted": {
-        "type": "object",
-        "properties": {
-          "status": {
-            "type": "string",
-            "enum": [
-              "completed"
-            ],
-            "description": "The segment ended and never changes its state again."
-          },
-          "started_at": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/Timestamp"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "When the segment began. Null if its run ended before it did."
-          },
-          "completed_at": {
-            "$ref": "#/components/schemas/Timestamp",
-            "description": "When the segment ended."
-          },
-          "outcome": {
-            "$ref": "#/components/schemas/RunOutcome",
-            "description": "How the segment ended, by the rules of a run's outcome applied to its own executions. A segment its run never reached is `cancelled`."
-          }
-        },
-        "required": [
-          "status",
-          "started_at",
-          "completed_at",
-          "outcome"
-        ],
-        "description": "A segment that ended."
-      },
-      "RunOutcome": {
-        "anyOf": [
-          {
-            "$ref": "#/components/schemas/SucceededOutcome"
-          },
-          {
-            "$ref": "#/components/schemas/RunFailedOutcome"
-          },
-          {
-            "$ref": "#/components/schemas/CancelledOutcome"
-          }
-        ],
-        "description": "How a run ended, tagged on `kind`. `succeeded` means its work\nsettled without an execution failing or being cancelled. `failed`\nmeans an execution's code raised or the host could not finish the\ncycle. An execution skipped because of another cell does not fail\nits run. `cancelled` means the cycle was cut short by a cancel,\nan interrupt, or its runtime stopping, even if an earlier execution\nfailed. Execution outcomes retain their individual results.\n"
-      },
-      "CancelledOutcome": {
-        "type": "object",
-        "properties": {
-          "kind": {
-            "type": "string",
-            "enum": [
-              "cancelled"
-            ]
-          }
-        },
-        "required": [
-          "kind"
-        ]
-      },
-      "RunFailedOutcome": {
-        "type": "object",
-        "properties": {
-          "kind": {
-            "type": "string",
-            "enum": [
-              "failed"
-            ]
-          },
-          "message": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Why the host could not finish the cycle, to show people. Null when the run failed because an execution's code raised."
-          }
-        },
-        "required": [
-          "kind",
-          "message"
-        ]
-      },
-      "SucceededOutcome": {
-        "type": "object",
-        "properties": {
-          "kind": {
-            "type": "string",
-            "enum": [
-              "succeeded"
-            ]
-          }
-        },
-        "required": [
-          "kind"
-        ]
-      },
-      "MoriSegmentRunning": {
-        "type": "object",
-        "properties": {
-          "status": {
-            "type": "string",
-            "enum": [
-              "running"
-            ],
-            "description": "The segment's engine works on it."
-          },
-          "started_at": {
-            "$ref": "#/components/schemas/Timestamp",
-            "description": "When the segment began."
-          }
-        },
-        "required": [
-          "status",
-          "started_at"
-        ],
-        "description": "A segment its engine works on."
-      },
-      "MoriSegmentQueued": {
-        "type": "object",
-        "properties": {
-          "status": {
-            "type": "string",
-            "enum": [
-              "queued"
-            ],
-            "description": "The segment waits for the ones before it."
-          }
-        },
-        "required": [
-          "status"
-        ],
-        "description": "A segment whose run has not reached it."
       },
       "MoriLinksEvent": {
         "type": "object",
