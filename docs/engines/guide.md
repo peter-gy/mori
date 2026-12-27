@@ -13,9 +13,13 @@ import type * as Engine from "@mori/core/Engine";
 import * as Value from "@mori/core/Value";
 import { Effect } from "effect";
 
-/** A cell binds a name to a sum of numbers and names, such as `total = price + 3`. */
+/**
+ * A cell binds a name to a sum of numbers and names, such as `total = price + 3`, or to a
+ * number that clients can move, such as `rate = live(3, 0, 10)`.
+ */
 function parse(code: string): Cells.Cell {
   const load = /^(\w+) = mori\.load\((?:null|"([^"]*)")\)$/.exec(code);
+  const live = /^([a-z]\w*) = live\((\d+), (\d+), (\d+)\)$/.exec(code);
   const [name = "", sum = ""] = code.split(" = ");
   const terms = sum.split("+").map((term) => term.trim());
 
@@ -27,6 +31,22 @@ function parse(code: string): Cells.Cell {
       reads: [],
       error: null,
       form: { kind: "load", name: load[1], handle },
+    };
+  }
+  if (live?.[1] !== undefined) {
+    const [, id, value, min, max] = live;
+
+    return {
+      defs: [id],
+      reads: [],
+      error: null,
+      form: {
+        kind: "live",
+        name: id,
+        value: Number(value),
+        control: { kind: "number", min: Number(min), max: Number(max), step: 1 },
+        problem: null,
+      },
     };
   }
   if (!/^[a-z]\w*$/.test(name) || terms.some((term) => !/^(\w+|\d+)$/.test(term))) {
@@ -127,19 +147,21 @@ const implementation = Cells.implement(sums, {
 });
 ```
 
-`Cells.implement` builds a host from what is particular to the language. `parse` reads one cell on its own into the names it defines, the names it reads, the error that keeps it from running, and the import form it is. Core joins those readings into the dependency graph, with `multiple-definitions` and `cycle-dependencies` diagnostics and the order a run follows.
+`Cells.implement` builds a host from what is particular to the language. `parse` reads one cell on its own into the names it defines, the names it reads, the error that keeps it from running, and its form when it is an import or a live value. `provided` tells which names the language itself has, such as its functions, so a cell that reads one refers to no other cell. `isPrivate` tells which names stay in the cell that binds them, by default those that start with `_`. `describe` tells clients the language of a cell and the parameters and SQL in it, for their editors and controls. Core joins those readings into the dependency graph, with `multiple-definitions` and `cycle-dependencies` diagnostics and the order a run follows.
 
 `open` answers `launch`, which starts the session of one runtime. The session holds its namespace. Core plans each run, retires the previous executions of the cells it runs, skips the cells below a failure, and asks the session to evaluate one execution at a time. Closing the scope `launch` runs in stops the session.
 
-The session's side of the work comes with three promises, which `@mori/core/testing/CellsContract` checks against the engine's own cells:
+The session's side of the work comes with three promises:
 
 - Send what an execution prints through `launch`'s `console` while it runs, joined into entries, and everything it printed before its result. `Console.merge` from `@mori/core/Console` joins the output of a process into one entry per 10 milliseconds or 16 KiB, and a `Console.Budget` per execution drops what passes the 1 MiB of text or the 10,000 entries a host keeps. An engine on `Worker.session` writes with `Console.writer` instead, so text arrives while the worker is busy.
 - Answer `cancelled` for an execution that `stops` ended, with the namespace as it was. `stops.all` ends all work under way and `stops.run` the work of one token. When the engine has to end its worker, call `reset`, and report nothing for that runtime afterwards. A session without `stops`, as those of Malloy and Hurl are, has the effect of its work interrupted instead. The effect ends its query or process before it completes, and the session's scope closes after that.
 - Decode what a worker or a process sends with a `Schema`, and end the runtime with `exit` when it does not match.
 
+`CellsContract.suite` from `@mori/core/testing/CellsContract` runs an engine through the stock client with cells you write in its language. It checks which cells a run evaluates, that a value and a table reach a client, that a live value is declared, committed, and withdrawn, and the first two promises for a cell that prints forever. It does not check what a worker sends. It needs cells that bind records and a function, declare a live value, and print, so an engine without those, as Sums is, tests its own cells through `open` from `@mori/core/testing/Served`.
+
 A language whose cells only make sense together, such as one with types, answers `refine` from `open` beside `launch`. It gets all cells of a document with the readings of `parse` and answers better ones, and it may take its time, as Hurl does to ask `hurlfmt` and Malloy to read imported files. A session's `plan` hears which cells a run evaluates before the first of them, with the parents of every cell, so C++ compiles them once and Malloy builds the model of each.
 
-A language whose cells declare live values adds `assign`, which puts a value that a client committed into the runtime's session. Without it, documents offer no commit.
+A cell declares a live value when `parse` answers a `form` of kind `live`: the name, the value the code gives, and the `control` that says which values a client may commit. A `problem` in it says why a declaration is wrong. Core binds the value through the session's `load`, as it does an import, and runs the readers after each commit. `assign` puts the committed value into the session, and without it documents offer no commit. A cell that declares live values among other code lists them in `lives` instead, as C++ does, and its session gets their values with each execution.
 
 `open` runs once for each document, and what it acquires lives until the host lets go of the document. Malloy keeps the tables of its results there, so clients page through them after the runtime ended. It gets the document's place: the directory of the project's documents, the document's path in it, and the `workspace` that a composite host names when the project's files are elsewhere.
 
@@ -147,7 +169,7 @@ A cell whose reading has `manual`, such as `sends a POST request`, changes somet
 
 An engine whose cells reach no files, no network, and no other program sets `contained` in its declaration, as SQL, C++, and Lua do. A composite host then runs them beside the cells of any other engine. Without it, the cells run in document order with those of the other engines that reach outside, as far as the names allow, so a file that one cell writes is there for the next.
 
-A result carries what the engine has to say about it. A table's `rows` are a snapshot in memory, or a `Kept` table that the engine pages itself and that the spec's `exportTable` writes as a file. A failure can name its `kind`, such as `timeout`, and show an `output`, such as the response that an assert refused. `launch`'s `show` adds HTML or another medium to the console. A session with `tables` takes a table of another engine as SQL, where one without gets JSON records.
+A result carries what the engine has to say about it. A table's `rows` are a snapshot in memory, which `fromRecords` and `fromColumns` of `@mori/relations` make, or a `Kept` table that the engine pages itself and that the spec's `exportTable` writes as a file. A failure can name its `kind`, such as `timeout`, and show an `output`, such as the response that an assert refused. `launch`'s `show` adds HTML or another medium to the console. A session with `tables` takes a table of another engine as SQL, where one without gets JSON records.
 
 An engine whose runs can be taken back adds `trials` to its specification, and its cells then run while someone types them. A run is quick, it can be stopped at any moment, and it touches nothing but the values of the document. `trials` takes the runtime's session and answers three functions. `run` evaluates a cell of a document that nobody else has seen, and leaves nothing behind unless the cell succeeds. `keep` then makes what it did count, and `undo` takes it back. The runtime calls nothing else of the session in between. C++ copies its memory before a trial and goes back to the copy.
 
@@ -161,7 +183,7 @@ The declaration carries what clients show without loading the engine: its name, 
 
 ```text
 # @cell price
-price = 4
+price = live(4, 0, 10)
 
 # @cell total
 total = price + 3

@@ -18,9 +18,13 @@ import { Effect, Layer } from "effect";
 import { ComposeHost, Engines } from "../src/index.ts";
 import { document, follow, latest, open, until } from "./host.ts";
 
-/** A cell binds a name to a sum of numbers and names, such as `total = price + 3`. */
+/**
+ * A cell binds a name to a sum of numbers and names, such as `total = price + 3`, or to a
+ * number that clients can move, such as `rate = live(3, 0, 10)`.
+ */
 function parse(code: string): Cells.Cell {
   const load = /^(\w+) = mori\.load\((?:null|"([^"]*)")\)$/.exec(code);
+  const live = /^([a-z]\w*) = live\((\d+), (\d+), (\d+)\)$/.exec(code);
   const [name = "", sum = ""] = code.split(" = ");
   const terms = sum.split("+").map((term) => term.trim());
 
@@ -32,6 +36,22 @@ function parse(code: string): Cells.Cell {
       reads: [],
       error: null,
       form: { kind: "load", name: load[1], handle },
+    };
+  }
+  if (live?.[1] !== undefined) {
+    const [, id, value, min, max] = live;
+
+    return {
+      defs: [id],
+      reads: [],
+      error: null,
+      form: {
+        kind: "live",
+        name: id,
+        value: Number(value),
+        control: { kind: "number", min: Number(min), max: Number(max), step: 1 },
+        problem: null,
+      },
     };
   }
   if (!/^[a-z]\w*$/.test(name) || terms.some((term) => !/^(\w+|\d+)$/.test(term))) {
@@ -167,6 +187,66 @@ it("serves a document of sums through the stock client, writes it back, and reop
     expect(result(await notebook.state(), "total").output?.data).toBe("13");
   } finally {
     await reopened.close();
+  }
+});
+
+it("moves a live number through the engine's own host and through a composite", async () => {
+  const engines = [sums, Engines.js];
+  const alone = await serve(implementation, {
+    "prices.sums":
+      "# @cell price\nprice = live(4, 0, 10)\n\n# @cell total\ntotal = price + 3\n",
+  });
+  const composite = await open(
+    {
+      "prices.mori": document({
+        price: "%%sums\nprice = live(4, 0, 10)",
+        total: "%%js\nconst total = price + 3;",
+      }),
+    },
+    { engines },
+  );
+
+  try {
+    for (const { notebook: book, target } of [
+      { notebook: await alone.notebook("prices.sums"), target: alone },
+      {
+        notebook: await composite.notebook("prices.mori"),
+        target: { url: composite.client.url, token: "compose" },
+      },
+    ]) {
+      const session = new Session.NotebookSession(
+        Session.connect({ url: target.url, token: target.token }).notebook(book.id),
+      );
+      const shows = (total: string) =>
+        session.waitFor(({ variables }) =>
+          variables
+            .values()
+            .some(({ name, preview }) => name === "total" && preview === total),
+        );
+
+      try {
+        await session.ready;
+        await book.start();
+        await book.run("price");
+        await shows("7");
+        const held = session.state.bindings.get("price");
+
+        expect(held).toMatchObject({ value: 4, control: { min: 0, max: 10, step: 1 } });
+        const committed = await session.client.commitBinding("price", {
+          runtime_id: held?.runtime_id ?? "",
+          revision: 0,
+          value: 9,
+        });
+
+        expect(committed).toMatchObject({ ok: true, data: { value: 9 } });
+        await shows("12");
+      } finally {
+        session.close();
+      }
+    }
+  } finally {
+    await alone.close();
+    await composite.close();
   }
 });
 
