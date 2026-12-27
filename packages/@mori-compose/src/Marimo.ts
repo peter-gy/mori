@@ -46,6 +46,8 @@ import {
   Duration,
   Effect,
   Exit,
+  Fiber,
+  Option,
   Schedule,
   Schema,
   Scope,
@@ -361,6 +363,9 @@ const processLost =
   "The Python engine stopped. Run the cell again to start a new Python process.";
 
 const processGone = Effect.fail(new Child.ChildError({ message: processLost }));
+
+/** How long a run may go on after it was cancelled, as long as a cell of any engine. */
+const grace = Duration.seconds(1);
 
 const unavailable = (message: string) =>
   new Child.ChildError({ message: `The python engine is unavailable: ${message}` });
@@ -843,34 +848,68 @@ export const engine = Effect.fnUntraced(function* (options: EngineOptions) {
     /**
      * Cancels a run, done once the stream shows the run as far as the answer did, or once
      * the process has exited.
+     *
+     * marimo sends one signal for a cancellation, and its kernel can miss the one that
+     * comes as the run starts. A run that goes on for {@link grace} is cancelled again.
      */
     const cancel = (runId: string) =>
       Effect.suspend(() => {
         // It watches the stream from before the request, so a run the child completed and
         // removed meanwhile counts.
         const cancellation = { runId, furthest: runs.get(runId) ?? "queued" };
+        const accepted = Deferred.makeUnsafe<void, Child.ChildError>();
 
         cancelling.add(cancellation);
 
-        return Effect.gen(function* () {
-          const answer = yield* send(generation, "runtime.cancel", () =>
-            api.cancel({
-              params: { ...params, runId: Protocol.Schemas.RunId.make(runId) },
-              headers: { idempotencyKey: key() },
-            }),
-          );
+        const asking = Effect.gen(function* () {
+          for (;;) {
+            const answer = yield* send(generation, "runtime.cancel", () =>
+              api.cancel({
+                params: { ...params, runId: Protocol.Schemas.RunId.make(runId) },
+                headers: { idempotencyKey: key() },
+              }),
+            );
 
-          if (!answer.ok) {
-            return;
+            if (!answer.ok) {
+              return;
+            }
+            const run = answer.data;
+
+            yield* until(
+              () => progress[cancellation.furthest] >= progress[run.state.status],
+              `run ${runId} ${run.state.status}`,
+            );
+            Deferred.doneUnsafe(accepted, Exit.void);
+            // A run that is still queued leaves the queue when its cancellation arrives.
+            yield* shown(() => cancellation.furthest !== "queued");
+            const ended = yield* Effect.timeoutOption(
+              shown(() => cancellation.furthest === "completed"),
+              grace,
+            );
+
+            if (Option.isSome(ended)) {
+              return;
+            }
           }
+        }).pipe(
+          Effect.onExit((exit) =>
+            Effect.sync(() => {
+              cancelling.delete(cancellation);
+              if (Exit.isSuccess(exit) || !Cause.hasInterruptsOnly(exit.cause)) {
+                Deferred.doneUnsafe(accepted, exit);
+              }
+            }),
+          ),
+        );
 
-          const run = answer.data;
-
-          yield* until(
-            () => progress[cancellation.furthest] >= progress[run.state.status],
-            `run ${runId} ${run.state.status}`,
-          );
-        }).pipe(Effect.ensuring(Effect.sync(() => cancelling.delete(cancellation))));
+        return Effect.flatMap(Effect.forkIn(asking, generation.scope), (fiber) =>
+          Effect.raceFirst(
+            Deferred.await(accepted),
+            Effect.flatMap(Fiber.await(fiber), () =>
+              Deferred.isDoneUnsafe(accepted) ? Deferred.await(accepted) : processGone,
+            ),
+          ),
+        );
       }).pipe(
         Effect.catch(() =>
           generation.state === "live"
