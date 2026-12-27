@@ -87,8 +87,7 @@ const Mover = Html.component({
     bindings: Schema.Array(Snapshot.Binding),
     /** Whether the page shows the notebook as it is now. */
     ready: Schema.Boolean,
-    /** Whether a run is queued or active, which the next value waits for. */
-    /** The requests whose run is not over, by key. */
+    /** The requests whose run is not over, by key, which the next value waits for. */
     awaited: Schema.Array(Schema.String),
   }),
   model: Schema.Struct({
