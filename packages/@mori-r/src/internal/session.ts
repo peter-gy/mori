@@ -56,7 +56,7 @@ export const launch = (context: Cells.Launch<Analysis.Cell>) =>
     }).pipe(Effect.interruptible),
     (engine) => Effect.promise(() => engine.stop()),
   ).pipe(
-    Effect.map((engine): Cells.Session<Analysis.Cell> => ({
+    Effect.map((engine): Cells.Live<Analysis.Cell> => ({
       version: engine.version,
       run: ({ executionId, token, code, cell, inputs, outputs, track }) =>
         cell.text === null

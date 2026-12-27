@@ -7,6 +7,7 @@ This page builds Sums, an engine whose cells bind a name to a sum, such as `tota
 ## The engine
 
 ```ts
+import * as CellFile from "@mori/core/CellFile";
 import * as Cells from "@mori/core/Cells";
 import type * as Engine from "@mori/core/Engine";
 import * as Value from "@mori/core/Value";
@@ -128,7 +129,7 @@ const sums: Engine.Engine = {
 };
 
 const implementation = Cells.implement(sums, {
-  comment: "#",
+  formats: [CellFile.make("#")],
   parse,
   launch,
   forms: {

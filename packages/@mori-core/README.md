@@ -116,10 +116,12 @@ dependency graph, and the run loop plans and evaluates runs. `Worker` runs a ses
 in a worker thread that a busy cell cannot keep from stopping.
 
 ```ts
+import * as CellFile from "@mori/core/CellFile";
 import * as Cells from "@mori/core/Cells";
 import * as Http from "@mori/core/Http";
 
-const implementation = Cells.implement(engine, { comment: "#", parse, launch, forms });
+const formats = [CellFile.make("#")] as const;
+const implementation = Cells.implement(engine, { formats, parse, launch, forms });
 const app = Http.toWebHandler(implementation.host({ root: "documents" }), {
   token: "secret",
 });

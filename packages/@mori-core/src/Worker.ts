@@ -543,7 +543,7 @@ const done =
   });
 
 /** A session in a worker, with what a worker that saves its namespace can do besides. */
-export interface Session<C extends Cells.Cell> extends Cells.Session<C> {
+export interface Session<C extends Cells.Cell> extends Cells.Live<C> {
   /** Evaluates an execution as a trial, which {@link undo} takes back until it is kept. */
   readonly attempt: Cells.Session<C>["run"];
   /** Keeps what the last trial did, or answers false when there is nothing to keep. */

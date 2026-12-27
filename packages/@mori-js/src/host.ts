@@ -15,6 +15,7 @@
  *
  * @module
  */
+import * as CellFile from "@mori/core/CellFile";
 import * as Cells from "@mori/core/Cells";
 import { engine } from "./index.ts";
 import * as Analysis from "./Analysis.ts";
@@ -24,13 +25,14 @@ const literal = (handle: string | null) =>
   handle === null ? "null" : JSON.stringify(handle);
 
 /** What is particular to JavaScript. */
-export const spec: Cells.Spec<Analysis.Cell> = {
-  comment: "//",
+export const spec: Cells.Spec<Analysis.Cell, Cells.Live<Analysis.Cell>> = {
+  formats: [CellFile.make("//")],
   parse: Analysis.parseCell,
   describe: Analysis.describe,
   provided: Analysis.provided,
   isPrivate: Analysis.isPrivate,
   launch: Session.launch,
+  assign: (session) => session.assign,
   forms: {
     accepts: (name) =>
       !Analysis.isPrivate(name) &&

@@ -1,6 +1,7 @@
 import { expect, it } from "@effect/vitest";
 import { Deferred, Effect } from "effect";
 import type * as Backend from "../src/Backend.ts";
+import * as CellFile from "../src/CellFile.ts";
 import * as Cells from "../src/Cells.ts";
 import * as Document from "../src/Document.ts";
 import type * as Engine from "../src/Engine.ts";
@@ -24,7 +25,6 @@ const session: Cells.Session<Cells.Cell> = {
   run: () => Effect.succeed(nothing),
   load: () => Effect.succeed(nothing),
   export: () => Effect.succeed(nothing),
-  assign: () => Effect.void,
   forget: () => Effect.void,
   read: () => Effect.succeed(null),
 };
@@ -41,7 +41,7 @@ const setup = Effect.fnUntraced(function* (
   const backend = yield* Cells.backend(
     engine,
     {
-      comment: "#",
+      formats: [CellFile.make("#")],
       parse: (): Cells.Cell => ({ defs: [], reads: [], error: null, form: null }),
       launch: (context) =>
         Effect.gen(function* () {
@@ -126,7 +126,7 @@ it.live("loads a live value again when a client commits another during its load"
     const backend = yield* Cells.backend(
       engine,
       {
-        comment: "#",
+        formats: [CellFile.make("#")],
         parse: (): Cells.Cell => ({
           defs: ["gravity"],
           reads: [],
@@ -151,10 +151,10 @@ it.live("loads a live value again when a client commits another during its load"
                   updated: [],
                 };
               }),
-            assign: (_name, text) =>
-              Effect.sync(() => {
-                assigned.push(text);
-              }),
+          }),
+        assign: () => (_name, text) =>
+          Effect.sync(() => {
+            assigned.push(text);
           }),
         forms: { accepts: () => false, load: () => "", export: () => "" },
       },
@@ -211,7 +211,7 @@ it.live("keeps what a new cell bound when its run came before its analysis", () 
     const backend = yield* Cells.backend(
       engine,
       {
-        comment: "#",
+        formats: [CellFile.make("#")],
         parse: (): Cells.Cell => ({ defs: ["x"], reads: [], error: null, form: null }),
         launch: () =>
           Effect.succeed({
@@ -255,5 +255,149 @@ it.live("keeps what a new cell bound when its run came before its analysis", () 
       "Completed",
       "RunDone",
     ]);
+  }).pipe(Effect.scoped),
+);
+
+/** Runs one cell of a session without `interrupt`, and what happened, in order. */
+const single = Effect.fnUntraced(function* (
+  run: (seen: Array<string>) => Effect.Effect<Cells.Done>,
+) {
+  const seen: Array<string> = [];
+  const reports: Array<Backend.Event> = [];
+  const notebookId = Schemas.NotebookId.make("n1");
+  const cellId = Schemas.CellId.make("a");
+  const document = Document.make({ notebookId, cells: [{ id: cellId, code: "" }] });
+  const backend = yield* Cells.backend(
+    engine,
+    {
+      formats: [CellFile.make("#")],
+      parse: (): Cells.Cell => ({ defs: [], reads: [], error: null, form: null }),
+      launch: () =>
+        Effect.as(
+          Effect.addFinalizer(() => Effect.sync(() => seen.push("session closed"))),
+          { ...session, run: () => run(seen) },
+        ),
+      forms: { accepts: () => false, load: () => "", export: () => "" },
+    },
+    { onCellChange: "autorun" },
+  )({
+    notebookId,
+    document,
+    report: (event) =>
+      Effect.sync(() => {
+        reports.push(event);
+        seen.push(event._tag);
+      }),
+  });
+  const runtimeId = Ids.runtime();
+  const runId = Ids.run();
+  const until = (tag: string) =>
+    Effect.repeat(Effect.yieldNow, { until: () => seen.includes(tag), times: 1000 });
+
+  yield* backend.start(runtimeId, undefined);
+  yield* until("Running");
+  yield* backend.runCells({ runId, document, cellIds: [cellId] });
+  yield* until("Started");
+
+  return { backend, runtimeId, runId, seen, reports, until };
+});
+
+/** An execution that ends only when it is interrupted, and takes a while to let go. */
+const endless = (seen: Array<string>) =>
+  Effect.never.pipe(
+    Effect.onInterrupt(() =>
+      Effect.andThen(
+        Effect.repeat(Effect.yieldNow, { times: 20 }),
+        Effect.sync(() => seen.push("let go")),
+      ),
+    ),
+  );
+
+it.live("ends the execution of a session that cannot stop it, before it goes on", () =>
+  Effect.gen(function* () {
+    const { backend, runId, seen, reports, until } = yield* single(endless);
+
+    yield* Effect.repeat(Effect.yieldNow, { times: 20 });
+    yield* backend.cancel(runId);
+    yield* until("RunDone");
+    expect(seen.slice(3)).toEqual(["let go", "Completed", "RunDone"]);
+    expect(reports.at(-1)).toMatchObject({ outcome: "cancelled" });
+  }).pipe(Effect.scoped),
+);
+
+it.live("closes a session once its execution let go of what it used", () =>
+  Effect.gen(function* () {
+    const { backend, runtimeId, seen, until } = yield* single(endless);
+
+    yield* Effect.repeat(Effect.yieldNow, { times: 20 });
+    yield* backend.stop(runtimeId);
+    yield* until("Stopped");
+    expect(seen.indexOf("let go")).toBeGreaterThan(0);
+    expect(seen.indexOf("session closed")).toBeGreaterThan(seen.indexOf("let go"));
+    expect(seen.at(-1)).toBe("Stopped");
+  }).pipe(Effect.scoped),
+);
+
+it.live(
+  "shows what a failed execution shows, and says what kind of failure it was",
+  () =>
+    Effect.gen(function* () {
+      const output = { mimetype: "text/plain", data: "404" };
+      const { reports, until } = yield* single(() =>
+        Effect.succeed({
+          result: {
+            status: "failed",
+            kind: "assert",
+            name: "AssertError",
+            message: "Expected 200",
+            traceback: null,
+            range: null,
+            output,
+          },
+          updated: [],
+        }),
+      );
+
+      yield* until("RunDone");
+      expect(reports.slice(-3)).toMatchObject([
+        { _tag: "OutputDisplayed", media: output },
+        {
+          _tag: "Completed",
+          outcome: { kind: "failed", error: { kind: "assert", traceback: null } },
+        },
+        { _tag: "RunDone", outcome: "failed" },
+      ]);
+    }).pipe(Effect.scoped),
+);
+
+it.live("offers commits and exports only when the engine has a function for them", () =>
+  Effect.gen(function* () {
+    const notebookId = Schemas.NotebookId.make("n1");
+    const context = {
+      notebookId,
+      document: Document.make({ notebookId, cells: [] }),
+      report: () => Effect.void,
+    };
+    const spec = {
+      formats: [CellFile.make("#")],
+      parse: (): Cells.Cell => ({ defs: [], reads: [], error: null, form: null }),
+      forms: { accepts: () => false, load: () => "", export: () => "" },
+    } as const;
+    const opened = { launch: () => Effect.succeed(session) };
+    const run = { onCellChange: "autorun" } as const;
+    const plain = yield* Cells.backend(engine, { ...spec, ...opened }, run)(context);
+    const able = yield* Cells.backend(
+      engine,
+      {
+        ...spec,
+        assign: () => () => Effect.void,
+        open: () => Effect.succeed({ ...opened, exportTable: () => Effect.void }),
+      },
+      run,
+    )(context);
+
+    expect([plain.commitBinding, plain.exportRelation]).toEqual([undefined, undefined]);
+    expect(able.commitBinding).toBeDefined();
+    expect(able.exportRelation).toBeDefined();
   }).pipe(Effect.scoped),
 );

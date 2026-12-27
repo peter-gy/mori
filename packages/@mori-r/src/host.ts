@@ -15,6 +15,7 @@
  *
  * @module
  */
+import * as CellFile from "@mori/core/CellFile";
 import * as Cells from "@mori/core/Cells";
 import * as Analysis from "./Analysis.ts";
 import { engine } from "./index.ts";
@@ -22,13 +23,14 @@ import * as Session from "./internal/session.ts";
 import * as R from "./R.ts";
 
 /** What is particular to R. */
-export const spec: Cells.Spec<Analysis.Cell> = {
-  comment: "#",
+export const spec: Cells.Spec<Analysis.Cell, Cells.Live<Analysis.Cell>> = {
+  formats: [CellFile.make("#")],
   parse: Analysis.parseCell,
   describe: Analysis.describe,
   provided: (name) => Analysis.provided.has(name),
   isPrivate: (name) => name.startsWith(".") || name.startsWith("_"),
   launch: Session.launch,
+  assign: (session) => session.assign,
   forms: {
     // R's prelude and a few base names keep their meaning, so a Lua `local c = ...`
     // leaves `c` in R cells as R's own combine function wherever R reads it.
