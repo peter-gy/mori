@@ -21,9 +21,7 @@ import { StreamRefused } from "@mori/clients/Client";
 import type { Client, NotebookClient, Result as Reply } from "@mori/clients/Client";
 import * as EditPlan from "@mori/clients/Edit";
 import * as Session from "@mori/clients/Session";
-import * as Canvas from "@mori/protocol/Canvas";
 import * as Files from "@mori/protocol/Files";
-import * as Guide from "@mori/protocol/Guide";
 import { Schemas } from "@mori/protocol/Schemas";
 import * as Sql from "@mori/protocol/Sql";
 import { Effect, Layer, Result, Schema } from "effect";
@@ -350,25 +348,12 @@ const create = (client: Client, location: typeof Location.Type) =>
 const sameConfig = Schema.toEquivalence(Schemas.CellConfig);
 const sameSettings = Schema.toEquivalence(Schema.Record(Schema.String, Schema.Json));
 
-/**
- * The app settings that a copy takes over. The other `mori.` keys are what a host noted
- * about the document itself, and no client writes them.
- */
-const settingsOf = ({
-  app_config: settings,
-}: Pick<typeof Schemas.Document.Encoded, "app_config">) =>
-  Object.fromEntries(
-    Object.entries(settings).filter(
-      ([key]) => !key.startsWith("mori.") || key === Canvas.key || key === Guide.key,
-    ),
-  );
-
 const duplicate = Effect.fnUntraced(function* (
   client: Client,
   { notebook, location }: Extract<NotebookAction, { _tag: "Duplicate" }>,
 ) {
   const source = yield* documentOf(client.notebook(notebook));
-  const settings = settingsOf(source.document);
+  const settings = source.document.app_config;
   const cells: Array<typeof Schemas.CellInput.Encoded> = [];
 
   if (source.notebook?.project_id !== location.project) {
@@ -398,7 +383,7 @@ const duplicate = Effect.fnUntraced(function* (
     }
     const initial = yield* documentOf(target);
 
-    const given = settingsOf(initial.document);
+    const given = initial.document.app_config;
 
     if (
       !sameSettings(settings, given) &&
@@ -480,7 +465,7 @@ const duplicate = Effect.fnUntraced(function* (
 
     if (
       !matches ||
-      !sameSettings(settingsOf(copy.document), settings) ||
+      !sameSettings(copy.document.app_config, settings) ||
       (persistent && copy.document.saved_etag !== copy.document.etag)
     ) {
       return yield* refused(

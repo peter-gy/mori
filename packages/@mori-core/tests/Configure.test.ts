@@ -2,6 +2,7 @@ import { describe, expect, it, onTestFinished } from "@effect/vitest";
 import { Effect, Layer, Schema } from "effect";
 import * as Host from "../src/Host.ts";
 import * as Http from "../src/Http.ts";
+import type * as Config from "@mori/protocol/Config";
 import { Schemas } from "../src/Protocol.ts";
 import { cell, project, projectId } from "./fixtures.ts";
 import * as MockBackend from "./MockBackend.ts";
@@ -26,7 +27,7 @@ function serve(permitted?: ReadonlyArray<string>) {
         name: "Conference",
         operations: permitted,
         cells: [cell("a", "let x = 1")],
-        appConfig: { "mori.links": { kept: true }, width: "medium" },
+        appConfig: { "example.kept": { kept: true }, width: "medium" },
         backend,
       });
     }),
@@ -130,7 +131,24 @@ describe("mori.notebook.configure", () => {
     );
     const accepted = Schema.decodeUnknownSync(Accepted)(await response.json());
     expect(accepted.document.app_config.width).toBeUndefined();
-    expect(accepted.document.app_config["mori.links"]).toEqual({ kept: true });
+    expect(accepted.document.app_config["example.kept"]).toEqual({ kept: true });
+  });
+
+  it("sets and removes keys that mori has no meaning for", async () => {
+    const request = serve();
+    const change = async (body: Config.Change) => {
+      const response = await request(
+        "/extensions/mori.notebook/notebooks/n1/app-config",
+        post({ base_etag: "*", ...body }),
+      );
+      return Schema.decodeUnknownSync(Accepted)(await response.json()).document
+        .app_config;
+    };
+
+    expect(await change({ set: { "mori.links": { a: 1 } } })).toMatchObject({
+      "mori.links": { a: 1 },
+    });
+    expect(await change({ remove: ["mori.links"] })).not.toHaveProperty(["mori.links"]);
   });
 
   it("keeps a key set to null", async () => {
@@ -157,19 +175,7 @@ describe("mori.notebook.configure", () => {
     expect(response.status).toBe(400);
   });
 
-  it("refuses to remove a key the host owns", async () => {
-    const request = serve();
-    const response = await request(
-      "/extensions/mori.notebook/notebooks/n1/app-config",
-      post({ base_etag: "*", remove: ["mori.links"] }),
-    );
-    expect(response.status).toBe(403);
-    expect((await documentOf(request)).app_config["mori.links"]).toEqual({
-      kept: true,
-    });
-  });
-
-  it("refuses an invalid canvas and keys the host owns", async () => {
+  it("refuses an invalid canvas", async () => {
     const request = serve();
     const invalid = await request(
       "/extensions/mori.notebook/notebooks/n1/app-config",
@@ -184,15 +190,6 @@ describe("mori.notebook.configure", () => {
       }),
     );
     expect(Schema.decodeUnknownSync(Refused)(await invalid.json()).status).toBe(400);
-
-    const owned = await request(
-      "/extensions/mori.notebook/notebooks/n1/app-config",
-      post({ base_etag: "*", set: { "mori.links": {} } }),
-    );
-    expect(Schema.decodeUnknownSync(Refused)(await owned.json()).status).toBe(403);
-    expect((await documentOf(request)).app_config["mori.links"]).toEqual({
-      kept: true,
-    });
   });
 
   it("answers a retry with the first outcome", async () => {

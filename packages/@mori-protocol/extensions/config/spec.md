@@ -33,12 +33,11 @@ A client that receives `412` SHOULD apply its change to the app config in the pr
 
 ## Keys the host checks
 
-| Key            | Value                                                                                                                 |
-| -------------- | --------------------------------------------------------------------------------------------------------------------- |
-| `mori.canvas`  | A canvas as the [canvas schema](../../config/canvas/spec.md) defines it. Anything else MUST answer `invalid-request`. |
-| `mori.guide`   | Markdown text. Anything else MUST answer `invalid-request`.                                                           |
-| other `mori.*` | Owned by the host, such as the link state in `mori.links`. Setting or removing one MUST answer `forbidden`.           |
+| Key           | Value                                                                                                                 |
+| ------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `mori.canvas` | A canvas as the [canvas schema](../../config/canvas/spec.md) defines it. Anything else MUST answer `invalid-request`. |
+| `mori.guide`  | Markdown text. Anything else MUST answer `invalid-request`.                                                           |
 
-Other keys, such as marimo's `width` or `app_title`, take any JSON value.
+Other keys, such as marimo's `width` or `app_title`, take any JSON value. The app config is part of the document, so a host MUST NOT change it for a run.
 
 The [conformance tests](conformance/test_config.py) hold a host to these requirements.

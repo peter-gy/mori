@@ -15,6 +15,8 @@ import * as Manage from "../src/Manage.ts";
 const projectId = Schemas.ProjectId.make("p1");
 const settings = {
   title: "Trips",
+  // An older host left this one, which is a setting like any other.
+  "mori.links": { link: { host: "sql" } },
   [Canvas.key]: Schema.decodeUnknownSync(Schema.Json)({
     ...Canvas.empty,
     positions: { c1: { x: 40, y: 80 } },
@@ -47,8 +49,7 @@ const setup = (operations: ReadonlyArray<string>) => {
             name: "Trips",
             operations,
             cells: [{ id: Schemas.CellId.make("c1"), code: "1" }],
-            // The host's own note about this document, which a copy goes without.
-            appConfig: { ...settings, "mori.noted": { by: "host" } },
+            appConfig: settings,
             backend,
           });
         }),
@@ -115,7 +116,7 @@ const setup = (operations: ReadonlyArray<string>) => {
 const editing = ["notebook.edit", "notebook.save"];
 
 describe("ManageNotebook", () => {
-  it.live("copies a document with its canvas and its other app settings", () => {
+  it.live("copies a document with its canvas and every other app setting", () => {
     const { copy, settingsOf, layer } = setup([...editing, "mori.notebook.configure"]);
 
     return Effect.gen(function* () {

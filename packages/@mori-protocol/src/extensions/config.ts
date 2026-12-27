@@ -62,7 +62,7 @@ const configure = HttpApiEndpoint.post("configure", "/app-config", {
   .annotate(OpenApi.Summary, "Change the notebook's app config")
   .annotate(
     OpenApi.Description,
-    "Replaces the top-level app config keys in `set` and removes those in `remove` if the app config is still the one `base_etag` names, and publishes the document to every client. A stale etag is `precondition-failed` with the document as it now is. The host checks `mori.canvas` and `mori.guide` against their schemas, and refuses other `mori.` keys, which the host itself owns.",
+    "Replaces the top-level app config keys in `set` and removes those in `remove` if the app config is still the one `base_etag` names, and publishes the document to every client. A stale etag is `precondition-failed` with the document as it now is. The host checks `mori.canvas` and `mori.guide` against their schemas, and writes no key of its own.",
   );
 
 export default defineHostExtension({
