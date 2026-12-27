@@ -150,6 +150,7 @@ describe("the coordinator's preparation", () => {
           {
             engine,
             connection: {
+              operations: [],
               open: () =>
                 Effect.andThen(Deferred.succeed(opening, undefined), Effect.never),
             },
@@ -200,11 +201,13 @@ const scripted = Effect.fnUntraced(function* (
   const reports: Array<Backend.Event> = [];
   /** How many children the engine opened. */
   let opened = 0;
+  /** What the engine's children can do for the composite. */
+  const operations = ["mori.binding.commit", "mori.relation.query"];
   const open = (options: Child.Options) =>
     Effect.suspend(() => Scripted.child(options, engine.forms, calls(++opened)));
   const backend = yield* Coordinator.make({
     languages: new Map([["js", "javascript"]]),
-    engines: [{ engine, connection: { open } }],
+    engines: [{ engine, connection: { operations, open } }],
     spool: yield* Spool.make({ directory }),
     instance: "host-test",
     onCellChange: "autorun",

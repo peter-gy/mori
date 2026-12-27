@@ -205,20 +205,21 @@ const halt = (projection: Projection.Projection, child: Child.Child) =>
   Effect.catch(child.stop, () => projection.retire(child));
 
 /**
- * The optional commands of a composite's backends, from the hosts of its engines. A
- * document can try cells and look for inputs when one of them can.
+ * The optional commands of a composite's backends. A document can do for its cells what
+ * one of its engines can. The composite reads values itself, also those of its links, and
+ * it has no scratch code, which would belong to no engine.
  */
 export const commandsOf = (
   engines: Options["engines"],
-): ReadonlyArray<Backend.Command> => [
-  "replyInput",
-  "queryRelation",
-  "exportRelation",
-  "commitBinding",
-  "readValue",
-  ...(Engines.offers(engines, "mori.cell.try") ? (["rehearse"] as const) : []),
-  ...(Engines.offers(engines, "mori.result.solve") ? (["solve"] as const) : []),
-];
+): ReadonlyArray<Backend.Command> => {
+  const offered = new Set(
+    engines.flatMap(({ connection }) => Engines.operationsOf(connection)),
+  );
+
+  return Backend.commandsFor([...offered.add("mori.value.read")]).filter(
+    (command) => command !== "execute",
+  );
+};
 
 /** Builds the backend of one composite notebook. */
 export const make =
@@ -226,7 +227,6 @@ export const make =
   (ctx) =>
     Effect.gen(function* () {
       const scope = yield* Scope.Scope;
-      const has = commandsOf(options.engines);
       const lock = yield* Semaphore.make(1);
       const locked = <A, E>(effect: Effect.Effect<A, E>) => lock.withPermits(1)(effect);
       const report = ctx.report;
@@ -1959,24 +1959,20 @@ export const make =
             }
             yield* rerun;
           }),
-        rehearse: has.includes("rehearse")
-          ? (rehearsal) =>
-              rehearse(rehearsal).pipe(
-                Effect.scoped,
-                Effect.mapError(
-                  (error) => new Backend.BackendError({ message: error.message }),
-                ),
-              )
-          : undefined,
-        solve: has.includes("solve")
-          ? (question) =>
-              solve(question).pipe(
-                Effect.scoped,
-                Effect.mapError(
-                  (error) => new Backend.BackendError({ message: error.message }),
-                ),
-              )
-          : undefined,
+        rehearse: (rehearsal) =>
+          rehearse(rehearsal).pipe(
+            Effect.scoped,
+            Effect.mapError(
+              (error) => new Backend.BackendError({ message: error.message }),
+            ),
+          ),
+        solve: (question) =>
+          solve(question).pipe(
+            Effect.scoped,
+            Effect.mapError(
+              (error) => new Backend.BackendError({ message: error.message }),
+            ),
+          ),
         syntax: Syntax.make(
           options.languages,
           new Map(options.engines.map(({ engine }) => [engine.kind, engine.describe])),
@@ -2309,5 +2305,5 @@ export const make =
         save: options.save,
       };
 
-      return backend;
+      return Backend.only(backend, commandsOf(options.engines));
     });

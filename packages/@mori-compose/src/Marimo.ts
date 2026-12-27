@@ -1340,6 +1340,7 @@ export const engine = Effect.fnUntraced(function* (options: EngineOptions) {
    * meanwhile. Opening runs nothing of the owner's, so it can begin again.
    */
   const remote: Engines.Remote = {
+    operations: ["input.reply", "mori.value.read"],
     open: Effect.fnUntraced(function* (options) {
       const outer = yield* Scope.Scope;
       let used: Generation | undefined;

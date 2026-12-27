@@ -40,6 +40,8 @@ export interface Embedded {
 
 /** An engine host out of the composite's process, which opens its children itself. */
 export interface Remote {
+  /** The operations its children serve for the composite's cells. */
+  readonly operations: ReadonlyArray<string>;
   /** Opens a child notebook for the lifetime of the scope. */
   readonly open: (
     options: Child.Options,
@@ -49,19 +51,9 @@ export interface Remote {
 /** A launched engine host. */
 export type Connection = Embedded | Remote;
 
-/**
- * Whether one of the launched hosts offers `operation`, so a composite document can for
- * its cells. A host out of the composite's process is stock marimo, which offers nothing
- * that mori adds.
- */
-export const offers = (
-  engines: ReadonlyArray<{ readonly connection: Connection }>,
-  operation: string,
-): boolean =>
-  engines.some(
-    ({ connection }) =>
-      "host" in connection && connection.host.operations.includes(operation),
-  );
+/** The operations a launched engine serves for the composite's cells. */
+export const operationsOf = (connection: Connection): ReadonlyArray<string> =>
+  "host" in connection ? connection.host.operations : connection.operations;
 
 /** How the coordinator writes an engine's import cells. */
 export type Forms = Declared.Forms;

@@ -273,6 +273,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
             ? {
                 engine,
                 connection: {
+                  operations: connection.operations,
                   open: (options) =>
                     Effect.andThen(
                       ctx.awaitUse ?? Effect.void,

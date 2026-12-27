@@ -19,7 +19,7 @@
  * @covers packages/@mori-compose/src/Marimo.ts#engine.spawn 7f8783db3630ea20
  * @covers packages/@mori-compose/src/Marimo.ts#engine.probe fca8e2f04d957905
  * @covers packages/@mori-compose/src/Marimo.ts#engine.live 64cfe8a86ff9098c
- * @covers packages/@mori-compose/src/Marimo.ts#engine.remote 522a01e80305063e
+ * @covers packages/@mori-compose/src/Marimo.ts#engine.remote d71166cbdd6743a6
  * @covers packages/@mori-compose/src/Child.ts#lend 3d73f0327c4d6e40
  * @bounds two processes, two documents that each open and close one child at a time, one interruption, one crash
  * @omits what a child does once it is open, whose document ChildDocument.tla.ts covers and whose runs CompositeRuntime.tla.ts covers

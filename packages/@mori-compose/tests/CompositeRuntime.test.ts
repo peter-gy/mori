@@ -237,6 +237,7 @@ describe("a composite runtime", () => {
             {
               engine: js,
               connection: {
+                operations: [],
                 open: (options) =>
                   Scripted.child(options, js.forms, driven.calls(options.name)),
               },
