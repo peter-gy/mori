@@ -1546,10 +1546,6 @@ export const make = <C extends Cells.Cell, S extends Cells.Session<C>>(
       execute: (run) => accept(run.runId, (work) => execute(run, work)),
       cancel,
       interrupt,
-      replyInput: (inputId) =>
-        Effect.fail(
-          new Protocol.Problems.NotFoundProblem({ detail: `No input ${inputId}` }),
-        ),
       forget: tables.forget,
       analyze: (document) =>
         Effect.suspend(() => {

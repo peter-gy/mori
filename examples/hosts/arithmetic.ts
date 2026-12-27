@@ -12,7 +12,7 @@ import * as Backend from "@mori/core/Backend";
 import type * as Document from "@mori/core/Document";
 import * as Host from "@mori/core/Host";
 import * as Ids from "@mori/core/Ids";
-import { Problems, Schemas } from "@mori/core/Protocol";
+import { Schemas } from "@mori/core/Protocol";
 import type * as Protocol from "@mori/core/Protocol";
 import { Effect, Fiber, Layer } from "effect";
 
@@ -174,8 +174,6 @@ const make: Backend.Make = ({ report }) =>
         }),
       cancel: () => Effect.void,
       interrupt: Effect.void,
-      replyInput: (inputId) =>
-        Effect.fail(new Problems.NotFoundProblem({ detail: `No input ${inputId}` })),
       forget: () => Effect.void,
     };
   });

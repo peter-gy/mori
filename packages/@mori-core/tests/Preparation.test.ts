@@ -588,7 +588,10 @@ group("input replies", () => {
         wrap: (backend) => ({
           ...backend,
           replyInput: (inputId, value) =>
-            Effect.andThen(Effect.sleep(20), backend.replyInput(inputId, value)),
+            Effect.andThen(
+              Effect.sleep(20),
+              backend.replyInput?.(inputId, value) ?? Effect.void,
+            ),
         }),
       });
 

@@ -387,8 +387,17 @@ export interface Spec<C extends Cell, S extends Session<C> = Session<C>> {
   readonly requires?: Engine.Requirement | undefined;
 }
 
-/** The operations an engine built by {@link implement} offers. */
-const operations = Host.operations.filter((operation) => operation !== "notebook.open");
+/** The operations an engine built by {@link implement} offers, from what `spec` can do. */
+const operationsOf = <C extends Cell, S extends Session<C>>(spec: Spec<C, S>) => {
+  const absent = new Set<string>([
+    "notebook.open",
+    "input.reply",
+    ...(spec.trials === undefined ? ["mori.cell.try"] : []),
+    ...(spec.solve === undefined ? ["mori.result.solve"] : []),
+  ]);
+
+  return Host.operations.filter((operation) => !absent.has(operation));
+};
 
 /** The range of a one-based line of `code`, from its first non-blank character. */
 export function lineRange(code: string, line: number | null): Graph.Range | null {
@@ -488,7 +497,10 @@ export function implement<C extends Cell, S extends Session<C>>(
 
   const make = Effect.fnUntraced(function* (options: Engine.Options) {
     const guide = Engine.hostGuide(engine);
-    const host = yield* Host.make({ operations, guides: guide ? [guide] : [] });
+    const host = yield* Host.make({
+      operations: operationsOf(spec),
+      guides: guide ? [guide] : [],
+    });
     const root = yield* Effect.tryPromise({
       try: () => NodeFs.realpath(options.root),
       catch: (cause) =>

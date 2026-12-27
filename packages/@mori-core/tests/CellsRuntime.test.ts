@@ -79,6 +79,8 @@ interface Script {
   readonly assigning?: Effect.Effect<void>;
   /** Has the sessions try cells, each of which waits here until it is let on. */
   readonly trying?: ReturnType<typeof gate>;
+  /** What the notebook permits. Defaults to everything. */
+  readonly operations?: ReadonlyArray<string>;
   /** Waits before the session has closed. */
   readonly closing?: (session: number) => Effect.Effect<void>;
   readonly spool?: Transfer.Spool;
@@ -185,6 +187,7 @@ const setup = Effect.fnUntraced(function* (
     projectId,
     id: Schemas.NotebookId.make(n1),
     name: "Words",
+    ...(script.operations && { operations: script.operations }),
     cells: Object.entries(cells).map(([id, code]) => cell(id, code)),
     backend,
   });
@@ -574,6 +577,38 @@ group("a live value", () => {
 });
 
 group("a trial", () => {
+  it.live.each(["notebook.edit", "runtime.run"])(
+    "is offered only to a client that may do what it does, not without %s",
+    (missing) =>
+      Effect.gen(function* () {
+        const { host, notebook, start, ran } = yield* setup(
+          { price: "price" },
+          {
+            trying: gate(),
+            operations: Host.operations.filter((op) => op !== missing),
+          },
+        );
+
+        yield* start;
+        expect(host.record(n1)?.operations).not.toContain("mori.cell.try");
+        const { cells } = yield* notebook.document;
+        const refused = yield* host
+          .tryCell({
+            key: null,
+            notebookId: n1,
+            body: {
+              id: cellId("price"),
+              base_etag: cells.get("price")?.etag ?? Schemas.Etag.make("gone"),
+              code: "price cost",
+            },
+          })
+          .pipe(Effect.flip);
+
+        expect(refused).toMatchObject({ _tag: "ForbiddenProblem" });
+        expect(ran).toEqual([]);
+      }).pipe(Effect.scoped),
+  );
+
   it.live("gives the runtime back when it ends as it is asked to stop", () =>
     Effect.gen(function* () {
       const trying = gate();
