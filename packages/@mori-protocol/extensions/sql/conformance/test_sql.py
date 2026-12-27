@@ -1,4 +1,4 @@
-"""The catalog, draft previews, Selection SQL, and joins of a SQL host."""
+"""The catalog, draft previews, and joins of a SQL host."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ from uuid import uuid4
 
 import pytest
 from contract import accepted, document_state, objects, problem
-from mori_fixtures import extension_path, metadata, mori_problem, ran, validate
+from mori_fixtures import extension_path, mori_problem, ran, validate
 from test_host import notebook_path, require
 
 
@@ -97,34 +97,6 @@ async def test_preview_refuses_anything_but_one_select(host, scratch, code):
     )
 
     problem(response, 400, "invalid-request")
-
-
-async def test_selection_checks_the_revision_and_keeps_the_notebook(host, scratch, program):
-    require(scratch, "mori.sql.selection")
-    produced = await ran(host, scratch, program("export"))
-    path = notebook_path(scratch)
-    before = document_state(await host.snapshot(path + "/events"))
-    descriptor = metadata(produced["output"]["media"], "mori.relation")
-    route = (
-        extension_path(scratch, "mori.sql")
-        + f"/executions/{produced['execution']['id']}/selection"
-    )
-
-    selected = await host.request(
-        "POST",
-        route,
-        json={"revision": descriptor["revision"], "selection": {"columns": [0]}},
-    )
-    stale = mori_problem(
-        await host.request("POST", route, json={"revision": "stale", "selection": {}}),
-        412,
-        "stale-relation",
-    )
-
-    assert selected.status_code == 200, selected.text
-    validate("MoriSqlSelection", selected.json())
-    assert stale["revision"] == descriptor["revision"]
-    assert document_state(await host.snapshot(path + "/events")) == before
 
 
 def joining_project(catalog):

@@ -47,10 +47,11 @@ export const Column = Schema.Struct({
 });
 export type Column = typeof Column.Type;
 
-/** A file format `mori.relation.export` writes. */
-export const ExportFormat = Schema.Literal("parquet").annotate({
+/** What `mori.relation.export` writes a selection as. */
+export const ExportFormat = Schema.Literals(["parquet", "sql"]).annotate({
   identifier: "MoriRelationExportFormat",
-  description: "A file format `mori.relation.export` writes.",
+  description:
+    "What `mori.relation.export` writes: `parquet` for a file with the rows, and `sql` for the query that selects them from the table's source again.",
 });
 export type ExportFormat = typeof ExportFormat.Type;
 
@@ -234,8 +235,11 @@ export const ExportSelection = Schema.Struct({ ...ordering, ...selection }).anno
 });
 export type ExportSelection = typeof ExportSelection.Type;
 
-/** The media type for a completed Parquet file. */
-export const parquetMediaType = "application/vnd.apache.parquet";
+/** The media type of each export. */
+export const exportMediaTypes = {
+  parquet: "application/vnd.apache.parquet",
+  sql: "application/sql",
+} as const satisfies Record<ExportFormat, string>;
 
 const encoding = Schema.optionalKey(
   Schema.Literal("json").annotateKey({
@@ -421,7 +425,7 @@ export const QueryRequest = Schema.Struct({
   description: "A query of one immutable table.",
 });
 
-/** The body of `mori.relation.export`: a selection of one relation revision as Parquet. */
+/** The body of `mori.relation.export`: a selection of one relation revision, and its format. */
 export const ExportRequest = Schema.Struct({
   revision: Revision.annotateKey({
     description: "The `revision` of the table's descriptor.",
@@ -460,9 +464,12 @@ const exportRelation = HttpApiEndpoint.post(
   {
     params: P.execution,
     payload: ExportRequest,
-    success: HttpApiSchema.StreamUint8Array({ contentType: parquetMediaType }),
+    success: HttpApiSchema.StreamUint8Array({
+      contentType: [exportMediaTypes.parquet, exportMediaTypes.sql],
+    }),
     error: [
       ...Problems.Common.members,
+      Problems.ConflictProblem,
       Problems.UnsupportedOperationProblem,
       StaleRelationProblem,
     ],
@@ -475,7 +482,7 @@ const exportRelation = HttpApiEndpoint.post(
   )
   .annotate(
     OpenApi.Description,
-    "Send the relation revision and the desired selection, for a table whose descriptor lists the format in `export`. A successful response streams a completed Parquet file with its Content-Length. A table whose engine cannot export it returns 501.",
+    "Send the relation revision and the desired selection, for a table whose descriptor lists the format in `export`. A successful response streams the whole Parquet file or the text of the query, with its Content-Length. A query covers every row of the source, also past the end of a truncated table. A format the descriptor does not list returns 501, and a query that would not select these rows any more returns 409 with the reason.",
   );
 
 export default defineHostExtension({

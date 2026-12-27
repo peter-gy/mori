@@ -235,8 +235,6 @@ export const onNotebook = (client: NotebookClient) => ({
     read(client.querySqlCatalog(query)),
   "mori.sql.preview": (code: string) =>
     ask((signal) => client.previewSqlDraft(code, { signal })),
-  "mori.sql.selection": (...input: Parameters<NotebookClient["sqlSelectionQuery"]>) =>
-    read(client.sqlSelectionQuery(...input)),
 });
 
 /** Every operation on a host, by id. */

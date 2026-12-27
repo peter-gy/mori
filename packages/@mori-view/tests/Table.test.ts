@@ -67,7 +67,12 @@ it("uses a retained descriptor only for the displayed execution and advertised o
     revision: Relations.Revision.make("previous-table"),
     columns,
     rows: 300,
-    source: { kind: "host", execution: "previous", revision: "previous-table" },
+    source: {
+      kind: "host",
+      execution: "previous",
+      revision: "previous-table",
+      exports: [],
+    },
   });
   assert.isNull(Table.source(visible, []));
   const truncated = {
@@ -139,14 +144,16 @@ it("offers Parquet only for a table whose descriptor lists it", () => {
     kind: "host",
     execution: "mixed",
     revision: "t1",
+    exports: [],
   });
   assert.deepEqual(
-    Table.source(shown({ ...descriptor, export: ["parquet"] }), operations)?.source,
-    { kind: "host", execution: "mixed", revision: "t1", parquet: true },
+    Table.source(shown({ ...descriptor, export: ["parquet", "sql"] }), operations)
+      ?.source,
+    { kind: "host", execution: "mixed", revision: "t1", exports: ["parquet", "sql"] },
   );
-  assert.notProperty(
+  assert.deepEqual(
     Table.source(shown({ ...descriptor, export: ["parquet"] }), tableActions)?.source,
-    "parquet",
+    { kind: "host", execution: "mixed", revision: "t1", exports: [] },
   );
 });
 
@@ -243,7 +250,7 @@ const exportArgs = {
     kind: "host",
     execution: "previous",
     revision: "previous-table",
-    parquet: true,
+    exports: ["parquet"],
   },
   columns,
   query: { kind: "page", offset: 10, limit: 10, columns: [1], search: "large" },
@@ -310,7 +317,10 @@ it("aborts the save file if a Parquet response ends early", async () => {
     const request = new Request(input, init);
     requested(new URL(request.url).pathname, await request.json());
     return new Response(Uint8Array.of(1, 2, 3), {
-      headers: { "content-type": Relations.parquetMediaType, "content-length": "20" },
+      headers: {
+        "content-type": Relations.exportMediaTypes.parquet,
+        "content-length": "20",
+      },
     });
   });
   try {
@@ -351,7 +361,7 @@ it("cancels the Parquet response and discards the save file", async () => {
         }),
         {
           headers: {
-            "content-type": Relations.parquetMediaType,
+            "content-type": Relations.exportMediaTypes.parquet,
             "content-length": "20",
           },
         },

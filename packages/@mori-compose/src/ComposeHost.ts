@@ -44,7 +44,6 @@ import * as Http from "@mori/core/Http";
 import * as Ids from "@mori/core/Ids";
 import * as Guides from "./Guide.ts";
 import * as Protocol from "@mori/core/Protocol";
-import { Features } from "@mori/sql/host";
 import type { Duration } from "effect";
 import { Effect, Layer, Predicate, Schema } from "effect";
 import type { Grant } from "./Sources.ts";
@@ -226,11 +225,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     ),
   );
   const host = yield* Host.make({
-    operations: [
-      ...Host.operationsOf(Coordinator.commandsOf(engines)),
-      "mori.sql.selection",
-    ],
-    features: [Features.sql],
+    operations: Host.operationsOf(Coordinator.commandsOf(engines)),
     guides: [Guides.guide(running), ...running.map((engine) => engine.guide)],
   });
   // Composite notebooks link each other through the host's own API, served in process

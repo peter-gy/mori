@@ -730,7 +730,13 @@ describe.each([
 
       let exported = false;
       const exporting = Effect.runPromise(
-        backend.exportRelation(first.executionId, first.revision, {}, "unused"),
+        backend.exportRelation(
+          first.executionId,
+          first.revision,
+          "parquet",
+          {},
+          "unused",
+        ),
       ).then((written) => {
         exported = true;
         return written;

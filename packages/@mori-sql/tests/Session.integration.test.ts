@@ -449,20 +449,18 @@ it("reports nothing against generated selection SQL, which plain SQLite runs wit
         Schema.Struct({ revision: Schema.String }),
       )(Relations.detach(media ?? null).descriptor);
       const response = await fetch(
-        `${s.url}/extensions/mori.sql/notebooks/${s.handle.id}/executions/${execution?.id}/selection`,
+        `${s.url}/extensions/mori.relation/notebooks/${s.handle.id}/executions/${execution?.id}/export`,
         {
           method: "POST",
           headers: {
             authorization: "Bearer local-sql",
             "content-type": "application/json",
           },
-          body: JSON.stringify({ revision, selection }),
+          body: JSON.stringify({ revision, format: "sql", selection }),
         },
       );
       expect(response.status).toBe(200);
-      return Schema.decodeUnknownSync(
-        Schema.Struct({ kind: Schema.Literal("sql"), sql: Schema.String }),
-      )(await response.json()).sql;
+      return response.text();
     };
 
     const filtered = await generate({

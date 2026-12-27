@@ -112,35 +112,39 @@ export function make({ engine, executions, live, settled }: Options): Reads {
       );
     },
 
-    exportRelation: (executionId, revision, selection, destination) => {
-      const write = engine.exportRelation;
-      if (!write) {
-        return Effect.fail(
-          new Problems.UnsupportedOperationProblem({
-            detail: "This engine cannot export retained tables",
-          }),
-        );
-      }
-      return relation<
+    exportRelation: (executionId, revision, format, selection, destination) =>
+      relation<
         true,
         | Problems.InvalidRequestProblem
         | Problems.InternalProblem
         | Problems.UnsupportedOperationProblem
-      >(executionId, revision, (retained) =>
-        isSelection(selection) && Relations.admits(retained.columns.length, selection)
-          ? write(executionId, revision, selection, destination).pipe(
-              Effect.map((written) => (written ? true : null)),
-              Effect.catchTag("@mori/core/Fault", (fault) =>
-                Effect.fail(internal(fault)),
-              ),
-            )
-          : Effect.fail(
-              new Problems.InvalidRequestProblem({
-                detail: "Expected an export selection with valid column ordinals",
-              }),
-            ),
-      ).pipe(Effect.asVoid);
-    },
+        | Problems.ConflictProblem
+      >(executionId, revision, (retained) => {
+        const write = engine.exportRelation;
+
+        if (write === undefined || retained.export?.includes(format) !== true) {
+          return Effect.fail(
+            new Problems.UnsupportedOperationProblem({
+              detail: `This table cannot be exported as ${format}`,
+            }),
+          );
+        }
+        if (
+          !isSelection(selection) ||
+          !Relations.admits(retained.columns.length, selection)
+        ) {
+          return Effect.fail(
+            new Problems.InvalidRequestProblem({
+              detail: "Expected an export selection with valid column ordinals",
+            }),
+          );
+        }
+
+        return write(executionId, revision, format, selection, destination).pipe(
+          Effect.map((written) => (written ? true : null)),
+          Effect.catchTag("@mori/core/Fault", (fault) => Effect.fail(internal(fault))),
+        );
+      }).pipe(Effect.asVoid),
 
     readOutput: (id, revision) =>
       Effect.suspend(() => {

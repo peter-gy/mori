@@ -63,7 +63,7 @@ const reads = new Set([
   "mori.output.read",
   "mori.result.solve",
   "mori.relation.query",
-  "mori.sql.selection",
+  "mori.relation.export",
   "mori.value.read",
   "mori.sql.catalog",
   "mori.sql.catalog.query",
@@ -95,7 +95,9 @@ const harmless = new Set([
   "runtime.cancel",
 ]);
 /** These replace or remove what neither the reply nor a rerun gives back. */
-const losses = new Set(["notebook.save", "mori.relation.export", "notebook.delete"]);
+const losses = new Set(["notebook.save", "notebook.delete"]);
+/** This writes what it read into a file, over another one when asked. */
+const writesFiles = new Set(["data_export"]);
 
 const target = { host: "h", notebook: "n" };
 const mismatch = (name: keyof typeof Tools.toolkit.tools, input: unknown) =>
@@ -172,7 +174,7 @@ describe("a tool's hints", () => {
       if (!operations.isDisjointFrom(runs)) {
         expect(Context.get(annotations, Tool.OpenWorld)).toBe(true);
       }
-      if (!operations.isDisjointFrom(losses)) {
+      if (writesFiles.has(name) || !operations.isDisjointFrom(losses)) {
         expect(Context.get(annotations, Tool.Destructive)).toBe(true);
       }
     });

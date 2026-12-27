@@ -207,6 +207,7 @@ function results(state: State, execution: Events.Execution) {
               ),
               rows: relation.rows,
               ...(relation.truncated === true && { truncated: true }),
+              ...(relation.export !== undefined && { export: relation.export }),
               ...(relation.since_run !== undefined && {
                 since_run: Relations.sinceRunText(relation.since_run),
               }),

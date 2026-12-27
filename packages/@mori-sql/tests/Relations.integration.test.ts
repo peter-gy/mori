@@ -4,7 +4,7 @@ import * as Path from "node:path";
 import * as Relations from "@mori/protocol/Relations";
 import { detach, Relation, Result } from "@mori/protocol/Relations";
 import { Schemas } from "@mori/protocol/Schemas";
-import { Catalog, SelectionQuery } from "@mori/protocol/Sql";
+import { Catalog } from "@mori/protocol/Sql";
 import { Schema } from "effect";
 import { describe, expect, it } from "vite-plus/test";
 import { data, interrupted, setup, snapshot } from "./host.ts";
@@ -108,13 +108,14 @@ function exportRequest(
   relation: Relations.Relation,
   selection: Relations.ExportSelection,
   revision = relation.revision,
+  format: Relations.ExportFormat = "parquet",
 ) {
   return fetch(
     `${s.url}/extensions/mori.relation/notebooks/${s.handle.id}/executions/${relation.execution_id}/export`,
     {
       method: "POST",
       headers: { ...auth, "content-type": "application/json" },
-      body: JSON.stringify({ revision, format: "parquet", selection }),
+      body: JSON.stringify({ revision, format, selection }),
     },
   );
 }
@@ -741,23 +742,33 @@ it("preserves SQLite mixed storage classes in separate typed fields", async () =
   }
 });
 
+/** The query of a selection, or why its table has none, which its descriptor foretells. */
 async function selectionQuery(
   s: Sql,
   relation: Relations.Relation,
   selection: Relations.ExportSelection,
-  revision = relation.revision,
 ) {
-  const response = await fetch(
-    `${s.url}/extensions/mori.sql/notebooks/${s.handle.id}/executions/${relation.execution_id}/selection`,
-    {
-      method: "POST",
-      headers: { ...auth, "content-type": "application/json" },
-      body: JSON.stringify({ revision, selection }),
-    },
+  const response = await exportRequest(
+    s,
+    relation,
+    selection,
+    relation.revision,
+    "sql",
   );
-  const body: unknown = await response.json();
-  expect(response.status, JSON.stringify(body)).toBe(200);
-  return Schema.decodeUnknownSync(SelectionQuery)(body);
+  const text = await response.text();
+
+  if (response.status === 200) {
+    expect(relation.export).toEqual(["parquet", "sql"]);
+    expect(response.headers.get("content-type")).toBe("application/sql");
+    return { kind: "sql", sql: text } as const;
+  }
+  const { detail } = Schema.decodeUnknownSync(
+    Schema.fromJsonString(Schema.Struct({ detail: Schema.String })),
+  )(text);
+  const isListed = relation.export?.includes("sql") === true;
+
+  expect([response.status, detail]).toEqual([isListed ? 409 : 501, detail]);
+  return { kind: "snapshot", reason: detail } as const;
 }
 
 describe.each(["duckdb", "sqlite"] as const)("%s selection SQL", (engine) => {

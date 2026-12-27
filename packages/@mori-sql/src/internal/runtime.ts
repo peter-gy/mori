@@ -9,7 +9,7 @@ import * as Runner from "@mori/core/Runner";
 import * as Value from "@mori/core/Value";
 import * as Transfer from "@mori/core/Transfer";
 import * as Relations from "@mori/protocol/Relations";
-import type * as Sql from "@mori/protocol/Sql";
+import * as NodeFs from "node:fs/promises";
 import * as SelectionSource from "./selectionSource.ts";
 import { selectionSql } from "./relationQuery.ts";
 import {
@@ -137,7 +137,9 @@ export function seed(catalog: Render.Catalog, format: Cell.CellFormat = "mo-sql"
   };
 }
 
-const snapshot = (reason: string): Sql.SelectionQuery => ({ kind: "snapshot", reason });
+/** Why a query would not select the rows of a result any more. */
+const outdated = (detail: string) =>
+  Effect.fail(new Protocol.Problems.ConflictProblem({ detail }));
 
 const aborted = (signal: AbortSignal) =>
   Effect.callback<void>((resume) => {
@@ -174,17 +176,35 @@ const sinceRun = (
   return said.includes("changed") ? "changed" : said[0];
 };
 
-/** A table's output, which says so when its rows are no longer those of the table. */
+/**
+ * What a result can be exported as. A query needs a source to select from again, and
+ * columns that it can name.
+ */
+const formatsOf = ({
+  relation,
+  source,
+}: Pick<Evaluated, "relation" | "source">): ReadonlyArray<Relations.ExportFormat> => {
+  const names = relation?.columns.map(({ name }) => name.toLowerCase()) ?? [];
+
+  return source === undefined ||
+    names.includes("") ||
+    new Set(names).size < names.length
+    ? ["parquet"]
+    : ["parquet", "sql"];
+};
+
+/** A result's output, which says so when its rows are no longer those of the table. */
 const shown = (
-  { media, relation }: Pick<Evaluated, "media" | "relation">,
+  { media, relation, source }: Pick<Evaluated, "media" | "relation" | "source">,
   since?: Relations.SinceRun,
-) =>
-  since === undefined
-    ? { media, relation }
-    : {
-        media: media && Render.sinceRun(media, since),
-        relation: relation && { ...relation, since_run: since },
-      };
+) => ({
+  media: since === undefined ? media : media && Render.sinceRun(media, since),
+  relation: relation && {
+    ...relation,
+    export: formatsOf({ relation, source }),
+    ...(since !== undefined && { since_run: since }),
+  },
+});
 
 /** A view that fails as it is read, or a type that cannot cross, is what the read finds. */
 const refusing = (read: Effect.Effect<Value.Capture, Backend.BackendError>) =>
@@ -236,7 +256,7 @@ export const makeRuntime = Effect.fnUntraced(function* (
     Protocol.CellId,
     {
       readonly executionId: Protocol.ExecutionId;
-      readonly output: Pick<Evaluated, "media" | "relation">;
+      readonly output: Pick<Evaluated, "media" | "relation" | "source">;
       /**
        * How the table changed since, in each transaction that a rollback could undo and,
        * under null, for good.
@@ -363,7 +383,12 @@ export const makeRuntime = Effect.fnUntraced(function* (
           generation,
         });
       }
-      return report(Backend.Event.OutputDisplayed({ executionId, media, relation }));
+      return report(
+        Backend.Event.OutputDisplayed({
+          executionId,
+          ...shown({ media, relation, source }),
+        }),
+      );
     });
 
   /**
@@ -1113,53 +1138,49 @@ export const makeRuntime = Effect.fnUntraced(function* (
     ),
   );
 
-  const selection = (
-    document: Document.State,
+  /** The SQL that selects the rows of a result from its source, or null once it is gone. */
+  const queryOf = (
     executionId: Protocol.ExecutionId,
     revision: string,
-    request: Relations.ExportSelection,
+    selection: Relations.ExportSelection,
   ) =>
     retained
-      .read(executionId, revision, (result) =>
-        Effect.gen(function* () {
-          const { relation, cell, source: held } = result;
-          if (!held) {
-            return snapshot(
-              "Mori could not verify a reusable SQL source for this result.",
+      .read(
+        executionId,
+        revision,
+        ({ relation, cell, source: held, generation: ran }) =>
+          Effect.gen(function* () {
+            if (held === undefined) {
+              return yield* outdated("Mori knows no SQL source of this result.");
+            }
+            const { source, identity } = held;
+            if (!live || ran !== generation) {
+              return yield* outdated("This result belongs to a previous SQL session.");
+            }
+            const document = ctx.currentDocument?.() ?? ctx.document;
+            if (
+              source.kind === "select" &&
+              source.binding !== undefined &&
+              (!cell ||
+                bindings.views().get(source.binding) !== cell.id ||
+                !bindings.ran(cell.id, cell.fingerprint) ||
+                document.cells.get(cell.id)?.code_fingerprint !== cell.fingerprint)
+            ) {
+              return yield* outdated("The source query binding has changed.");
+            }
+            const replay = yield* SelectionSource.liveSource(
+              catalog.engine,
+              source,
+              driver,
             );
-          }
-          const { source, identity } = held;
-          if (!live || result.generation !== generation) {
-            return snapshot("This result belongs to a previous SQL session.");
-          }
-          const labels = relation.columns.map(({ name }) => name.toLowerCase());
-          if (labels.includes("") || new Set(labels).size !== labels.length) {
-            return snapshot("This result has empty or duplicate column names.");
-          }
-          if (
-            source.kind === "select" &&
-            source.binding !== undefined &&
-            (!cell ||
-              bindings.views().get(source.binding) !== cell.id ||
-              !bindings.ran(cell.id, cell.fingerprint) ||
-              document.cells.get(cell.id)?.code_fingerprint !== cell.fingerprint)
-          ) {
-            return snapshot("The source query binding has changed.");
-          }
-          const replay = yield* SelectionSource.liveSource(
-            catalog.engine,
-            source,
-            driver,
-          );
-          if (replay === undefined || replay.identity !== identity) {
-            return snapshot(
-              "Mori could not verify the current SQL source for this result.",
-            );
-          }
-          const sql = selectionSql(catalog.engine, relation, request, replay.from);
+            if (replay === undefined || replay.identity !== identity) {
+              return yield* outdated(
+                "Mori could not verify the current SQL source for this result.",
+              );
+            }
 
-          return { kind: "sql", sql, code: sql } satisfies Sql.SelectionQuery;
-        }),
+            return selectionSql(catalog.engine, relation, selection, replay.from);
+          }),
       )
       .pipe(permit.withPermits(1));
 
@@ -1186,14 +1207,24 @@ export const makeRuntime = Effect.fnUntraced(function* (
           ? driver.queryRelation(relation, query)
           : Effect.fail(backendError("Column is outside the relation")),
       ),
-    exportRelation: (executionId, revision, selection, destination) =>
-      retained
-        .read(executionId, revision, ({ relation }) =>
-          Effect.as(driver.exportRelation(relation, selection, destination), true),
-        )
-        .pipe(Effect.map((written) => written === true)),
+    exportRelation: (executionId, revision, format, selection, destination) =>
+      (format === "sql"
+        ? Effect.flatMap(queryOf(executionId, revision, selection), (sql) =>
+            sql === null
+              ? Effect.succeed(null)
+              : Effect.tryPromise({
+                  try: (signal) => NodeFs.writeFile(destination, sql, { signal }),
+                  catch: (cause) =>
+                    backendError(
+                      cause instanceof Error ? cause.message : String(cause),
+                    ),
+                }).pipe(Effect.as(true)),
+          )
+        : retained.read(executionId, revision, ({ relation }) =>
+            Effect.as(driver.exportRelation(relation, selection, destination), true),
+          )
+      ).pipe(Effect.map((written) => written === true)),
     services: Context.make(Features.SqlEngine, {
-      selection,
       preview: previewDraft,
       catalog: describe,
       queryCatalog,

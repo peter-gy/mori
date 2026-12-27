@@ -317,6 +317,7 @@ export interface Interface {
     notebookId: Protocol.NotebookId,
     executionId: Protocol.ExecutionId,
     revision: string,
+    format: Relations.ExportFormat,
     selection: Relations.ExportSelection,
     destination: string,
   ) => Effect.Effect<
@@ -1195,14 +1196,21 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
         ),
       ),
 
-    exportRelation: (notebookId, executionId, revision, selection, destination) =>
+    exportRelation: (
+      notebookId,
+      executionId,
+      revision,
+      format,
+      selection,
+      destination,
+    ) =>
       Effect.andThen(
         Idempotency.check(capabilities, {
           operation: "mori.relation.export",
           notebookId,
         }),
         withNotebook(notebookId, (handle) =>
-          handle.exportRelation(executionId, revision, selection, destination),
+          handle.exportRelation(executionId, revision, format, selection, destination),
         ),
       ),
 

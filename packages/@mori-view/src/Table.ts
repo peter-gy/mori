@@ -1,7 +1,6 @@
 /** Reads a live catalog relation or a retained notebook result. @module */
 import { Command, Query } from "effect/ui";
 import * as Relations from "@mori/protocol/Relations";
-import * as Sql from "@mori/protocol/Sql";
 import * as InlineRelation from "@mori/relations/Inline";
 import { Effect, Layer, Schema, Stream } from "effect";
 import * as Clients from "./Clients.ts";
@@ -14,7 +13,8 @@ const Source = Schema.Union([
     kind: Schema.Literal("host"),
     execution: Schema.String,
     revision: Schema.String,
-    parquet: Schema.optionalKey(Schema.Literal(true)),
+    /** What the notebook writes this table as. */
+    exports: Schema.Array(Relations.ExportFormat),
   }),
   Schema.Struct({
     kind: Schema.Literal("catalog"),
@@ -36,9 +36,8 @@ export const Data = Schema.Struct({
 export type Data = typeof Data.Type;
 
 /**
- * Prefer the retained relation when the notebook advertises queries for it. Its rows
- * export as Parquet when the notebook advertises exports and the table's descriptor
- * lists the format.
+ * Prefer the retained relation when the notebook advertises queries for it. It exports
+ * as what the table's descriptor lists when the notebook advertises exports.
  */
 export function source(
   media: Snapshot.Media | null,
@@ -49,22 +48,20 @@ export function source(
   }
   const relation = media.relation;
   if (relation && operations.includes("mori.relation.query")) {
-    const address: Extract<Data["source"], { kind: "host" }> = {
-      kind: "host",
-      execution: relation.execution_id,
-      revision: relation.revision,
-    };
     return {
       revision: relation.revision,
       columns: relation.columns,
       rows: relation.rows,
       ...(relation.truncated && { truncated: relation.truncated }),
       ...(relation.since_run && { since_run: relation.since_run }),
-      source:
-        operations.includes("mori.relation.export") &&
-        relation.export?.includes("parquet") === true
-          ? { ...address, parquet: true }
-          : address,
+      source: {
+        kind: "host",
+        execution: relation.execution_id,
+        revision: relation.revision,
+        exports: operations.includes("mori.relation.export")
+          ? (relation.export ?? [])
+          : [],
+      },
     };
   }
   const inline = InlineRelation.decode(media);
@@ -381,38 +378,45 @@ const outputSink = Effect.fnUntraced(function* (filename: string, type: string) 
   };
 });
 
-const deliverParquet = Effect.fnUntraced(function* (
-  gateway: Gateway.Interface,
-  { target, source }: Address,
-  selection: Relations.ExportSelection,
-  filename: string,
-) {
-  if (source.kind !== "host" || !source.parquet) {
-    return yield* new Unavailable({
-      message: "This table cannot be exported as Parquet.",
-    });
-  }
-
-  const sink = yield* outputSink(filename, Relations.parquetMediaType);
-  const response = yield* Clients.of(gateway, target.host)
-    .notebook(target.notebook)
-    .exportRelation(source.execution, source.revision, selection)
-    .pipe(Effect.mapError(failure));
-  if (response.status !== 200) {
+/** Why the host did not export a table. */
+const refusal = (response: Response) =>
+  Effect.gen(function* () {
     const problem: unknown = yield* Effect.promise(() =>
       response.json().catch(() => undefined),
     );
     const detail =
       typeof problem === "object" && problem !== null && "detail" in problem
         ? problem.detail
-        : `Parquet export returned HTTP ${response.status}.`;
+        : `The export returned HTTP ${response.status}.`;
+
     return yield* failure({ status: response.status, detail });
+  });
+
+const deliverParquet = Effect.fnUntraced(function* (
+  gateway: Gateway.Interface,
+  { target, source }: Address,
+  selection: Relations.ExportSelection,
+  filename: string,
+) {
+  if (source.kind !== "host" || !source.exports.includes("parquet")) {
+    return yield* new Unavailable({
+      message: "This table cannot be exported as Parquet.",
+    });
+  }
+
+  const sink = yield* outputSink(filename, Relations.exportMediaTypes.parquet);
+  const response = yield* Clients.of(gateway, target.host)
+    .notebook(target.notebook)
+    .exportRelation(source.execution, source.revision, "parquet", selection)
+    .pipe(Effect.mapError(failure));
+  if (response.status !== 200) {
+    return yield* refusal(response);
   }
 
   const size = Number(response.headers.get("content-length"));
   if (
     !response.body ||
-    response.headers.get("content-type") !== Relations.parquetMediaType ||
+    response.headers.get("content-type") !== Relations.exportMediaTypes.parquet ||
     !Number.isSafeInteger(size) ||
     size < 12
   ) {
@@ -617,9 +621,9 @@ export function selectedRows(
   ].join("\r\n");
 }
 
-/** Compiles the current result selection when the notebook offers `mori.sql.selection`. */
-export class SelectionQuery extends Query.Service<SelectionQuery>()(
-  "@mori/view/Table/SelectionQuery",
+/** The SQL of the current selection, for a table that exports as `sql`. */
+export class SelectionSql extends Query.Service<SelectionSql>()(
+  "@mori/view/Table/SelectionSql",
   {
     args: {
       target: Target,
@@ -627,7 +631,7 @@ export class SelectionQuery extends Query.Service<SelectionQuery>()(
       revision: Schema.String,
       selection: Relations.ExportSelection,
     },
-    success: Sql.SelectionQuery,
+    success: Schema.String,
     error: Unavailable,
     staleTime: 0,
   },
@@ -638,8 +642,15 @@ export class SelectionQuery extends Query.Service<SelectionQuery>()(
       return ({ target, execution, revision, selection }) =>
         Clients.of(gateway, target.host)
           .notebook(target.notebook)
-          .sqlSelectionQuery(execution, revision, selection)
-          .pipe(Effect.mapError(failure));
+          .exportRelation(execution, revision, "sql", selection)
+          .pipe(
+            Effect.mapError(failure),
+            Effect.flatMap((response) =>
+              response.status === 200
+                ? Effect.tryPromise({ try: () => response.text(), catch: failure })
+                : refusal(response),
+            ),
+          );
     }),
   );
 }
@@ -649,5 +660,5 @@ export const layer = Layer.mergeAll(
   Read.layer,
   Deliver.layer,
   Copy.layer,
-  SelectionQuery.layer,
+  SelectionSql.layer,
 );

@@ -45,7 +45,7 @@ import { once } from "node:events";
 import * as NodeHttp from "node:http";
 import type * as Canvas from "@mori/protocol/Canvas";
 import * as Proxy from "@mori/protocol/Proxy";
-import { parquetMediaType } from "@mori/protocol/Relations";
+import { exportMediaTypes } from "@mori/protocol/Relations";
 import * as Access from "@mori/core/Access";
 import { stateDir } from "@mori/core/Discovery";
 import type * as LocalHosts from "@mori/core/LocalHosts";
@@ -573,7 +573,7 @@ function createHandler(options: Serving) {
 
       const type = mediaType(upstream.headers.get("content-type"));
       const length = upstream.headers.get("content-length");
-      if (length !== null && type === parquetMediaType) {
+      if (length !== null && type === exportMediaTypes.parquet) {
         response.setHeader("content-length", length);
       }
       // A stream of events or a page of a table shrinks to a tenth or less.

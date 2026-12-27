@@ -183,8 +183,8 @@ export type Event = Data.TaggedEnum<{
      * The immutable table to query at this output revision.
      *
      * Its `export` defaults to Parquet when the engine has `exportRelation`. An engine
-     * that holds some tables it cannot write, as a composite engine does for a table
-     * another engine keeps, lists `[]` for those.
+     * that writes other formats of a table, or none, lists those, and is asked for no
+     * others.
      */
     readonly relation?: Relations.Descriptor | undefined;
   };
@@ -414,22 +414,20 @@ export interface Backend<Prepared = void> {
       ) => Effect.Effect<Relations.Result | null, BackendError>)
     | undefined;
   /**
-   * Writes the selected relation as a complete Parquet file to a caller-owned path.
-   * Return false when the revision is unavailable, and fail with
-   * `UnsupportedOperationProblem` when the engine holding this table cannot export it,
-   * as a composite engine answers for a table another engine keeps. Cancellation must
-   * stop writing before returning control so the caller can release the destination.
+   * Writes the selected relation to a caller-owned path, in a format that its
+   * descriptor lists: a complete Parquet file, or the SQL that selects the rows from
+   * their source again. Return false when the revision is unavailable, and fail with
+   * `ConflictProblem` when that query would not select these rows any more. Cancellation
+   * must stop writing before returning control so the caller can release the destination.
    */
   readonly exportRelation?:
     | ((
         executionId: Protocol.ExecutionId,
         revision: string,
+        format: Relations.ExportFormat,
         selection: Relations.ExportSelection,
         destination: string,
-      ) => Effect.Effect<
-        boolean,
-        BackendError | Protocol.Problems.UnsupportedOperationProblem
-      >)
+      ) => Effect.Effect<boolean, BackendError | Protocol.Problems.ConflictProblem>)
     | undefined;
   /**
    * Services the engine offers to host features, such as a SQL catalog reader.

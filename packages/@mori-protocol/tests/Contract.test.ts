@@ -14,7 +14,7 @@ import {
   UnknownStreamEvent,
 } from "../src/Contract.ts";
 import * as Proxy from "../src/Proxy.ts";
-import { parquetMediaType } from "../src/extensions/relations.ts";
+import { exportMediaTypes } from "../src/extensions/relations.ts";
 import { mediaTypes } from "../src/extensions/values.ts";
 
 describe("mori's host contract", () => {
@@ -131,7 +131,8 @@ describe("mori's host contract", () => {
         "mori-digest",
       ]),
     );
-    expect(Proxy.allowlist.mediaTypes.has(parquetMediaType)).toBe(true);
+    expect(Proxy.allowlist.mediaTypes.has(exportMediaTypes.parquet)).toBe(true);
+    expect(Proxy.allowlist.mediaTypes.has(exportMediaTypes.sql)).toBe(true);
     expect(Proxy.allowlist.mediaTypes.has(mediaTypes.arrow)).toBe(true);
     expect(Proxy.allowlist.mediaTypes.has("application/json")).toBe(true);
     expect(Proxy.allowlist.mediaTypes.has("application/problem+json")).toBe(true);

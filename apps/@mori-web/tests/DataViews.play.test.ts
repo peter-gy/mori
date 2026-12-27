@@ -1,5 +1,7 @@
 /** What the data views mount of a large document, and draw again for one event. */
 import { HtmlLocator } from "effect/ui/html/testing";
+import * as Relations from "@mori/protocol/Relations";
+import { Schemas } from "@mori/protocol/Schemas";
 import * as Sql from "@mori/protocol/Sql";
 import * as Notebook from "@mori/view/Notebook";
 import { assert, it } from "@effect/vitest";
@@ -82,6 +84,61 @@ it.layer(resultsOf.layer, { buildPerTest: true })(
     );
   },
 );
+
+/** The result `c7` shows a table that its engine exports as `formats`. */
+const exporting = (formats: ReadonlyArray<Relations.ExportFormat>) => ({
+  ...large,
+  operations: ["mori.relation.query", "mori.relation.export"],
+  cells: large.cells.map((cell) =>
+    cell.id === "c7"
+      ? {
+          ...cell,
+          output: {
+            mimetype: "text/plain",
+            data: "",
+            relation: {
+              id: Schemas.ItemId.make("table"),
+              execution_id: Schemas.ExecutionId.make("r10-c7"),
+              revision: Relations.Revision.make("t1"),
+              columns: [{ name: "n", type: "INTEGER" }],
+              rows: 2,
+              export: formats,
+            },
+          },
+        }
+      : cell,
+  ),
+});
+
+for (const [formats, offered] of [
+  [[], []],
+  [["parquet"], ["Download Parquet"]],
+  [
+    ["parquet", "sql"],
+    ["Download Parquet", "Selection SQL"],
+  ],
+] as const) {
+  const tableOf = following(results, exporting(formats), "c7");
+  it.layer(tableOf.layer, { buildPerTest: true })(
+    `A table that exports as ${formats.join(" and ") || "nothing"}`,
+    (it) => {
+      it.effect("offers that in its menu, and no more", () =>
+        Effect.gen(function* () {
+          const { play } = yield* tableOf.open;
+
+          yield* play.click(HtmlLocator.role("button", { name: "Table actions" }));
+          for (const name of ["Download Parquet", "Selection SQL"]) {
+            const item = play.expect(HtmlLocator.role("menuitem", { name }));
+
+            yield* offered.some((each) => each === name)
+              ? item.toExist()
+              : item.toBeAbsent();
+          }
+        }),
+      );
+    },
+  );
+}
 
 /** A catalog of 300 tables, each with a hundred columns. */
 const catalog = Layer.mergeAll(

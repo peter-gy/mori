@@ -39,10 +39,10 @@ export const make = (
       });
     },
     /** Reads an execution's table, or answers null once that revision is gone. */
-    read: <A>(
+    read: <A, E>(
       executionId: Protocol.ExecutionId,
       revision: string,
-      use: (entry: Entry) => Effect.Effect<A, Backend.BackendError>,
+      use: (entry: Entry) => Effect.Effect<A, E>,
     ) =>
       Effect.suspend(() => {
         const entry = entries.get(executionId);

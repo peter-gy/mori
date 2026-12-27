@@ -201,7 +201,6 @@ describe.each(["duckdb", "sqlite"] as const)("%s SQL catalog", (engine) => {
                   catalog: ran,
                   queryCatalog: ran,
                   preview: ran,
-                  selection: ran,
                 }),
               })),
             ),
@@ -226,7 +225,6 @@ describe.each(["duckdb", "sqlite"] as const)("%s SQL catalog", (engine) => {
           }),
         ],
         ["preview", send({ code: "SELECT 1" })],
-        ["executions/e1/selection", send({ revision: "r1", selection: {} })],
       ];
       for (const id of [restricted.id, encoded]) {
         for (const [read, init] of reads) {

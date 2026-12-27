@@ -376,6 +376,15 @@
                 "x-effect-stream": {
                   "encoding": "uint8array"
                 }
+              },
+              "application/sql": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "x-effect-stream": {
+                  "encoding": "uint8array"
+                }
               }
             }
           },
@@ -419,6 +428,16 @@
               }
             }
           },
+          "409": {
+            "description": "The current state does not allow the request.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConflictProblem"
+                }
+              }
+            }
+          },
           "412": {
             "description": "The table has another revision than the request names.",
             "content": {
@@ -450,7 +469,7 @@
             }
           }
         },
-        "description": "Send the relation revision and the desired selection, for a table whose descriptor lists the format in `export`. A successful response streams a completed Parquet file with its Content-Length. A table whose engine cannot export it returns 501.",
+        "description": "Send the relation revision and the desired selection, for a table whose descriptor lists the format in `export`. A successful response streams the whole Parquet file or the text of the query, with its Content-Length. A query covers every row of the source, also past the end of a truncated table. A format the descriptor does not list returns 501, and a query that would not select these rows any more returns 409 with the reason.",
         "summary": "Export the selected rows of an execution's retained table",
         "requestBody": {
           "content": {
@@ -1485,133 +1504,6 @@
         }
       }
     },
-    "/api/marimo/v1/extensions/mori.sql/notebooks/{notebook_id}/executions/{execution_id}/selection": {
-      "post": {
-        "tags": [
-          "mori.sql"
-        ],
-        "operationId": "mori.sql.selection",
-        "parameters": [
-          {
-            "name": "notebook_id",
-            "in": "path",
-            "schema": {
-              "$ref": "#/components/schemas/NotebookId",
-              "description": "The notebook's id."
-            },
-            "required": true
-          },
-          {
-            "name": "execution_id",
-            "in": "path",
-            "schema": {
-              "$ref": "#/components/schemas/ExecutionId",
-              "description": "The execution's id."
-            },
-            "required": true
-          }
-        ],
-        "security": [
-          {
-            "hostToken": []
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "A selection as SQL, or why it has none, tagged on `kind`.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/MoriSqlSelection"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "The request is malformed or could not apply to any state.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/InvalidRequestProblem"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "The token is missing or wrong.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/UnauthorizedProblem"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "The request did not come from this machine, or the object's `operations` do not permit this client to call the operation.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ForbiddenProblem"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "The requested object or route was not found.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/NotFoundProblem"
-                }
-              }
-            }
-          },
-          "412": {
-            "description": "The table has another revision than the request names.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/StaleRelationProblem"
-                }
-              }
-            }
-          },
-          "500": {
-            "description": "The host failed.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/InternalProblem"
-                }
-              }
-            }
-          },
-          "501": {
-            "description": "The host does not offer this operation. Its `operations` list says which it does.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/UnsupportedOperationProblem"
-                }
-              }
-            }
-          }
-        },
-        "description": "Answers SQL that selects the same rows from the result's source, or the reason to export the retained rows instead. The notebook stays as it is. Another revision answers `stale-relation`.",
-        "summary": "Generate notebook SQL for a retained result selection",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/MoriSqlSelectionRequest"
-              }
-            }
-          },
-          "required": true
-        }
-      }
-    },
     "/api/marimo/v1/extensions/mori.sql/projects/{project_id}/sources": {
       "get": {
         "tags": [
@@ -2547,9 +2439,10 @@
       "MoriRelationExportFormat": {
         "type": "string",
         "enum": [
-          "parquet"
+          "parquet",
+          "sql"
         ],
-        "description": "A file format `mori.relation.export` writes."
+        "description": "What `mori.relation.export` writes: `parquet` for a file with the rows, and `sql` for the query that selects them from the table's source again."
       },
       "MoriRelationSinceRun": {
         "type": "string",
@@ -4839,255 +4732,6 @@
         ],
         "description": "A data notebook a join can attach read-only."
       },
-      "StaleRelationProblem": {
-        "type": "object",
-        "properties": {
-          "detail": {
-            "type": "string"
-          },
-          "instance": {
-            "type": "string"
-          },
-          "revision": {
-            "$ref": "#/components/schemas/MoriRelationRevision",
-            "description": "The table the execution's output shows now."
-          },
-          "type": {
-            "type": "string",
-            "enum": [
-              "urn:mori:problem:stale-relation"
-            ]
-          },
-          "status": {
-            "type": "number",
-            "enum": [
-              412
-            ]
-          },
-          "title": {
-            "type": "string",
-            "enum": [
-              "Stale relation"
-            ]
-          }
-        },
-        "required": [
-          "revision",
-          "type"
-        ]
-      },
-      "MoriSqlSelection": {
-        "anyOf": [
-          {
-            "$ref": "#/components/schemas/MoriSqlReplayedSelection"
-          },
-          {
-            "$ref": "#/components/schemas/MoriSqlRetainedSelection"
-          }
-        ],
-        "description": "A selection as SQL, or why it has none, tagged on `kind`."
-      },
-      "MoriSqlRetainedSelection": {
-        "type": "object",
-        "properties": {
-          "kind": {
-            "type": "string",
-            "enum": [
-              "snapshot"
-            ],
-            "description": "Only the retained rows hold the selection."
-          },
-          "reason": {
-            "type": "string",
-            "description": "Why the host cannot run the result's source again."
-          }
-        },
-        "required": [
-          "kind",
-          "reason"
-        ],
-        "description": "A selection to export from the retained rows."
-      },
-      "MoriSqlReplayedSelection": {
-        "type": "object",
-        "properties": {
-          "kind": {
-            "type": "string",
-            "enum": [
-              "sql"
-            ],
-            "description": "The selection can run again as SQL."
-          },
-          "sql": {
-            "type": "string",
-            "description": "The query."
-          },
-          "code": {
-            "type": "string",
-            "description": "The code of a new cell that runs the query in this notebook."
-          }
-        },
-        "required": [
-          "kind",
-          "sql",
-          "code"
-        ],
-        "description": "SQL that selects the same rows from the result's source."
-      },
-      "MoriSqlSelectionRequest": {
-        "type": "object",
-        "properties": {
-          "revision": {
-            "$ref": "#/components/schemas/MoriRelationRevision",
-            "description": "The `revision` of the table's descriptor."
-          },
-          "selection": {
-            "$ref": "#/components/schemas/MoriRelationSelection",
-            "description": "The columns, order and rows to turn into SQL."
-          }
-        },
-        "required": [
-          "revision",
-          "selection"
-        ],
-        "additionalProperties": false,
-        "description": "A selection of one immutable table."
-      },
-      "MoriRelationSelection": {
-        "type": "object",
-        "properties": {
-          "columns": {
-            "type": "array",
-            "items": {
-              "type": "integer",
-              "minimum": 0,
-              "maximum": 9007199254740991
-            },
-            "minItems": 1,
-            "description": "The ordinals of the columns to return, in order and without repeats. Omitted, every column."
-          },
-          "sort": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/MoriRelationSort"
-            },
-            "maxItems": 16,
-            "description": "The sort keys, the first one first, each naming another column. Omitted, the table's own order."
-          },
-          "search": {
-            "type": "string",
-            "maxLength": 4096,
-            "description": "Keeps rows where some cell's display text contains the term, ignoring case."
-          },
-          "filters": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/MoriRelationFilter"
-            },
-            "maxItems": 32,
-            "description": "Conditions a row meets all of."
-          }
-        },
-        "additionalProperties": false,
-        "description": "The columns, order and rows to take from a table. Empty, all of it."
-      },
-      "MoriRelationFilter": {
-        "anyOf": [
-          {
-            "$ref": "#/components/schemas/MoriRelationComparison"
-          },
-          {
-            "$ref": "#/components/schemas/MoriRelationNullTest"
-          }
-        ],
-        "description": "A condition a row meets to be selected."
-      },
-      "MoriRelationNullTest": {
-        "type": "object",
-        "properties": {
-          "column": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991,
-            "description": "The column to test."
-          },
-          "op": {
-            "type": "string",
-            "enum": [
-              "is_null",
-              "not_null"
-            ],
-            "description": "Whether to keep the null cells or the others."
-          }
-        },
-        "required": [
-          "column",
-          "op"
-        ],
-        "additionalProperties": false,
-        "description": "Keeps rows by whether their cell is null."
-      },
-      "MoriRelationComparison": {
-        "type": "object",
-        "properties": {
-          "column": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991,
-            "description": "The column to compare."
-          },
-          "op": {
-            "type": "string",
-            "enum": [
-              "eq",
-              "ne",
-              "lt",
-              "lte",
-              "gt",
-              "gte",
-              "contains"
-            ],
-            "description": "How to compare. `contains` tests the display text and ignores case, and the others use the column's order."
-          },
-          "value": {
-            "type": "string",
-            "maxLength": 4096,
-            "description": "The literal to compare with, as text."
-          }
-        },
-        "required": [
-          "column",
-          "op",
-          "value"
-        ],
-        "additionalProperties": false,
-        "description": "Keeps rows whose cell compares to a literal. A null cell never does."
-      },
-      "MoriRelationSort": {
-        "type": "object",
-        "properties": {
-          "column": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991,
-            "description": "The column to order by."
-          },
-          "direction": {
-            "type": "string",
-            "enum": [
-              "asc",
-              "desc"
-            ],
-            "description": "Which end comes first. Nulls come last either way."
-          }
-        },
-        "required": [
-          "column",
-          "direction"
-        ],
-        "additionalProperties": false,
-        "description": "One key of an ordered, lexicographic sort."
-      },
       "StaleCatalogRelationProblem": {
         "type": "object",
         "properties": {
@@ -5400,6 +5044,78 @@
         "additionalProperties": false,
         "description": "Summarizes one column over the selected rows."
       },
+      "MoriRelationFilter": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/MoriRelationComparison"
+          },
+          {
+            "$ref": "#/components/schemas/MoriRelationNullTest"
+          }
+        ],
+        "description": "A condition a row meets to be selected."
+      },
+      "MoriRelationNullTest": {
+        "type": "object",
+        "properties": {
+          "column": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "The column to test."
+          },
+          "op": {
+            "type": "string",
+            "enum": [
+              "is_null",
+              "not_null"
+            ],
+            "description": "Whether to keep the null cells or the others."
+          }
+        },
+        "required": [
+          "column",
+          "op"
+        ],
+        "additionalProperties": false,
+        "description": "Keeps rows by whether their cell is null."
+      },
+      "MoriRelationComparison": {
+        "type": "object",
+        "properties": {
+          "column": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "The column to compare."
+          },
+          "op": {
+            "type": "string",
+            "enum": [
+              "eq",
+              "ne",
+              "lt",
+              "lte",
+              "gt",
+              "gte",
+              "contains"
+            ],
+            "description": "How to compare. `contains` tests the display text and ignores case, and the others use the column's order."
+          },
+          "value": {
+            "type": "string",
+            "maxLength": 4096,
+            "description": "The literal to compare with, as text."
+          }
+        },
+        "required": [
+          "column",
+          "op",
+          "value"
+        ],
+        "additionalProperties": false,
+        "description": "Keeps rows whose cell compares to a literal. A null cell never does."
+      },
       "MoriRelationPageQuery": {
         "type": "object",
         "properties": {
@@ -5468,6 +5184,31 @@
         ],
         "additionalProperties": false,
         "description": "Reads the selected rows from `offset`."
+      },
+      "MoriRelationSort": {
+        "type": "object",
+        "properties": {
+          "column": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "The column to order by."
+          },
+          "direction": {
+            "type": "string",
+            "enum": [
+              "asc",
+              "desc"
+            ],
+            "description": "Which end comes first. Nulls come last either way."
+          }
+        },
+        "required": [
+          "column",
+          "direction"
+        ],
+        "additionalProperties": false,
+        "description": "One key of an ordered, lexicographic sort."
       },
       "MoriSqlDraft": {
         "type": "object",
@@ -6173,6 +5914,43 @@
         "additionalProperties": false,
         "description": "A new value for the binding at the revision the client saw."
       },
+      "StaleRelationProblem": {
+        "type": "object",
+        "properties": {
+          "detail": {
+            "type": "string"
+          },
+          "instance": {
+            "type": "string"
+          },
+          "revision": {
+            "$ref": "#/components/schemas/MoriRelationRevision",
+            "description": "The table the execution's output shows now."
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "urn:mori:problem:stale-relation"
+            ]
+          },
+          "status": {
+            "type": "number",
+            "enum": [
+              412
+            ]
+          },
+          "title": {
+            "type": "string",
+            "enum": [
+              "Stale relation"
+            ]
+          }
+        },
+        "required": [
+          "revision",
+          "type"
+        ]
+      },
       "MoriRelationExportRequest": {
         "type": "object",
         "properties": {
@@ -6196,6 +5974,44 @@
         ],
         "additionalProperties": false,
         "description": "An export of one immutable table."
+      },
+      "MoriRelationSelection": {
+        "type": "object",
+        "properties": {
+          "columns": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "minItems": 1,
+            "description": "The ordinals of the columns to return, in order and without repeats. Omitted, every column."
+          },
+          "sort": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MoriRelationSort"
+            },
+            "maxItems": 16,
+            "description": "The sort keys, the first one first, each naming another column. Omitted, the table's own order."
+          },
+          "search": {
+            "type": "string",
+            "maxLength": 4096,
+            "description": "Keeps rows where some cell's display text contains the term, ignoring case."
+          },
+          "filters": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MoriRelationFilter"
+            },
+            "maxItems": 32,
+            "description": "Conditions a row meets all of."
+          }
+        },
+        "additionalProperties": false,
+        "description": "The columns, order and rows to take from a table. Empty, all of it."
       },
       "MoriRelationQueryRequest": {
         "type": "object",

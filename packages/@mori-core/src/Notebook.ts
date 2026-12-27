@@ -79,13 +79,21 @@ export interface Interface {
     | Problems.InternalProblem
     | Relations.StaleRelationProblem
   >;
-  /** Writes the selected rows of the current relation revision as Parquet. */
+  /**
+   * Writes the selected rows of the current relation revision in a format its
+   * descriptor lists. A query that would not select these rows any more fails with
+   * `ConflictProblem`.
+   */
   readonly exportRelation: (
     executionId: Protocol.ExecutionId,
     revision: string,
+    format: Relations.ExportFormat,
     selection: Relations.ExportSelection,
     destination: string,
-  ) => Effect.Effect<void, Effect.Error<ReturnType<Interface["queryRelation"]>>>;
+  ) => Effect.Effect<
+    void,
+    Effect.Error<ReturnType<Interface["queryRelation"]>> | Problems.ConflictProblem
+  >;
   /** Applies a revision-checked value to a binding owned by the ready runtime. */
   readonly commitBinding: (
     id: string,

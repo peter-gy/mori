@@ -25,7 +25,7 @@ The output's media is a [marimo mimebundle](../../src/Bundle.ts), media type `ap
 - `columns` lists each column's display name and engine type. Requests address columns by zero-based ordinal, because names may repeat or be empty.
 - `rows` MUST count the rows the host retained. When it retained only the leading rows of a larger result, it sets `truncated: true`.
 - `since_run` says that the relation behind the rows is no longer as the run read it: `changed`, or `may-have-changed` when the host cannot tell. A cell that defines a table and shows it stays current when another cell writes to the table, so the host SHOULD set the field then, and drop it when the change is undone. It republishes the output with the same `revision`, because the rows stay those of the run. A client that draws the table SHOULD say so beside it.
-- `export` lists the formats `mori.relation.export` writes for this table. A composite notebook lists `parquet` for a table its SQL engine holds and nothing for one its JavaScript engine holds, because only the engine that holds the rows can write them.
+- `export` lists what `mori.relation.export` writes for this table: `parquet` for a file with its rows, and `sql` for the query that selects them from their source again. A composite notebook lists both for a query of its SQL engine and neither for a table its JavaScript engine holds, because only the engine that holds a table can write it. A client offers what the table lists.
 
 The output MUST carry HTML or text beside the descriptor, so a client that does not know `mori.relation` draws something. `Relations.attach` writes the column names and row count as `text/plain` for a table without media.
 
@@ -58,7 +58,14 @@ A profile summarizes one column over the selected rows: the count of rows, disti
 
 ## Export
 
-`mori.relation.export` streams the selected rows as a complete Parquet file with its `Content-Length`. A client offers it for a table whose descriptor lists `parquet` in `export`, on a notebook that advertises the operation. The [export request](fixtures/export-request.json) carries the revision, `format: "parquet"`, and a selection with the page query's `columns`, `sort`, `search`, and `filters`. The host MUST write the whole file before it sends the first byte, so a failed export is a problem and never a cut-off file.
+`mori.relation.export` writes the selected rows in one of the table's formats, on a notebook that advertises the operation. The [export request](fixtures/export-request.json) carries the revision, the `format`, and a selection with the page query's `columns`, `sort`, `search`, and `filters`. The host MUST write the whole answer before it sends the first byte, so a failed export is a problem and never a cut-off file. An export MUST leave the notebook unchanged.
+
+| Format    | `Content-Type`                   | Answer                                                                           |
+| --------- | -------------------------------- | -------------------------------------------------------------------------------- |
+| `parquet` | `application/vnd.apache.parquet` | A complete Parquet file with its `Content-Length`                                |
+| `sql`     | `application/sql`                | The text of a query, which a new cell of the engine that shows the table can run |
+
+The query reads the table's source as it is when the query runs, and covers all of its rows, also those past the end of a truncated table. Once the source is no longer what the table was read from, as after a restart, the host MUST answer 409 with the reason. The rows themselves can still be exported as `parquet`.
 
 ## Who answers what
 
@@ -69,6 +76,7 @@ The host MUST check the notebook's permission before it reads the request. It ch
 | 400    | `invalid-request`       | A malformed query, a column ordinal outside the table, or a projection or sort key named twice.             |
 | 403    | `forbidden`             | The host offers the operation and this notebook does not permit it.                                         |
 | 404    | `not-found`             | No such notebook or execution, or the execution shows no table.                                             |
+| 409    | `conflict`              | The query of a `sql` export would not select these rows any more. The `detail` says why.                    |
 | 412    | `mori:stale-relation`   | The execution shows another revision. The [problem](fixtures/stale.json) MUST carry the current `revision`. |
 | 501    | `unsupported-operation` | The host does not offer the operation, or the table's descriptor does not list the format.                  |
 

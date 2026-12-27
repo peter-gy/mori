@@ -1888,13 +1888,18 @@ export const layer = Tools.toolkit.toLayer(
             }
             case "selection_sql": {
               const operations = yield* permit(Tools.jobOf(Tools.Source, source));
-              return json(
-                yield* operations["mori.sql.selection"](
-                  source.execution_id,
-                  source.revision,
-                  source.selection,
-                ),
+              const response = yield* operations["mori.relation.export"](
+                source.execution_id,
+                source.revision,
+                "sql",
+                source.selection,
               );
+              return json({
+                sql: yield* Effect.tryPromise({
+                  try: () => response.text(),
+                  catch: Failure.unreachable,
+                }),
+              });
             }
             case "variable": {
               const operations = yield* permit(Tools.jobOf(Tools.Source, source));
@@ -2464,6 +2469,7 @@ export const layer = Tools.toolkit.toLayer(
           const response = yield* operations["mori.relation.export"](
             table.execution_id,
             table.revision,
+            "parquet",
             table.columns === undefined ? {} : { columns: table.columns },
           );
           const bytes = yield* Effect.tryPromise({

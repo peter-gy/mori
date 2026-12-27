@@ -36,7 +36,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFs from "node:fs";
 import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
-import { parquetMediaType } from "@mori/protocol/Relations";
+import { exportMediaTypes } from "@mori/protocol/Relations";
 import type * as NodeHttp from "node:http";
 import type { Duration } from "effect";
 import {
@@ -616,11 +616,12 @@ const extensionGroups = Layer.mergeAll(
                   NodeFs.promises.rm(path, { recursive: true, force: true }),
                 ),
             );
-            const path = NodePath.join(directory, "result.parquet");
+            const path = NodePath.join(directory, "result");
             yield* host.exportRelation(
               params.notebookId,
               params.executionId,
               payload.revision,
+              payload.format,
               payload.selection,
               path,
             );
@@ -636,7 +637,7 @@ const extensionGroups = Layer.mergeAll(
                 ),
               ),
               {
-                contentType: parquetMediaType,
+                contentType: exportMediaTypes[payload.format],
                 contentLength: file.size,
                 headers: { "cache-control": "no-store" },
               },

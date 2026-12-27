@@ -407,7 +407,7 @@ it.live("discards a Parquet file when the relation changes during export", () =>
       host,
       undefined,
       undefined,
-      (_id, _revision, _selection, path) =>
+      (_id, _revision, _format, _selection, path) =>
         Effect.gen(function* () {
           yield* Effect.promise(() => Fs.writeFile(path, "partial"));
           yield* Deferred.succeed(entered, path);

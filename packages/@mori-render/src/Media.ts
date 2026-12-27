@@ -470,14 +470,8 @@ const OutputBody = <M>(
       data.columns,
     ]),
     props:
-      data.source.kind === "host" && operations.includes("mori.sql.selection")
-        ? {
-            ...props,
-            sqlSelection: {
-              after,
-              editable: addQuery !== undefined && operations.includes("notebook.edit"),
-            },
-          }
+      addQuery !== undefined && operations.includes("notebook.edit")
+        ? { ...props, addQueryAfter: after }
         : props,
     onEmit: { AddedQueryCell: (event) => addQuery?.(event) },
   });
