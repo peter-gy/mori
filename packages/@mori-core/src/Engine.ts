@@ -165,13 +165,6 @@ export interface Implementation {
   readonly describe: (code: string) => Syntax.Description;
   readonly forms: Forms;
   /**
-   * The operations the engine's host can offer, which say what the engine can do. A
-   * composite host tries cells and looks for inputs when one of its engines offers
-   * `mori.cell.try` or `mori.result.solve`. `Cells.implement` derives them from the
-   * functions of its spec.
-   */
-  readonly operations: ReadonlyArray<string>;
-  /**
    * Writes the engine's example documents into `directory`, which exists and holds no
    * files. `FileHost.examples` calls it.
    */

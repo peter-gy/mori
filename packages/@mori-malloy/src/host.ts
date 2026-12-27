@@ -30,7 +30,11 @@ import * as Examples from "./internal/examples.ts";
 import * as Session from "./internal/session.ts";
 
 /** What is particular to Malloy. */
-export const spec: Cells.Spec<Analysis.Cell> = {
+export const spec: Cells.Spec<
+  Analysis.Cell,
+  Cells.Session<Analysis.Cell>,
+  Session.Opened
+> = {
   // Notebooks, then models, whose cells are their top-level statements.
   formats: [
     { encode: Format.format, decode: Format.parse, extension: ".malloynb" },
@@ -38,6 +42,7 @@ export const spec: Cells.Spec<Analysis.Cell> = {
   ],
   parse: Analysis.parseCell,
   open: Session.open,
+  exportTable: Session.exportTable,
   describe: Analysis.describe,
   isPrivate: () => false,
   forms: {

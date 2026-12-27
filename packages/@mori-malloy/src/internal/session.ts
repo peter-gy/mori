@@ -837,17 +837,27 @@ const launch = Effect.fnUntraced(function* (
   return session;
 });
 
+/** A document with the store of the tables that its cells showed. */
+export interface Opened extends Cells.Opened<Analysis.Cell> {
+  readonly results: DuckDbResults.Store;
+}
+
+/** Writes a table of a document as a Parquet file. */
+export const exportTable = (
+  { results }: Opened,
+  { relation, selection, destination }: Cells.Exported,
+) => settled((signal) => results.export(relation, selection, destination, signal));
+
 /** Opens a document, whose tables clients read after the runtime that showed them ended. */
 export const open = Effect.fnUntraced(function* (place: Cells.Place) {
   const files = filesOf(place);
   const results = yield* DuckDbResults.open().pipe(
     Effect.mapError((error) => new Backend.BackendError({ message: error.message })),
   );
-  const opened: Cells.Opened<Analysis.Cell> = {
+  const opened: Opened = {
     refine: (document) => Effect.promise(() => refine(files, document)),
     launch: (context) => launch(files, results, context),
-    exportTable: (relation, selection, destination) =>
-      settled((signal) => results.export(relation, selection, destination, signal)),
+    results,
   };
 
   return opened;

@@ -54,30 +54,19 @@ export interface Options extends RuntimeOptions {
   allowImport?: boolean | undefined;
 }
 
-/** Operations available through the core HTTP service. */
-const operations = [
-  "notebook.create",
-  "notebook.delete",
-  "notebook.update",
-  "notebook.edit",
-  "notebook.emit",
-  "notebook.save",
-  "runtime.start",
-  "runtime.stop",
-  "runtime.restart",
-  "runtime.run",
-  "runtime.execute",
+/** What every SQL document can do, whose settings no client changes. */
+const operations: ReadonlyArray<string> = [
+  ...Host.operationsOf([
+    "execute",
+    "queryRelation",
+    "exportRelation",
+    "readValue",
+  ]).filter((operation) => operation !== "mori.notebook.configure"),
   "mori.sql.catalog",
   "mori.sql.preview",
   "mori.sql.catalog.query",
   "mori.sql.selection",
-  "runtime.interrupt",
-  "runtime.cancel",
-  "mori.value.read",
-  "mori.relation.query",
-  "mori.relation.export",
-  "mori.output.read",
-] as const;
+];
 const sqlOperations = ["mori.sql.sources", "mori.sql.join"];
 const importOperations = ["mori.files.import", "mori.files.formats"];
 

@@ -72,7 +72,7 @@ import { marked } from "marked";
 import * as Bundle from "@mori/protocol/Bundle";
 import * as Analysis from "./Analysis.ts";
 import * as Child from "./Child.ts";
-import type * as Engines from "./internal/engines.ts";
+import * as Engines from "./internal/engines.ts";
 import type * as Engine from "@mori/core/Engine";
 import * as Grammar from "./Grammar.ts";
 import * as Links from "./Links.ts";
@@ -204,12 +204,29 @@ const unlessFenced = <A, E, R>(run: RunState, effect: Effect.Effect<A, E, R>) =>
 const halt = (projection: Projection.Projection, child: Child.Child) =>
   Effect.catch(child.stop, () => projection.retire(child));
 
+/**
+ * The optional commands of a composite's backends, from the hosts of its engines. A
+ * document can try cells and look for inputs when one of them can.
+ */
+export const commandsOf = (
+  engines: Options["engines"],
+): ReadonlyArray<Backend.Command> => [
+  "replyInput",
+  "queryRelation",
+  "exportRelation",
+  "commitBinding",
+  "readValue",
+  ...(Engines.offers(engines, "mori.cell.try") ? (["rehearse"] as const) : []),
+  ...(Engines.offers(engines, "mori.result.solve") ? (["solve"] as const) : []),
+];
+
 /** Builds the backend of one composite notebook. */
 export const make =
   (options: Options): Backend.Make =>
   (ctx) =>
     Effect.gen(function* () {
       const scope = yield* Scope.Scope;
+      const has = commandsOf(options.engines);
       const lock = yield* Semaphore.make(1);
       const locked = <A, E>(effect: Effect.Effect<A, E>) => lock.withPermits(1)(effect);
       const report = ctx.report;
@@ -1872,10 +1889,6 @@ export const make =
             });
       });
 
-      /** Whether an engine offers `operation`, so the document can for its cells. */
-      const offers = (operation: string) =>
-        options.engines.some(({ engine }) => engine.operations.includes(operation));
-
       const backend: Backend.Backend<Prepared> = {
         queryRelation: (executionId, revision, query) =>
           Effect.suspend(() => {
@@ -1977,7 +1990,7 @@ export const make =
             current.changed.add(id);
             yield* rerun;
           }),
-        rehearse: offers("mori.cell.try")
+        rehearse: has.includes("rehearse")
           ? (rehearsal) =>
               rehearse(rehearsal).pipe(
                 Effect.scoped,
@@ -1986,7 +1999,7 @@ export const make =
                 ),
               )
           : undefined,
-        solve: offers("mori.result.solve")
+        solve: has.includes("solve")
           ? (question) =>
               solve(question).pipe(
                 Effect.scoped,

@@ -87,7 +87,6 @@ export const make = (settings: Settings = {}): Engine.Implementation => ({
     ),
   create: (name) => ({ project_id: Protocol.Schemas.ProjectId.make("sql"), name }),
   describe: describeSqlCell,
-  operations: Workspace.operationsOf(settings),
   forms,
   examples: Examples.write,
 });
