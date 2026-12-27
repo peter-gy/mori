@@ -136,11 +136,18 @@ export const isEmpty = (cell: Snapshot.Cell, operations: ReadonlyArray<string>) 
 /** The size of a frame that was never drawn. */
 export const frameSize: Size = { width: 720, height: 420 };
 
+/** The engine a cell's lane stands for. A document of one engine has one lane without a name. */
+const laneOf = (composite: boolean, cell: Snapshot.Cell | undefined) =>
+  (composite && cell?.engine) || "";
+
 /** The engine lanes in order of each engine's first cell. */
-export function engines(cells: ReadonlyArray<Snapshot.Cell>) {
+export function engines({
+  cells,
+  composite,
+}: Pick<Snapshot.Snapshot, "cells" | "composite">) {
   const lanes: Array<string> = [];
   for (const cell of cells) {
-    const engine = cell.engine ?? "";
+    const engine = laneOf(composite, cell);
     if (!lanes.includes(engine)) {
       lanes.push(engine);
     }
@@ -164,7 +171,7 @@ export interface Arranged {
 const margin = 40;
 
 function arrangeCells(
-  snapshot: Pick<Snapshot.Snapshot, "cells" | "edges" | "operations">,
+  snapshot: Pick<Snapshot.Snapshot, "cells" | "composite" | "edges" | "operations">,
   arrangement: Arrangement,
   measured: ReadonlyMap<string, Size>,
   free: ReadonlyMap<string, Position>,
@@ -185,11 +192,11 @@ function arrangeCells(
       return { places: drawn.boxes, routes: drawn.routes, lanes: [] };
     }
     case "engines": {
-      const lanes = engines(snapshot.cells);
+      const lanes = engines(snapshot);
       const drawn = Layout.layered(
         nodes.map((node, at) => ({
           ...node,
-          lane: lanes.indexOf(snapshot.cells[at]?.engine ?? ""),
+          lane: lanes.indexOf(laneOf(snapshot.composite, snapshot.cells[at])),
         })),
         snapshot.edges,
         {
@@ -255,7 +262,7 @@ function arrangeCells(
  * in Free, and places each frame as `positions` says with `Canvas.placeFrames`.
  */
 export function arrange(
-  snapshot: Pick<Snapshot.Snapshot, "cells" | "edges" | "operations">,
+  snapshot: Pick<Snapshot.Snapshot, "cells" | "composite" | "edges" | "operations">,
   arrangement: Arrangement,
   measured: ReadonlyMap<string, Size>,
   free: ReadonlyMap<string, Position>,

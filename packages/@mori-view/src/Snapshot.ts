@@ -161,8 +161,9 @@ export const Cell = Schema.Struct({
   /** The source, or null when the host withholds it. */
   code: Schema.NullOr(Schema.String),
   /**
-   * The engine the cell belongs to in a composite document, such as `sql`. Null when the
-   * cell names no engine the host knows, and in a document whose cells share one engine.
+   * The engine the cell belongs to, such as `sql`, as the host published it. Null when the
+   * host names none, as for a marker it does not know or a stock marimo notebook. A view
+   * says which engine a cell has only in a composite document.
    */
   engine: Schema.NullOr(Schema.String),
   config: CellConfig,
@@ -416,6 +417,8 @@ export const Snapshot = Schema.Struct({
   guide: Schema.NullOr(Schema.String),
   /** Whether each cell names an engine of its own. */
   composite: Schema.Boolean,
+  /** The engine that runs every cell, or null in a composite document or when unknown. */
+  engine: Schema.NullOr(Schema.String),
   /** The language of a new cell and of scratch code, as an LSP language identifier. */
   language: Schema.String,
   /** Source notebooks and sampled revisions, keyed by link cell id. */
@@ -490,6 +493,7 @@ export const empty: Snapshot = {
   canvas: Canvas.empty,
   guide: null,
   composite: false,
+  engine: null,
   language: MarimoSyntax.language,
   links: {},
   bindings: [],
@@ -511,11 +515,13 @@ const millis = (iso: string | null | undefined): number | null =>
 
 /** The code of a new cell that runs `body` in the engine of the cell `beside`. */
 export const codeBeside = (
-  { cells }: Pick<Snapshot, "cells">,
+  { cells, composite }: Pick<Snapshot, "cells" | "composite">,
   beside: string | null,
   body: string,
 ) => {
-  const engine = cells.find(({ id }) => id === beside)?.engine ?? null;
+  const engine = composite
+    ? (cells.find(({ id }) => id === beside)?.engine ?? null)
+    : null;
 
   return engine === null ? body : Marker.write(engine, body);
 };
@@ -1041,10 +1047,8 @@ export function projector() {
   );
   const byCell = memoizeLast(Freshness.cellExecutions);
   const enginesOf = memoizeLast(
-    (described: ReturnType<typeof Session.describe>, composite: boolean) =>
-      new Map(
-        [...described].map(([id, { engine }]) => [id, composite ? engine : null]),
-      ),
+    (described: ReturnType<typeof Session.describe>) =>
+      new Map([...described].map(([id, { engine }]) => [id, engine])),
   );
   let observed: ReadonlyMap<string, Execution> = new Map();
   const historyOf = memoizeLast(
@@ -1093,7 +1097,7 @@ export function projector() {
     const { current: latest, completed: results } = byCell(state.executions);
     const described = syntaxOf(state.cells, state.syntax);
     const composite = Session.isComposite(state);
-    const engines = enginesOf(described, composite);
+    const engines = enginesOf(described);
     const { runs, executions } = historyOf(
       state.runs,
       state.requests,
@@ -1226,8 +1230,8 @@ export function projector() {
           parameters: [],
           sql: null,
           manual: false,
+          engine: null,
         }),
-        engine: engines.get(cell.id) ?? null,
       };
     });
     const cells = settled.map((cell) =>
@@ -1263,6 +1267,7 @@ export function projector() {
           ? document.app_config[Guide.key]
           : null,
       composite,
+      engine: state.syntax?.engine ?? null,
       language: state.syntax?.language ?? MarimoSyntax.language,
       prompts: [...state.inputs.values()].flatMap((input) => {
         const execution = state.executions.get(input.execution_id);

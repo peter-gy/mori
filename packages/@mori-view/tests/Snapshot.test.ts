@@ -770,7 +770,7 @@ describe("cell syntax", () => {
     expect(snapshot.cells.map(({ engine }) => engine)).toEqual(["sql", "python"]);
   });
 
-  it("names no engine in a notebook whose cells share one", () => {
+  it("names the one engine of a notebook whose cells share it, which is no composite", () => {
     const query = cell("query", "%%sql\nSELECT 1");
     const snapshot = Snapshot.fromState(
       state({
@@ -786,8 +786,10 @@ describe("cell syntax", () => {
       }),
     );
 
-    expect(snapshot.composite).toBe(false);
-    expect(only(snapshot).engine).toBeNull();
+    expect(snapshot).toMatchObject({ composite: false, engine: "js" });
+    expect(only(snapshot).engine).toBe("js");
+    // Its cells hold plain code, so a new one beside it takes no marker.
+    expect(Snapshot.codeBeside(snapshot, "query", "1 + 1")).toBe("1 + 1");
   });
 
   it("follows the SQL span of a draft that keeps the code around it", () => {

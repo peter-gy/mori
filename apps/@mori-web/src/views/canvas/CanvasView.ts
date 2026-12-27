@@ -513,6 +513,8 @@ const Node = CanvasViewDef.fragment(
   (
     h,
     cell: Snapshot.Cell,
+    /** The engine the card names, in a composite document. */
+    named: string | null,
     host: string,
     notebook: string,
     operations: ReadonlyArray<string>,
@@ -524,8 +526,8 @@ const Node = CanvasViewDef.fragment(
   ) => {
     const selected = relation === "selected";
     const { kind, size, heavy, clipped } = shownOf(cell, operations);
-    const logo = cell.engine === null ? undefined : cellLogo(cell.engine);
-    const engine = cell.engine === null ? null : cellEngineLabel(cell.engine);
+    const logo = named === null ? undefined : cellLogo(named);
+    const engine = named === null ? null : cellEngineLabel(named);
     const status = cell.status === "outdated" ? "outdated" : statusText(cell);
     const summary = summaryOf(cell, operations);
     // A name is cut to the letters that fit rather than by a clip, which the browser
@@ -701,7 +703,7 @@ const pickedCells = (model: Model) =>
 /** What the menus over the canvas offer now. */
 const factsOf = (store: Store, canvas: Canvas.Canvas, model: Model): Actions.Facts => ({
   arrangement: canvas.arrangement,
-  composite: store.snapshot.composite && engines(store.snapshot.cells).length > 1,
+  composite: store.snapshot.composite && engines(store.snapshot).length > 1,
   held: store._tag === "Held",
   picked: pickedCells(model),
 });
@@ -1179,6 +1181,7 @@ const Board = CanvasViewDef.fragment((h, store: Store, model: Model) => {
                           return h.lazy(
                             Node,
                             cell,
+                            snapshot.composite ? cell.engine : null,
                             host,
                             notebook,
                             operations,

@@ -151,7 +151,7 @@ const decodeDecisions = Schema.decodeUnknownOption(Schema.Array(Notebook.Decisio
  * composite notebook runs no scratch code.
  */
 const mayWrite = (live: Snapshot.Snapshot) =>
-  live.language === "hurl" || live.cells.some((cell) => cell.manual);
+  live.engine === "hurl" || live.cells.some((cell) => cell.manual);
 
 /** Answers an agent's question about running manual cells. */
 const answerRun = (asked: number, confirmed: boolean) =>

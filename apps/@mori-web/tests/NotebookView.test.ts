@@ -127,17 +127,26 @@ describe("NotebookView", () => {
     }),
   );
 
-  it.effect("shows the engine a composite cell names", () =>
+  it.effect("shows the engine a cell names in a composite document alone", () =>
     Effect.gen(function* () {
-      const { scene: s } = yield* openNotebook(props);
+      const marked = forecast(
+        ["current", "current", "current"],
+        "a",
+        "%%sql\ngrowth = 0.08",
+      );
+      const composite = yield* openNotebook(props);
+      const single = yield* openNotebook(props);
 
-      s.loaded(
-        "notebook",
-        forecast(["current", "current", "current"], "a", "%%sql\ngrowth = 0.08"),
-      )
+      composite.scene
+        .loaded("notebook", { ...marked, composite: true })
         .expectMount(sorting)
         .expect(Locator.text("%%sql"))
         .toExist();
+      single.scene
+        .loaded("notebook", { ...marked, engine: "sql" })
+        .expectMount(sorting)
+        .expect(Locator.text("%%sql"))
+        .toBeAbsent();
     }),
   );
 

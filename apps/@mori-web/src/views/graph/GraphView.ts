@@ -223,9 +223,16 @@ const Link = GraphViewDef.fragment(
 );
 
 const Node = GraphViewDef.fragment(
-  (h, cell: Snapshot.Cell, box: Box, relation: Relation, glow: string | undefined) => {
-    const logo = cell.engine === null ? undefined : cellLogo(cell.engine);
-    const engine = cell.engine === null ? null : cellEngineLabel(cell.engine);
+  (
+    h,
+    cell: Snapshot.Cell,
+    kind: string | null,
+    box: Box,
+    relation: Relation,
+    glow: string | undefined,
+  ) => {
+    const logo = kind === null ? undefined : cellLogo(kind);
+    const engine = kind === null ? null : cellEngineLabel(kind);
     const { width, height } = box;
 
     return h.g
@@ -416,7 +423,14 @@ const Canvas = GraphViewDef.fragment(
             const box = placed.boxes.get(cell.id);
             return box === undefined
               ? null
-              : h.lazy(Node, cell, box, relationOf(cell.id), glowOf(glowing, cell));
+              : h.lazy(
+                  Node,
+                  cell,
+                  snapshot.composite ? cell.engine : null,
+                  box,
+                  relationOf(cell.id),
+                  glowOf(glowing, cell),
+                );
           }),
         ),
       );
