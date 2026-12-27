@@ -14,7 +14,7 @@
  * @covers packages/@mori-core/src/internal/cells.ts#handlers dec800ffaecd0716
  * @covers packages/@mori-core/src/internal/cells.ts#launch 64e3c75aebefc2de
  * @covers packages/@mori-core/src/internal/cells.ts#accept 9bb19ed06038b150
- * @covers packages/@mori-core/src/internal/cells.ts#runCells 304d2652e3c3fa41
+ * @covers packages/@mori-core/src/internal/cells.ts#runCells cdb9512385a61f22
  * @bounds two runtimes, one restart, one run of an import, which fetches its value before it loads it, and one more cell
  * @omits a reset, which the engine handles as an exit and the notebook as a restart, and the notebook's own states, which `RunDispatch` and `Preparation` check
  * @mutation sharesSession runStaysInItsRuntime an import loads its value into whichever session there is once it has it

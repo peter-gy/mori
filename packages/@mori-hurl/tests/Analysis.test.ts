@@ -158,6 +158,6 @@ describe("description", () => {
       strings: [],
     });
 
-    expect(cell.manual).toBe(true);
+    expect(cell.changes).toBe("the server");
   });
 });

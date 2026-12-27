@@ -736,7 +736,7 @@ export const makeRuntime = Effect.fnUntraced(function* (
           !Analysis.analyzeCell(cell.code, catalog.engine).mutating
         );
       },
-    );
+    ).cells;
   }
 
   /**

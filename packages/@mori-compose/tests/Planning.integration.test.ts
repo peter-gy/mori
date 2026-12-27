@@ -12,7 +12,8 @@ import * as Judgments from "@mori/clients/Judgments";
 import * as Session from "@mori/clients/Session";
 import type * as Engine from "@mori/core/Engine";
 import * as Cpp from "@mori/cpp/host";
-import * as Hurl from "@mori/hurl/host";
+import * as Hurl from "@mori/hurl";
+import * as HurlHost from "@mori/hurl/host";
 import * as Js from "@mori/js/host";
 import * as Lua from "@mori/lua/host";
 import * as Malloy from "@mori/malloy/host";
@@ -30,6 +31,8 @@ interface Slot {
   /** Whether its code throws. */
   readonly broken: boolean;
   readonly disabled: boolean;
+  /** Whether it changes something, so that it runs only when a run names it. */
+  readonly manual?: boolean;
   /** The name it defines. Defaults to its id. */
   readonly defines?: string;
 }
@@ -93,13 +96,13 @@ const database = (
 });
 
 /** Cells of one engine in a composite document. */
-const composite = (write: Language["write"]): Language => ({
+const composite = (
+  write: Language["write"],
+  engines: ReadonlyArray<Engine.Engine> = [Engines.js, Engines.sql],
+): Language => ({
   write,
   serve: async (onCellChange) => {
-    const source = await open(
-      { "sums.mori": document({}) },
-      { engines: [Engines.js, Engines.sql], onCellChange },
-    );
+    const source = await open({ "sums.mori": document({}) }, { engines, onCellChange });
     const { id } = await source.notebook("sums.mori");
 
     const notebook = await Served.attach(source.client, source.host, id);
@@ -112,31 +115,34 @@ const composite = (write: Language["write"]): Language => ({
   },
 });
 
-/** Requests to a server that adds the numbers of a query, `/sum?of=1&of=2`. */
-const requests: Language = {
-  write: (id, { number, reads, broken }) => {
-    const terms = [number, ...reads.map((name) => `{{${name}}}`)];
+const request: Language["write"] = (id, { number, reads, broken, manual }) => {
+  const terms = [number, ...reads.map((name) => `{{${name}}}`)];
+  const query = terms.map((term) => `of=${term}`).join("&");
 
-    return [
-      `GET {{server}}/${broken ? "broken" : "sum"}?${terms.map((term) => `of=${term}`).join("&")}`,
-      "HTTP 200",
-      "[Captures]",
-      `${id}: jsonpath "$.sum"`,
-    ].join("\n");
-  },
+  return [
+    `${manual === true ? "POST" : "GET"} {{server}}/${broken ? "broken" : "sum"}?${query}`,
+    "HTTP 200",
+    "[Captures]",
+    `${id}: jsonpath "$.sum"`,
+  ].join("\n");
+};
+
+/** Requests to a server that adds the numbers of a query, `/sum?of=1&of=2`. */
+const requests = (language: (settings: Hurl.Settings) => Language): Language => ({
+  write: language({}).write,
   serve: async (onCellChange) => {
-    const server = NodeHttp.createServer((request, response) => {
+    const server = NodeHttp.createServer((incoming, response) => {
       const { pathname, searchParams } = new URL(
-        request.url ?? "/",
+        incoming.url ?? "/",
         "http://localhost",
       );
-      const total = searchParams
+      const added = searchParams
         .getAll("of")
         .reduce((left, of) => left + Number(of), 0);
 
       response.statusCode = pathname === "/sum" ? 200 : 500;
       response.setHeader("content-type", "application/json");
-      response.end(JSON.stringify({ sum: total }));
+      response.end(JSON.stringify({ sum: added }));
     });
 
     await new Promise<void>((resolve) => {
@@ -144,13 +150,9 @@ const requests: Language = {
     });
     const address = server.address();
     const port = address !== null && typeof address === "object" ? address.port : 0;
-    const engine = Hurl.make({ variables: { server: `http://127.0.0.1:${port}` } });
-    const { close, ...served } = await file(
-      engine,
-      "sums.hurl",
-      "#",
-      requests.write,
-    ).serve(onCellChange);
+    const { close, ...served } = await language({
+      variables: { server: `http://127.0.0.1:${port}` },
+    }).serve(onCellChange);
 
     return {
       ...served,
@@ -160,7 +162,7 @@ const requests: Language = {
       },
     };
   },
-};
+});
 
 const js: Language["write"] = (id, slot) =>
   `const ${id} = ${slot.broken ? `(() => { throw new Error("broken"); })() + ` : ""}${sum(slot)};`;
@@ -202,13 +204,23 @@ const languages = {
       ].join(""),
     ">>>markdown // @cell note\nSums\n",
   ),
-  Hurl: requests,
+  Hurl: requests((settings) =>
+    file(HurlHost.make(settings), "sums.hurl", "#", request),
+  ),
   DuckDB: database("duckdb", duckdb),
   SQLite: database("sqlite", (id, slot) =>
     query(id, slot, "abs(-9223372036854775807 - 1)"),
   ),
   "composite JavaScript": composite((id, slot) => "%%js\n" + js(id, slot)),
   "composite SQL": composite((id, slot) => "%%sql\n" + duckdb(id, slot)),
+} satisfies Readonly<Record<string, Language>>;
+
+/** The languages with cells that change something, alone and in a composite document. */
+const changing = {
+  Hurl: languages.Hurl,
+  "composite Hurl": requests((settings) =>
+    composite((id, slot) => "%%hurl\n" + request(id, slot), [Hurl.make(settings)]),
+  ),
 } satisfies Readonly<Record<string, Language>>;
 
 const ids = ["x1", "x2", "x3", "x4", "x5"];
@@ -218,8 +230,11 @@ type Step =
   | { readonly kind: "delete"; readonly id: string }
   | { readonly kind: "run"; readonly ids: ReadonlyArray<string> };
 
-/** Steps on a document, and what a run of the whole document shows after the last. */
-function play(seed: number) {
+/**
+ * Steps on a document, and what a run of the whole document shows after the last. With
+ * `changes`, some of its cells change something.
+ */
+function play(seed: number, changes = false) {
   const next = Programs.random(seed);
   const cells = new Map<string, Slot>();
   const steps: Array<Step> = [];
@@ -234,6 +249,7 @@ function play(seed: number) {
       .filter((name) => cells.has(name) && next(10) < 4),
     broken: next(8) === 0,
     disabled: next(10) === 0,
+    ...(changes && { manual: next(3) === 0 }),
   });
 
   for (const id of ids) {
@@ -318,7 +334,9 @@ const ended = (state: Served.State, runId: string) =>
     .map(({ cell_id, state: { status, ...rest } }) => {
       const outcome = status === "completed" && "outcome" in rest ? rest.outcome : null;
 
-      return `${cell_id} ${outcome?.kind}`;
+      const waits = outcome?.kind === "skipped" && outcome.reason === "manual";
+
+      return `${cell_id} ${waits ? "waits" : outcome?.kind}`;
     })
     .toSorted();
 
@@ -422,10 +440,11 @@ async function agree(
   steps: ReadonlyArray<Step>,
   sums: Readonly<Record<string, number | null>>,
   mode: "autorun" | "lazy",
+  among: Readonly<Record<string, Language>> = languages,
 ) {
   const told = steps.map((step) => JSON.stringify(step)).join("\n");
   const played = await Promise.all(
-    Object.entries(languages).map(
+    Object.entries(among).map(
       async ([name, language]) => [name, await run(language, steps, mode)] as const,
     ),
   );
@@ -532,6 +551,32 @@ it("runs a cell again once another one lets go of its name", async () => {
   );
 }, 60_000);
 
+it("holds a cell back that reads from one that only a named run changes", async () => {
+  const change = { ...plain(10, "x1"), manual: true };
+  const runs = await agree(
+    [
+      { kind: "write", id: "x1", slot: plain(1) },
+      { kind: "write", id: "x2", slot: change },
+      { kind: "write", id: "x3", slot: plain(100, "x2") },
+      { kind: "run", ids: ["x1"] },
+      { kind: "run", ids: ["x3"] },
+      { kind: "run", ids: ["x2"] },
+      { kind: "write", id: "x1", slot: plain(2) },
+      { kind: "run", ids: ["x1"] },
+    ],
+    { x1: 2, x2: 11, x3: 111 },
+    "autorun",
+    changing,
+  );
+
+  expect(runs).toEqual([
+    ["x1 succeeded"],
+    ["x3 waits"],
+    ["x2 succeeded", "x3 succeeded"],
+    ["x1 succeeded"],
+  ]);
+}, 60_000);
+
 /** `MORI_PLAN_SEEDS` plays other documents, such as `1-40`. */
 const [first = 17, last = first] = (process.env["MORI_PLAN_SEEDS"] ?? "17-22")
   .split("-")
@@ -553,6 +598,20 @@ it.each(
     );
 
     expect((await agree(steps, sums, mode)).length).toBeGreaterThan(1);
+  },
+  60_000,
+);
+
+it.each(
+  (["autorun", "lazy"] as const).flatMap((mode) =>
+    seeds.map((seed) => [mode, seed] as const),
+  ),
+)(
+  "holds the same cells back that change something, %s, seed %i",
+  async (mode, seed) => {
+    const { steps } = play(seed, true);
+
+    expect((await agree(steps, {}, mode, changing)).length).toBeGreaterThan(1);
   },
   60_000,
 );

@@ -4,11 +4,8 @@
  *
  * A run evaluates the requested cells, the cells that read from them when the notebook
  * runs dependents automatically, and every ancestor whose result is not current, in
- * dependency order. A manual cell, one that changes something on the server, runs only
- * when the run names it: it joins no run as a dependent or an ancestor. A dependent
- * whose manual ancestor needs a run stays out of the run and keeps its last result, as
- * the protocol lets a runtime leave dependents out, and a requested cell that needs
- * one completes `skipped` with the reason `manual`.
+ * dependency order, as `@mori/core/Graph` plans it. A cell that changes something on the
+ * server is manual.
  *
  * Each cell's process passes the values its templates read as variables and shares
  * the runtime's cookie jar, so a session cookie a login sets reaches every later
@@ -80,9 +77,6 @@ export interface Options {
   readonly save?: Backend.Backend["save"];
   readonly spool?: Transfer.Spool | undefined;
 }
-
-/** Why a run skips a cell, among them a manual ancestor that has to run first. */
-type Skip = Graph.Skip | { readonly reason: "manual"; readonly cause: Protocol.CellId };
 
 /** The execution that evaluates a cell, whose cell is null for scratch code. */
 type Execution = Pick<Retained.Shown, "executionId" | "runId" | "cellId">;
@@ -205,24 +199,6 @@ const functionValues: ReadonlyMap<string, string> = new Map([
   ["newDate", "2000-01-01T00:00:00.000000Z"],
 ]);
 
-/** The outcome of a cell a run skips. */
-const skipOutcome = (skip: Skip, cell: Document.Cell): Protocol.ExecutionOutcome =>
-  skip.reason === "manual"
-    ? {
-        kind: "skipped",
-        reason: skip.reason,
-        message: `Cell ${skip.cause} changes the server, so it runs only when you run it. Run it first.`,
-        related: [
-          {
-            cell_id: skip.cause,
-            range: null,
-            message: "Runs only when you run it",
-          },
-          { cell_id: cell.id, range: null, message: "Reads from it" },
-        ],
-      }
-    : Graph.skipped(skip, cell.id);
-
 /** Builds the backend of one notebook. */
 export const make = (options: Options): Backend.Make =>
   Effect.fnUntraced(function* (ctx) {
@@ -297,76 +273,6 @@ export const make = (options: Options): Backend.Make =>
           report(Backend.Event.VariableUnbound({ runtimeId: runtime.id, name }));
         }
       }
-    };
-
-    /**
-     * The cells a run evaluates, in order, and the cells a manual ancestor keeps from
-     * running, each with that ancestor.
-     */
-    const plan = (run: Backend.CellRun, graph: Graph.Graph<Analysis.Cell>) => {
-      const manual = (id: string) => graph.sources.get(id)?.manual === true;
-      const requested = new Set<string>(run.cellIds);
-      const selected = new Set<string>(requested);
-      const waiting = new Map<string, Protocol.CellId>();
-      const settled = results.currency(run.document, graph, requested);
-      const holding = new Map<string, boolean>();
-      /** Whether a manual cell the run does not name needs a run before `id` can run. */
-      const held = (id: string): boolean => {
-        const known = holding.get(id);
-
-        if (known !== undefined) {
-          return known;
-        }
-        holding.set(id, false);
-        const found = (graph.cells[id]?.parents ?? []).some(
-          (parent) =>
-            !settled(parent) &&
-            (manual(parent) ? !requested.has(parent) : held(parent)),
-        );
-
-        holding.set(id, found);
-        return found;
-      };
-
-      if (options.onCellChange === "autorun") {
-        const children = new Map<string, Array<string>>();
-
-        for (const [id, cell] of Object.entries(graph.cells)) {
-          for (const parent of cell.parents ?? []) {
-            children.set(parent, [...(children.get(parent) ?? []), id]);
-          }
-        }
-        for (const id of selected) {
-          for (const child of children.get(id) ?? []) {
-            if (!manual(child) && !held(child)) {
-              selected.add(child);
-            }
-          }
-        }
-      }
-      const check = results.currency(run.document, graph, selected);
-
-      for (const id of selected) {
-        for (const parent of graph.cells[id]?.parents ?? []) {
-          if (selected.has(parent) || check(parent)) {
-            continue;
-          }
-          if (manual(parent)) {
-            if (!waiting.has(id)) {
-              waiting.set(id, Protocol.Schemas.CellId.make(parent));
-            }
-          } else {
-            selected.add(parent);
-          }
-        }
-      }
-
-      return {
-        cells: Graph.topological(graph, selected, [
-          ...run.document.cells.keys(),
-        ]).flatMap((id) => run.document.cells.get(id) ?? []),
-        waiting,
-      };
     };
 
     /** The value a template of the cell reads, from a cell, the host, or a secret. */
@@ -686,7 +592,7 @@ export const make = (options: Options): Backend.Make =>
       const graph = yield* graphOf(run.document);
 
       prune(run.document, graph);
-      const { cells, waiting } = plan(run, graph);
+      const { cells, waiting } = Graph.plan(run, graph, results, options.onCellChange);
       const executions = cells.map((cell) => ({
         id: Ids.execution(),
         cellId: cell.id,
@@ -695,7 +601,7 @@ export const make = (options: Options): Backend.Make =>
 
       forget(results.release(new Set(cells.map((cell) => cell.id))));
       report(Backend.Event.Planned({ runId: run.runId, executions }));
-      const skips = new Map<string, Skip>();
+      const skips = new Map<string, Graph.Skip>();
       let outcome: Runner.Outcome = "succeeded";
       const complete = (
         cell: Document.Cell,
@@ -717,15 +623,11 @@ export const make = (options: Options): Backend.Make =>
         const parsed = graph.sources.get(cell.id);
         const dependsOn = results.inputs(analysis?.refs ?? []);
         const blocked = Graph.blocking(analysis);
-        const held = waiting.get(cell.id);
-        const skip: Skip | undefined =
-          held !== undefined && !cell.config.disabled
-            ? { reason: "manual", cause: held }
-            : Graph.skip(cell, analysis, skips);
+        const skip = Graph.skip(cell, analysis, skips, waiting);
 
         if (skip !== undefined) {
           skips.set(cell.id, skip);
-          complete(cell, executionId, dependsOn, skipOutcome(skip, cell));
+          complete(cell, executionId, dependsOn, Graph.skipped(skip, cell.id));
           continue;
         }
 

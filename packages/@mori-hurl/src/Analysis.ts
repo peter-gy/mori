@@ -46,8 +46,8 @@ export interface Cell extends Graph.Cell {
   readonly defs: ReadonlyArray<string>;
   /** Names its templates read that it does not define. */
   readonly reads: ReadonlyArray<string>;
-  /** Whether running the cell changes something on the server. */
-  readonly manual: boolean;
+  /** `the server`, when running the cell changes something on it. */
+  readonly changes: "the server" | null;
   /** The error that keeps the cell from running. */
   readonly error: Diagnostic | null;
 }
@@ -341,7 +341,7 @@ export function parseCell(code: string, parsed: Hurl.Parsed): Cell {
       form: found,
       defs: found.kind === "load" ? [found.name] : [],
       reads: found.kind === "export" ? [found.name] : [],
-      manual: false,
+      changes: null,
       error: null,
     };
   }
@@ -363,7 +363,7 @@ export function parseCell(code: string, parsed: Hurl.Parsed): Cell {
       form: null,
       defs: [],
       reads,
-      manual: manual(code),
+      changes: manual(code) ? "the server" : null,
       error: error("syntax-error", message, range),
     };
   }
@@ -394,7 +394,7 @@ export function parseCell(code: string, parsed: Hurl.Parsed): Cell {
     reads: reads.filter(
       (name) => !defs.includes(name) && (spelled.has(name) || bare.has(name)),
     ),
-    manual: manual(code) || changesServer(parsed.entries),
+    changes: manual(code) || changesServer(parsed.entries) ? "the server" : null,
     error:
       reserved === undefined
         ? null

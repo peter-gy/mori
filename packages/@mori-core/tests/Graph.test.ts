@@ -364,7 +364,7 @@ it("plans the requested cells, their readers, and the ancestors without a curren
       graph,
       results,
       onCellChange,
-    ).map((cell) => cell.id);
+    ).cells.map((cell) => cell.id);
 
   expect(planned("b", "autorun")).toEqual(["a", "b", "c"]);
   expect(planned("b", "lazy")).toEqual(["a", "b"]);
@@ -392,7 +392,7 @@ it("plans a cell it skipped with what the cell read then, until the cell runs or
       Graph.analyze(cells, withoutB, options),
       results,
       onCellChange,
-    ).map((cell) => cell.id);
+    ).cells.map((cell) => cell.id);
   const c = before.cells.get("c");
 
   expect(planned("a", "autorun")).toEqual(["a", "b"]);
@@ -550,7 +550,7 @@ it("plans runs that leave every cell they evaluate current", () => {
             graph,
             results,
             mode,
-          ).map((cell) => cell.id);
+          ).cells.map((cell) => cell.id);
 
           results.release(new Set(planned));
           evaluate(planned);
@@ -567,4 +567,82 @@ it("plans runs that leave every cell they evaluate current", () => {
     }
   }
   expect(wrong).toEqual([]);
+});
+
+it("runs a manual cell only when a run names it, and nothing that would wait for it unasked", () => {
+  const wrong: Array<unknown> = [];
+
+  for (const { ids, parents, above } of graphs()) {
+    if (ids.some((id) => above.get(id)?.has(id))) {
+      continue;
+    }
+    const notebook = document(
+      Object.fromEntries(
+        ids.map((id) => [id, `${id} <- ${(parents.get(id) ?? []).join(" ")}`]),
+      ),
+    );
+
+    for (const manual of ids) {
+      const graph = Graph.analyze(
+        notebook,
+        (code) => ({
+          ...parse(code),
+          changes: code.startsWith(manual) ? "the server" : null,
+        }),
+        options,
+      );
+
+      for (const requested of ids) {
+        for (const hasRun of [false, true]) {
+          const results = new Graph.Results();
+          const isBelow = (id: string) => above.get(id)?.has(manual) === true;
+
+          for (const cell of hasRun ? notebook.cells.values() : []) {
+            results.bind(cell.id, cell, Ids.execution());
+          }
+          for (const cell of hasRun ? notebook.cells.values() : []) {
+            results.succeed(cell, results.inputs(parents.get(cell.id) ?? []));
+          }
+          const { cells, waiting } = Graph.plan(
+            { document: notebook, cellIds: [Protocol.Schemas.CellId.make(requested)] },
+            graph,
+            results,
+            "autorun",
+          );
+          const planned = new Set<string>(cells.map(({ id }) => id));
+          // Naming the manual cell runs it. Otherwise it is stale without a result, or
+          // once the run reaches a cell that it reads.
+          const isStale =
+            requested !== manual &&
+            (!hasRun || [...planned].some((id) => above.get(manual)?.has(id)));
+          const skips = cells.filter(
+            ({ id }) =>
+              waiting.has(id) ||
+              [...waiting.keys()].some((on) => above.get(id)?.has(on)),
+          );
+
+          if (
+            (planned.has(manual) && requested !== manual) ||
+            // Only what the run names can wait, or what that needs.
+            skips.some(
+              ({ id }) => id !== requested && !above.get(requested)?.has(id),
+            ) ||
+            skips.length > 0 !== (isStale && isBelow(requested)) ||
+            // Every other cell below the requested one runs, unless it would wait.
+            ids.some(
+              (id) =>
+                above.get(id)?.has(requested) === true &&
+                planned.has(id) !==
+                  (id !== manual &&
+                    !(isStale && isBelow(id)) &&
+                    !(isStale && isBelow(requested))),
+            )
+          ) {
+            wrong.push({ parents, manual, requested, hasRun, planned, waiting });
+          }
+        }
+      }
+    }
+  }
+  expect(wrong.slice(0, 3)).toEqual([]);
 });
