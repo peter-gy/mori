@@ -24,7 +24,6 @@ const nothing: Cells.Done = { result: { status: "cancelled" }, updated: [] };
 const session: Cells.Session<Cells.Cell> = {
   run: () => Effect.succeed(nothing),
   load: () => Effect.succeed(nothing),
-  export: () => Effect.succeed(nothing),
   forget: () => Effect.void,
   read: () => Effect.succeed(null),
 };
@@ -55,7 +54,7 @@ const setup = Effect.fnUntraced(function* (
               return session;
             }),
         }),
-      forms: { accepts: () => false, load: () => "", export: () => "" },
+      forms: { accepts: () => false, load: () => "" },
     },
     { onCellChange: "autorun" },
   )({
@@ -162,7 +161,7 @@ it.live("loads a live value again when a client commits another during its load"
           Effect.sync(() => {
             assigned.push(text);
           }),
-        forms: { accepts: () => false, load: () => "", export: () => "" },
+        forms: { accepts: () => false, load: () => "" },
       },
       { onCellChange: "autorun" },
     )({
@@ -235,7 +234,7 @@ it.live("keeps what a new cell bound when its run came before its analysis", () 
                   }),
               }),
           }),
-        forms: { accepts: () => false, load: () => "", export: () => "" },
+        forms: { accepts: () => false, load: () => "" },
       },
       { onCellChange: "autorun" },
     )({
@@ -291,7 +290,7 @@ const single = Effect.fnUntraced(function* (
               { ...session, run: () => run(seen), ...more(seen) },
             ),
         }),
-      forms: { accepts: () => false, load: () => "", export: () => "" },
+      forms: { accepts: () => false, load: () => "" },
     },
     { onCellChange: "autorun" },
   )({
@@ -395,7 +394,7 @@ it.live("offers commits and exports only when the engine has a function for them
     const spec = {
       formats: [CellFile.make("#")],
       parse: (): Cells.Cell => ({ defs: [], reads: [], error: null, form: null }),
-      forms: { accepts: () => false, load: () => "", export: () => "" },
+      forms: { accepts: () => false, load: () => "" },
     } as const;
     const opened = { launch: () => Effect.succeed(session) };
     const run = { onCellChange: "autorun" } as const;
@@ -476,7 +475,7 @@ it.live("stops a trial and a search of a session that cannot stop them", () =>
           undo: Effect.void,
         }),
         solve: () => endless(seen),
-        forms: { accepts: () => false, load: () => "", export: () => "" },
+        forms: { accepts: () => false, load: () => "" },
       },
       { onCellChange: "autorun" },
     )({
@@ -545,7 +544,7 @@ it.live("says what kind of failure refused a trial", () =>
           keep: () => Effect.succeed(false),
           undo: Effect.void,
         }),
-        forms: { accepts: () => false, load: () => "", export: () => "" },
+        forms: { accepts: () => false, load: () => "" },
       },
       { onCellChange: "autorun" },
     )({

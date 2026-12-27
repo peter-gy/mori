@@ -32,11 +32,9 @@ interface Placeholder {
 /**
  * Decoded cell with a mapping back to positions in the editor.
  *
- * `import` and `export` are the cell forms a composite host writes into the notebooks
- * it projects: `name = mori.load("<handle>")` binds a value another engine captured,
- * and `mori.export(name)` captures the value `name` holds, which `exported` names. An
- * import's handle is null
- * in `name = mori.load(null)`, which defines the name and fails if it runs.
+ * `import` is the cell form a composite host writes into the notebooks it projects:
+ * `name = mori.load("<handle>")` binds a value read from another engine. Its handle is
+ * null in `name = mori.load(null)`, which defines the name and fails if it runs.
  */
 export type ParsedCell = SourceText &
   (
@@ -44,7 +42,6 @@ export type ParsedCell = SourceText &
     | { kind: "markdown" }
     | { kind: "sql"; output: boolean; placeholders: Array<Placeholder> }
     | { kind: "import"; name: string; handle: string | null }
-    | { kind: "export"; exported: string }
   );
 
 const reserved = new Set(
@@ -157,9 +154,8 @@ function parameter(code: string): ParsedCell | undefined {
 
 const importForm =
   /^\s*([A-Za-z_]\w*)\s*=\s*mori\.load\(\s*(null|"[^"\\\n]*")\s*\)\s*$/;
-const exportForm = /^\s*mori\.export\(\s*([A-Za-z_]\w*)\s*\)\s*$/;
 
-/** The import or export form `code` is, if it is one. */
+/** The import form `code` is, if it is one. */
 function form(code: string): ParsedCell | undefined {
   const imported = importForm.exec(code);
 
@@ -172,18 +168,6 @@ function form(code: string): ParsedCell | undefined {
       kind: "import",
       name: imported[1],
       handle: imported[2] === "null" ? null : imported[2].slice(1, -1),
-      text: code,
-      offset: (i) => i,
-    };
-  }
-
-  const exported = exportForm.exec(code);
-
-  if (exported?.[1] !== undefined && !reserved.has(exported[1])) {
-    return {
-      kind: "export",
-      exported: exported[1],
-      name: null,
       text: code,
       offset: (i) => i,
     };
@@ -505,7 +489,6 @@ export function describeSqlCell(code: string): Syntax.Description {
     }
     case "markdown":
     case "import":
-    case "export":
       return { language: "python", parameters: [], sql: null, manual: false };
   }
 }

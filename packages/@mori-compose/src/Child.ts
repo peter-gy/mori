@@ -116,7 +116,11 @@ export interface Child {
     revision: string,
     selection: Relations.ExportSelection,
   ) => Effect.Effect<Sql.SelectionQuery | null, ChildError>;
-  readonly readValue?: (
+  /**
+   * Reads the value `name` holds at `revision`, or answers null once the child holds it no
+   * more. A value that cannot leave its engine is answered with the reason.
+   */
+  readonly readValue: (
     name: string,
     revision: Protocol.Revision,
     accept?: string,
@@ -138,8 +142,8 @@ export interface Child {
     | Protocol.Problems.NotFoundProblem
   >;
   readonly id: string;
-  /** How the coordinator writes import and export cells this child runs. */
-  readonly forms: Pick<Engines.Forms, "load" | "export">;
+  /** How the coordinator writes the import cells this child runs. */
+  readonly forms: Pick<Engines.Forms, "load">;
   /** The child's document as its owner last wrote it. */
   readonly document: Effect.Effect<Contents>;
   /** Applies changes to the child's document as one edit. */
@@ -683,11 +687,17 @@ const embedded = Effect.fnUntraced(function* (
     }),
     readValue: (name, revision, accept) =>
       handle.readValue(name, revision, accept).pipe(
-        Effect.catchTag("NotAcceptableProblem", (error) => {
-          const encoding = error.encodings[0];
-          return encoding
-            ? Effect.succeed({ encoding, mode: "sample" as const })
-            : Effect.fail(error);
+        Effect.catchTags({
+          StaleRevisionProblem: () => Effect.succeed(null),
+          NoRuntimeProblem: () => Effect.succeed(null),
+          NotAcceptableProblem: (error) => {
+            const encoding = error.encodings[0];
+            return Effect.succeed(
+              encoding === undefined
+                ? { refused: error.detail ?? "The engine cannot hand it over" }
+                : { encoding, mode: "sample" as const },
+            );
+          },
         }),
         Effect.mapError(refused),
       ),
@@ -788,7 +798,6 @@ export const traced = (child: Child, engine: string): Child => {
     readOutput,
     exportRelation,
     sqlSelectionQuery,
-    readValue,
     commitBinding,
     rehearse,
     solve,
@@ -817,12 +826,10 @@ export const traced = (child: Child, engine: string): Child => {
           span("sqlSelectionQuery", { execution_id: id }),
         ),
     }),
-    ...(readValue && {
-      readValue: (name, revision, accept) =>
-        readValue(name, revision, accept).pipe(
-          span("readValue", { execution_id: revision.execution_id }),
-        ),
-    }),
+    readValue: (name, revision, accept) =>
+      child
+        .readValue(name, revision, accept)
+        .pipe(span("readValue", { execution_id: revision.execution_id })),
     ...(commitBinding && {
       commitBinding: (id, commit) =>
         commitBinding(id, commit).pipe(span("commitBinding", { binding_id: id })),

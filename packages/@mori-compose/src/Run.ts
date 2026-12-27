@@ -74,11 +74,6 @@ export interface Attempt {
   readonly bridges: ReadonlyMap<string, Staged>;
   /** Why each private bridge cell that failed could not materialize its value. */
   readonly failures: Map<string, string>;
-  /**
-   * Whether the attempt staged blobs or runs export cells, which is when it needs the
-   * shared spool and the spool settles it at its end.
-   */
-  readonly transfers: boolean;
   /** Done once the attempt has ended. */
   readonly done: Deferred.Deferred<void>;
   /**
@@ -107,8 +102,11 @@ export interface RunState {
   readonly settling: Map<string, Protocol.ExecutionOutcome>;
   /** The planned cells a manual ancestor keeps from running, with that ancestor. */
   waiting: ReadonlyMap<string, string>;
-  /** Why a name has no capture in this run. */
-  readonly transfers: Map<string, string>;
+  /** Why a name's value could not cross as the run read it, and the revision it had. */
+  readonly refused: Map<
+    string,
+    { readonly revision: Protocol.Revision; readonly reason: string }
+  >;
   /** Whether the run's end was reported. */
   done: boolean;
   /** The run's plan steps, published once the plan is made. */
@@ -193,6 +191,13 @@ export const prevented = (
 
   return blocking && Graph.diagnosed(blocking);
 };
+
+/** Points at the cell that defines `name`, for an error of a cell that reads it. */
+export const defines = (cell: string, name: string): Related[number] => ({
+  cell_id: Protocol.Schemas.CellId.make(cell),
+  range: null,
+  message: `Defines ${name}`,
+});
 
 /** A failed outcome with an error from mori. */
 export const failure = (

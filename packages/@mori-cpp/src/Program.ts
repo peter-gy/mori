@@ -124,11 +124,9 @@ function order(parts: ReadonlyArray<Part>, found: Needs = new Map()): Array<Part
   return ordered;
 }
 
-/** The cells that belong in a program, in order. An export is the host's own business. */
+/** The cells that belong in a program, in order. */
 export const membersOf = (parts: ReadonlyArray<Part>, found?: Needs) =>
-  order(parts, found).filter(
-    (part) => part.cell.form?.kind !== "export" && !isWaiting(part),
-  );
+  order(parts, found).filter((part) => !isWaiting(part));
 
 /** A column that counts bytes of UTF-8 as one that counts UTF-16 units, as editors do. */
 function character(line: string, column: number): number {

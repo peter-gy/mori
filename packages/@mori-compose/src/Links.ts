@@ -40,6 +40,7 @@ import { Cause, Data, Effect, Queue, Scope, Semaphore, Schema, Result } from "ef
 import * as Grammar from "./Grammar.ts";
 import * as Rerun from "./internal/rerun.ts";
 import * as Results from "./Results.ts";
+import * as Scratch from "./Scratch.ts";
 import * as Sources from "./Sources.ts";
 import type * as Spool from "./Spool.ts";
 
@@ -393,7 +394,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
 
   /**
    * Reads the link's names from `binding` and installs the samples, or refuses them.
-   * Each read adopts its sample into the spool under the link's execution, so a read
+   * Each read keeps its sample in the spool under the link's execution, so a read
    * that fails, an interruption, or a commit that refuses a sample, as for a cycle or a
    * revision that moved, releases every sample the link does not hold.
    */
@@ -431,8 +432,8 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       // others only at the revisions it saw them all at.
       if (
         binding.session.state.runtime?.id !== sampled.generation ||
-        !Sources.same(v?.revision, sampled.source_revision) ||
-        !Sources.same(
+        !Scratch.same(v?.revision, sampled.source_revision) ||
+        !Scratch.same(
           value.revision ?? sampled.source_revision,
           sampled.source_revision,
         )
@@ -975,7 +976,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       } else if (results.binding(local) === undefined) {
         lacking.push(revisionOf(name.source, v.revision));
       } else if (
-        !Sources.same(v.revision, held.source_revision) ||
+        !Scratch.same(v.revision, held.source_revision) ||
         name.state === "unbound"
       ) {
         // A moved revision waits for a later refresh until its provenance is published.
@@ -1036,7 +1037,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       const read = state.dependsOn[local];
       return read === undefined
         ? []
-        : [Sources.same(read ?? undefined, results.binding(local)?.revision)];
+        : [Scratch.same(read ?? undefined, results.binding(local)?.revision)];
     });
     return reads.length > 0 && reads.every(Boolean);
   };

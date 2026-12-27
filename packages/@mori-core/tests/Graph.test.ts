@@ -9,20 +9,17 @@ const words = (text: string) => text.split(" ").filter((word) => word !== "");
 
 /**
  * Reads a cell written as `defines <- reads`, such as `total <- price tax`, or as the
- * forms `load name`, `export name`, and `live name`.
+ * forms `load name` and `live name`.
  */
 const parse = (code: string): Graph.Cell => {
   const [form, name = ""] = code.split(" ");
 
-  if (form === "load" || form === "export") {
+  if (form === "load") {
     return {
-      defs: form === "load" ? [name] : [],
-      reads: form === "export" ? [name] : [],
+      defs: [name],
+      reads: [],
       error: null,
-      form:
-        form === "load"
-          ? { kind: "load", name, handle: null }
-          : { kind: "export", name },
+      form: { kind: "load", name, handle: null },
     };
   }
 
@@ -42,7 +39,7 @@ const parse = (code: string): Graph.Cell => {
 const options: Graph.Options = {
   source: "test",
   spool: false,
-  transfer: "mori.load and mori.export",
+  transfer: "mori.load",
   provided: (name) => name === "print",
   isPrivate: (name) => name.startsWith("_"),
 };
@@ -104,14 +101,14 @@ it("reports cells that depend on each other on every member, and what each reads
   expect(cells.c?.diagnostics).toEqual([]);
 });
 
-it("refuses import and export forms on a host without a spool", () => {
-  expect(analyze({ a: "export x" }).a?.diagnostics).toEqual([
+it("refuses import forms on a host without a spool", () => {
+  expect(analyze({ a: "load x" }).a?.diagnostics).toEqual([
     expect.objectContaining({
       kind: "spool-unavailable",
-      message: "This host has no spool, so mori.load and mori.export cannot run here",
+      message: "This host has no spool, so mori.load cannot run here",
     }),
   ]);
-  expect(analyze({ a: "export x" }, true).a?.diagnostics).toEqual([]);
+  expect(analyze({ a: "load x" }, true).a?.diagnostics).toEqual([]);
 });
 
 it("reports a live value its runtime cannot declare", () => {

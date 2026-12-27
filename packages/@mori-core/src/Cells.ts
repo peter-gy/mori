@@ -5,7 +5,7 @@
  * {@link implement} turns what is particular to a language into an engine's
  * {@link Engine.Implementation}: how one cell reads ({@link Spec.parse}), how a
  * runtime evaluates it ({@link Spec.open}), and how a composite host writes its
- * import and export cells ({@link Spec.forms}). The implementation serves the files that
+ * import cells ({@link Spec.forms}). The implementation serves the files that
  * {@link Spec.formats} describes with `@mori/core/FileHost`, and analyzes them with
  * `@mori/core/Graph`.
  *
@@ -114,10 +114,8 @@ export type Result =
       readonly rows?: Retained.Table | undefined;
       /** The names the execution bound, among the ones it was asked to bind. */
       readonly variables: ReadonlyArray<Variable>;
-      /** The JSON an export serialized. */
+      /** The JSON a worker answers a question with. */
       readonly json?: string | undefined;
-      /** The Arrow IPC stream an export serialized a table to. */
-      readonly arrow?: ReadonlyArray<Uint8Array> | undefined;
     }
   | {
       readonly status: "failed";
@@ -196,19 +194,6 @@ export interface TableLoad<C extends Cell> extends Omit<Load<C>, "text"> {
   /** A query of its rows, in the dialect that {@link Session.tables} names. */
   readonly sql: string;
   readonly count: number;
-}
-
-/**
- * Serializes the value bound to `name` under the transfer contract, as JSON, or as
- * Arrow for a table. The text arrives as the result's `json` or `arrow`, or the
- * execution fails with the refusal. The writer stops once the text passes `limit`
- * bytes.
- */
-export interface Export {
-  readonly executionId: Protocol.ExecutionId;
-  readonly token: number;
-  readonly name: string;
-  readonly limit: number;
 }
 
 /**
@@ -311,12 +296,11 @@ export interface Session<C extends Cell> {
         readonly load: (load: TableLoad<C>) => Effect.Effect<Done>;
       }
     | undefined;
-  readonly export: (request: Export) => Effect.Effect<Done>;
   /** Removes names from the namespace. */
   readonly forget: (names: ReadonlyArray<string>) => Effect.Effect<void>;
   /**
    * Samples the value of `name` while it holds `revision`, or answers null when it
-   * holds another.
+   * holds another. Answers with the reason when the value has no JSON or Arrow form.
    */
   readonly read: (
     name: string,
@@ -477,13 +461,12 @@ export interface Spec<C extends Cell, S extends Session<C> = Session<C>> {
     | ((session: S, question: Question) => Effect.Effect<Solved | null>)
     | undefined;
   /**
-   * How a composite host writes the engine's import and export cells, which
-   * {@link Spec.parse} reads back as the cell's `form`.
+   * How a composite host writes the engine's import cells, which {@link Spec.parse} reads
+   * back as the cell's `form`.
    */
-  readonly forms: Pick<Engine.Forms, "accepts" | "load" | "export">;
+  readonly forms: Pick<Engine.Forms, "accepts" | "load">;
   /**
-   * How diagnostics spell the import and export forms. Defaults to
-   * `mori.load and mori.export`.
+   * How diagnostics spell the import form. Defaults to `mori.load`.
    */
   readonly transfer?: string | undefined;
   /** The directory of example documents, which `mori examples` copies. */
@@ -524,7 +507,7 @@ export interface Run {
   readonly onCellChange: "autorun" | "lazy";
   /** Defaults to a document without a file, in the current directory. */
   readonly place?: Place | undefined;
-  /** Where import and export cells reach values another engine owns. */
+  /** Where import cells reach values another engine owns. */
   readonly spool?: Transfer.Spool | undefined;
   /** Writes a revision to the document's file. */
   readonly save?: Backend.Backend["save"];
@@ -589,7 +572,7 @@ function backendOf<C extends Cell, S extends Session<C>>(
     parse,
     graph: {
       source: engine.kind,
-      transfer: spec.transfer ?? "mori.load and mori.export",
+      transfer: spec.transfer ?? "mori.load",
       provided: spec.provided ?? (() => false),
       isPrivate: spec.isPrivate ?? ((name: string) => name.startsWith("_")),
     },
@@ -658,11 +641,7 @@ export function implement<C extends Cell, S extends Session<C>>(
     describe,
     forms: {
       ...spec.forms,
-      isForm: (code) => {
-        const kind = readingOf(code)?.form?.kind;
-
-        return kind === "load" || kind === "export";
-      },
+      isForm: (code) => readingOf(code)?.form?.kind === "load",
       declares: (code) => {
         const reading = readingOf(code);
 

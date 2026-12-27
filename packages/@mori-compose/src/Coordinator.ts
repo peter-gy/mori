@@ -6,9 +6,15 @@
  * executions, and variables, under public ids it mints. A composite run plans against
  * the document it was accepted in, then runs its engine segments in a scope the run
  * owns, so the notebook lock is free while it works. Segments of different engines that
- * share no value go on side by side, and an engine works on one at a time. Between segments a value
- * crosses as immutable bytes: an export cell captures it in the producer's child run,
- * and a bridge cell materializes a fresh copy in the consumer's.
+ * share no value go on side by side, and an engine works on one at a time.
+ *
+ * Between engines a value crosses as immutable bytes. The coordinator reads it from the
+ * engine that holds it, at the revision its name holds, once a planned cell of another
+ * engine needs it, and a bridge cell materializes a fresh copy in the consumer's child
+ * run. It reads before the steps of a run begin and as each step ends, when no cell can
+ * change the value under it. The first read of a revision goes into the spool, and every
+ * later reader of that revision gets the same bytes. So a cell keeps its result when
+ * somebody adds a reader, and runs again only when the bytes are gone.
  *
  * The engine hosts run in the composite's process and the coordinator calls them
  * directly, so every call answers with its result or the problem it was refused with.
@@ -42,6 +48,7 @@
  * @module
  */
 import * as Backend from "@mori/core/Backend";
+import * as Graph from "@mori/core/Graph";
 import * as Ids from "@mori/core/Ids";
 import * as Protocol from "@mori/core/Protocol";
 import * as Trace from "@mori/core/Trace";
@@ -55,6 +62,7 @@ import {
   Duration,
   Effect,
   Exit,
+  Fiber,
   Option,
   Result,
   Scope,
@@ -231,26 +239,28 @@ export const make =
       /** Shutdowns under way, which end child runtimes a later runtime must not reuse. */
       const shutdowns = new Set<Deferred.Deferred<void>>();
       /**
-       * The capture of `name` at a revision while the spool holds its blob. A blob whose
-       * file was lost leaves the spool, and the next run captures the value again.
+       * What the spool keeps of `name` at a revision, `gone` once the disk lost it, or
+       * undefined when no cell of another engine read it. Another read of a view could give
+       * other bytes than its readers got, so a revision that is gone is not read again.
        */
-      const capturedAt = (name: string, revision: Protocol.Revision) => {
-        const capture = results.capture(name, revision);
+      const kept = (
+        name: string,
+        revision: Protocol.Revision,
+      ): Staged | "gone" | undefined => {
+        const digest = results.capture(name, revision)?.digest;
 
-        if (capture === undefined || options.spool.blob(capture.digest) !== undefined) {
-          return capture;
-        }
-        results.invalidate(capture.digest);
-
-        return undefined;
+        return digest === undefined
+          ? undefined
+          : options.spool.blob(digest) === undefined
+            ? "gone"
+            : { revision, digest };
       };
       /**
-       * The newest capture of what `name` holds, with its revision. A commit or scratch
-       * code can change the value after its producer exported it, and only the next run
-       * captures the change. A cell that runs until then reads what was exported and
-       * records that revision, so it shows outdated.
+       * The newest that is kept of what `name` holds. A commit can change the value after a
+       * run read it for its cells, and only the next run reads the change. A cell that runs
+       * until then gets what was read and records that revision, so it shows outdated.
        */
-      const newestCapture = (name: string): Staged | undefined => {
+      const newest = (name: string) => {
         const held = results.binding(name)?.revision;
 
         for (
@@ -258,12 +268,10 @@ export const make =
           held !== undefined && update >= 0;
           update--
         ) {
-          const revision = { ...held, update };
+          const found = kept(name, { ...held, update });
 
-          if (results.capture(name, revision) !== undefined) {
-            const digest = capturedAt(name, revision)?.digest;
-
-            return digest === undefined ? undefined : { revision, digest };
+          if (found !== undefined) {
+            return found;
           }
         }
 
@@ -383,7 +391,7 @@ export const make =
 
           Deferred.doneUnsafe(attempt.done, Exit.void);
 
-          return attempt.transfers
+          return attempt.bridges.size > 0
             ? options.spool.settle(attempt.child.id)
             : Effect.void;
         });
@@ -572,7 +580,12 @@ export const make =
           }
 
           if (child.id === held && child.state.status === "ended") {
-            return yield* fault(`The ${kind} engine's runtime ended`);
+            const { outcome } = child.state;
+            const why = outcome.kind === "failed" ? outcome.message : null;
+
+            return yield* fault(
+              `The ${kind} engine's runtime ended${why === null ? "" : `. ${why}`}`,
+            );
           }
 
           if (child.id !== held && child.state.status !== "ended") {
@@ -999,6 +1012,24 @@ export const make =
             }),
         );
 
+      /** What a cell of `run` gets for `name` of another engine, or why it gets nothing. */
+      const given = (run: RunState, name: string): Staged | string => {
+        const revision = results.binding(name)?.revision;
+        const refused = run.refused.get(name);
+
+        if (revision === undefined) {
+          return `${name} is not bound, because the cell that defines it ran without binding it`;
+        }
+        if (refused !== undefined && Graph.sameRevision(refused.revision, revision)) {
+          return `${name} cannot cross to another engine: ${refused.reason}`;
+        }
+        const found = newest(name);
+
+        return found === undefined || found === "gone"
+          ? `The bytes that were read of ${name} are gone from the disk`
+          : found;
+      };
+
       /** Runs one engine segment of a composite run as one child run. */
       const evaluate = Effect.fnUntraced(function* (
         run: RunState,
@@ -1028,27 +1059,30 @@ export const make =
                 continue;
               }
 
-              const missing = foreignReads(run, cell).find((name) => {
-                const held = newestCapture(name);
+              const reads = foreignReads(run, cell).map(
+                (name) => [name, given(run, name)] as const,
+              );
+              const missing = reads.find(([, value]) => typeof value === "string");
 
-                if (held !== undefined) {
-                  staged.set(name, held);
+              for (const [name, value] of reads) {
+                if (typeof value !== "string") {
+                  staged.set(name, value);
                 }
-
-                return held === undefined;
-              });
-
+              }
               if (missing === undefined) {
                 ready.push(exec);
               } else {
+                const [name, reason] = missing;
+                const definer = run.analysis?.definers.get(name);
+
                 // Reading its values is the first thing that the cell does.
                 yield* results.start(exec);
                 yield* results.complete(
                   exec,
                   Run.failure(
                     "transfer",
-                    run.transfers.get(missing) ??
-                      `No capture of ${missing} reached ${kind}`,
+                    String(reason),
+                    definer === undefined ? [] : [Run.defines(definer, name)],
                   ),
                   readsOf(run, cell),
                 );
@@ -1102,20 +1136,6 @@ export const make =
           runnable.flatMap((exec) => foreignReads(run, exec.cell)),
         );
         const read = new Set(cells.flatMap((cell) => foreignReads(run, cell.id)));
-        const exported = [
-          ...new Set(
-            runnable.flatMap((exec) =>
-              (analysis?.cells[exec.cell]?.defs ?? []).filter((name) =>
-                [...run.document.cells.keys()].some(
-                  (other) =>
-                    infoOf(run, other)?.engine !== kind &&
-                    (analysis?.cells[other]?.refs ?? []).includes(name) &&
-                    analysis?.definers.get(name) === exec.cell,
-                ),
-              ),
-            ),
-          ),
-        ];
         const config = {
           column: null,
           disabled: false,
@@ -1169,12 +1189,6 @@ export const make =
             name: cell.name,
             config: cell.config,
           })),
-          ...exported.map((name) => ({
-            id: projection.export(name),
-            code: forms.export(name),
-            name: "_",
-            config,
-          })),
         ];
 
         const written = yield* unlessFenced(
@@ -1196,7 +1210,6 @@ export const make =
           ...cells.flatMap((cell) =>
             requested.has(cell.id) ? [projection.cell(cell.id)] : [],
           ),
-          ...exported.map(projection.export),
         ].flatMap((id) => {
           const etag = etags.get(id);
 
@@ -1214,26 +1227,23 @@ export const make =
                 return { _tag: "Fenced" } as const;
               }
 
-              // The shared spool serves only segments that move values, so a segment
-              // that stages nothing and exports nothing never waits for another's.
-              const transfers = staged.size > 0 || exported.length > 0;
+              // A segment that reads no value of another engine never waits for the spool,
+              // which another notebook may keep busy.
+              const stages = staged.size > 0;
 
-              // A child out of the process writes its exports' files itself, so their
-              // room in the spool's budget is reserved before it runs them.
-              if (transfers) {
+              if (stages) {
                 yield* unlessFenced(
                   run,
                   options.spool.stage(
                     child.id,
                     [...staged.values()].map((held) => held.digest),
-                    exported.length,
                   ),
                 );
               }
 
               // A cancellation fences the run before it takes the lock held here.
               if (run.fenced) {
-                if (transfers) {
+                if (stages) {
                   yield* options.spool.settle(child.id);
                 }
 
@@ -1243,7 +1253,7 @@ export const make =
               const answer = yield* child.run(request).pipe(Effect.result);
 
               if (Result.isFailure(answer)) {
-                if (transfers) {
+                if (stages) {
                   yield* options.spool.settle(child.id);
                 }
 
@@ -1263,7 +1273,6 @@ export const make =
                   [...staged].map(([name, held]) => [projection.bridge(name), held]),
                 ),
                 failures: new Map(),
-                transfers,
                 done: Deferred.makeUnsafe<void>(),
                 abandoned: false,
               };
@@ -1313,12 +1322,15 @@ export const make =
           }),
         );
 
-        // The child's runtime may report its end after the attempt's, so an abandoned
-        // attempt faults the runtime here, with the reason the report would give.
+        // The child's runtime may report its end after the attempt's. The report says why it
+        // ended, and an attempt whose report is not there yet faults the runtime here.
         if (admitted.attempt.abandoned) {
           yield* locked(
-            Effect.suspend(() =>
-              run.fenced ? Effect.void : fault(`The ${kind} engine's runtime ended`),
+            Effect.andThen(
+              drain,
+              Effect.suspend(() =>
+                run.fenced ? Effect.void : fault(`The ${kind} engine's runtime ended`),
+              ),
             ),
           );
         }
@@ -1372,6 +1384,124 @@ export const make =
         yield* finish(run, "failed", describe(Cause.squash(cause)));
       });
 
+      /**
+       * Lets go of what `name` had before `revision`, now that a newer value of it is kept.
+       * A segment under way may have chosen the older one and not staged it yet.
+       */
+      const trim = (name: string, revision: Protocol.Revision) =>
+        Effect.suspend(() => {
+          const needed = results.supersede(name, revision);
+
+          return needed === null
+            ? Effect.void
+            : options.spool.release(
+                Results.owner(revision.execution_id),
+                new Set([
+                  ...needed,
+                  ...[...chosen].flatMap((captures) =>
+                    [...captures.values()].map(({ digest }) => digest),
+                  ),
+                ]),
+              );
+        });
+
+      /**
+       * Reads what `name` holds from its engine and keeps it, unless it was read at that
+       * revision before. The first answer counts, also for every later cell of the run when
+       * the value could not cross. No lock is held, so a cancellation ends the read.
+       */
+      const take = Effect.fnUntraced(function* (run: RunState, name: string) {
+        for (;;) {
+          const revision = results.binding(name)?.revision;
+          const mirror = runtime?.mirror;
+          const before = run.refused.get(name)?.revision;
+
+          if (
+            run.fenced ||
+            mirror === undefined ||
+            revision === undefined ||
+            kept(name, revision) !== undefined ||
+            (before !== undefined && Graph.sameRevision(before, revision))
+          ) {
+            return;
+          }
+          const refuse = (reason: string) => {
+            run.refused.set(name, { revision, reason });
+          };
+          const began = Date.now();
+          const read = yield* unlessFenced(
+            run,
+            Effect.result(mirror.read(name, revision)),
+          );
+          const ms = Date.now() - began;
+
+          if (read === undefined) {
+            return;
+          }
+          if (Result.isFailure(read)) {
+            return refuse(read.failure.message);
+          }
+          const value = read.success;
+
+          if (value !== null && "refused" in value) {
+            return refuse(value.refused);
+          }
+          if (value !== null && "chunks" in value) {
+            // The disk may take its time, and a cancelled run leaves at once. The notebook
+            // files what the spool pins all the same, so its release finds the pin.
+            const keeping = yield* options.spool
+              .keep(Results.owner(revision.execution_id), name, value)
+              .pipe(
+                Effect.tap(({ digest }) =>
+                  Effect.sync(() => results.file(name, revision, digest, ms)),
+                ),
+                Effect.result,
+                Effect.tap((answer) =>
+                  Result.isSuccess(answer)
+                    ? Effect.forkIn(trim(name, revision), scope)
+                    : Effect.void,
+                ),
+                Effect.forkIn(scope),
+              );
+            const answer = yield* unlessFenced(run, Fiber.join(keeping));
+
+            return answer !== undefined && Result.isFailure(answer)
+              ? refuse(answer.failure.message)
+              : undefined;
+          }
+          // The engine is ahead of what its records told so far.
+          yield* locked(drain);
+
+          if (Graph.sameRevision(results.binding(name)?.revision, revision)) {
+            return refuse("its engine no longer holds it");
+          }
+        }
+      });
+
+      /**
+       * Reads the values that cells of `run` still need from other engines, or from the
+       * engine `kind` alone.
+       */
+      const collect = (run: RunState, kind?: string) =>
+        Effect.suspend(() => {
+          const names = new Set(
+            run.executions
+              .values()
+              .filter(({ state }) => state.status !== "completed")
+              .flatMap(({ cell }) => foreignReads(run, cell)),
+          );
+
+          return Effect.forEach(
+            names.values().filter((name) => {
+              const definer = run.analysis?.definers.get(name) ?? "";
+
+              return kind === undefined || infoOf(run, definer)?.engine === kind;
+            }),
+            (name) => take(run, name),
+            { discard: true },
+          );
+        });
+
       /** Runs one step of a plan. */
       const work = Effect.fnUntraced(function* (
         run: RunState,
@@ -1416,6 +1546,8 @@ export const make =
         }
 
         yield* locked(settle(run));
+        // The engine's next step waits for this one, so no cell has changed a value yet.
+        yield* collect(run, step.engine);
       });
 
       /** What a plan needs to know of the values that `current` holds. */
@@ -1423,7 +1555,7 @@ export const make =
         latest: results.latest,
         revision: (name) => results.binding(name)?.revision,
         runtimeId: current?.id,
-        captured: (name, revision) => capturedAt(name, revision) !== undefined,
+        readable: (name, revision) => kept(name, revision) !== "gone",
         loaded: (engine, name, revision) => {
           const held = current?.loaded.get(engine)?.get(name)?.revision;
 
@@ -1480,6 +1612,9 @@ export const make =
             return made;
           }),
         );
+
+        // The engines are at rest, so each value is what its cell and those after it left.
+        yield* collect(run);
 
         // Steps go on side by side where the plan lets them. One lets go of those that wait
         // for it however it ends, also when the fence kept it from beginning.
@@ -1865,9 +2000,9 @@ export const make =
         ),
         readValue: (name, revision, accept) =>
           Effect.gen(function* () {
-            const captured = capturedAt(name, revision);
+            const captured = kept(name, revision);
             const current = live();
-            if (captured) {
+            if (captured !== undefined && captured !== "gone") {
               const held = yield* Effect.result(
                 options.spool.read(captured.digest, accept),
               );
@@ -1875,7 +2010,7 @@ export const make =
                 return held.success;
               }
               // The engine may still hold a value whose blob the disk lost.
-              if (current === null || capturedAt(name, revision) !== undefined) {
+              if (current === null || kept(name, revision) !== "gone") {
                 return yield* new Backend.BackendError({
                   message: held.failure.message,
                 });
@@ -2098,7 +2233,7 @@ export const make =
               executions: new Map(),
               settling: new Map(),
               waiting: new Map(),
-              transfers: new Map(),
+              refused: new Map(),
               done: false,
               segments: [],
             };

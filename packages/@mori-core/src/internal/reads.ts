@@ -17,6 +17,10 @@ import * as Value from "../Value.ts";
 import type * as Engine from "./engine.ts";
 import type { Executions } from "./executions.ts";
 
+/** Whether a backend answered with bytes that hold whatever the name is bound to now. */
+const isSnapshot = (answer: Value.ReadResult | null) =>
+  answer !== null && "mode" in answer && answer.mode === "snapshot";
+
 /** The reads a notebook offers. */
 export type Reads = Pick<
   Notebook.Interface,
@@ -180,7 +184,7 @@ export function make({ engine, executions, live, settled }: Options): Reads {
       const after = yield* check;
       if (
         !(before && after) &&
-        !(Result.isSuccess(result) && result.success?.mode === "snapshot")
+        !(Result.isSuccess(result) && isSnapshot(result.success))
       ) {
         return yield* new Problems.NoRuntimeProblem({
           detail: "The document has no live runtime or held capture of this revision",
@@ -192,6 +196,12 @@ export function make({ engine, executions, live, settled }: Options): Reads {
           detail: Result.isFailure(result)
             ? result.failure.message
             : "The engine holds no capture of this binding",
+        });
+      }
+      if ("refused" in result.success) {
+        return yield* new Values.NotAcceptableProblem({
+          encodings: [],
+          detail: result.success.refused,
         });
       }
       if (

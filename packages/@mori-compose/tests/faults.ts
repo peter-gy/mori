@@ -60,8 +60,14 @@ export interface Controlled {
   readonly hold: (
     held?: (entry: Records.Written, notebookId: string) => boolean,
   ) => () => void;
-  /** Rewrites every entry the host delivers from now on, until called with undefined. */
-  readonly rewrite: (rewrite: Rewrite | undefined) => void;
+  /**
+   * Rewrites every entry the host delivers from now on, until called with undefined.
+   * `own` answers the host's id for an execution id that the rewriting replaced.
+   */
+  readonly rewrite: (
+    rewrite: Rewrite | undefined,
+    own?: (id: string) => string,
+  ) => void;
   /** The engine's own host, which no fault reaches. */
   readonly host: () => Host.Interface;
   /** The execution child, the last notebook the coordinator started a runtime in. */
@@ -105,6 +111,8 @@ export const edited = (
   return { ...entry, data };
 };
 
+const same = (id: string) => id;
+
 /**
  * Wraps the host an engine launches so a test can break it. Engines that share `time`
  * order their calls on one clock.
@@ -117,6 +125,7 @@ export function controlled(base: Engine.Engine, time: Clock): Controlled {
     readonly pending: Array<() => void>;
   } | null = null;
   let rewriting: Rewrite | undefined;
+  let ownId = same;
   let raw: Host.Interface | undefined;
   let started = "";
 
@@ -178,6 +187,21 @@ export function controlled(base: Engine.Engine, time: Clock): Controlled {
 
   const wrap = (host: Host.Interface): Host.Interface => ({
     ...host,
+    notebook: (id) =>
+      Effect.map(host.notebook(id), (handle) => ({
+        ...handle,
+        readValue: (name, revision, accept) =>
+          handle.readValue(
+            name,
+            {
+              ...revision,
+              execution_id: Protocol.Schemas.ExecutionId.make(
+                ownId(revision.execution_id),
+              ),
+            },
+            accept,
+          ),
+      })),
     create: (request) => call("create", null, request.body, host.create(request)),
     delete: (request) =>
       call("delete", request.notebookId, request.body, host.delete(request)),
@@ -252,8 +276,9 @@ export function controlled(base: Engine.Engine, time: Clock): Controlled {
         }
       };
     },
-    rewrite: (next) => {
+    rewrite: (next, own = same) => {
       rewriting = next;
+      ownId = own;
     },
     host: () => {
       if (raw === undefined) {

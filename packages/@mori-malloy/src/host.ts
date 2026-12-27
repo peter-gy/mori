@@ -45,7 +45,6 @@ export const spec: Cells.Spec<Analysis.Cell> = {
     accepts: Analysis.accepts,
     load: (name, handle) =>
       `${name} = mori.load(${handle === null ? "null" : JSON.stringify(handle)})`,
-    export: (name) => `mori.export(${name})`,
   },
 };
 

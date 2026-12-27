@@ -12,10 +12,9 @@
  * are only what its top level binds, as in marimo, and the assignment would reach the
  * worker's globals. Each is an error, so the cell fails instead of running.
  *
- * A cell whose whole code is `const name = await mori.load(handle);` or
- * `mori.export(name);` is an import or export form, which a composite host writes
- * into the notebooks it projects, and `const name = mori.live(value, control)` is a
- * live value. A form is syntax the runtime executes, not a call to a helper, so a cell
+ * A cell whose whole code is `const name = await mori.load(handle);` is an import form,
+ * which a composite host writes into the notebooks it projects, and
+ * `const name = mori.live(value, control)` is a live value. A form is syntax the runtime executes, not a call to a helper, so a cell
  * that defines `mori` never intercepts one.
  *
  * @module
@@ -49,7 +48,7 @@ export interface Cell extends Cells.Cell {
   readonly sites: ReadonlyMap<string, Range>;
   /** The error that keeps the cell from running, whether or not it parsed. */
   readonly error: Diagnostic | null;
-  /** The import, export, or live form the cell is, or null for ordinary code. */
+  /** The import or live form the cell is, or null for ordinary code. */
   readonly form: Graph.Form | null;
 }
 
@@ -255,21 +254,12 @@ function liveOf(
     : { kind: "live", name, problem: `${value} is outside the control of ${name}` };
 }
 
-/** The import or export form a program is, or null when it is ordinary code. */
+/** The import or live form a program is, or null when it is ordinary code. */
 function formOf(program: Acorn.Program): Graph.Form | null {
   const [statement, ...rest] = program.body;
 
   if (statement === undefined || rest.length > 0) {
     return null;
-  }
-
-  if (statement.type === "ExpressionStatement") {
-    const call = statement.expression;
-    const [argument, ...others] = callsMori(call, "export") ? call.arguments : [];
-
-    return argument?.type === "Identifier" && others.length === 0
-      ? { kind: "export", name: argument.name }
-      : null;
   }
 
   if (
@@ -339,15 +329,12 @@ export function parseCell(code: string): Cell {
   const form = formOf(program);
 
   if (form !== null) {
-    const binds = form.kind === "load" || form.kind === "live";
-    const name = binds && !isPrivate(form.name) ? [form.name] : [];
-
     return {
       program,
-      defs: name,
-      declared: binds ? [form.name] : [],
+      defs: isPrivate(form.name) ? [] : [form.name],
+      declared: [form.name],
       assigned: [],
-      reads: form.kind === "export" ? [form.name] : [],
+      reads: [],
       sites: new Map(),
       error: null,
       form,

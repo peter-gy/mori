@@ -27,8 +27,8 @@ export interface Options {
    */
   onCellChange?: "autorun" | "lazy" | undefined;
   /**
-   * Where import and export cells reach values another engine owns, as a composite
-   * host provides. Without it, those cells fail with `spool-unavailable`.
+   * Where import cells reach values another engine owns, as a composite host provides.
+   * Without it, those cells fail with `spool-unavailable`.
    */
   spool?: Transfer.Spool | undefined;
 }
@@ -104,10 +104,8 @@ export const evaluate = (
     }
     const start = performance.now();
 
-    if (parsed.kind === "import" || parsed.kind === "export") {
-      return yield* backendError(
-        "Import and export cells run through the host's spool",
-      );
+    if (parsed.kind === "import") {
+      return yield* backendError("Import cells run through the host's spool");
     }
 
     if (parsed.kind === "markdown") {

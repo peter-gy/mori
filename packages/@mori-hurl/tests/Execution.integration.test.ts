@@ -796,7 +796,7 @@ it("refuses a transfer in scratch code, which nothing would move", async () => {
     const notebook = await s.notebook("a.hurl");
 
     await notebook.start();
-    for (const code of ['# x = mori.load("x.json")', "# mori.export(x)"]) {
+    for (const code of ['# x = mori.load("x.json")', "# x = mori.load(null)"]) {
       const { id } = await notebook.execute(code);
       const { executions } = await notebook.state();
 

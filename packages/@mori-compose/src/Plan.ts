@@ -6,11 +6,12 @@
  * ancestor whose result is not {@link current} or that reads from a cell the plan runs,
  * whose new value would outdate it. `Graph.select` holds a manual cell, such as a
  * `%%hurl` POST, back until a run names it. Two rules close the plan, so every value a
- * consumer reads exists as bytes and no child needs work the plan left out:
+ * consumer reads can be read and no child needs work the plan left out:
  *
- * - A consumer reads a foreign name only through a pinned capture of the revision it
- *   reads. A current producer with no such capture joins the plan, so its segment runs
- *   it with an export.
+ * - A current producer in another engine joins the plan when the revision its name holds
+ *   is gone, as when the disk lost the bytes that its readers got. Otherwise the
+ *   coordinator reads the value from the engine that holds it, and the producer stays as
+ *   it ran.
  * - A bridge runs again in a child run whose cells read it when the engine does not
  *   hold the revision it reads, or when the plan runs the name's producer. That
  *   outdates, in the child, every same-engine cell that reads the bridged name
@@ -31,14 +32,14 @@ import type * as Protocol from "@mori/core/Protocol";
 import * as Analysis from "./Analysis.ts";
 import type * as Results from "./Results.ts";
 
-/** What the coordinator knows about the notebook's results and captures. */
+/** What the coordinator knows about the notebook's results and values. */
 interface State {
   /** The latest execution of a cell. */
   readonly latest: (cell: string) => Results.Execution | undefined;
   /** The revision a bound name holds. */
   readonly revision: (name: string) => Protocol.Revision | undefined;
-  /** Whether a verified capture of `name` at `revision` is pinned. */
-  readonly captured: (name: string, revision: Protocol.Revision) => boolean;
+  /** Whether a cell of another engine can still get the value `name` had at `revision`. */
+  readonly readable: (name: string, revision: Protocol.Revision) => boolean;
   /** Whether the engine's bridge of `name` already holds `revision`. */
   readonly loaded: (
     engine: string,
@@ -250,18 +251,18 @@ export function make(input: Input): Planned {
           }
 
           const foreign = engineOf(analysis, parent) !== engine;
-          const missing =
+          const gone =
             foreign &&
             (analysis.cells[id]?.refs ?? []).some((name) => {
               const revision = state.revision(name);
 
               return (
                 analysis.definers.get(name) === parent &&
-                (revision === undefined || !state.captured(name, revision))
+                (revision === undefined || !state.readable(name, revision))
               );
             });
 
-          if (!isCurrent(parent) || outdatedByPlan.has(parent) || missing) {
+          if (!isCurrent(parent) || outdatedByPlan.has(parent) || gone) {
             need(id, parent);
           }
         }

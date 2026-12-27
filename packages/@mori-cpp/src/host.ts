@@ -35,9 +35,8 @@ export const spec: Cells.Spec<Reader.Cell, Session.Session> = {
     accepts: Reader.isName,
     load: (name, handle) =>
       `auto ${name} = mori::load(${handle === null ? "nullptr" : JSON.stringify(handle)});`,
-    export: (name) => `mori::store(${name});`,
   },
-  transfer: "mori::load and mori::store",
+  transfer: "mori::load",
   examples: new URL("../examples/", import.meta.url),
 };
 

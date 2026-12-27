@@ -14,7 +14,7 @@
  * behind it or somebody interrupted. Nobody asked to stop that execution, or the next one,
  * which can come before the next worker does.
  *
- * @covers packages/@mori-core/src/Worker.ts#spawn f1083d6ae3be7008
+ * @covers packages/@mori-core/src/Worker.ts#spawn 5676c10d00e3fed1
  * @covers packages/@mori-core/src/WorkerMessages.ts#save a30162b70371ac70
  * @bounds a copy of two parts, one cell, one question and one read, one replacement, one value a client commits at any moment
  * @omits when the supervisor loses patience, which `WorkerStop` checks, a worker that saved nothing, whose end costs the namespace, and that messages of an ended worker arrive before it counts as gone, as Node.js and Bun do it

@@ -366,23 +366,6 @@ function serialized(name: string): Result.Result<unknown, string> {
   return rows === undefined ? Result.fail(reply.refusal) : Result.succeed(rows);
 }
 
-/** Serializes the value an export names, or explains what keeps it from crossing. */
-function exported(request: typeof Messages.Export.Type): Messages.Result {
-  if (halted(request)) {
-    return { status: "cancelled" };
-  }
-  const value = serialized(request.name);
-
-  if (Result.isFailure(value)) {
-    return refused(value.failure);
-  }
-  const encoded = Table.encode(value.success, request.limit);
-
-  return Result.isSuccess(encoded)
-    ? { status: "succeeded", output: null, variables: [], ...encoded.success }
-    : refused(encoded.failure);
-}
-
 function sample(
   request: Extract<Messages.Request, { kind: "read" }>,
 ): (typeof Messages.Sample.Type)["result"] {
@@ -398,10 +381,10 @@ function sample(
     const value = serialized(request.name);
 
     return Result.isFailure(value)
-      ? { error: value.failure }
+      ? { refused: value.failure }
       : Table.sample(value.success, request.accept);
   } catch (error) {
-    return { error: error instanceof Error ? error.message : String(error) };
+    return { refused: error instanceof Error ? error.message : String(error) };
   }
 }
 
@@ -453,14 +436,6 @@ port?.on("message", (message: unknown) => {
         kind: "done",
         executionId: request.executionId,
         result: load(request),
-        updated: [],
-      });
-      break;
-    case "export":
-      post({
-        kind: "done",
-        executionId: request.executionId,
-        result: exported(request),
         updated: [],
       });
       break;

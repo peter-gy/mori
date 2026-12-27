@@ -81,10 +81,6 @@ export const launch = (context: Cells.Launch<Analysis.Cell>) =>
         Effect.promise(() =>
           engine.run({ kind: "load", executionId, run: token, name, text }),
         ).pipe(Effect.map(done(""))),
-      export: ({ executionId, token, name, limit }) =>
-        Effect.promise(() =>
-          engine.run({ kind: "export", executionId, run: token, name, limit }),
-        ).pipe(Effect.map(done(""))),
       assign: ({ name, text }) => Effect.sync(() => engine.assign(name, text)),
       forget: (names) => Effect.sync(() => engine.forget(names)),
       read: (name, revision, accept) =>

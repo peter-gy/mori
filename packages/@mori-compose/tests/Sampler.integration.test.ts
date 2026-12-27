@@ -202,9 +202,6 @@ live("the stock marimo sampler", () => {
         const directory = NodePath.join(marimo.root, ".spool");
         const spool = await Effect.runPromise(Spool.make({ directory, budget: 1 }));
         const entries = () => NodeFs.readdir(NodePath.join(directory, "incoming"));
-        const projection = await Effect.runPromise(
-          spool.files.incoming("projection").pipe(Scope.provide(scope)),
-        );
         const baseline = await entries();
         const resolved = await sources.resolve(
           marimo.path,
@@ -223,7 +220,7 @@ live("the stock marimo sampler", () => {
         });
         await Effect.runPromise(take);
         expect(await entries()).toEqual(baseline);
-        // The retained one-byte sample leaves no room for another scratch export.
+        // The retained one-byte sample leaves no room for another scratch run to write.
         await expect(Effect.runPromise(take)).rejects.toThrow(/budget/);
         expect(await entries()).toEqual(baseline);
         await Effect.runPromise(spool.release("sample"));
@@ -247,7 +244,6 @@ live("the stock marimo sampler", () => {
         await marimo.rates.settled(blocked.data.id);
         expect(await entries()).toEqual(baseline);
         expect(spool.resident()).toBe(0);
-        expect((await NodeFs.stat(projection)).isDirectory()).toBe(true);
       } finally {
         sources.close();
         marimo.rates.close();

@@ -20,7 +20,7 @@ const graph = (cells: Readonly<Record<string, string>>, spool = false) =>
     {
       source: "r",
       spool,
-      transfer: spec.transfer ?? "mori.load and mori.export",
+      transfer: spec.transfer ?? "mori.load",
       provided: spec.provided ?? (() => false),
       isPrivate: spec.isPrivate ?? ((name) => name.startsWith("_")),
     },
@@ -89,7 +89,7 @@ describe("R analysis", () => {
     expect(cell.calls.toSorted()).toEqual(["bquote", "lm", "quote"]);
   });
 
-  it("parses mori$live, mori$load, and mori$export forms", () => {
+  it("parses mori$live and mori$load forms", () => {
     const live = Analysis.parseCell("n <- mori$live(5, min = 1, max = 20, step = 1)");
 
     expect(live.form).toEqual({
@@ -109,11 +109,6 @@ describe("R analysis", () => {
       handle: "sha256-abc.json",
     });
     expect(load.defs).toEqual(["rows"]);
-
-    const exp = Analysis.parseCell("mori$export(summary_df)");
-
-    expect(exp.form).toEqual({ kind: "export", name: "summary_df" });
-    expect(exp.reads).toEqual(["summary_df"]);
   });
 
   it("describes source parameters for simple scalar bindings", () => {

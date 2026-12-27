@@ -5,7 +5,7 @@
  * An {@link Engine} names the language and loads its {@link Implementation} on demand,
  * so a browser can read every engine's name, logos, and file extensions without
  * loading code that only runs on a server. The implementation builds the engine's
- * host, describes its cells, and writes the import and export cells a composite host
+ * host, describes its cells, and writes the import cells a composite host
  * uses to move values between engines.
  *
  * An engine whose cells share one namespace per runtime and whose documents are files
@@ -112,8 +112,8 @@ export interface Options {
    */
   readonly onCellChange?: "autorun" | "lazy" | undefined;
   /**
-   * Where import and export cells reach values another engine owns, as a composite
-   * host provides. Without it, those cells fail with `spool-unavailable`.
+   * Where import cells reach values another engine owns, as a composite host provides.
+   * Without it, those cells fail with `spool-unavailable`.
    */
   readonly spool?: Transfer.Spool | undefined;
 }
@@ -125,15 +125,13 @@ export interface Declares {
   readonly read: boolean;
 }
 
-/** How a composite host writes an engine's import and export cells. */
+/** How a composite host writes an engine's import cells. */
 export interface Forms {
   /** Whether `name` can be bound and read in the engine's cells. */
   readonly accepts: (name: string) => boolean;
   /** An import of `name` from the blob `handle`, or an unstaged one for null. */
   readonly load: (name: string, handle: string | null) => string;
-  /** An export of the value `name` holds. */
-  readonly export: (name: string) => string;
-  /** Whether a cell's code is an import or an export, which only the composite writes. */
+  /** Whether a cell's code is an import, which only the composite writes. */
   readonly isForm: (code: string) => boolean;
   /** The runtime bindings a cell's code declares, which a runtime reads as it starts. */
   readonly declares: (code: string) => ReadonlyArray<Declares>;

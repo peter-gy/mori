@@ -76,8 +76,12 @@ const executionId = (entry: Records.Written) =>
  */
 const renumbered = () => {
   const ids = new Map<string, string>();
+  const own = (id: string) => {
+    const found = [...ids].find(([, given]) => given === `"${id}"`);
 
-  return (entry: Records.Written): ReadonlyArray<Records.Written> => [
+    return found === undefined ? id : found[0].slice(1, -1);
+  };
+  const rewrite = (entry: Records.Written): ReadonlyArray<Records.Written> => [
     edited(entry, (text) =>
       text.replaceAll(/"(exec|item)-[0-9a-z]{16}"/g, (quoted, prefix: string) => {
         const known = ids.get(quoted);
@@ -96,6 +100,8 @@ const renumbered = () => {
       }),
     ),
   ];
+
+  return [rewrite, own] as const;
 };
 
 describe("faults in a child engine", () => {
@@ -227,7 +233,7 @@ describe("faults in a child engine", () => {
       const release = Promise.withResolvers<void>();
 
       // The JavaScript segment writes its generation first, so the run is cancelled
-      // after the SQL segment exported and before any JavaScript work is admitted.
+      // after the SQL segment ended and before any JavaScript work is admitted.
       js.inject({
         operation: "edit",
         kind: "hold",
@@ -365,8 +371,8 @@ describe("faults in a child engine", () => {
     const { s, sql, js, notebook, stream } = await setup(tier);
 
     try {
-      sql.rewrite(renumbered());
-      js.rewrite(renumbered());
+      sql.rewrite(...renumbered());
+      js.rewrite(...renumbered());
 
       expect((await notebook.run("threshold")).state).toMatchObject({
         outcome: { kind: "succeeded" },

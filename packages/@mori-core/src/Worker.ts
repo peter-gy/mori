@@ -60,7 +60,6 @@ import * as Console from "./Console.ts";
 import type { ReadResult } from "./Value.ts";
 import { lock, Reply } from "./WorkerMessages.ts";
 import type {
-  Export,
   Load,
   Request,
   Result,
@@ -90,7 +89,6 @@ interface Handlers {
 type Execution =
   | Omit<typeof Run.Type, "epoch">
   | Omit<typeof Load.Type, "epoch">
-  | Omit<typeof Export.Type, "epoch">
   | Omit<typeof Solve.Type, "epoch">;
 
 /** How an execution ended, and the tracked values it changed. */
@@ -495,13 +493,9 @@ async function spawn(url: URL, grace: number, handlers: Handlers): Promise<Super
           id,
         } satisfies Request);
         const sample = await promise;
-        if (sample === null) {
-          return null;
-        }
-        if ("error" in sample) {
-          throw new Error(sample.error);
-        }
-        return { ...sample, mode: "sample" };
+        return sample === null || "refused" in sample
+          ? sample
+          : { ...sample, mode: "sample" };
       } finally {
         readers.delete(id);
         signal.removeEventListener("abort", leave);
@@ -740,10 +734,6 @@ export const session = <C extends Cells.Cell>(
               text,
               float: float(cell),
             }),
-          ).pipe(Effect.map(done(""))),
-        export: ({ executionId, token, name, limit }) =>
-          Effect.promise(() =>
-            worker.run({ kind: "export", executionId, run: token, name, limit }),
           ).pipe(Effect.map(done(""))),
         assign: ({ name, text, cell }) =>
           Effect.sync(() => worker.assign(name, text, float(cell))),

@@ -16,7 +16,6 @@ import { Effect } from "effect";
 /** A cell binds a name to a sum of numbers and names, such as `total = price + 3`. */
 function parse(code: string): Cells.Cell {
   const load = /^(\w+) = mori\.load\((?:null|"([^"]*)")\)$/.exec(code);
-  const exported = /^mori\.export\((\w+)\)$/.exec(code);
   const [name = "", sum = ""] = code.split(" = ");
   const terms = sum.split("+").map((term) => term.trim());
 
@@ -28,14 +27,6 @@ function parse(code: string): Cells.Cell {
       reads: [],
       error: null,
       form: { kind: "load", name: load[1], handle },
-    };
-  }
-  if (exported?.[1] !== undefined) {
-    return {
-      defs: [],
-      reads: [exported[1]],
-      error: null,
-      form: { kind: "export", name: exported[1] },
     };
   }
   if (!/^[a-z]\w*$/.test(name) || terms.some((term) => !/^(\w+|\d+)$/.test(term))) {
@@ -94,16 +85,6 @@ const launch = () =>
     return {
       run: ({ code, cell }) => Effect.sync(() => bind(cell.defs[0] ?? "", sum(code))),
       load: ({ name, text }) => Effect.sync(() => bind(name, Number(text))),
-      export: ({ name }) =>
-        Effect.succeed({
-          result: {
-            status: "succeeded",
-            output: null,
-            variables: [],
-            json: String(values.get(name)),
-          },
-          updated: [],
-        }),
       assign: ({ name, text }) =>
         Effect.sync(() => void values.set(name, Number(text))),
       forget: (names) =>
@@ -142,12 +123,11 @@ const implementation = Cells.implement(sums, {
   forms: {
     accepts: (name) => /^[a-z]\w*$/.test(name),
     load: (name, handle) => `${name} = mori.load(${JSON.stringify(handle)})`,
-    export: (name) => `mori.export(${name})`,
   },
 });
 ```
 
-`Cells.implement` builds a host from what is particular to the language. `parse` reads one cell on its own into the names it defines, the names it reads, the error that keeps it from running, and the import or export form it is. Core joins those readings into the dependency graph, with `multiple-definitions` and `cycle-dependencies` diagnostics and the order a run follows.
+`Cells.implement` builds a host from what is particular to the language. `parse` reads one cell on its own into the names it defines, the names it reads, the error that keeps it from running, and the import form it is. Core joins those readings into the dependency graph, with `multiple-definitions` and `cycle-dependencies` diagnostics and the order a run follows.
 
 `open` answers `launch`, which starts the session of one runtime. The session holds its namespace. Core plans each run, retires the previous executions of the cells it runs, skips the cells below a failure, and asks the session to evaluate one execution at a time. Closing the scope `launch` runs in stops the session.
 
@@ -173,7 +153,7 @@ An engine that can run the same cells many times without a trace adds `solve`, w
 
 A worker that keeps its namespace in shared memory sends `saved` with what another needs to continue. When it does not stop in time, the supervisor starts the next one from that, the execution ends `cancelled`, and every value stays.
 
-`forms` writes the import and export cells a composite host puts into the engine's private documents, which `parse` reads back as the cell's `form`.
+`forms` writes the import cells a composite host puts into the engine's private documents, which `parse` reads back as the cell's `form`. The session's `read` hands a value to the cells of other engines and to clients. It answers null once the name holds another revision, and `{ refused }` with the reason when the value has no JSON or Arrow form.
 
 The declaration carries what clients show without loading the engine: its name, the LSP language of its cells, the logos `@mori/design` draws for it, the extensions of its files, and the guides agents read through `catalog` (`guide`). `formats` lists the kinds of file the engine reads, and a new document takes the first. `CellFile.make("#")` makes a Sums document a plain file whose cells start at `# @cell` lines:
 

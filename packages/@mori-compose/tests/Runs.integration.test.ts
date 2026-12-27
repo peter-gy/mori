@@ -247,46 +247,6 @@ describe("composite runs", () => {
     }
   }, 60_000);
 
-  it("runs a producer again to capture a value a newly added reader needs", async () => {
-    const { s, notebook, stream } = await setup(
-      document({ threshold: "%%sql\nthreshold = 500" }),
-    );
-
-    try {
-      await notebook.run("threshold");
-      const before = latest(stream.state, "threshold").execution?.id;
-
-      data(
-        await notebook.client.edit([
-          {
-            kind: "create_cell",
-            cell: {
-              id: "tier",
-              name: "tier",
-              code: '%%js\nconst tier = threshold > 400 ? "premium" : "standard";',
-            },
-          },
-        ]),
-      );
-      await until(() => stream.state.cells.has("tier"));
-      await until(() => stream.state.analysis?.cells["tier"]?.parents?.length === 1);
-      expect((await notebook.run("tier")).state).toMatchObject({
-        outcome: { kind: "succeeded" },
-      });
-
-      await until(() => latest(stream.state, "tier").dependsOn !== undefined);
-      const producer = latest(stream.state, "threshold").execution?.id;
-
-      expect(producer).not.toBe(before);
-      expect(latest(stream.state, "tier").dependsOn).toEqual({
-        threshold: { execution_id: producer, update: 0 },
-      });
-    } finally {
-      stream.close();
-      await s.close();
-    }
-  }, 60_000);
-
   it("runs an independent segment after another segment fails", async () => {
     const { s, notebook, stream } = await setup(
       document({
@@ -436,7 +396,7 @@ describe("composite runs", () => {
         right: "%%js\nconst right = left;",
         python: "x = 1",
         unknown: "%%rust\nlet x = 1;",
-        form: "%%js\nmori.export(shared);",
+        form: "%%js\nconst taken = await mori.load(null);",
       }),
     );
 
@@ -465,7 +425,7 @@ describe("composite runs", () => {
       await s.close();
     }
   }, 60_000);
-  it("fails a reader whose staged value was damaged, and captures the value again on the next run", async () => {
+  it("fails a reader whose staged value was damaged, and makes the value again on the next run", async () => {
     const opened = await setup(tier, [Engines.sql, Engines.js, Engines.lua]);
     const { s, notebook, stream } = opened;
 
@@ -598,7 +558,7 @@ describe("composite runs", () => {
     }
   }, 60_000);
 
-  it("refuses to export an object with a symbol key instead of dropping its field", async () => {
+  it("refuses to hand over an object with a symbol key instead of dropping its field", async () => {
     const opened = await setup(
       document({
         plan: '%%js\nconst plan = { [Symbol("hidden")]: 1, keep: 3 };',
@@ -613,7 +573,8 @@ describe("composite runs", () => {
         kind: "failed",
         error: {
           kind: "transfer",
-          message: "$ has the symbol key Symbol(hidden), which JSON cannot hold",
+          message:
+            "plan cannot cross to another engine: $ has the symbol key Symbol(hidden), which JSON cannot hold",
         },
       });
     } finally {
@@ -715,7 +676,7 @@ describe("composite runs", () => {
       await s.close();
     }
   }, 60_000);
-  it("refuses an oversized export after reading only the field that passed the limit", async () => {
+  it("refuses an oversized value after reading only the field that passed the limit", async () => {
     const opened = await setup(
       document({
         wide: [

@@ -10,24 +10,24 @@
  *
  * A child execution of a projected cell stands for a public execution of the run whose
  * attempt the child run is. A bridge's execution stands for the staged revision it
- * loaded, and an export's execution files its capture once it succeeded and its
- * receipt arrived. Child revisions translate through the execution they name, and an
+ * loaded. Child revisions translate through the execution they name, and an
  * origin outlives the child execution for a value carried forward.
  *
  * @module
  */
 import * as Backend from "@mori/core/Backend";
+import * as Graph from "@mori/core/Graph";
 import * as Ids from "@mori/core/Ids";
 import * as Protocol from "@mori/core/Protocol";
 import type { ReadResult } from "@mori/core/Value";
 import * as Output from "@mori/protocol/Output";
 import * as Relations from "@mori/protocol/Relations";
-import { Deferred, Effect, Result } from "effect";
-import * as Child from "./Child.ts";
+import { Deferred, Effect } from "effect";
+import type * as Child from "./Child.ts";
 import * as Grammar from "./Grammar.ts";
 import type * as Projection from "./Projection.ts";
-import * as Results from "./Results.ts";
-import { failure, plan } from "./Run.ts";
+import type * as Results from "./Results.ts";
+import { defines, failure, plan } from "./Run.ts";
 import type { Attempt, RunState, Segment, Staged } from "./Run.ts";
 import type * as Spool from "./Spool.ts";
 
@@ -60,7 +60,7 @@ export interface Mirror {
   readonly input: (
     id: string,
   ) => { readonly child: Child.Child; readonly input: string } | undefined;
-  /** Samples the child binding a public revision stands for, or null when none does. */
+  /** Reads the value `name` has at a public revision, or answers null once no child has it. */
   readonly read: (
     name: string,
     revision: Protocol.Revision,
@@ -71,20 +71,6 @@ export interface Mirror {
    * whose public execution they no longer hold.
    */
   readonly forget: (runId: string) => void;
-}
-
-/** A child execution of an export cell, and the capture it produced. */
-interface Export {
-  readonly kind: "export";
-  readonly attempt: Attempt;
-  readonly name: string;
-  media: Protocol.Media | null;
-  /** The child revision the export read, once it succeeded. */
-  read: { readonly revision: Protocol.Revision | null } | null;
-  /** Whether its receipt went to the spool, which takes each receipt once. */
-  adopted: boolean;
-  /** How long the export took in the child, once it completed. */
-  ms: number | null;
 }
 
 /** What one child execution stands for. */
@@ -103,8 +89,7 @@ type Private =
       readonly kind: "bridge";
       readonly attempt: Attempt;
       readonly staged: Staged | null;
-    }
-  | Export;
+    };
 
 /** The child records translated for one child. */
 interface Translation {
@@ -127,6 +112,8 @@ interface Translation {
       readonly name: string;
       readonly exec: Results.Execution;
       readonly execution: string;
+      /** The revision the child gives the value. */
+      readonly revision: Protocol.Revision;
     }
   >;
   /** The public input each child input stands for, by child input id. */
@@ -268,13 +255,7 @@ export function make(options: Options): Mirror {
             transfer,
             definer === undefined || owner?.kind !== "bridge"
               ? []
-              : [
-                  {
-                    cell_id: Protocol.Schemas.CellId.make(definer),
-                    range: null,
-                    message: `Defines ${owner.name}`,
-                  },
-                ],
+              : [defines(definer, owner.name)],
           );
         }
 
@@ -372,7 +353,7 @@ export function make(options: Options): Mirror {
 
         entry = { kind: "cell", attempt, exec, consoles: new Map() };
         translation.origins.set(execution.id, exec.id);
-      } else if (owner.kind === "bridge") {
+      } else {
         entry = {
           kind: "bridge",
           attempt,
@@ -381,67 +362,11 @@ export function make(options: Options): Mirror {
         if (entry.staged !== null) {
           translation.loads.set(execution.id, entry.staged.revision);
         }
-      } else {
-        entry = {
-          kind: "export",
-          attempt,
-          name: owner.name,
-          media: null,
-          read: null,
-          adopted: false,
-          ms: null,
-        };
       }
 
       translation.executions.set(execution.id, entry);
 
       return entry;
-    });
-
-  /**
-   * Files the capture of an export once it succeeded and showed its receipt, in
-   * whichever order the two arrive.
-   */
-  const capture = (translation: Translation, entry: Export) =>
-    Effect.gen(function* () {
-      if (entry.read === null || entry.media === null || entry.adopted) {
-        return;
-      }
-
-      entry.adopted = true;
-
-      const run = entry.attempt.run;
-      const revision = revisionOf(translation, entry.read.revision);
-
-      if (revision === null) {
-        run.transfers.set(entry.name, `The export of ${entry.name} read no revision`);
-
-        return;
-      }
-
-      // The coordinator's lock is held, which a cancellation needs, so a disk that does
-      // not answer holds the adoption up only until the run is fenced.
-      const adopted = yield* Effect.raceFirst(
-        options.spool.adopt(
-          entry.attempt.child.id,
-          entry.name,
-          entry.media,
-          Results.owner(revision.execution_id),
-        ),
-        Effect.andThen(
-          Deferred.await(run.fence),
-          Effect.fail({ message: `The export of ${entry.name} was cancelled` }),
-        ),
-      ).pipe(Effect.result);
-
-      if (Result.isFailure(adopted)) {
-        run.transfers.set(entry.name, adopted.failure.message);
-
-        return;
-      }
-
-      results.file(entry.name, revision, adopted.success.digest, entry.ms);
-      run.transfers.delete(entry.name);
     });
 
   /** Publishes what a child execution's record says. */
@@ -508,53 +433,35 @@ export function make(options: Options): Mirror {
         return;
       }
 
-      if (entry.kind === "bridge") {
-        const bridge = execution.cell_id;
-        const input =
-          bridge === null ? undefined : entry.attempt.segment.inputs.get(bridge);
+      const bridge = execution.cell_id;
+      const input =
+        bridge === null ? undefined : entry.attempt.segment.inputs.get(bridge);
 
-        if (
-          bridge !== null &&
-          input !== undefined &&
-          state.outcome.kind === "succeeded"
-        ) {
-          entry.attempt.segment.inputs.set(bridge, {
-            ...input,
-            materialize_ms: span(state.started_at, state.completed_at),
-          });
-          yield* options.publishSegment(entry.attempt.run, entry.attempt.segment);
-        }
-
-        if (state.outcome.kind === "failed" && execution.cell_id !== null) {
-          entry.attempt.failures.set(execution.cell_id, state.outcome.error.message);
-
-          // A blob that is missing or damaged left the spool, so its revision has
-          // no capture and the next reader's plan runs the producer again.
-          if (
-            entry.staged !== null &&
-            options.spool.blob(entry.staged.digest) === undefined
-          ) {
-            results.invalidate(entry.staged.digest);
-          }
-        }
-
-        return;
+      if (
+        bridge !== null &&
+        input !== undefined &&
+        state.outcome.kind === "succeeded"
+      ) {
+        entry.attempt.segment.inputs.set(bridge, {
+          ...input,
+          materialize_ms: span(state.started_at, state.completed_at),
+        });
+        yield* options.publishSegment(entry.attempt.run, entry.attempt.segment);
       }
 
-      if (state.outcome.kind !== "succeeded") {
-        entry.attempt.run.transfers.set(
-          entry.name,
-          state.outcome.kind === "failed"
-            ? state.outcome.error.message
-            : `The export of ${entry.name} was ${state.outcome.kind}`,
-        );
+      if (state.outcome.kind === "failed" && bridge !== null) {
+        entry.attempt.failures.set(bridge, state.outcome.error.message);
 
-        return;
+        // An engine out of the process opens the file itself. The spool looks at it here, so
+        // a blob that is missing or damaged leaves it, and the next reader's plan runs the
+        // producer again. The lock is held, which a cancellation needs.
+        if (entry.staged !== null) {
+          yield* Effect.raceFirst(
+            Effect.ignore(options.spool.read(entry.staged.digest)),
+            Deferred.await(entry.attempt.run.fence),
+          );
+        }
       }
-
-      entry.read = { revision: state.depends_on[entry.name] ?? null };
-      entry.ms = span(state.started_at, state.completed_at);
-      yield* capture(translation, entry);
     });
 
   /**
@@ -608,10 +515,7 @@ export function make(options: Options): Mirror {
           // The composite describes its own, so it shows what the child showed.
           const table = Relations.detach(record.output.media);
           const capped = Output.detach(table.media);
-          const child =
-            entry?.kind === "cell" || entry?.kind === "export"
-              ? entry.attempt.child
-              : undefined;
+          const child = entry?.kind === "cell" ? entry.attempt.child : undefined;
           // The composite caps text itself, so it shows the whole text the child capped.
           const full =
             capped.preview === undefined || child?.readOutput === undefined
@@ -619,12 +523,6 @@ export function make(options: Options): Mirror {
               : yield* child.readOutput(record.output.id, capped.preview.revision);
           const media =
             full === null ? capped.media : { mimetype: "text/plain", data: full };
-
-          if (entry?.kind === "export") {
-            entry.media = media;
-
-            return yield* capture(translation, entry);
-          }
 
           if (entry?.kind !== "cell") {
             return;
@@ -715,6 +613,7 @@ export function make(options: Options): Mirror {
             name: variable.name,
             exec: entry.exec,
             execution: variable.execution_id,
+            revision: variable.revision,
           });
 
           return yield* advance(translation, entry.exec, variable);
@@ -753,6 +652,27 @@ export function make(options: Options): Mirror {
     }
   };
 
+  /** The child that holds the value `name` has at a public revision, and its own. */
+  const holder = (name: string, revision: Protocol.Revision) => {
+    const held = results.binding(name);
+
+    if (held === undefined || !Graph.sameRevision(held.revision, revision)) {
+      return undefined;
+    }
+    for (const [kind, translation] of translations) {
+      const bound = translation.variables
+        .values()
+        .find((item) => item.name === name && item.exec.id === held.execution);
+      const child = projections.get(kind)?.running();
+
+      if (bound !== undefined && child !== undefined) {
+        return { child, revision: bound.revision };
+      }
+    }
+
+    return undefined;
+  };
+
   return {
     observe: (kind, record) =>
       Effect.gen(function* () {
@@ -784,38 +704,14 @@ export function make(options: Options): Mirror {
         }
       }),
     input: (id) => inputs.get(id),
-    read: (name, revision, accept) => {
-      for (const [kind, translation] of translations) {
-        const bound = [...translation.variables.values()].find(
-          (binding) =>
-            binding.name === name && binding.exec.id === revision.execution_id,
-        );
-        const projection = projections.get(kind);
+    read: (name, revision, accept) =>
+      Effect.suspend(() => {
+        const held = holder(name, revision);
 
-        if (bound !== undefined && projection !== undefined) {
-          return Effect.flatMap(projection.execution, (child) =>
-            child.readValue
-              ? child.readValue(
-                  name,
-                  {
-                    execution_id: Protocol.Schemas.ExecutionId.make(bound.execution),
-                    update: revision.update,
-                  },
-                  accept,
-                )
-              : kind === "python"
-                ? Effect.fail(
-                    new Child.ChildError({
-                      message: `Python binding ${name} has no held export. Read it in a JavaScript or SQL cell and run the producer to capture its revision.`,
-                    }),
-                  )
-                : Effect.succeed(null),
-          );
-        }
-      }
-
-      return Effect.succeed(null);
-    },
+        return held === undefined
+          ? Effect.succeed(null)
+          : held.child.readValue(name, held.revision, accept);
+      }),
     forget: (runId) => {
       for (const translation of translations.values()) {
         for (const [id, entry] of translation.executions) {

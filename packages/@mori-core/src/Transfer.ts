@@ -1,11 +1,10 @@
 /**
- * How import and export cells move values between engines, and the JSON they carry.
+ * How a composite host moves values between engines, and the JSON they carry.
  *
- * A composite host hands each engine host a {@link Spool}. An export cell serializes
- * the value of one name with {@link encode} and gives the text to
- * {@link Spool.capture}, whose answer is the receipt the cell shows. An import cell
- * reads a staged value with {@link Spool.load} and decodes it with {@link decode}.
- * Producers and the composite apply the same contract, so a value either crosses
+ * A composite host reads a value from the engine that holds it, as `mori.value.read` does,
+ * and the engine serializes it with {@link encode}. The host hands each engine a
+ * {@link Spool}, from which an import cell loads a staged value and decodes it with
+ * {@link decode}. Every engine applies the same contract, so a value either crosses
  * exactly or is refused with the path that keeps it from crossing.
  *
  * The contract is a subset of JSON. Objects are plain, with string keys. Arrays have
@@ -27,9 +26,8 @@
  */
 import { Predicate, Result, Schema } from "effect";
 import type { Effect } from "effect";
-import type * as Protocol from "./Protocol.ts";
 
-/** A value that could not cross, or a capture or load the spool refused. */
+/** A value that could not cross, or a load the spool refused. */
 export class TransferError extends Schema.TaggedError<TransferError>()(
   "@mori/core/TransferError",
   {
@@ -37,7 +35,7 @@ export class TransferError extends Schema.TaggedError<TransferError>()(
   },
 ) {}
 
-/** Where a host's import and export cells reach the values a composite owns. */
+/** Where a host's import cells reach the values a composite owns. */
 export interface Spool {
   /** A staged Arrow table as a bounded SQL relation for a SQL bridge. */
   readonly loadTable?: (request: {
@@ -46,25 +44,6 @@ export interface Spool {
     /** The engine that will run the relation's SQL. */
     readonly dialect: "duckdb" | "sqlite";
   }) => Effect.Effect<{ sql: string; count: number }, TransferError>;
-  /** Captures Arrow IPC from a table-producing engine. */
-  readonly captureTable?: (request: {
-    readonly notebookId: string;
-    readonly name: string;
-    readonly chunks: ReadonlyArray<Uint8Array>;
-  }) => Effect.Effect<Protocol.Media, TransferError>;
-  /** The most bytes one encoded value may take. */
-  readonly limit: number;
-  /**
-   * Captures the JSON an export cell of `notebookId` produced for `name`.
-   *
-   * Answers the receipt the export cell shows as its output, which the composite
-   * verifies against the captured bytes.
-   */
-  readonly capture: (request: {
-    readonly notebookId: string;
-    readonly name: string;
-    readonly json: string;
-  }) => Effect.Effect<Protocol.Media, TransferError>;
   /**
    * The JSON of the value staged for `notebookId` under `handle`.
    *
@@ -156,7 +135,7 @@ const describe = (error: unknown) =>
  * when it reaches that key, so a refusal reads nothing past the point that passed the
  * limit, and a long string is escaped a slice at a time. Beyond the limit's worth of
  * output, the work is that one enumeration per object reached, which a proxy's own
- * trap performs, as code of the cell that exports the value. A JavaScript number is a
+ * trap performs, as code of the cell that made the value. A JavaScript number is a
  * double, so a whole one of any size crosses, while a bigint crosses only within the safe
  * range. An object with an enumerable symbol key is refused, since
  * JSON would drop the field.

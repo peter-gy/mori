@@ -40,7 +40,6 @@ export const spec: Cells.Spec<Analysis.Cell, Worker.Session<Analysis.Cell>> = {
       !Analysis.isPrivate(name) &&
       Analysis.parseCell(`const ${name} = await mori.load(null);`).form?.name === name,
     load: (name, handle) => `const ${name} = await mori.load(${literal(handle)});`,
-    export: (name) => `mori.export(${name});`,
   },
   examples: new URL("../examples/", import.meta.url),
 };

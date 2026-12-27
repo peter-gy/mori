@@ -9,12 +9,12 @@
  * @covers packages/@mori-js/src/internal/compile.ts#after d80a8779f593326e
  * @covers packages/@mori-js/src/internal/worker.ts#evaluate b6d36f90684abbbb
  * @covers packages/@mori-js/src/internal/worker.ts#run 1ab3803ca21f48e2
- * @covers packages/@mori-js/src/internal/worker.ts#receive deb58cd166f56d1d
+ * @covers packages/@mori-js/src/internal/worker.ts#receive 900fa508af9060b6
  * @covers packages/@mori-js/src/internal/compile.ts#guard ba7f515ec96f2997
  * @covers packages/@mori-js/src/internal/compile.ts#interruptible b36d6f08ad2e88f2
  * @covers packages/@mori-lua/src/internal/worker.ts#halted 2d0ffee6c44d8759
  * @covers packages/@mori-lua/src/internal/worker.ts#evaluate 2feed92621660fd1
- * @covers packages/@mori-core/src/Worker.ts#spawn f1083d6ae3be7008
+ * @covers packages/@mori-core/src/Worker.ts#spawn 5676c10d00e3fed1
  * @bounds Two executions, each of which awaits once and then changes a shared value, and two interrupts.
  * @omits Code no check reaches, such as one library call, whose worker the supervisor replaces.
  * @omits Cancelling one run, which compares a run instead of the count.

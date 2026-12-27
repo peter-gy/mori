@@ -81,13 +81,6 @@ type RunRequest =
       readonly run: number;
       readonly name: string;
       readonly text: string;
-    }
-  | {
-      readonly kind: "export";
-      readonly executionId: string;
-      readonly run: number;
-      readonly name: string;
-      readonly limit: number;
     };
 
 /** Events the engine reports to its runtime. */
@@ -440,12 +433,6 @@ export function spawn(
             name: next.request.name,
             text: next.request.text,
           });
-        } else if (next.request.kind === "export") {
-          sendLine({
-            kind: "export",
-            id: next.id,
-            name: next.request.name,
-          });
         }
         return;
       }
@@ -514,22 +501,16 @@ export function spawn(
       const format =
         event.status === "succeeded" && event.isDataFrame === true ? "auto" : "json";
       if (task.kind === "read") {
-        if (event.status !== "succeeded") {
-          task.reject(
-            new Error(
-              event.status === "failed" ? event.message : "The read was interrupted",
-            ),
-          );
+        if (event.status === "cancelled") {
+          task.reject(new Error("The read was interrupted"));
+        } else if (event.status === "failed") {
+          task.resolve({ refused: event.message });
         } else if (event.json === null || event.json === undefined) {
           task.reject(new Error("The read produced no data"));
         } else {
-          try {
-            task.resolve(
-              Table.sample(valueOf(event.json, event.numeric), task.accept, format),
-            );
-          } catch (error) {
-            task.reject(error instanceof Error ? error : new Error(String(error)));
-          }
+          task.resolve(
+            Table.sample(valueOf(event.json, event.numeric), task.accept, format),
+          );
         }
         pump();
         return;
@@ -577,37 +558,6 @@ export function spawn(
       }
 
       // Succeeded
-      if (task.request.kind === "export") {
-        const rawJson = event.json ?? null;
-
-        if (rawJson === null) {
-          task.resolve({ result: refused("Export produced no data"), updated });
-          pump();
-          return;
-        }
-        try {
-          const encoded = Table.encode(
-            valueOf(rawJson, event.numeric),
-            task.request.limit,
-            format,
-          );
-
-          task.resolve({
-            result: Result.isSuccess(encoded)
-              ? { status: "succeeded", output: null, variables: [], ...encoded.success }
-              : refused(encoded.failure),
-            updated,
-          });
-        } catch (error) {
-          task.resolve({
-            result: refused(error instanceof Error ? error.message : String(error)),
-            updated,
-          });
-        }
-        pump();
-        return;
-      }
-
       const variables = event.variables ?? [];
 
       if (task.request.kind === "run") {

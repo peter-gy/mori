@@ -57,7 +57,6 @@ export const spec = (
       accepts: Analysis.isIdentifier,
       load: (name, handle) =>
         `# ${name} = mori.load(${handle === null ? "null" : JSON.stringify(handle)})`,
-      export: (name) => `# mori.export(${name})`,
     },
     examples: new URL("../examples/", import.meta.url),
     requires: {

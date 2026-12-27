@@ -40,7 +40,6 @@ export const spec: Cells.Spec<Analysis.Cell, Worker.Session<Analysis.Cell>> = {
       Analysis.isIdentifier(name),
     load: (name, handle) =>
       `local ${name} = mori.load(${handle === null ? "nil" : Analysis.quote(handle)})`,
-    export: (name) => `mori.export(${name})`,
   },
   examples: new URL("../examples/", import.meta.url),
 };

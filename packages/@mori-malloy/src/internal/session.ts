@@ -58,7 +58,7 @@ interface Model {
   readonly files: Map<string, string>;
 }
 
-/** What a name holds, to answer value reads and exports. */
+/** What a name holds, to answer value reads. */
 type Held =
   | { readonly kind: "source" | "query"; readonly model: Model }
   /** The value is undefined for a default that is not one literal, such as a date. */
@@ -803,22 +803,6 @@ const launch = Effect.fnUntraced(function* (
           );
         }),
     },
-    export: ({ name }) =>
-      working(async (signal) => {
-        const value = await capture(name, connection, signal);
-
-        if (value === null) {
-          throw fail(name + " is not bound in malloy", "transfer");
-        }
-        return {
-          status: "succeeded",
-          output: null,
-          variables: [],
-          ...(value.encoding === "arrow"
-            ? { arrow: value.chunks }
-            : { json: new TextDecoder().decode(value.chunks[0]) }),
-        };
-      }),
     forget: (names) =>
       Effect.sync(() => {
         for (const name of names) {
@@ -844,7 +828,7 @@ const launch = Effect.fnUntraced(function* (
             if (ended.signal.aborted) {
               return null;
             }
-            throw error;
+            return { refused: error instanceof Error ? error.message : String(error) };
           },
         );
       }),

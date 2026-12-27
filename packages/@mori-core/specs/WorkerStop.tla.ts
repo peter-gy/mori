@@ -14,7 +14,7 @@
  * running a cell or interrupting, and only then has a time to end. A read that another
  * client still waits for is never timed.
  *
- * @covers packages/@mori-core/src/Worker.ts#spawn f1083d6ae3be7008
+ * @covers packages/@mori-core/src/Worker.ts#spawn 5676c10d00e3fed1
  * @bounds two executions of two runs, two reads, a timer of two ticks for an execution and one for a read
  * @omits the console, whose text `Console.test.ts` checks, the launch, which `CellsRuntime` checks, and a worker that saved its namespace, whose replacement `WorkerSave` checks
  * @mutation restartsTimer stuckExecutionEnds a further request to stop starts the timer again
