@@ -852,7 +852,7 @@ export const make = (options: Options): Backend.Make =>
 
       prune(run.document, graph);
       yield* Effect.promise(() => unloadGone(graph));
-      const cells = Graph.plan(run, graph, cellResults, options.onCellChange);
+      const { cells } = Graph.plan(run, graph, cellResults, options.onCellChange);
       const executions = cells.map((cell) => ({
         id: Ids.execution(),
         cellId: cell.id,

@@ -14,7 +14,9 @@
  * as the host protocol defines it. The runtime adds what only it knows: the cell
  * still refers to the same names, still binds the names it defines, may run at all, and
  * every cell that defines a name it refers to has a current result itself.
- * {@link plan} and {@link skip} decide which cells a run evaluates and which it skips.
+ * {@link plan} and {@link skip} decide which cells a run evaluates and which it skips. A
+ * cell that changes something outside its runtime is manual, and runs only when a run
+ * names it.
  *
  * @example
  * ```ts
@@ -91,8 +93,17 @@ export interface Cell {
   readonly sites?: ReadonlyMap<string, Range> | undefined;
   /** The error that keeps the cell from running, whether or not it parsed. */
   readonly error: Diagnostic | null;
-  /** Findings that a reader should see and that keep nothing from running. */
+  /**
+   * What else a reader should see. A finding keeps the cell from running only when its
+   * severity is `error`.
+   */
   readonly findings?: ReadonlyArray<Diagnostic> | undefined;
+  /**
+   * What running the cell changes outside the runtime, such as `the server`, or null.
+   *
+   * Such a cell is manual. It runs only when a run names it, and what reads from it waits.
+   */
+  readonly changes?: string | null | undefined;
   /** The transfer or live form the cell is, or null for ordinary code. */
   readonly form: Form | null;
   /** The live values that ordinary code declares among other things. */
@@ -111,6 +122,11 @@ export type Declared = Live & {
 /** Every live value a cell declares, as the whole cell or among other code. */
 export const livesOf = ({ form, lives }: Pick<Cell, "form" | "lives">) =>
   form?.kind === "live" ? [{ ...form, read: false }] : (lives ?? []);
+
+/** The cells that each cell reads from. */
+export interface Parents {
+  readonly cells: Readonly<Record<string, Pick<Protocol.CellAnalysis, "parents">>>;
+}
 
 /** A document's analysis together with each cell's own reading. */
 export interface Graph<C extends Cell = Cell> {
@@ -383,7 +399,7 @@ export const blocking = (
  * The cells of a cycle, which all fail with its diagnostic, follow no such order.
  */
 export function topological(
-  graph: Pick<Graph, "cells">,
+  graph: Parents,
   selected: ReadonlySet<string>,
   order: ReadonlyArray<string>,
 ): Array<string> {
@@ -411,11 +427,28 @@ export function topological(
   return sorted;
 }
 
-/** The cells that read, directly or not, from any of `roots`. */
-export function descendants(
-  graph: Pick<Graph, "cells">,
+/** Follows `next` from `roots`, and answers every cell it reaches. */
+function reach(
   roots: Iterable<string>,
+  next: (cellId: string) => Iterable<string>,
 ): Set<string> {
+  const found = new Set<string>();
+  const queue = [...roots];
+
+  for (const id of queue) {
+    for (const reached of next(id)) {
+      if (!found.has(reached)) {
+        found.add(reached);
+        queue.push(reached);
+      }
+    }
+  }
+
+  return found;
+}
+
+/** The cells that read from each cell. */
+function childrenOf(graph: Parents): ReadonlyMap<string, ReadonlyArray<string>> {
   const children = new Map<string, Array<string>>();
 
   for (const [id, cell] of Object.entries(graph.cells)) {
@@ -424,20 +457,19 @@ export function descendants(
     }
   }
 
-  const found = new Set<string>();
-  const queue = [...roots];
-
-  for (let id = queue.shift(); id !== undefined; id = queue.shift()) {
-    for (const child of children.get(id) ?? []) {
-      if (!found.has(child)) {
-        found.add(child);
-        queue.push(child);
-      }
-    }
-  }
-
-  return found;
+  return children;
 }
+
+/** The cells that read, directly or not, from any of `roots`. */
+export function descendants(graph: Parents, roots: Iterable<string>): Set<string> {
+  const children = childrenOf(graph);
+
+  return reach(roots, (id) => children.get(id) ?? []);
+}
+
+/** The cells that any of `roots` reads from, directly or not. */
+export const ancestors = (graph: Parents, roots: Iterable<string>): Set<string> =>
+  reach(roots, (id) => graph.cells[id]?.parents ?? []);
 
 /** The revisions an execution reads, by name, with null for a name nothing bound. */
 export type Inputs = Readonly<Record<string, Protocol.Revision | null>>;
@@ -712,61 +744,161 @@ export class Results {
 /** What {@link plan} asks about the results a runtime holds, as {@link Results} answers it. */
 export type Held = Pick<Results, "currency" | "waiting">;
 
+/** What {@link select} asks about the cells of a document. */
+export interface Selecting {
+  /** The cells the run names. */
+  readonly requested: ReadonlyArray<string>;
+  /** The cells that run after a cell when dependents run automatically. */
+  readonly dependents: (cellId: string) => Iterable<string>;
+  /** Whether a cell runs only when a run names it. */
+  readonly manual: (cellId: string) => boolean;
+  /**
+   * Calls `need` for each ancestor that a selected cell needs a run of. `selected` gains
+   * the ancestor within the call, unless it is manual.
+   */
+  readonly close: (
+    selected: ReadonlySet<string>,
+    need: (cellId: string, ancestor: string) => void,
+  ) => void;
+}
+
+/** The cells of a run, and those among them that wait, each with the cell it waits for. */
+interface Selected {
+  readonly selected: ReadonlySet<string>;
+  readonly waiting: ReadonlyMap<string, string>;
+}
+
+/**
+ * Selects the cells of a run, and those among them that wait for a manual cell, each with
+ * that cell.
+ *
+ * A manual cell joins only when the run names it. A dependent that would wait for one, or
+ * read from a cell that waits, stays out of the run and keeps its last result, so only a
+ * cell that the run names can wait, or one that such a cell needs.
+ */
+export function select(
+  graph: Parents,
+  { requested, dependents, manual, close }: Selecting,
+): Selected {
+  const named = new Set(requested);
+  const isHeld = (id: string) => manual(id) && !named.has(id);
+  let joined = reach(named, (id) =>
+    [...dependents(id)].filter((dependent) => !isHeld(dependent)),
+  );
+
+  for (;;) {
+    const selected = new Set([...named, ...joined]);
+    const waiting = new Map<string, string>();
+
+    close(selected, (id, ancestor) => {
+      if (!isHeld(ancestor)) {
+        selected.add(ancestor);
+      } else if (!waiting.has(id)) {
+        waiting.set(id, ancestor);
+      }
+    });
+    const below = descendants(graph, waiting.keys());
+    // Without these the run may need fewer ancestors, so it is closed again.
+    const kept = [...joined].filter((id) => !waiting.has(id) && !below.has(id));
+
+    if (kept.length === joined.size) {
+      return { selected, waiting };
+    }
+    joined = new Set(kept);
+  }
+}
+
+/** What a run evaluates. */
+export interface Plan {
+  /** Its cells, in order. */
+  readonly cells: ReadonlyArray<Document.Cell>;
+  /** The cells among them that wait for a manual one, which the run skips. */
+  readonly waiting: ReadonlyMap<string, Skip>;
+}
+
 /**
  * The cells a run evaluates, in order: the requested ones, with `autorun` the cells that
  * read from them or were skipped while they did, and every ancestor whose result is not
- * current or that reads from a cell the run evaluates.
+ * current or that reads from a cell the run evaluates. {@link select} says what becomes of
+ * the manual cells, which `graph.sources` names.
  *
- * `joins` answers whether such an ancestor runs though nobody named it. An engine answers
- * false for a cell that changes something outside the values of its runtime, such as a
- * table of a database file. Defaults to every ancestor.
+ * `joins` answers whether such an ancestor runs though nobody named it. When it answers
+ * false, the cells below still run, on what the names they read hold. Defaults to every
+ * ancestor.
  */
 export function plan(
   run: Pick<Backend.CellRun, "document" | "cellIds">,
-  graph: Pick<Graph, "cells">,
+  graph: Pick<Graph, "cells"> & Partial<Pick<Graph, "sources">>,
   results: Held,
   onCellChange: "autorun" | "lazy",
   joins: (cellId: string) => boolean = () => true,
-): Array<Document.Cell> {
-  const selected = new Set<string>(run.cellIds);
-
-  if (onCellChange === "autorun") {
-    const waiting = results.waiting(run.document);
-
-    for (let next = [...selected]; next.length > 0;) {
-      const reached = [...next, ...descendants(graph, next)];
-      const defs = reached.flatMap((id) => graph.cells[id]?.defs ?? []);
-
-      reached.forEach((id) => selected.add(id));
-      next = [...waiting].flatMap(([id, names]) =>
-        !selected.has(id) && defs.some((name) => names.has(name)) ? [id] : [],
-      );
-    }
-  }
-  const isCurrent = results.currency(run.document, graph, selected);
-
-  // Only outdated ancestors join, so what the rule answered so far stays right.
-  for (const id of selected) {
-    for (const parent of graph.cells[id]?.parents ?? []) {
-      if (!isCurrent(parent) && joins(parent)) {
-        selected.add(parent);
+): Plan {
+  const children = childrenOf(graph);
+  const skippedBefore = results.waiting(run.document);
+  const changes = (id: string) => graph.sources?.get(id)?.changes ?? null;
+  const { selected, waiting } = select(graph, {
+    requested: run.cellIds,
+    dependents: (id) => {
+      if (onCellChange === "lazy") {
+        return [];
       }
-    }
-  }
+      const defs = graph.cells[id]?.defs ?? [];
 
-  return topological(graph, selected, [...run.document.cells.keys()]).flatMap(
-    (id) => run.document.cells.get(id) ?? [],
-  );
+      return [
+        ...(children.get(id) ?? []),
+        ...[...skippedBefore].flatMap(([reader, names]) =>
+          defs.some((name) => names.has(name)) ? [reader] : [],
+        ),
+      ];
+    },
+    manual: (id) => changes(id) !== null,
+    close: (cells, need) => {
+      // Only outdated ancestors join, so what the rule answered so far stays right.
+      const isCurrent = results.currency(run.document, graph, cells);
+
+      for (const id of cells) {
+        for (const parent of graph.cells[id]?.parents ?? []) {
+          if (!cells.has(parent) && !isCurrent(parent) && joins(parent)) {
+            need(id, parent);
+          }
+        }
+      }
+    },
+  });
+
+  return {
+    cells: topological(graph, selected, [...run.document.cells.keys()]).flatMap(
+      (id) => run.document.cells.get(id) ?? [],
+    ),
+    waiting: new Map(
+      [...waiting].flatMap(([id, ancestor]) => {
+        const cause = run.document.cells.get(ancestor)?.id;
+
+        return cause === undefined
+          ? []
+          : [[id, { reason: "manual", cause, changes: changes(cause) ?? "" }] as const];
+      }),
+    ),
+  };
 }
 
 /** Why a run completes a cell without evaluating it, and the cell that caused it. */
-export interface Skip {
-  readonly reason: "upstream-failed" | "disabled";
-  readonly cause: Protocol.CellId;
-}
+export type Skip =
+  | {
+      readonly reason: "upstream-failed" | "disabled";
+      readonly cause: Protocol.CellId;
+    }
+  | {
+      /** The cell reads from one that has to run first, and runs only when named. */
+      readonly reason: "manual";
+      readonly cause: Protocol.CellId;
+      /** What that cell changes, as {@link Cell.changes} says it. */
+      readonly changes: string;
+    };
 
 /**
- * Whether a run skips `cell`, given the ancestors in `ended` that failed or were skipped.
+ * Whether a run skips `cell`, given the ancestors in `ended` that failed or were skipped,
+ * and the cells that wait for a manual one, as {@link plan} answers them.
  *
  * A cell's own blocking diagnostic comes before the skips of its parents, so every
  * member of a cycle fails with its diagnostic.
@@ -775,9 +907,15 @@ export function skip<S>(
   cell: Document.Cell,
   analysis: Protocol.CellAnalysis | undefined,
   ended: ReadonlyMap<string, S>,
+  waiting: Plan["waiting"] = new Map(),
 ): Skip | S | undefined {
   if (cell.config.disabled) {
     return { reason: "disabled", cause: cell.id };
+  }
+  const waits = waiting.get(cell.id);
+
+  if (waits !== undefined) {
+    return waits;
   }
 
   if (blocking(analysis) !== undefined) {
@@ -796,26 +934,40 @@ export function skip<S>(
 }
 
 /** The outcome of a cell a run skipped. */
-export const skipped = (
-  { reason, cause }: Skip,
+export function skipped(
+  skip: Skip,
   cellId: Protocol.CellId,
-): Protocol.ExecutionOutcome => ({
-  kind: "skipped",
-  reason,
-  message:
-    cause === cellId
-      ? "This cell is disabled."
-      : reason === "disabled"
-        ? "A cell this one reads from is disabled."
-        : "A cell this one reads from did not complete.",
-  related:
-    cause === cellId
-      ? []
-      : [
-          { cell_id: cause, range: null, message: "Did not complete" },
-          { cell_id: cellId, range: null, message: "Reads from it" },
-        ],
-});
+): Protocol.ExecutionOutcome {
+  const { reason, cause } = skip;
+  const reads = { cell_id: cellId, range: null, message: "Reads from it" };
+
+  if (reason === "manual") {
+    return {
+      kind: "skipped",
+      reason,
+      message: `Cell ${cause} changes ${skip.changes}, so it runs only when you run it. Run it first.`,
+      related: [
+        { cell_id: cause, range: null, message: "Runs only when you run it" },
+        reads,
+      ],
+    };
+  }
+
+  return {
+    kind: "skipped",
+    reason,
+    message:
+      cause === cellId
+        ? "This cell is disabled."
+        : reason === "disabled"
+          ? "A cell this one reads from is disabled."
+          : "A cell this one reads from did not complete.",
+    related:
+      cause === cellId
+        ? []
+        : [{ cell_id: cause, range: null, message: "Did not complete" }, reads],
+  };
+}
 
 /** The outcome of a cell its own diagnostic keeps from running. */
 export const diagnosed = (diagnostic: Diagnostic): Protocol.ExecutionOutcome => ({

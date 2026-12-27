@@ -2,15 +2,11 @@
  * Which cells a composite run evaluates, and in which engine segments.
  *
  * A plan starts from the requested cells, adds their descendants across engines under
- * `autorun`, with the cells that were skipped while they read from one, and adds every ancestor whose result is not {@link current} or that reads
- * from a cell the plan runs, whose new value would outdate it. A manual cell,
- * such as a `%%hurl` POST, joins a plan only when the run names it: it is never added as
- * a descendant or an ancestor. It needs a run when its result is not current or the
- * plan reruns one of its ancestors. A descendant whose manual ancestor needs a run stays
- * out of the plan with its last result, and a requested cell that needs one waits on it
- * instead. Two
- * rules close the plan, so every value a consumer reads exists as bytes and no child
- * needs work the plan left out:
+ * `autorun`, with the cells that were skipped while they read from one, and adds every
+ * ancestor whose result is not {@link current} or that reads from a cell the plan runs,
+ * whose new value would outdate it. `Graph.select` holds a manual cell, such as a
+ * `%%hurl` POST, back until a run names it. Two rules close the plan, so every value a
+ * consumer reads exists as bytes and no child needs work the plan left out:
  *
  * - A consumer reads a foreign name only through a pinned capture of the revision it
  *   reads. A current producer with no such capture joins the plan, so its segment runs
@@ -30,6 +26,7 @@
  * @module
  */
 import type * as Document from "@mori/core/Document";
+import * as Graph from "@mori/core/Graph";
 import type * as Protocol from "@mori/core/Protocol";
 import * as Analysis from "./Analysis.ts";
 import type * as Results from "./Results.ts";
@@ -176,25 +173,9 @@ export function make(input: Input): Planned {
   }
 
   const requested = input.requested.filter((id) => document.cells.has(id));
-  const manual = (id: string) =>
-    analysis.info.get(id)?.manual === true && !requested.includes(id);
   const isCurrent = current(input);
   /** The cells that read from one of `roots`, directly or through other cells. */
-  const readersOf = (roots: Iterable<string>) => {
-    const found = new Set<string>();
-    const queue = [...roots];
-
-    for (const id of queue) {
-      for (const child of children.get(id) ?? []) {
-        if (!found.has(child)) {
-          found.add(child);
-          queue.push(child);
-        }
-      }
-    }
-
-    return found;
-  };
+  const readersOf = (roots: Iterable<string>) => Graph.descendants(analysis, roots);
   /**
    * The cells that were skipped with the code they have while they read a name of `id`.
    *
@@ -253,21 +234,10 @@ export function make(input: Input): Planned {
     return found;
   };
 
-  /**
-   * The requested cells and `dependents` with every ancestor the two rules add, and
-   * each of them that waits for a manual cell.
-   */
-  const close = (dependents: ReadonlySet<string>) => {
-    const selected = new Set([...requested, ...dependents]);
-    const waiting = new Map<string, string>();
-    const wait = (id: string, on: string) => {
-      if (!waiting.has(id)) {
-        waiting.set(id, on);
-      }
-    };
-
-    for (let changed = true; changed;) {
-      changed = false;
+  /** Names every ancestor of the selected cells that the two rules add. */
+  const close: Graph.Selecting["close"] = (selected, need) => {
+    for (let size = 0; size !== selected.size;) {
+      ({ size } = selected);
       // A cell that joins outdates its readers, so the next pass sees them.
       const outdatedByPlan = readersOf(selected);
 
@@ -292,12 +262,7 @@ export function make(input: Input): Planned {
             });
 
           if (!isCurrent(parent) || outdatedByPlan.has(parent) || missing) {
-            if (manual(parent)) {
-              wait(id, parent);
-            } else {
-              selected.add(parent);
-              changed = true;
-            }
+            need(id, parent);
           }
         }
       }
@@ -343,57 +308,26 @@ export function make(input: Input): Planned {
 
         for (const id of ancestors) {
           if (stale.has(id) && !selected.has(id)) {
-            if (manual(id)) {
-              const readers = readersOf([id]);
+            const readers = readersOf([id]);
 
-              for (const reader of selected) {
-                if (engineOf(analysis, reader) === engine && readers.has(reader)) {
-                  wait(reader, id);
-                }
+            for (const reader of selected) {
+              if (engineOf(analysis, reader) === engine && readers.has(reader)) {
+                need(reader, id);
               }
-            } else {
-              selected.add(id);
-              changed = true;
             }
           }
         }
       }
     }
-
-    return { selected, waiting };
   };
 
-  // A run reaches no further than a manual cell it does not name.
-  let dependents = new Set<string>();
-
-  if (input.mode === "autorun") {
-    const reached = [...requested];
-
-    for (const id of reached) {
-      for (const child of [...(children.get(id) ?? []), ...waitingFor(id)]) {
-        if (!manual(child) && !dependents.has(child)) {
-          dependents.add(child);
-          reached.push(child);
-        }
-      }
-    }
-  }
-  let closed = close(dependents);
-
-  // A dependent below a cell that waits could only skip, so it leaves the plan and
-  // keeps its result. Without it the plan may need fewer ancestors.
-  for (;;) {
-    const waits = [...closed.waiting.keys()];
-    const held = new Set([...waits, ...readersOf(waits)]);
-    const kept = new Set([...dependents].filter((id) => !held.has(id)));
-
-    if (kept.size === dependents.size) {
-      break;
-    }
-    dependents = kept;
-    closed = close(kept);
-  }
-  const { selected, waiting } = closed;
+  const { selected, waiting } = Graph.select(analysis, {
+    requested,
+    dependents: (id) =>
+      input.mode === "autorun" ? [...(children.get(id) ?? []), ...waitingFor(id)] : [],
+    manual: (id) => analysis.info.get(id)?.manual === true,
+    close,
+  });
 
   // Kahn's order over the selected cells, preferring the engine of the last cell placed.
   const remaining = new Map<string, Set<string>>(

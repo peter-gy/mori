@@ -8,6 +8,7 @@
  * @module
  */
 import type * as Document from "@mori/core/Document";
+import * as Graph from "@mori/core/Graph";
 import * as Protocol from "@mori/core/Protocol";
 import { Deferred, Effect, Exit } from "effect";
 import * as Analysis from "./Analysis.ts";
@@ -171,19 +172,14 @@ export const prevented = (
   const held = run.waiting.get(source.id);
 
   if (held !== undefined) {
-    return {
-      kind: "skipped",
-      reason: "manual",
-      message: `Cell ${held} changes something outside the document, so it runs only when you run it. Run it first.`,
-      related: [
-        {
-          cell_id: Protocol.Schemas.CellId.make(held),
-          range: null,
-          message: "Runs only when you run it",
-        },
-        { cell_id: source.id, range: null, message: "Reads from it" },
-      ],
-    };
+    return Graph.skipped(
+      {
+        reason: "manual",
+        cause: Protocol.Schemas.CellId.make(held),
+        changes: "something outside the document",
+      },
+      source.id,
+    );
   }
   const blocking = Analysis.blocking(run.analysis?.cells[source.id]);
 

@@ -767,7 +767,7 @@ export const make = <C extends Cells.Cell, S extends Cells.Session<C>>(
       if (trial === null) {
         return null;
       }
-      const cells = Graph.plan(run, graph, runtime.results, options.onCellChange);
+      const { cells } = Graph.plan(run, graph, runtime.results, options.onCellChange);
       const cell = cells.find(({ id }) => id === trial.cellId);
       const parsed = graph.sources.get(trial.cellId);
       const live = parsed && livesOf(runtime, parsed);
@@ -807,7 +807,7 @@ export const make = <C extends Cells.Cell, S extends Cells.Session<C>>(
       const trial = yield* takeOver(runtime, run, graph);
 
       yield* prune(runtime, run.document, graph);
-      const cells = Graph.plan(run, graph, results, options.onCellChange);
+      const { cells, waiting } = Graph.plan(run, graph, results, options.onCellChange);
       const executions = cells.map((cell) => ({
         id: cell.id === trial?.cellId ? trial.executionId : Ids.execution(),
         cellId: cell.id,
@@ -861,7 +861,7 @@ export const make = <C extends Cells.Cell, S extends Cells.Session<C>>(
         }
 
         const analysis = graph.cells[cell.id];
-        const skip = Graph.skip(cell, analysis, ended);
+        const skip = Graph.skip(cell, analysis, ended, waiting);
 
         if (skip !== undefined) {
           ended.set(cell.id, skip);
@@ -939,7 +939,9 @@ export const make = <C extends Cells.Cell, S extends Cells.Session<C>>(
         yield* giveUp(runtime, runtime.trial);
       }
       // A cell above has to run first, which a trial of one cell cannot do.
-      if (Graph.plan(run, graph, runtime.results, "lazy").length > 1) {
+      const alone = Graph.plan(run, graph, runtime.results, "lazy");
+
+      if (alone.cells.length > 1 || alone.waiting.size > 0) {
         return fits;
       }
       const live = livesOf(runtime, parsed);
@@ -965,7 +967,7 @@ export const make = <C extends Cells.Cell, S extends Cells.Session<C>>(
             live,
           }),
           partsOf(document),
-          Graph.plan(run, graph, runtime.results, options.onCellChange).map(
+          Graph.plan(run, graph, runtime.results, options.onCellChange).cells.map(
             ({ id }) => id,
           ),
         )
