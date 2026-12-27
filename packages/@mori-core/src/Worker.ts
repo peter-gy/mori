@@ -13,10 +13,15 @@
  * it busy. When the execution has not ended {@link Options.grace} milliseconds after the
  * request, the supervisor terminates the worker and reports a reset, since the runtime
  * lost its namespace with it, and the document replaces the runtime with a fresh one.
+ * A read can hold the worker as well, since a getter is code of a cell and a large value is
+ * slow to write down. One whose caller left goes on, because the runtime belongs to others
+ * too. It gives way once somebody needs the worker, by running a cell or interrupting, and
+ * then has the same time to end.
  *
  * A worker that keeps its namespace in shared memory loses nothing. It sends `saved` with
  * what a worker needs to continue, and the supervisor starts the next worker with that.
- * The execution ends `cancelled`, with the namespace as it was before it.
+ * The execution ends `cancelled`, with the namespace as it was before it. What the runtime
+ * asks for meanwhile waits for the next worker.
  *
  * Such a worker can also try a cell. What it saved before the trial stays untouched, so a
  * trial that fails, stops, or is taken back leaves the namespace as it was.
@@ -74,9 +79,9 @@ interface Handlers {
   readonly console: Console.Report;
   /**
    * The supervisor terminated a worker that ignored an interrupt, so the runtime lost
-   * its namespace and the supervisor has no worker left.
+   * its namespace and the supervisor has no worker left. `cause` is what held the worker.
    */
-  readonly reset: () => void;
+  readonly reset: (cause: "cell" | "read") => void;
   /** The worker exited without being asked to, or broke the protocol. */
   readonly exit: (reason: string) => void;
 }
@@ -102,7 +107,9 @@ interface Supervisor {
     name: string,
     executionId: string,
     update: number,
-    accept?: string,
+    accept: string | undefined,
+    /** Aborts once nobody waits for the answer. */
+    signal: AbortSignal,
   ) => Promise<ReadResult | null>;
   /**
    * Evaluates an execution. Resolves `cancelled` when the worker stops or is terminated.
@@ -153,17 +160,53 @@ async function spawn(url: URL, grace: number, handlers: Handlers): Promise<Super
   // Neither Node.js nor Bun follows the `TZ` of a worker's own environment.
   process.env.TZ = "UTC";
   let pending: {
-    executionId: string;
-    run: number;
+    request: Execution;
+    /** The last read that the worker got before it. */
+    after: number;
     resolve: (done: Done) => void;
   } | null = null;
   let serial = 0;
-  const readers = new Map<number, (sample: (typeof Sample.Type)["result"]) => void>();
+  /** The reads the worker has not answered, in the order it takes them. */
+  const readers = new Map<
+    number,
+    { deliver: (sample: (typeof Sample.Type)["result"]) => void; left: boolean }
+  >();
   const closeReaders = () => {
-    for (const deliver of readers.values()) {
+    for (const { deliver } of readers.values()) {
       deliver(null);
     }
     readers.clear();
+    relieve();
+  };
+  /** The read the worker is at, or null when an execution is before every other. */
+  const reading = () => {
+    const [first] = readers;
+
+    return first === undefined || (pending !== null && first[0] > pending.after)
+      ? null
+      : { id: first[0], left: first[1].left };
+  };
+  /** Whether somebody interrupted the worker since it began its reads. */
+  let wanted = false;
+  /** Runs while a read that nobody waits for keeps the worker from somebody. */
+  let giving: { readonly id: number; readonly timer: NodeJS.Timeout } | undefined;
+  /** Gives the read the worker is at its time to end, once it is in somebody's way. */
+  const relieve = () => {
+    const read = reading();
+    const launched = current;
+
+    wanted &&= read !== null;
+    const inTheWay =
+      read !== null && read.left && (wanted || pending !== null) ? read.id : null;
+
+    if (giving?.id === inTheWay) {
+      return;
+    }
+    clearTimeout(giving?.timer);
+    giving =
+      inTheWay === null || launched === null
+        ? undefined
+        : { id: inTheWay, timer: setTimeout(() => terminate(launched), grace) };
   };
   let stopping = false;
   /** Runs from the first request to stop the pending execution until it ends. */
@@ -175,6 +218,10 @@ async function spawn(url: URL, grace: number, handlers: Handlers): Promise<Super
   /** What the worker was told that no saved namespace has yet, by its number. */
   let told: Array<{ readonly number: number; readonly request: Request }> = [];
   let tellings = 0;
+  /** The pending execution while no worker has it, which the next one evaluates. */
+  let waiting: Execution | null = null;
+  /** Whether a worker is on its way that continues from what the last one saved. */
+  let succeeding = false;
   /** The last worker's replacement, which a stop waits for. */
   let replacing: Promise<void> = Promise.resolve();
 
@@ -184,16 +231,18 @@ async function spawn(url: URL, grace: number, handlers: Handlers): Promise<Super
   };
 
   const settle = (done: Done) => {
-    const waiting = pending;
+    const ended = pending;
 
     pending = null;
+    waiting = null;
     if (saved === null) {
       // A worker that saves nothing has no successor to tell again.
       told = [];
     }
     clearTimeout(timer);
     timer = undefined;
-    waiting?.resolve(done);
+    relieve();
+    ended?.resolve(done);
   };
 
   const launch = () =>
@@ -235,8 +284,9 @@ async function spawn(url: URL, grace: number, handlers: Handlers): Promise<Super
 
         switch (reply.kind) {
           case "sample":
-            readers.get(reply.id)?.(reply.result);
+            readers.get(reply.id)?.deliver(reply.result);
             readers.delete(reply.id);
+            relieve();
             break;
           case "ready":
             ready = true;
@@ -263,7 +313,7 @@ async function spawn(url: URL, grace: number, handlers: Handlers): Promise<Super
           }
           case "done":
             if (
-              pending?.executionId === reply.executionId &&
+              pending?.request.executionId === reply.executionId &&
               current?.worker === worker
             ) {
               settle({ result: reply.result, updated: reply.updated });
@@ -307,7 +357,25 @@ async function spawn(url: URL, grace: number, handlers: Handlers): Promise<Super
     current?.worker.postMessage(request);
   };
 
-  /** Starts a worker from what the one before it saved, and then ends its execution. */
+  /** Has a worker evaluate the pending execution. */
+  const send = ({ worker, signals }: Launched, request: Execution) => {
+    worker.postMessage({
+      ...request,
+      epoch: Atomics.load(signals, 0),
+    } satisfies Request);
+  };
+
+  /** Ends the execution that waits for the next worker, or its run `run` alone. */
+  const forgo = (run?: number) => {
+    if (waiting !== null && (run === undefined || waiting.run === run)) {
+      settle(cancelled);
+    }
+  };
+
+  /**
+   * Starts a worker from what the one before it saved, and then ends its execution, or has
+   * the new one evaluate the one that came meanwhile.
+   */
   const succeed = async (ended: Promise<number>, kept: Saved) => {
     try {
       await ended;
@@ -319,6 +387,7 @@ async function spawn(url: URL, grace: number, handlers: Handlers): Promise<Super
         return;
       }
       current = next;
+      succeeding = false;
       const again = told;
 
       told = [];
@@ -326,8 +395,14 @@ async function spawn(url: URL, grace: number, handlers: Handlers): Promise<Super
       for (const { request } of again) {
         tell(request);
       }
-      settle(cancelled);
+      if (waiting === null) {
+        settle(cancelled);
+      } else {
+        send(next, waiting);
+        waiting = null;
+      }
     } catch (error) {
+      succeeding = false;
       settle(cancelled);
       if (!stopping) {
         handlers.exit(message(error));
@@ -345,13 +420,20 @@ async function spawn(url: URL, grace: number, handlers: Handlers): Promise<Super
       return;
     }
     const kept = saved;
+    const cause = reading() === null ? "cell" : "read";
 
     // The worker is saving its namespace, which takes it a moment.
     if (
       kept !== null &&
       Atomics.compareExchange(kept.lock, 0, lock.free, lock.ended) !== lock.free
     ) {
-      timer = setTimeout(() => terminate(stuck), 1);
+      const again = setTimeout(() => terminate(stuck), 1);
+
+      if (timer !== undefined) {
+        timer = again;
+      } else if (giving !== undefined) {
+        giving = { ...giving, timer: again };
+      }
       return;
     }
 
@@ -361,9 +443,14 @@ async function spawn(url: URL, grace: number, handlers: Handlers): Promise<Super
 
     stuck.console.drain();
     if (kept === null) {
-      handlers.reset();
+      handlers.reset(cause);
       settle(cancelled);
     } else {
+      succeeding = true;
+      // Nobody asked an execution to stop that waited behind a read.
+      if (pending !== null && timer === undefined) {
+        waiting = pending.request;
+      }
       replacing = succeed(ended, kept);
     }
   };
@@ -378,16 +465,28 @@ async function spawn(url: URL, grace: number, handlers: Handlers): Promise<Super
 
   return {
     version: first.version,
-    read: async (name, executionId, update, accept) => {
-      if (!current || stopping) {
+    read: async (name, executionId, update, accept, signal) => {
+      if (succeeding) {
+        await replacing;
+      }
+      const launched = current;
+
+      if (launched === null || stopping) {
         return null;
       }
       const id = ++serial;
       const { promise, resolve } =
         Promise.withResolvers<(typeof Sample.Type)["result"]>();
-      readers.set(id, resolve);
+      const reader = { deliver: resolve, left: false };
+      readers.set(id, reader);
+      const leave = () => {
+        reader.left = true;
+        relieve();
+      };
+
+      signal.addEventListener("abort", leave, { once: true });
       try {
-        current.worker.postMessage({
+        launched.worker.postMessage({
           kind: "read",
           accept,
           name,
@@ -405,23 +504,26 @@ async function spawn(url: URL, grace: number, handlers: Handlers): Promise<Super
         return { ...sample, mode: "sample" };
       } finally {
         readers.delete(id);
+        signal.removeEventListener("abort", leave);
       }
     },
     run: (request) => {
       const launched = current;
 
-      if (launched === null || stopping) {
+      if (stopping || (launched === null && !succeeding)) {
         return Promise.resolve(cancelled);
       }
 
       const { promise, resolve } = Promise.withResolvers<Done>();
 
-      pending = { executionId: request.executionId, run: request.run, resolve };
+      pending = { request, after: serial, resolve };
       tried = null;
-      launched.worker.postMessage({
-        ...request,
-        epoch: Atomics.load(launched.signals, 0),
-      } satisfies Request);
+      if (launched === null) {
+        waiting = request;
+      } else {
+        send(launched, request);
+      }
+      relieve();
 
       return promise;
     },
@@ -435,6 +537,7 @@ async function spawn(url: URL, grace: number, handlers: Handlers): Promise<Super
       const launched = current;
 
       if (launched === null) {
+        forgo();
         return;
       }
 
@@ -443,19 +546,23 @@ async function spawn(url: URL, grace: number, handlers: Handlers): Promise<Super
 
       if (pending !== null) {
         escalate(launched);
+      } else {
+        wanted = true;
+        relieve();
       }
     },
     cancel: (run) => {
       const launched = current;
 
       if (launched === null) {
+        forgo(run);
         return;
       }
 
       Atomics.store(launched.signals, 1, run);
       launched.worker.postMessage({ kind: "cancel", run } satisfies Request);
 
-      if (pending?.run === run) {
+      if (pending?.request.run === run) {
         escalate(launched);
       }
     },
@@ -571,9 +678,11 @@ export const session = <C extends Cells.Cell>(
       try: () =>
         spawn(options.url, options.grace ?? patience, {
           console: context.console,
-          reset: () =>
+          reset: (cause) =>
             context.reset(
-              "A cell did not stop within a second of being asked to, so its worker was terminated and the runtime replaced",
+              cause === "read"
+                ? "Reading a value did not end within a second of somebody needing its engine, so the worker was terminated and the runtime replaced"
+                : "A cell did not stop within a second of being asked to, so its worker was terminated and the runtime replaced",
             ),
           exit: context.exit,
         }),
@@ -641,8 +750,8 @@ export const session = <C extends Cells.Cell>(
         forget: (names) => Effect.sync(() => worker.forget(names)),
         read: (name, revision, accept) =>
           Effect.tryPromise({
-            try: () =>
-              worker.read(name, revision.execution_id, revision.update, accept),
+            try: (signal) =>
+              worker.read(name, revision.execution_id, revision.update, accept, signal),
             catch: (cause) => new Backend.BackendError({ message: message(cause) }),
           }),
         stops: {

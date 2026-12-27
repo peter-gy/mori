@@ -8,7 +8,7 @@ import { until } from "./Served.ts";
 const cell: Cells.Cell = { defs: [], reads: [], error: null, form: null };
 
 /** A worker whose module runs `source` for each run, with the console memory at hand. */
-const module = (source: string) =>
+const module = (source: string, other = "") =>
   new URL(
     "data:text/javascript," +
       encodeURIComponent(`
@@ -17,11 +17,12 @@ const module = (source: string) =>
         const post = (message) => parentPort.postMessage(message);
         const write = Console.writer(workerData.console, () => post({ kind: "console" }));
         parentPort.on("message", (request) => {
+          ${other}
           if (request.kind !== "run") return;
           const print = (text) =>
             write({ executionId: request.executionId, budget: new Console.Budget() }, "stdout", text);
           const done = () =>
-            post({ kind: "done", executionId: request.executionId, updated: [], result: { status: "cancelled" } });
+            post({ kind: "done", executionId: request.executionId, updated: [], result: { status: "succeeded", output: null, variables: [] } });
           ${source}
         });
         post({ kind: "ready" });
@@ -40,18 +41,23 @@ const joined = (told: ReadonlyArray<string>) =>
     );
 
 /** Runs one execution in a worker of `source`, with everything its runtime was told. */
-const run = Effect.fnUntraced(function* (source: string) {
+const run = Effect.fnUntraced(function* (
+  source: string,
+  grace?: number,
+  other?: string,
+) {
   const told: Array<string> = [];
   const session = yield* Worker.session({
-    url: module(source),
+    url: module(source, other),
+    grace,
     context: {
       cells: new Map(),
       show: () => undefined,
       console: (_id, stream, text) => {
         told.push(`${stream} ${text}`);
       },
-      reset: () => {
-        told.push("reset");
+      reset: (reason) => {
+        told.push(`reset ${reason}`);
       },
       exit: (reason) => {
         told.push(`exit ${reason}`);
@@ -99,7 +105,7 @@ it.live("delivers the text of a worker it terminates, and nothing afterwards", (
     yield* session.stops?.all ?? Effect.void;
     yield* Effect.promise(() => until(() => told.includes("done")));
     yield* Effect.sleep(100);
-    expect(joined(told)).toBe("stdout ab|reset|done");
+    expect(joined(told)).toMatch(/^stdout ab\|reset A cell did not stop[^|]*\|done$/);
   }).pipe(Effect.scoped),
 );
 
@@ -116,7 +122,72 @@ it.live("ends a worker that ignores an interrupt however often it is asked", () 
       ),
     );
     yield* Effect.promise(() => until(() => told.includes("done")));
-    expect(told).toEqual(["reset", "done"]);
+    expect(told).toEqual([expect.stringMatching(/^reset A cell/), "done"]);
+  }).pipe(Effect.scoped),
+);
+
+/** What a worker does that begins every read and answers it `time` ms later, or never. */
+const slowly = (time: number | null) =>
+  `if (request.kind === "read") {
+     const cell = new Int32Array(new SharedArrayBuffer(4));
+     ${time === null ? "for (;;) Atomics.wait(cell, 0, 0, 50);" : `Atomics.wait(cell, 0, 0, ${time});`}
+     post({ kind: "sample", id: request.id, result: { encoding: "json", chunks: [new TextEncoder().encode("1")], capturedAt: "2026-01-01T00:00:00Z" } });
+   }`;
+const revision = () => ({ execution_id: Ids.execution(), update: 0 });
+/** An execution that nothing asks to stop. */
+const next = (): Cells.Execution<Cells.Cell> => ({
+  executionId: Ids.execution(),
+  id: "b",
+  token: 2,
+  code: "",
+  cell,
+  label: "b",
+  inputs: [],
+  outputs: [],
+  track: [],
+  live: new Map(),
+});
+
+it.live(
+  "goes on with a read whose caller left, for whoever else needs the worker",
+  () =>
+    Effect.gen(function* () {
+      const { session, told, ended } = yield* run(`done();`, 50, slowly(400));
+
+      yield* Fiber.join(ended);
+      // Somebody waits for the first value, and a client leaves the one behind it.
+      const waits = yield* Effect.forkChild(session.read("x", revision(), undefined));
+      const left = yield* Effect.forkChild(session.read("y", revision(), undefined));
+
+      yield* Effect.sleep(20);
+      yield* Fiber.interrupt(left);
+      expect(yield* Fiber.join(waits)).toMatchObject({ encoding: "json" });
+      // Nobody needs the worker now, so the read that nobody waits for may take its time.
+      yield* Effect.sleep(600);
+      expect(told).toEqual(["done"]);
+      expect(yield* session.run(next())).toMatchObject({
+        result: { status: "succeeded" },
+      });
+    }).pipe(Effect.scoped),
+);
+
+it.live("says that a read held the worker which an execution waited for", () =>
+  Effect.gen(function* () {
+    const { session, told, ended } = yield* run(`done();`, 50, slowly(null));
+
+    yield* Fiber.join(ended);
+    const left = yield* Effect.forkChild(session.read("x", revision(), undefined));
+
+    yield* Effect.sleep(20);
+    yield* Fiber.interrupt(left);
+    yield* Effect.sleep(300);
+    expect(told).toEqual(["done"]);
+
+    // The worker saved nothing, so the runtime goes with it.
+    expect(yield* session.run(next())).toMatchObject({
+      result: { status: "cancelled" },
+    });
+    expect(told).toEqual(["done", expect.stringMatching(/^reset Reading a value/)]);
   }).pipe(Effect.scoped),
 );
 
@@ -238,4 +309,36 @@ it.live("continues from the whole copy that a worker saved", () =>
     yield* session.run(execution());
     expect(told.join("")).toBe("half whole kept");
   }).pipe(Effect.scoped),
+);
+
+it.live.each([
+  ["runs a cell", false],
+  ["interrupts the worker and then runs a cell", true],
+])(
+  "evaluates the cell of somebody who %s, though the read before cost a worker",
+  ([, interrupts]) =>
+    Effect.gen(function* () {
+      // The first worker saves and never answers a read. Any later one evaluates.
+      const { session, told, ended } = yield* run(
+        `done();`,
+        50,
+        `if (request.kind === "read") post({ kind: "saved", state: 1, lock: new SharedArrayBuffer(4), seen: 0 });
+       ${slowly(null)}`,
+      );
+
+      yield* Fiber.join(ended);
+      const stuck = yield* Effect.forkChild(session.read("x", revision(), undefined));
+
+      yield* Effect.sleep(20);
+      yield* Fiber.interrupt(stuck);
+      if (interrupts === true) {
+        yield* session.stops?.all ?? Effect.void;
+        // The worker goes after 50 ms, and the next one takes a moment to start.
+        yield* Effect.sleep(55);
+      }
+      expect(yield* session.run(next())).toMatchObject({
+        result: { status: "succeeded" },
+      });
+      expect(told).toEqual(["done"]);
+    }).pipe(Effect.scoped),
 );

@@ -7,7 +7,7 @@
  * and an undo are messages that nobody answers, so the worker can be ended before it reads
  * them.
  *
- * @covers packages/@mori-core/src/Worker.ts#spawn b20c1871d3f05715
+ * @covers packages/@mori-core/src/Worker.ts#spawn f1083d6ae3be7008
  * @covers packages/@mori-cpp/src/internal/program.ts#begin f18bf12db73feffb
  * @covers packages/@mori-cpp/src/internal/program.ts#keep 07505dad584d434c
  * @covers packages/@mori-cpp/src/internal/program.ts#undo 989f3d17251c3892
