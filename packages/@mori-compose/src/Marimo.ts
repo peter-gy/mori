@@ -214,7 +214,15 @@ const spawned = Effect.fnUntraced(function* (options: ServeOptions) {
     errors = (errors + chunk.toString()).slice(-4000);
   });
   const record = yield* readyRecord(port, stateDir).pipe(
-    Effect.retry(Schedule.spaced("250 millis").pipe(Schedule.while(() => !exited))),
+    Effect.retry(Schedule.spaced("250 millis")),
+    // marimo publishes its record before it listens, so another program that holds the
+    // port can get the request and never answer it.
+    Effect.raceFirst(
+      Effect.andThen(
+        Effect.promise(() => ended),
+        Effect.fail(new MarimoError({ message: "marimo exited" })),
+      ),
+    ),
     Effect.timeout("60 seconds"),
     Effect.mapError(
       () =>
