@@ -230,11 +230,8 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       readonly encoding: Value.Capture["encoding"];
       readonly capturedAt: string;
       readonly pins: Set<string>;
-      records?: {
-        readonly policy: "records-v2";
-        readonly json: string;
-        readonly bytes: number;
-      };
+      /** The table as JSON records, once an engine that takes no tables loaded it. */
+      records?: { readonly json: string; readonly bytes: number };
     }
   >();
   const staged = new Map<string, ReadonlySet<string>>();
@@ -573,7 +570,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
         });
         const bytes = Buffer.byteLength(json);
         yield* reserve(bytes);
-        blob.records = { policy: "records-v2", json, bytes };
+        blob.records = { json, bytes };
         return json;
       }),
     );
