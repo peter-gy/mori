@@ -624,7 +624,7 @@ export interface Scheduled {
 
 /** What a backend receives when its notebook creates it. */
 export interface Context {
-  /** The document at the instant a backend commits an asynchronous sample. */
+  /** The document as it is now, for a backend that commits what it read meanwhile. */
   readonly currentDocument?: () => Document.State;
   /**
    * Queues a runtime-origin run while the runtime and accepted document are current.

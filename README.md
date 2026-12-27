@@ -84,7 +84,7 @@ The demo now also starts marimo's Python host and enables Python cells and links
 | cell        | One unit of code in a document.                                                                                                                                |
 | link        | A cell that imports names from another document.                                                                                                               |
 | runtime     | The session in which an engine runs cells and holds their values.                                                                                              |
-| run         | A request to evaluate cells or scratch code.                                                                                                                   |
+| run         | One cycle of work, from the cells somebody asked for to every cell they reach, or an evaluation of scratch code.                                               |
 | execution   | One evaluation of a cell or scratch code within a run.                                                                                                         |
 | result      | A cell's latest execution and its output.                                                                                                                      |
 | output      | Text, media, or a table displayed by an execution.                                                                                                             |

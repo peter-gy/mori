@@ -203,7 +203,7 @@ function parseRows(text: string) {
 }
 const parseJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Json));
 
-/** A transfer the contract refused, as an import or export reports it. */
+/** A transfer the contract refused, as an import reports it. */
 const refused = (message: string): Messages.Result => ({
   status: "failed",
   name: "TransferError",
