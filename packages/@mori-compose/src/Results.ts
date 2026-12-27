@@ -64,8 +64,9 @@ interface Value {
   readonly preview: string | null;
 }
 
-/** The execution that binds a name, and the revision the name holds. */
+/** The execution that binds a name, with its cell, and the revision the name holds. */
 interface Binding {
+  readonly cell: Protocol.CellId;
   readonly execution: Protocol.ExecutionId;
   readonly revision: Protocol.Revision;
 }
@@ -396,6 +397,7 @@ export function make({ report, release }: Options): Results {
         }
 
         bindings.set(value.name, {
+          cell,
           execution: id,
           revision: revision ?? { execution_id: id, update: 0 },
         });

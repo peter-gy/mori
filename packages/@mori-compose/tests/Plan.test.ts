@@ -21,6 +21,8 @@ interface Shape {
   readonly results?: ReadonlyArray<string>;
   /** The cells deleted and created again since they gave their result. */
   readonly recreated?: ReadonlyArray<string>;
+  /** The cells edited since they gave their result, which define nothing any more. */
+  readonly edited?: ReadonlyArray<string>;
   /** What each cell read that the last run skipped, which can be more than it reads now. */
   readonly skipped?: Readonly<Record<string, ReadonlyArray<string>>>;
   /** Whether the values of results can be read, and whether engines hold the bridges of them. */
@@ -39,14 +41,15 @@ const notebooks = new Map<string, Pick<Plan.Input, "document" | "analysis">>();
  * The document and analysis of a notebook where each cell binds a name spelled like its
  * id, built once, since plans that differ in their results share them.
  */
-function notebookOf({ parents, engines, manual }: Shape) {
-  const key = JSON.stringify([parents, engines, manual]);
+function notebookOf({ parents, engines, manual, edited }: Shape) {
+  const key = JSON.stringify([parents, engines, manual, edited]);
   const known = notebooks.get(key);
 
   if (known !== undefined) {
     return known;
   }
   const ids = Object.keys(parents);
+  const defines = (id: string) => edited?.includes(id) !== true;
   const codeOf = (id: string) => `%%${engines?.[id] ?? "js"}\n${id}`;
   const document = Document.make({
     notebookId: Protocol.Schemas.NotebookId.make("n1"),
@@ -58,9 +61,11 @@ function notebookOf({ parents, engines, manual }: Shape) {
       ids.map((id) => [
         id,
         {
-          defs: [id],
+          defs: defines(id) ? [id] : [],
           refs: [...(parents[id] ?? [])],
-          parents: (parents[id] ?? []).map((parent) => CellId.make(parent)),
+          parents: (parents[id] ?? [])
+            .filter(defines)
+            .map((parent) => CellId.make(parent)),
           diagnostics: [],
         },
       ]),
@@ -76,7 +81,7 @@ function notebookOf({ parents, engines, manual }: Shape) {
         },
       ]),
     ),
-    definers: new Map(ids.map((id) => [id, id])),
+    definers: new Map(ids.filter(defines).map((id) => [id, id])),
   };
 
   notebooks.set(key, { document, analysis });
@@ -103,7 +108,9 @@ function plan(
           cell: cell.id,
           run: RunId.make("run"),
           runtime: RuntimeId.make("rt"),
-          fingerprint: cell.code_fingerprint,
+          fingerprint: shape.edited?.includes(id)
+            ? Protocol.Schemas.CodeFingerprint.make("before")
+            : cell.code_fingerprint,
           created: cell.created - (shape.recreated?.includes(id) === true ? 1 : 0),
           cause: null,
           table: null,
@@ -138,6 +145,7 @@ function plan(
     state: {
       latest,
       revision: (name) => (results.includes(name) ? revision(name) : undefined),
+      binder: (name) => (results.includes(name) ? name : undefined),
       readable: () => shape.readable ?? true,
       loaded: () => shape.loaded ?? true,
       runtimeId: "rt",
@@ -178,6 +186,16 @@ describe("a run's plan", () => {
       "a",
       "b",
     ]);
+  });
+
+  it("runs a cell again whose value came from code that was edited away", () => {
+    const shape = {
+      parents: { a: [], b: ["a"], c: ["b"] },
+      results: ["a", "b", "c"],
+      edited: ["a"],
+    };
+
+    expect(plan(shape, ["c"], "lazy").cells).toEqual(["b", "c"]);
   });
 
   it("runs a skipped cell with what it read then, unless it is manual", () => {

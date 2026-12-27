@@ -351,6 +351,21 @@ it("keeps a result current when its cell both reads and calls a name", () => {
   expect(results.currency(cells, graph)("g")).toBe(true);
 });
 
+it("keeps a result current that read a name nothing binds, until a cell binds it", () => {
+  const cells = document({ a: "a <-", b: "b <-" });
+  const graph = Graph.analyze(cells, parse, options);
+  const results = new Graph.Results();
+  const [a, b] = [...cells.cells.values()];
+
+  if (a !== undefined && b !== undefined) {
+    results.bind("b", b, Ids.execution());
+    results.succeed(b, results.inputs(["max"]));
+    expect(results.currency(cells, graph)("b")).toBe(true);
+    results.bind("max", a, Ids.execution());
+    expect(results.currency(cells, graph)("b")).toBe(false);
+  }
+});
+
 it("plans the requested cells, their readers, and the ancestors without a current result", () => {
   const cells = document({ c: "c <- b", b: "b <- a", a: "a <-", d: "d <- a" });
   const graph = Graph.analyze(cells, parse, options);

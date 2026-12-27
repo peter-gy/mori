@@ -1554,6 +1554,7 @@ export const make =
       const holding = (current: Runtime | null): Plan.Input["state"] => ({
         latest: results.latest,
         revision: (name) => results.binding(name)?.revision,
+        binder: (name) => results.binding(name)?.cell,
         runtimeId: current?.id,
         readable: (name, revision) => kept(name, revision) !== "gone",
         loaded: (engine, name, revision) => {

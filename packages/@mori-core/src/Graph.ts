@@ -482,6 +482,113 @@ export const sameRevision = (
     ? (a ?? null) === (b ?? null)
     : a?.execution_id === b?.execution_id && a?.update === b?.update;
 
+/** What a cell's last execution read, with the code it had. */
+export interface Last {
+  /** Whether it succeeded, or a run skipped the cell. */
+  readonly outcome: "succeeded" | "skipped";
+  readonly fingerprint: string;
+  /** The version of the document that created the cell. */
+  readonly created: number;
+  readonly inputs: Inputs;
+}
+
+/** What {@link currency} and {@link waiting} ask about the executions of one runtime. */
+export interface Executed {
+  /**
+   * The last execution of a cell, or undefined when it neither succeeded nor was skipped,
+   * or a run has planned the cell since.
+   */
+  readonly last: (cellId: string) => Last | undefined;
+  /** The revision `name` holds, or undefined while it is unbound. */
+  readonly revision: (name: string) => Protocol.Revision | undefined;
+  /** The cell whose execution bound `name`. */
+  readonly binder: (name: string) => string | undefined;
+}
+
+/**
+ * Answers whether a cell's result still holds for `document` once a run evaluates the
+ * cells in `rerun`.
+ *
+ * It holds as long as the host protocol calls it current and its cell could give it again.
+ * Cells of a cycle are never current.
+ */
+export function currency(
+  { last, revision, binder }: Executed,
+  document: Document.State,
+  graph: Pick<Graph, "cells">,
+  rerun: ReadonlySet<string> = new Set(),
+): (cellId: string) => boolean {
+  const known = new Map<string, boolean>();
+
+  const isCurrent = (id: string): boolean => {
+    const answered = known.get(id);
+
+    if (answered !== undefined) {
+      return answered;
+    }
+    known.set(id, false);
+    const cell = document.cells.get(id);
+    const before = last(id);
+    const analysis = graph.cells[id];
+    const refs = new Set(analysis?.refs);
+    const current =
+      !rerun.has(id) &&
+      cell !== undefined &&
+      before?.outcome === "succeeded" &&
+      analysis !== undefined &&
+      !cell.config.disabled &&
+      blocking(analysis) === undefined &&
+      before.fingerprint === cell.code_fingerprint &&
+      before.created === cell.created &&
+      [...refs].every((name) => Object.hasOwn(before.inputs, name)) &&
+      Object.entries(before.inputs).every(([name, read]) => {
+        const binding = binder(name);
+
+        return (
+          sameRevision(revision(name), read) &&
+          // An execution can record a name that the analysis leaves out, as marimo's does
+          // for a builtin such as `max`. That holds while no cell binds the name.
+          (refs.has(name) || read === null) &&
+          // The cell that bound the name may define it no more, and is no parent then.
+          (binding === undefined || isCurrent(binding))
+        );
+      }) &&
+      analysis.defs.every((name) => binder(name) === id) &&
+      (analysis.parents ?? []).every(isCurrent);
+
+    known.set(id, current);
+
+    return current;
+  };
+
+  return isCurrent;
+}
+
+/**
+ * The cells of `document` that a run skipped with the code they have, each with what it
+ * read then.
+ *
+ * An engine may read more into a cell while another one is broken, such as a name that
+ * only its text mentions. It no longer refers to that name once the other cell is mended,
+ * but still waits for it.
+ */
+export function waiting(
+  { last }: Pick<Executed, "last">,
+  document: Document.State,
+): Map<string, ReadonlySet<string>> {
+  return new Map(
+    [...document.cells.values()].flatMap(({ id, code_fingerprint, created }) => {
+      const before = last(id);
+
+      return before?.outcome === "skipped" &&
+        before.fingerprint === code_fingerprint &&
+        before.created === created
+        ? [[id, new Set(Object.keys(before.inputs))] as const]
+        : [];
+    }),
+  );
+}
+
 /**
  * What one runtime's executions left: which cell bound each name at which revision, and
  * what each cell's last successful execution read.
@@ -491,23 +598,12 @@ export const sameRevision = (
 export class Results {
   readonly #owners = new Map<string, Pick<Document.Cell, "id" | "created">>();
   readonly #revisions = new Map<string, Protocol.Revision>();
-  readonly #read = new Map<
-    string,
-    {
-      readonly fingerprint: string;
-      readonly created: number;
-      readonly inputs: Inputs;
-    }
-  >();
-  /** What each skipped cell read when the last run that planned it skipped it. */
-  readonly #skipped = new Map<
-    string,
-    {
-      readonly fingerprint: string;
-      readonly created: number;
-      readonly names: ReadonlySet<string>;
-    }
-  >();
+  readonly #last = new Map<string, Last>();
+  readonly #executed: Executed = {
+    last: (cellId) => this.#last.get(cellId),
+    revision: (name) => this.#revisions.get(name),
+    binder: (name) => this.#owners.get(name)?.id,
+  };
 
   /** The revision `name` holds, or undefined while it is unbound. */
   revision(name: string): Protocol.Revision | undefined {
@@ -523,7 +619,7 @@ export class Results {
 
   /** Whether a cell's last execution succeeded and no run has planned it since. */
   has(cellId: string): boolean {
-    return this.#read.has(cellId);
+    return this.#last.get(cellId)?.outcome === "succeeded";
   }
 
   /** Records that an execution of `cell` bound `name`. */
@@ -546,7 +642,8 @@ export class Results {
 
   /** Records that an execution of `cell` succeeded after reading `inputs`. */
   succeed(cell: Document.Cell, inputs: Inputs): void {
-    this.#read.set(cell.id, {
+    this.#last.set(cell.id, {
+      outcome: "succeeded",
       fingerprint: cell.code_fingerprint,
       created: cell.created,
       inputs,
@@ -555,38 +652,23 @@ export class Results {
 
   /** Records that a run skipped `cell`, which read `names` then. */
   skip(cell: Document.Cell, names: Iterable<string>): void {
-    this.#skipped.set(cell.id, {
+    this.#last.set(cell.id, {
+      outcome: "skipped",
       fingerprint: cell.code_fingerprint,
       created: cell.created,
-      names: new Set(names),
+      inputs: this.inputs(names),
     });
   }
 
-  /**
-   * The cells of `document` that a run skipped with the code they have, each with what it
-   * read then.
-   *
-   * An engine may read more into a cell while another one is broken, such as a name that
-   * only its text mentions. It no longer refers to that name once the other cell is
-   * mended, but still waits for it.
-   */
+  /** The cells that a run skipped, as {@link waiting} says. */
   waiting(document: Document.State): Map<string, ReadonlySet<string>> {
-    return new Map(
-      [...this.#skipped].flatMap(([id, { fingerprint, created, names }]) => {
-        const cell = document.cells.get(id);
-
-        return cell?.code_fingerprint === fingerprint && cell.created === created
-          ? [[id, names] as const]
-          : [];
-      }),
-    );
+    return waiting(this.#executed, document);
   }
 
   /** Drops the results of cells a run plans, whose executions retire, with their names. */
   release(cellIds: ReadonlySet<string>): Array<string> {
     for (const id of cellIds) {
-      this.#read.delete(id);
-      this.#skipped.delete(id);
+      this.#last.delete(id);
     }
 
     return this.#unbind((_name, owner) => cellIds.has(owner.id));
@@ -601,14 +683,9 @@ export class Results {
     const holds = (id: string, created: number) =>
       document.cells.get(id)?.created === created;
 
-    for (const [id, { created }] of this.#read) {
+    for (const [id, { created }] of this.#last) {
       if (!holds(id, created)) {
-        this.#read.delete(id);
-      }
-    }
-    for (const [id, { created }] of this.#skipped) {
-      if (!holds(id, created)) {
-        this.#skipped.delete(id);
+        this.#last.delete(id);
       }
     }
 
@@ -623,62 +700,16 @@ export class Results {
   clear(): void {
     this.#owners.clear();
     this.#revisions.clear();
-    this.#read.clear();
-    this.#skipped.clear();
+    this.#last.clear();
   }
 
-  /**
-   * Answers whether a cell's result still holds for `document` once a run evaluates the
-   * cells in `rerun`. Cells of a cycle are never current.
-   */
+  /** Whether a cell's result still holds, as {@link currency} says. */
   currency(
     document: Document.State,
     graph: Pick<Graph, "cells">,
-    rerun: ReadonlySet<string> = new Set(),
+    rerun?: ReadonlySet<string>,
   ): (cellId: string) => boolean {
-    const known = new Map<string, boolean>();
-
-    /** Whether a cell's result is current. No cell bound an unbound name, which is. */
-    const isCurrent = (id: string | null): boolean => {
-      if (id === null) {
-        return true;
-      }
-      const answered = known.get(id);
-
-      if (answered !== undefined) {
-        return answered;
-      }
-      known.set(id, false);
-      const cell = document.cells.get(id);
-      const last = this.#read.get(id);
-      const analysis = graph.cells[id];
-      const refs = new Set(analysis?.refs ?? []);
-      const current =
-        !rerun.has(id) &&
-        cell !== undefined &&
-        last !== undefined &&
-        analysis !== undefined &&
-        !cell.config.disabled &&
-        blocking(analysis) === undefined &&
-        last.fingerprint === cell.code_fingerprint &&
-        last.created === cell.created &&
-        Object.keys(last.inputs).length === refs.size &&
-        [...refs].every(
-          (name) =>
-            Object.hasOwn(last.inputs, name) &&
-            sameRevision(this.#revisions.get(name), last.inputs[name]) &&
-            // The cell that bound the name may define it no more, and is no parent then.
-            isCurrent(this.#owners.get(name)?.id ?? null),
-        ) &&
-        analysis.defs.every((name) => this.#owners.get(name)?.id === id) &&
-        (analysis.parents ?? []).every(isCurrent);
-
-      known.set(id, current);
-
-      return current;
-    };
-
-    return isCurrent;
+    return currency(this.#executed, document, graph, rerun);
   }
 
   /**
@@ -697,12 +728,12 @@ export class Results {
 
     for (const id of above) {
       const cell = document.cells.get(id);
-      const last = this.#read.get(id);
+      const last = this.#last.get(id);
       const analysis = graph.cells[id];
 
       if (
         cell === undefined ||
-        last === undefined ||
+        last?.outcome !== "succeeded" ||
         analysis === undefined ||
         last.fingerprint !== cell.code_fingerprint ||
         last.created !== cell.created ||
