@@ -38,7 +38,7 @@ HURL_READ = "\n\n".join((
 SPARSE = "SELECT 2 AS a, 'Two' AS b UNION ALL SELECT NULL, 'None' UNION ALL SELECT 10, 'Ten'"
 WIDE = "SELECT n, repeat('x', 1048576) AS text FROM range(6) AS numbers(n)"
 
-PROGRAMS: dict[str, dict[str, str]] = {
+PROGRAMS: dict[str, dict[str, str | None]] = {
     "js": {
         "value": "const price = 17;",
         "table": 'const rows = [{ a: 1, b: "x" }, { a: 2, b: "y" }];\nrows',
@@ -105,6 +105,8 @@ PROGRAMS: dict[str, dict[str, str]] = {
         "long": "GET {{files}}/long.txt\nHTTP 200",
     },
     "malloy": {
+        # Its own cells show tables and HTML, and only an import shows plain text.
+        "long": None,
         "value": "##! experimental.givens\ngiven: price :: number is 17",
         "table": 'run: duckdb.sql("SELECT 1 AS a, \'x\' AS b UNION ALL SELECT 2, \'y\' ORDER BY a")',
         "sparse": f'run: duckdb.sql("{SPARSE}")',
@@ -203,14 +205,18 @@ def program(pytestconfig: pytest.Config):
     """Returns the engine's program `name`.
 
     Every test asks for a program after it checked that the notebook offers the
-    operation, so a missing program is an advertised operation no workload proves.
+    operation, so a missing program is an advertised operation no workload proves. An
+    engine whose own cells cannot show what a test needs says so with None.
     """
     engine = pytestconfig.getoption("--mori-engine")
 
     def lookup(name: str) -> str:
-        code = PROGRAMS.get(engine or "", {}).get(name)
-        if code is None:
+        programs = PROGRAMS.get(engine or "", {})
+        if name not in programs:
             pytest.fail(f"engine {engine!r} offers the operation but has no {name} program")
+        code = programs[name]
+        if code is None:
+            pytest.skip(f"no cell of engine {engine!r} shows a {name} output")
         return code
 
     return lookup

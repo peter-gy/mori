@@ -30,6 +30,11 @@ const done =
         : result,
   });
 
+/** The session of an R process, whose live values clients change. */
+export interface Session extends Cells.Session<Analysis.Cell> {
+  readonly assign: (commit: Cells.Commit<Analysis.Cell>) => Effect.Effect<void>;
+}
+
 /**
  * Starts the process of one runtime, which closing the scope stops. The process
  * attaches every package the document's `library()` calls name before it reports
@@ -56,7 +61,7 @@ export const launch = (context: Cells.Launch<Analysis.Cell>) =>
     }).pipe(Effect.interruptible),
     (engine) => Effect.promise(() => engine.stop()),
   ).pipe(
-    Effect.map((engine): Cells.Live<Analysis.Cell> => ({
+    Effect.map((engine): Session => ({
       version: engine.version,
       run: ({ executionId, token, code, cell, inputs, outputs, track }) =>
         cell.text === null
@@ -80,14 +85,16 @@ export const launch = (context: Cells.Launch<Analysis.Cell>) =>
         Effect.promise(() =>
           engine.run({ kind: "export", executionId, run: token, name, limit }),
         ).pipe(Effect.map(done(""))),
-      assign: (name, text) => Effect.sync(() => engine.assign(name, text)),
+      assign: ({ name, text }) => Effect.sync(() => engine.assign(name, text)),
       forget: (names) => Effect.sync(() => engine.forget(names)),
       read: (name, revision, accept) =>
         Effect.tryPromise({
           try: () => engine.read(name, revision.execution_id, revision.update, accept),
           catch: (cause) => new Backend.BackendError({ message: message(cause) }),
         }),
-      interrupt: Effect.sync(() => engine.interrupt()),
-      cancel: (token) => Effect.sync(() => engine.cancel(token)),
+      stops: {
+        all: Effect.sync(() => engine.interrupt()),
+        run: (token) => Effect.sync(() => engine.cancel(token)),
+      },
     })),
   );

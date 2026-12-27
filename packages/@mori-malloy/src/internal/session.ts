@@ -34,7 +34,6 @@ import * as Analysis from "../Analysis.ts";
 import * as Describe from "./describe.ts";
 
 type Part = Cells.Part<Analysis.Cell>;
-type Placed = Cells.Placed<Analysis.Cell>;
 
 /**
  * The SQL a query compiled to, folded under its result behind a disclosure that the
@@ -268,12 +267,14 @@ function givenFragment(name: string, value: unknown): GivenValue {
 }
 
 /** The files a document names, which its own path resolves and its project holds. */
-function filesOf({ root, path }: Cells.Place) {
+function filesOf({ workspace, root: documents, path }: Cells.Place) {
+  const root = workspace ?? documents;
   /** The document's URL, which cell fragments and imports resolve against. */
   const home = () =>
     NodeUrl.pathToFileURL(NodePath.join(root, path() ?? "notebook.malloynb"));
 
   return {
+    root,
     cell: (id: string) => new URL("#" + encodeURIComponent(id), home()).href,
     address: (url: string) => URL.parse(url, home())?.href,
     /** Reads a file a Malloy document imports, which must lie inside the root. */
@@ -289,6 +290,23 @@ function filesOf({ root, path }: Cells.Place) {
   };
 }
 type Files = ReturnType<typeof filesOf>;
+
+/**
+ * What `work` answers, unless `signal` aborts first. A file that takes long to read holds
+ * nothing of the runtime, so nobody has to wait for it.
+ */
+const unless = <A>(signal: AbortSignal, work: Promise<A>): Promise<A> =>
+  new Promise((resolve, reject) => {
+    const stop = () => reject(new Error("The read was stopped"));
+
+    signal.addEventListener("abort", stop, { once: true });
+    if (signal.aborted) {
+      stop();
+    }
+    void work
+      .then(resolve, reject)
+      .finally(() => signal.removeEventListener("abort", stop));
+  });
 
 /** Reads the cells of `document` with the names their whole-file imports bring in. */
 async function refine(files: Files, document: ReadonlyArray<Part>) {
@@ -340,7 +358,6 @@ const attempt = <A>(work: () => Promise<A>) =>
 
 /** Starts a runtime's database and evaluates cells in it. */
 const launch = Effect.fnUntraced(function* (
-  place: Cells.Place,
   files: Files,
   results: DuckDbResults.Store,
   context: Cells.Launch<Analysis.Cell>,
@@ -358,7 +375,7 @@ const launch = Effect.fnUntraced(function* (
   );
   /** The connection of the runs, which nothing else queries. */
   const connection = yield* Effect.acquireRelease(
-    attempt(() => connect(instance, place.root)),
+    attempt(() => connect(instance, files.root)),
     (opened) =>
       Effect.sync(() => {
         ended.abort();
@@ -371,15 +388,24 @@ const launch = Effect.fnUntraced(function* (
     ),
   );
 
-  let document: ReadonlyArray<Placed> = [];
+  let document: ReadonlyArray<Part> = [];
+  let graph: Graph.Parents = { cells: {} };
   const held = new Map<string, Held>();
   /** What each import bound last, by name: its Malloy fragment, and whether it is a table. */
   const imports = new Map<
     string,
     { readonly fragment: string; readonly table: boolean }
   >();
-  /** What the last run of each cell that scratch code can build on was evaluated on. */
-  const models = new Map<string, Model>();
+  /**
+   * What the last run of each cell that scratch code can build on was evaluated on, with
+   * the names it bound.
+   */
+  const models = new Map<
+    string,
+    { readonly model: Model; readonly names: ReadonlyArray<string> }
+  >();
+  /** Names that were bound and left, which older models may still define. */
+  const gone = new Set<string>();
 
   const interrupt = () => connection.interrupt();
   /** Evaluates in the runtime's database. An interruption ends the query and waits for it. */
@@ -408,7 +434,7 @@ const launch = Effect.fnUntraced(function* (
     signal: AbortSignal,
     read: (own: DuckDBConnection, signal: AbortSignal) => Promise<A>,
   ) => {
-    const own = await connect(instance, place.root);
+    const own = await connect(instance, files.root);
     const stop = AbortSignal.any([signal, ended.signal]);
     const stopReading = () => own.interrupt();
 
@@ -433,16 +459,6 @@ const launch = Effect.fnUntraced(function* (
 
   /** The model of the cell `id` on what its ancestors hold now. */
   const modelOf = (id: string): Model => {
-    const graph = {
-      cells: Object.fromEntries(
-        document.map((part) => [
-          part.id,
-          {
-            parents: part.parents.map((parent) => Protocol.Schemas.CellId.make(parent)),
-          },
-        ]),
-      ),
-    };
     const parts = new Map(document.map((part) => [part.id, part]));
     const order = [...parts.keys()];
     const above = document.slice(0, order.indexOf(id));
@@ -478,15 +494,21 @@ const launch = Effect.fnUntraced(function* (
     const texts = new Map<string, string>();
 
     for (const { id } of document) {
-      const model = models.get(id);
+      const { model, names = [] } = models.get(id) ?? {};
 
-      for (const member of model?.documents ?? []) {
+      if (
+        model === undefined ||
+        (names.length > 0 && names.every((n) => gone.has(n)))
+      ) {
+        continue;
+      }
+      for (const member of model.documents) {
         // A cell's ancestor may have run again since, with other code.
-        const last = models.get(member.id)?.documents.at(-1) ?? member;
+        const last = models.get(member.id)?.model.documents.at(-1) ?? member;
 
         documents.set(member.id, documents.get(member.id) ?? last);
       }
-      for (const [url, text] of model?.files ?? []) {
+      for (const [url, text] of model.files) {
         texts.set(url, text);
       }
     }
@@ -504,7 +526,7 @@ const launch = Effect.fnUntraced(function* (
         if (known !== undefined) {
           return known;
         }
-        const text = await files.read(url);
+        const text = await unless(signal, files.read(url));
 
         model.files.set(url.href, text);
         return text;
@@ -544,7 +566,7 @@ const launch = Effect.fnUntraced(function* (
     const where =
       at === undefined || here || at.url.includes("#")
         ? ""
-        : NodePath.relative(place.root, NodeUrl.fileURLToPath(at.url)) +
+        : NodePath.relative(files.root, NodeUrl.fileURLToPath(at.url)) +
           ":" +
           (at.range.start.line + 1) +
           ": ";
@@ -624,9 +646,20 @@ const launch = Effect.fnUntraced(function* (
       .catch((error: unknown) => {
         throw compileFailure(error, id, cell);
       });
+    const left = cell.reads.find((name) => gone.has(name));
+
+    // A name that left is still in the model when a cell that is bound was evaluated on it.
+    if (left !== undefined) {
+      throw fail(`Reference to undefined object '${left}'`, "compile");
+    }
     const { output, rows } = await show(executionId, prepared.sql, signal);
 
     return { status: "succeeded", output, rows, variables: [] };
+  };
+
+  const hold = (name: string, value: Held) => {
+    held.set(name, value);
+    gone.delete(name);
   };
 
   /** Evaluates a cell of the document. */
@@ -662,10 +695,10 @@ const launch = Effect.fnUntraced(function* (
       });
     }
     if (bindings.length > 0 || isAnnotated(cell)) {
-      models.set(id, model);
+      models.set(id, { model, names: bindings.map(({ name }) => name) });
     }
     for (const { name, type } of bindings) {
-      held.set(
+      hold(
         name,
         type === "given"
           ? {
@@ -693,24 +726,17 @@ const launch = Effect.fnUntraced(function* (
 
   /** Binds an import to its fragment of Malloy, which the cells that read it build on. */
   const bind = (
-    name: string,
+    { id, name }: Pick<Cells.Load<Analysis.Cell>, "id" | "name">,
     type: "source" | "given",
     fragment: string,
     preview: string,
     value?: Protocol.Json,
   ): Cells.Result => {
     imports.set(name, { fragment, table: type === "source" });
-    const id = document.find(
-      ({ cell }) => cell.form?.kind === "load" && cell.form.name === name,
-    )?.id;
-
-    if (id === undefined) {
-      throw fail("No cell imports " + name, "transfer");
-    }
     const model = modelOf(id);
 
-    models.set(id, model);
-    held.set(name, type === "given" ? { kind: type, value } : { kind: type, model });
+    models.set(id, { model, names: [name] });
+    hold(name, type === "given" ? { kind: type, value } : { kind: type, model });
 
     return {
       status: "succeeded",
@@ -721,33 +747,36 @@ const launch = Effect.fnUntraced(function* (
 
   const session: Cells.Session<Analysis.Cell> = {
     version: "Malloy " + malloyPackage.version + " · DuckDB " + version,
-    plan: (next, cells) =>
-      Effect.promise(async () => {
+    // Dropping a table uses the connection, which stays open until that is done.
+    plan: (next, cells, parents) =>
+      settled(async () => {
         document = next;
-        const ids = new Set(next.map(({ id }) => id));
+        graph = parents;
+        const parts = new Map(next.map(({ id, cell }) => [id, cell]));
+        const loads = new Set(
+          next.flatMap(({ cell }) =>
+            cell.form?.kind === "load" ? [cell.form.name] : [],
+          ),
+        );
 
         for (const id of models.keys()) {
-          if (!ids.has(id) || cells.includes(id)) {
+          if (!parts.has(id) || cells.includes(id)) {
             models.delete(id);
           }
         }
         for (const name of imports.keys()) {
-          if (
-            !next.some(
-              ({ cell }) => cell.form?.kind === "load" && cell.form.name === name,
-            )
-          ) {
+          if (!loads.has(name)) {
             await dropImport(name);
           }
         }
-      }),
+      }).pipe(Effect.orDie),
     run: (execution) =>
       working((signal) =>
         execution.id === null
           ? scratch(execution, signal)
           : evaluate(execution.id, execution, signal),
       ),
-    load: ({ name, text }) =>
+    load: ({ id, name, text }) =>
       working(async () => {
         const decoded = Transfer.decode(text);
 
@@ -757,17 +786,17 @@ const launch = Effect.fnUntraced(function* (
         const { fragment, value } = givenFragment(name, decoded.success);
 
         await dropImport(name);
-        return bind(name, "given", fragment, JSON.stringify(value), value);
+        return bind({ id, name }, "given", fragment, JSON.stringify(value), value);
       }),
     tables: {
       dialect: "duckdb",
-      load: ({ name, sql, count }) =>
+      load: ({ id, name, sql, count }) =>
         working(async () => {
           await connection.run(
             "CREATE OR REPLACE TABLE " + identifier(name) + " AS " + sql,
           );
           return bind(
-            name,
+            { id, name },
             "source",
             `source: ${name} is duckdb.table(${sqlString(identifier(name))})`,
             count + " rows",
@@ -793,12 +822,8 @@ const launch = Effect.fnUntraced(function* (
     forget: (names) =>
       Effect.sync(() => {
         for (const name of names) {
-          const entry = held.get(name);
-
           held.delete(name);
-          if (entry !== undefined && "model" in entry) {
-            models.delete(entry.model.documents.at(-1)?.id ?? "");
-          }
+          gone.add(name);
         }
       }),
     read: (name, _revision, accept) =>
@@ -836,7 +861,7 @@ export const open = Effect.fnUntraced(function* (place: Cells.Place) {
   );
   const opened: Cells.Opened<Analysis.Cell> = {
     refine: (document) => Effect.promise(() => refine(files, document)),
-    launch: (context) => launch(place, files, results, context),
+    launch: (context) => launch(files, results, context),
     exportTable: (relation, selection, destination) =>
       settled((signal) => results.export(relation, selection, destination, signal)),
   };

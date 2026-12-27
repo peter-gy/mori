@@ -543,7 +543,9 @@ const done =
   });
 
 /** A session in a worker, with what a worker that saves its namespace can do besides. */
-export interface Session<C extends Cells.Cell> extends Cells.Live<C> {
+export interface Session<C extends Cells.Cell> extends Cells.Session<C> {
+  /** Replaces the value of a live binding, as {@link Cells.Spec.assign} does. */
+  readonly assign: (commit: Cells.Commit<C>) => Effect.Effect<void>;
   /** Evaluates an execution as a trial, which {@link undo} takes back until it is kept. */
   readonly attempt: Cells.Session<C>["run"];
   /** Keeps what the last trial did, or answers false when there is nothing to keep. */
@@ -634,7 +636,7 @@ export const session = <C extends Cells.Cell>(
           Effect.promise(() =>
             worker.run({ kind: "export", executionId, run: token, name, limit }),
           ).pipe(Effect.map(done(""))),
-        assign: (name, text, cell) =>
+        assign: ({ name, text, cell }) =>
           Effect.sync(() => worker.assign(name, text, float(cell))),
         forget: (names) => Effect.sync(() => worker.forget(names)),
         read: (name, revision, accept) =>
@@ -643,8 +645,10 @@ export const session = <C extends Cells.Cell>(
               worker.read(name, revision.execution_id, revision.update, accept),
             catch: (cause) => new Backend.BackendError({ message: message(cause) }),
           }),
-        interrupt: Effect.sync(() => worker.interrupt()),
-        cancel: (token) => Effect.sync(() => worker.cancel(token)),
+        stops: {
+          all: Effect.sync(() => worker.interrupt()),
+          run: (token) => Effect.sync(() => worker.cancel(token)),
+        },
       };
     }),
   );

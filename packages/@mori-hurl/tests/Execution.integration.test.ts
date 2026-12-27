@@ -8,8 +8,10 @@ import * as NodePath from "node:path";
 import { describe, expect, it } from "@effect/vitest";
 import { Effect, Redacted } from "effect";
 import { cellFile, data, result, until } from "@mori/core/testing/Served";
+import * as Served from "@mori/core/testing/Served";
 import type { State } from "@mori/core/testing/Served";
 import * as Hurl from "../src/Hurl.ts";
+import { make } from "../src/host.ts";
 import { open } from "./host.ts";
 
 const notebookFile = cellFile("#");
@@ -785,4 +787,73 @@ describe("request policy", () => {
       await NodeFs.rm(directory, { recursive: true, force: true });
     }
   });
+});
+
+it("refuses a transfer in scratch code, which nothing would move", async () => {
+  const s = await open({ "a.hurl": notebookFile({ note: "# A note" }) });
+
+  try {
+    const notebook = await s.notebook("a.hurl");
+
+    await notebook.start();
+    for (const code of ['# x = mori.load("x.json")', "# mori.export(x)"]) {
+      const { id } = await notebook.execute(code);
+      const { executions } = await notebook.state();
+
+      expect(executions.find((item) => item.run_id === id)?.state).toMatchObject({
+        outcome: { kind: "failed", error: { kind: "transfer", name: "TransferError" } },
+      });
+    }
+  } finally {
+    await s.close();
+  }
+});
+
+it("reads body files from the workspace, or else beside the document", async () => {
+  const root = await NodeFs.mkdtemp(NodePath.join(NodeOs.tmpdir(), "mori-workspace-"));
+  const bodies: Array<string> = [];
+  const server = NodeHttp.createServer((request, response) => {
+    void request
+      .setEncoding("utf8")
+      .toArray()
+      .then((parts) => {
+        bodies.push(parts.join(""));
+        response.end();
+      });
+  });
+
+  await new Promise<void>((resolve) => {
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  const address = server.address();
+  const port = address !== null && typeof address === "object" ? address.port : 0;
+
+  await NodeFs.mkdir(NodePath.join(root, "sub"));
+  await NodeFs.writeFile(NodePath.join(root, "body.txt"), "workspace");
+  await NodeFs.writeFile(NodePath.join(root, "sub/body.txt"), "a folder of it");
+  try {
+    for (const workspace of [root, undefined]) {
+      const s = await Served.open(
+        make({ variables: { server: `http://127.0.0.1:${port}` } }),
+        {
+          "sub/a.hurl": notebookFile({ send: "GET {{server}}/\nfile,body.txt;" }),
+          "sub/body.txt": "beside the document",
+        },
+        { workspace },
+      );
+
+      try {
+        const notebook = await s.notebook("sub/a.hurl");
+
+        await notebook.start();
+        await notebook.run("send");
+      } finally {
+        await s.close();
+      }
+    }
+    expect(bodies).toEqual(["workspace", "beside the document"]);
+  } finally {
+    server.close();
+    await NodeFs.rm(root, { recursive: true, force: true });
+  }
 });

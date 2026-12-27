@@ -2,8 +2,8 @@
  * One Hurl runtime: its start waits for a binary, its cells are processes that share a
  * cookie jar, and a cancel or a stop may end a process at any moment.
  *
- * @covers packages/@mori-hurl/src/internal/session.ts#open.launch 4c09436fc312e192
- * @covers packages/@mori-core/src/internal/cells.ts#stoppable 22a5823b057785ec
+ * @covers packages/@mori-hurl/src/internal/session.ts#open.launch c82e86b0c441464d
+ * @covers packages/@mori-core/src/internal/cells.ts#stoppable c13fc26d711dcd40
  * @covers packages/@mori-core/src/internal/cells.ts#end e7d0b8398bfc7742
  * @covers packages/@mori-core/src/internal/cells.ts#launch 047c63443bc25ff9
  * @covers packages/@mori-hurl/src/internal/guard.ts 2227c7cc25c9314b

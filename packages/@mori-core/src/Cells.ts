@@ -4,7 +4,7 @@
  *
  * {@link implement} turns what is particular to a language into an engine's
  * {@link Engine.Implementation}: how one cell reads ({@link Spec.parse}), how a
- * runtime evaluates it ({@link Opened.launch}), and how a composite host writes its
+ * runtime evaluates it ({@link Spec.open}), and how a composite host writes its
  * import and export cells ({@link Spec.forms}). The implementation serves the files that
  * {@link Spec.formats} describes with `@mori/core/FileHost`, and analyzes them with
  * `@mori/core/Graph`.
@@ -52,8 +52,12 @@
  *   load: async () => implementation,
  * };
  *
- * const formats = [CellFile.make("#")] as const;
- * const implementation = Cells.implement(engine, { formats, parse, launch, forms });
+ * const implementation = Cells.implement(engine, {
+ *   formats: [CellFile.make("#")],
+ *   parse,
+ *   open: () => Effect.succeed({ launch }),
+ *   forms,
+ * });
  * ```
  *
  * @module
@@ -148,20 +152,13 @@ export interface Part<C extends Cell> {
   readonly cell: C;
 }
 
-/** A cell of a document that a run plans. */
-export interface Placed<C extends Cell> extends Part<C> {
-  /** The cells it reads from. */
-  readonly parents: ReadonlyArray<string>;
-}
-
 /** One execution of a cell's code, or of scratch code. */
 export interface Execution<C extends Cell> {
   readonly executionId: Protocol.ExecutionId;
   /** The cell, or null for scratch code. */
   readonly id: string | null;
   /**
-   * The run the execution belongs to, which {@link Session.cancel} names. The engine
-   * stops the execution at the next {@link Session.interrupt} after the call.
+   * The run the execution belongs to, by which {@link Session.stops} stops it.
    */
   readonly token: number;
   readonly code: string;
@@ -187,6 +184,8 @@ export interface Execution<C extends Cell> {
 export interface Load<C extends Cell> {
   readonly executionId: Protocol.ExecutionId;
   readonly token: number;
+  /** The id of the cell that declares it. */
+  readonly id: string;
   readonly name: string;
   readonly cell: C;
   readonly text: string;
@@ -216,8 +215,7 @@ export interface Export {
  * Runs cells so that nothing is left of them until they are kept.
  *
  * The runtime calls nothing else of the session between the start of a trial and its
- * `keep` or `undo`, apart from {@link Session.refine}, {@link Session.interrupt} and
- * {@link Session.cancel}.
+ * `keep` or `undo`, apart from {@link Session.refine} and {@link Session.stops}.
  */
 export interface Trials<C extends Cell> {
   /**
@@ -282,7 +280,7 @@ export interface Session<C extends Cell> {
   /** The engine version clients show as `marimo_version`, or undefined. */
   readonly version?: string | undefined;
   /**
-   * Reads all cells of a document together, as {@link Spec.refine} does, with what only
+   * Reads all cells of a document together, as {@link Opened.refine} does, with what only
    * the runtime knows.
    */
   readonly refine?:
@@ -291,12 +289,13 @@ export interface Session<C extends Cell> {
   /**
    * Hears which cells of `document` a run is about to evaluate, in order, before the
    * first of them. An engine that compiles cells together does it once here. The cells
-   * come as {@link Spec.parse} reads them, with the parents that the better readings gave.
+   * come as {@link Spec.parse} reads them, and `graph` as the better readings join them.
    */
   readonly plan?:
     | ((
-        document: ReadonlyArray<Placed<C>>,
+        document: ReadonlyArray<Part<C>>,
         cells: ReadonlyArray<string>,
+        graph: Graph.Parents,
       ) => Effect.Effect<void>)
     | undefined;
   /** Evaluates an execution. Answers `cancelled` when the engine stopped it. */
@@ -325,23 +324,29 @@ export interface Session<C extends Cell> {
     accept: string | undefined,
   ) => Effect.Effect<ReadResult | null, Backend.BackendError>;
   /**
-   * Stops every execution started so far. Executions that start later are unaffected.
+   * How the engine stops work that is under way, for one that cannot be interrupted, such
+   * as a busy worker. What it stops answers as {@link Session.run} does.
    *
-   * Without it, the runtime interrupts the effect of the execution, which has let go of
+   * Without it, the runtime interrupts the effect of the work, which has let go of
    * everything it used once it ends. The scope of {@link Opened.launch} closes after that.
    */
-  readonly interrupt?: Effect.Effect<void> | undefined;
-  /** Stops the executions of the run `token` names. */
-  readonly cancel?: ((token: number) => Effect.Effect<void>) | undefined;
+  readonly stops?:
+    | {
+        /** Stops all work started so far. Work that starts later is unaffected. */
+        readonly all: Effect.Effect<void>;
+        /** Stops the work that `token` names, also what has yet to start. */
+        readonly run: (token: number) => Effect.Effect<void>;
+      }
+    | undefined;
 }
 
-/** A session of a language whose cells declare live values. */
-export interface Live<C extends Cell> extends Session<C> {
-  /**
-   * Replaces the value of the live binding `name`, which `cell` declares, with the JSON
-   * `text`, as a client committed it, and advances its update.
-   */
-  readonly assign: (name: string, text: string, cell: C) => Effect.Effect<void>;
+/** A value that a client committed to a live binding. */
+export interface Commit<C extends Cell> {
+  readonly name: string;
+  /** Its JSON. */
+  readonly text: string;
+  /** The cell that declares the binding. */
+  readonly cell: C;
 }
 
 /**
@@ -368,15 +373,20 @@ export interface Launch<C extends Cell> {
   readonly exit: (reason: string) => void;
 }
 
-/** Where a document and the files it names are. */
+/** Where a document is, and the files that it names. */
 export interface Place {
-  /** The real path of the directory of the project's files. */
+  /** The real path of the directory of the project's documents. */
   readonly root: string;
   /**
    * The document's path relative to `root`, or null for a document without one. It
    * changes when the document moves.
    */
   readonly path: () => string | null;
+  /**
+   * The real path of the directory that files resolve against in place of `root`, or null.
+   * A composite host keeps an engine's documents apart from the project they belong to.
+   */
+  readonly workspace: string | null;
 }
 
 /** How the cells of one document are read together and run. */
@@ -412,28 +422,11 @@ export interface Opened<C extends Cell, S extends Session<C> = Session<C>> {
 /**
  * What a language particular to an engine brings to {@link implement}.
  *
- * A spec has the functions of {@link Opened}, or `open`, which makes them for one
- * document. {@link Language.assign}, {@link Language.trials}, {@link Language.solve} and
+ * {@link Spec.assign}, {@link Spec.trials}, {@link Spec.solve} and
  * {@link Opened.exportTable} are abilities. Clients see an ability once its function is
  * there, so no engine offers one that it lacks.
  */
-export type Spec<C extends Cell, S extends Session<C> = Session<C>> = Language<C, S> &
-  (
-    | (Opened<C, S> & { readonly open?: undefined })
-    | {
-        /**
-         * Opens one document, for an engine that has to know where the document is or
-         * whose runtimes leave something behind for the next one. What it acquires lives
-         * until the host lets go of the document.
-         */
-        readonly open: (
-          place: Place,
-        ) => Effect.Effect<Opened<C, S>, Backend.BackendError, Scope.Scope>;
-      }
-  );
-
-/** What holds for every document of a language. */
-export interface Language<C extends Cell, S extends Session<C> = Session<C>> {
+export interface Spec<C extends Cell, S extends Session<C> = Session<C>> {
   /**
    * The kinds of document file, such as `CellFile.make("//")` for files whose `// @cell`
    * lines mark the cells. A new document takes the first.
@@ -441,6 +434,13 @@ export interface Language<C extends Cell, S extends Session<C> = Session<C>> {
   readonly formats: FileHost.Options["formats"];
   /** Reads one cell's code. It must depend on the code alone. */
   readonly parse: (code: string) => C;
+  /**
+   * Opens one document. What it acquires lives until the host lets go of the document, so
+   * it can hold what a runtime leaves behind for the next one.
+   */
+  readonly open: (
+    place: Place,
+  ) => Effect.Effect<Opened<C, S>, Backend.BackendError, Scope.Scope>;
   /**
    * Describes one cell's code for clients. Defaults to the engine's language with no
    * parameters. Whether the cell is manual follows from {@link Spec.parse}.
@@ -454,10 +454,13 @@ export interface Language<C extends Cell, S extends Session<C> = Session<C>> {
   /** Whether `name` stays private to its cell. Defaults to names that start with `_`. */
   readonly isPrivate?: ((name: string) => boolean) | undefined;
   /**
-   * How a session takes a value that a client committed, for a language whose cells
-   * declare live values. With it, notebooks offer `mori.binding.commit`.
+   * Replaces the value of a live binding in a session, and advances its update, for a
+   * language whose cells declare live values. With it, notebooks offer
+   * `mori.binding.commit`.
    */
-  readonly assign?: ((session: S) => Live<C>["assign"]) | undefined;
+  readonly assign?:
+    | ((session: S, commit: Commit<C>) => Effect.Effect<void>)
+    | undefined;
   /**
    * How a session tries a cell, for an engine whose runs can be taken back: each is quick,
    * can be stopped at any moment, and touches nothing but the values of the document. With
@@ -489,7 +492,7 @@ export interface Language<C extends Cell, S extends Session<C> = Session<C>> {
 }
 
 /** The operations an engine built by {@link implement} offers, from what `spec` can do. */
-const operationsOf = <C extends Cell, S extends Session<C>>(spec: Language<C, S>) => {
+const operationsOf = <C extends Cell, S extends Session<C>>(spec: Spec<C, S>) => {
   const absent = new Set<string>([
     "notebook.open",
     "input.reply",
@@ -530,7 +533,7 @@ export interface Run {
 /** What an engine's documents share: how a cell reads, which its code alone decides. */
 const settle = <C extends Cell, S extends Session<C>>(
   engine: Engine.Engine,
-  spec: Language<C, S>,
+  spec: Spec<C, S>,
 ) => {
   const parse = Memo.byText(spec.parse);
   /** A cell's reading, or undefined for one that does not parse, which its analysis reports. */
@@ -574,7 +577,11 @@ function backendOf<C extends Cell, S extends Session<C>>(
   { parse, fingerprint, describe }: ReturnType<typeof settle<C, S>>,
   run: Run,
 ): Backend.Make {
-  const place = run.place ?? { root: process.cwd(), path: () => null };
+  const place = run.place ?? {
+    root: process.cwd(),
+    path: () => null,
+    workspace: null,
+  };
 
   return Runtime.make({
     kind: engine.kind,
@@ -586,7 +593,7 @@ function backendOf<C extends Cell, S extends Session<C>>(
       provided: spec.provided ?? (() => false),
       isPrivate: spec.isPrivate ?? ((name: string) => name.startsWith("_")),
     },
-    open: spec.open === undefined ? Effect.succeed(spec) : spec.open(place),
+    open: spec.open(place),
     fingerprint,
     assign: spec.assign,
     trials: spec.trials,
@@ -620,7 +627,8 @@ export function implement<C extends Cell, S extends Session<C>>(
       guides: guide ? [guide] : [],
     });
     const root = yield* real(options.root);
-    const files = yield* real(options.workspace ?? root);
+    const workspace =
+      options.workspace === undefined ? null : yield* real(options.workspace);
 
     yield* FileHost.serve({
       host,
@@ -633,8 +641,9 @@ export function implement<C extends Cell, S extends Session<C>>(
         backendOf(engine, spec, settled, {
           onCellChange: options.onCellChange ?? "autorun",
           place: {
-            root: files,
+            root,
             path: () => host.record(context.notebookId)?.path ?? null,
+            workspace,
           },
           spool: options.spool,
           save,
