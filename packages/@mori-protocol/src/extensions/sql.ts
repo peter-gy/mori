@@ -194,75 +194,6 @@ const preview = HttpApiEndpoint.post("preview", "/preview", {
     "Runs the draft read-only on a connection of its own and answers what it would show. The notebook and its runtime stay as they are. A notebook runs one preview at a time, and another answers `conflict`.",
   );
 
-const ReplayedSelection = Schema.Struct({
-  kind: Schema.Literal("sql").annotateKey({
-    description: "The selection can run again as SQL.",
-  }),
-  sql: Schema.String.annotateKey({ description: "The query." }),
-  code: Schema.String.annotateKey({
-    description: "The code of a new cell that runs the query in this notebook.",
-  }),
-}).annotate({
-  identifier: "MoriSqlReplayedSelection",
-  description: "SQL that selects the same rows from the result's source.",
-});
-
-const RetainedSelection = Schema.Struct({
-  kind: Schema.Literal("snapshot").annotateKey({
-    description: "Only the retained rows hold the selection.",
-  }),
-  reason: Schema.String.annotateKey({
-    description: "Why the host cannot run the result's source again.",
-  }),
-}).annotate({
-  identifier: "MoriSqlRetainedSelection",
-  description: "A selection to export from the retained rows.",
-});
-
-/** Runnable SQL in the source notebook, or the option to export the retained rows. */
-export const SelectionQuery = Schema.Union([
-  ReplayedSelection,
-  RetainedSelection,
-]).annotate({
-  identifier: "MoriSqlSelection",
-  description: "A selection as SQL, or why it has none, tagged on `kind`.",
-});
-export type SelectionQuery = typeof SelectionQuery.Type;
-
-/** The body of `mori.sql.selection`: a selection of one relation revision. */
-export const SelectionRequest = Schema.Struct({
-  revision: Relations.Revision.annotateKey({
-    description: "The `revision` of the table's descriptor.",
-  }),
-  selection: Relations.ExportSelection.annotateKey({
-    description: "The columns, order and rows to turn into SQL.",
-  }),
-}).annotate({
-  identifier: "MoriSqlSelectionRequest",
-  description: "A selection of one immutable table.",
-});
-
-const selectionQuery = HttpApiEndpoint.post(
-  "selection",
-  "/executions/:execution_id/selection",
-  {
-    params: P.execution,
-    payload: SelectionRequest,
-    success: SelectionQuery,
-    error: [
-      ...Problems.Common.members,
-      Problems.UnsupportedOperationProblem,
-      Relations.StaleRelationProblem,
-    ],
-  },
-)
-  .annotate(OpenApi.Identifier, "mori.sql.selection")
-  .annotate(OpenApi.Summary, "Generate notebook SQL for a retained result selection")
-  .annotate(
-    OpenApi.Description,
-    "Answers SQL that selects the same rows from the result's source, or the reason to export the retained rows instead. The notebook stays as it is. Another revision answers `stale-relation`.",
-  );
-
 /** A project data notebook whose backing database can be attached read-only. */
 export const Source = Schema.Struct({
   id: NotebookId.annotateKey({ description: "The notebook to name in a join." }),
@@ -317,14 +248,13 @@ const join = HttpApiEndpoint.post("join", "/join", {
   );
 
 /**
- * The SQL extension's routes: catalog reads, draft previews and Selection SQL on a
- * notebook, and attachable sources and joins on a project.
+ * The SQL extension's routes: catalog reads and draft previews on a notebook, and attachable sources and joins on a project.
  */
 export default defineHostExtension({
   name: "mori.sql",
   objects: [],
   groups: [
-    notebookGroup("mori.sql", [catalog, preview, catalogQuery, selectionQuery]),
+    notebookGroup("mori.sql", [catalog, preview, catalogQuery]),
     projectGroup("mori.sql", [sources, join]),
   ],
 });

@@ -292,7 +292,8 @@ it.live("returns from a cancelled export once DuckDB let go of its file", () =>
     const destination = NodePath.join(s.root, "export.parquet");
     NodeChild.execFileSync("mkfifo", [destination]);
     const writing = yield* Effect.forkChild(
-      s.backend.exportRelation?.(executionId, revision, {}, destination) ?? Effect.void,
+      s.backend.exportRelation?.(executionId, revision, "parquet", {}, destination) ??
+        Effect.void,
     );
     yield* Effect.sleep(100);
     let returned = false;

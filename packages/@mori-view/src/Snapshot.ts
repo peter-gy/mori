@@ -507,6 +507,17 @@ const millis = (iso: string | null | undefined): number | null =>
     ? null
     : DateTime.make(iso).pipe(Option.map(DateTime.toEpochMillis), Option.getOrNull);
 
+/** The code of a new cell that runs `body` in the engine of the cell `beside`. */
+export const codeBeside = (
+  { cells }: Pick<Snapshot, "cells">,
+  beside: string | null,
+  body: string,
+) => {
+  const engine = cells.find(({ id }) => id === beside)?.engine ?? null;
+
+  return engine === null ? body : Marker.write(engine, body);
+};
+
 /**
  * The code with one parameter's literal replaced by `value`, or undefined when the
  * parameter no longer lies in the code or the value does not fit its kind.

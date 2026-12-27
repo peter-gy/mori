@@ -283,12 +283,14 @@ const Ran = Schema.Struct({
             execution_id: Schema.String,
             revision: Schema.String,
             columns: Schema.Array(Schema.String),
+            export: Schema.optionalKey(Schema.Array(Schema.String)),
           }),
         ),
       }),
     ),
   }),
 });
+const Selection = Schema.Struct({ sql: Schema.String });
 const Page = Schema.Struct({
   rows: Schema.Array(Schema.Array(Schema.NullOr(Schema.String))),
 });
@@ -426,6 +428,8 @@ it("reads the same from every engine, in every place", async () => {
     ["reading", [...names, "id", "bytes", "none", "long"]],
   ]);
   const seen = new Set<string>();
+  /** The tables whose query an agent read, which are those that list `sql`. */
+  const queried = new Set<string>();
 
   for (const target of await targets("readings", 2)) {
     const { run } = await call(Ran, "notebook_run", target);
@@ -503,6 +507,20 @@ it("reads the same from every engine, in every place", async () => {
       });
 
       check(engine, "table", pick(rows[0]), wanted);
+      if (table.export?.includes("sql") === true) {
+        const { sql } = await call(Selection, "data_query", {
+          ...target,
+          source: {
+            kind: "selection_sql",
+            execution_id: execution,
+            revision,
+            selection: {},
+          },
+        });
+
+        check(engine, "query", /select/i.test(sql), true);
+        queried.add(engine);
+      }
       const drawn = output?.text
         .split("\n")
         .map((line) => line.split("\t").map((text) => text.trim()))
@@ -522,7 +540,7 @@ it("reads the same from every engine, in every place", async () => {
       );
       const [header, ...exported] = await csv({
         target,
-        source: { kind: "host", execution, revision },
+        source: { kind: "host", execution, revision, exports: [] },
         columns,
         query: { kind: "page", offset: 0, limit: 10 },
         label: engine,
@@ -560,6 +578,7 @@ it("reads the same from every engine, in every place", async () => {
     }
   }
   expect(wrong).toEqual([]);
+  expect([...queried]).toEqual(["reading"]);
   expect([...seen].toSorted()).toEqual(
     [...has.keys(), "endless_js", "endless_lua", "endless_r", "endless_sql"].toSorted(),
   );

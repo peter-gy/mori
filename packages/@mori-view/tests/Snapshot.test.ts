@@ -908,3 +908,15 @@ describe("cell syntax", () => {
     expect(featured?.parameter.name).toBe("emissions_cut");
   });
 });
+
+it("writes a query for the engine of the cell it is added after", () => {
+  const cells = [cell("query", "%%sql\nSELECT 1 AS n"), cell("plain", "SELECT 1 AS n")];
+  const composite = Snapshot.fromState(
+    state({ cells: cells.slice(0, 1), graph: {}, engines: { query: "sql" } }),
+  );
+  const single = Snapshot.fromState(state({ cells: cells.slice(1), graph: {} }));
+
+  expect(Snapshot.codeBeside(composite, "query", "SELECT 2")).toBe("%%sql\nSELECT 2");
+  expect(Snapshot.codeBeside(single, "plain", "SELECT 2")).toBe("SELECT 2");
+  expect(Snapshot.codeBeside(single, null, "SELECT 2")).toBe("SELECT 2");
+});

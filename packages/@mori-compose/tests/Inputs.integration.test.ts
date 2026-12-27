@@ -229,11 +229,12 @@ it("answers a commit and a stop while an engine never finishes an analysis", asy
   }
 });
 
-it("exports a SQL result and writes its selection as a SQL cell", async () => {
+it("exports a SQL result as rows and as the query that selects them again", async () => {
   const source = await open({
     "tables.mori": document({
       base: "%%sql\nSELECT 1 AS n, 'a' AS label",
       query: "%%sql\nSELECT n, label FROM base",
+      again: "%%sql\n",
     }),
   });
   const notebook = await source.notebook("tables.mori");
@@ -241,9 +242,6 @@ it("exports a SQL result and writes its selection as a SQL cell", async () => {
 
   try {
     await session.ready;
-    expect(session.state.notebook?.operations).toEqual(
-      expect.arrayContaining(["mori.relation.export", "mori.sql.selection"]),
-    );
     await notebook.start();
     await notebook.run("base", "query");
     await session.waitFor((state) => Session.tables(state).size === 2);
@@ -253,7 +251,7 @@ it("exports a SQL result and writes its selection as a SQL cell", async () => {
     );
 
     const response = await Effect.runPromise(
-      session.client.exportRelation(held!.execution_id, held!.revision, {}),
+      session.client.exportRelation(held!.execution_id, held!.revision, "parquet", {}),
     );
     const bytes = new Uint8Array(await response.arrayBuffer());
 
@@ -261,15 +259,30 @@ it("exports a SQL result and writes its selection as a SQL cell", async () => {
     expect(new TextDecoder().decode(bytes.slice(0, 4))).toBe("PAR1");
 
     const query = await Effect.runPromise(
-      session.client.sqlSelectionQuery(held!.execution_id, held!.revision, {
+      session.client.exportRelation(held!.execution_id, held!.revision, "sql", {
         columns: [1],
       }),
     );
+    const sql = await query.text();
 
-    expect(query).toMatchObject({ kind: "sql" });
-    expect(query.kind === "sql" && query.code).toBe(
-      `%%sql\n${query.kind === "sql" ? query.sql : ""}`,
+    expect(query.headers.get("content-type")).toBe("application/sql");
+    await notebook.replace("again", `%%sql\n${sql}`);
+    await notebook.run("again");
+    await session.waitFor((state) =>
+      [...Session.tables(state).values()].some(
+        ({ columns }) => columns.map(({ name }) => name).join() === "label",
+      ),
     );
+
+    // The rows outlive the session, and the relation that the query names does not.
+    await notebook.restart();
+    const changed = await Effect.runPromise(
+      session.client.exportRelation(held!.execution_id, held!.revision, "sql", {}),
+    );
+    expect(changed.status).toBe(409);
+    expect(await changed.json()).toMatchObject({
+      detail: "This result belongs to a previous SQL session.",
+    });
   } finally {
     session.close();
     await source.close();
@@ -298,7 +311,7 @@ it("offers export on each table whose engine writes it", async () => {
           session.state.executions.get(relation.execution_id)?.cell_id === cell,
       )!;
 
-    expect(table("query").export).toEqual(["parquet"]);
+    expect(table("query").export).toEqual(["parquet", "sql"]);
     expect(table("records")).toMatchObject({ rows: 2 });
     expect(table("records").export).toBeUndefined();
 
@@ -306,18 +319,25 @@ it("offers export on each table whose engine writes it", async () => {
       session.client.exportRelation(
         table("query").execution_id,
         table("query").revision,
+        "parquet",
         {},
       ),
     );
     expect(exported.status).toBe(200);
-    const refused = await Effect.runPromise(
-      session.client.exportRelation(
-        table("records").execution_id,
-        table("records").revision,
-        {},
-      ),
-    );
-    expect(refused.status).toBe(501);
+    for (const format of ["parquet", "sql"] as const) {
+      const refused = await Effect.runPromise(
+        session.client.exportRelation(
+          table("records").execution_id,
+          table("records").revision,
+          format,
+          {},
+        ),
+      );
+      expect(refused.status).toBe(501);
+      expect(await refused.json()).toMatchObject({
+        detail: `This table cannot be exported as ${format}`,
+      });
+    }
   } finally {
     session.close();
     await source.close();

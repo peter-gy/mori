@@ -7,9 +7,9 @@ import json
 
 import pyarrow.parquet as parquet
 import pytest
-from contract import objects, problem
+from contract import document_state, objects, problem
 from mori_fixtures import extension_path, metadata, mori_problem, ran, representation, validate
-from test_host import require
+from test_host import notebook_path, require
 
 RELATION = "mori.relation"
 
@@ -122,8 +122,33 @@ async def test_export_answers_as_the_descriptor_lists(host, scratch, program):
     if "parquet" in descriptor.get("export", []):
         assert response.status_code == 200, response.text
     else:
-        assert response.status_code == 501, response.text
-        assert response.json()["type"].endswith("unsupported-operation")
+        problem(response, 501, "unsupported-operation")
+
+
+async def test_export_as_sql_answers_a_query_and_keeps_the_notebook(host, scratch, program):
+    require(scratch, "mori.relation.export")
+    descriptor, route = await table(host, scratch, program, "export")
+    path = notebook_path(scratch)
+    before = document_state(await host.snapshot(path + "/events"))
+    request = {"format": "sql", "selection": {"columns": [0]}}
+
+    answer = await host.request(
+        "POST", route + "/export", json={"revision": descriptor["revision"], **request}
+    )
+    stale = mori_problem(
+        await host.request("POST", route + "/export", json={"revision": "stale", **request}),
+        412,
+        "stale-relation",
+    )
+
+    if "sql" in descriptor["export"]:
+        assert answer.status_code == 200, answer.text
+        assert answer.headers["content-type"].split(";")[0] == "application/sql"
+        assert "select" in answer.text.lower()
+    else:
+        problem(answer, 501, "unsupported-operation")
+    assert stale["revision"] == descriptor["revision"]
+    assert document_state(await host.snapshot(path + "/events")) == before
 
 
 async def select(host, route, descriptor, **query):

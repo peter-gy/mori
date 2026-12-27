@@ -298,17 +298,19 @@ to answer the query, so the host requests interruption after two seconds.
 
 Set the visible columns, search, column filters, and sort in a DuckDB or SQLite
 result. Choose **Table actions**, then **Selection SQL** to see the SQL for all matching rows. **Copy SQL**
-copies the displayed statement. **Add query cell** inserts the cell the host
-writes for that statement into the document, where you can edit and run it. In a
-composite document the new cell is a `%%sql` cell.
+copies the displayed statement. **Add query cell** inserts a cell with that
+statement into the document, where you can edit and run it. In a composite
+document the new cell is a `%%sql` cell.
 
 The statement reads the live source in the same document. SQLite statements
 can use Mori's text matching functions. A changed source can produce different
 rows or a different order for ties. For a fixed result, download the rows.
-Results such as `INSERT … RETURNING`, queries that call a function the engine
-does not mark deterministic, such as `random()` or `now()`, and queries whose
-source Mori cannot verify offer **Export snapshot**, which opens **Table actions**. The download
-reads the rows retained by the original execution.
+**Table actions** lists **Selection SQL** for the results that a query can select
+again. It leaves out results such as `INSERT … RETURNING` and queries that call a
+function the engine does not mark deterministic, such as `random()` or `now()`.
+Once the source changed, as after a restart, the panel says why and offers
+**Export snapshot**, which opens **Table actions**. The download reads the rows
+retained by the original execution.
 
 ### Export table results
 

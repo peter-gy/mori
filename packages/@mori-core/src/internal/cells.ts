@@ -1516,7 +1516,7 @@ export const make = <
       queryRelation: tables.query,
       exportRelation:
         abilities.exportTable &&
-        ((executionId, revision, selection, destination) =>
+        ((executionId, revision, _format, selection, destination) =>
           Effect.suspend(() => {
             const relation = tables.kept(executionId, revision);
 

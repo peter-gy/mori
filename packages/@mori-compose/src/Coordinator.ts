@@ -54,10 +54,8 @@ import * as Protocol from "@mori/core/Protocol";
 import * as Trace from "@mori/core/Trace";
 import type { Solved } from "@mori/protocol/Results";
 import type * as Bindings from "@mori/protocol/Bindings";
-import { Features } from "@mori/sql/host";
 import {
   Cause,
-  Context,
   Deferred,
   Duration,
   Effect,
@@ -1889,56 +1887,27 @@ export const make =
                 ),
               );
           }),
-        exportRelation: (executionId, revision, selection, destination) =>
+        exportRelation: (executionId, revision, format, selection, destination) =>
           Effect.suspend(() => {
             const held = results.execution(executionId)?.table;
-            if (!held || held.descriptor.revision !== revision || held.child.lost()) {
+            if (
+              !held ||
+              held.descriptor.revision !== revision ||
+              !held.child.exportRelation ||
+              held.child.lost()
+            ) {
               return Effect.succeed(false);
             }
-            if (!held.child.exportRelation) {
-              return Effect.fail<
-                Backend.BackendError | Protocol.Problems.UnsupportedOperationProblem
-              >(
-                new Protocol.Problems.UnsupportedOperationProblem({
-                  detail: "The engine that holds this table cannot export it",
-                }),
-              );
-            }
             return held.child
-              .exportRelation(held.execution, revision, selection, destination)
+              .exportRelation(held.execution, revision, format, selection, destination)
               .pipe(
-                Effect.mapError(
-                  (error) => new Backend.BackendError({ message: error.message }),
+                Effect.mapError((error) =>
+                  error._tag === "ConflictProblem"
+                    ? error
+                    : new Backend.BackendError({ message: error.message }),
                 ),
               );
           }),
-        services: Context.make(Features.SqlEngine, {
-          selection: (_document, executionId, revision, selection) =>
-            Effect.suspend(() => {
-              const held = results.execution(executionId)?.table;
-              if (
-                !held ||
-                held.descriptor.revision !== revision ||
-                !held.child.sqlSelectionQuery ||
-                held.child.lost()
-              ) {
-                return Effect.succeed(null);
-              }
-              return held.child
-                .sqlSelectionQuery(held.execution, revision, selection)
-                .pipe(
-                  // The query runs in the SQL engine, so a new cell names it.
-                  Effect.map((query) =>
-                    query?.kind === "sql"
-                      ? { ...query, code: `%%sql\n${query.code}` }
-                      : query,
-                  ),
-                  Effect.mapError(
-                    (error) => new Backend.BackendError({ message: error.message }),
-                  ),
-                );
-            }),
-        }),
         commitBinding: (id, value) =>
           Effect.gen(function* () {
             const current = live();

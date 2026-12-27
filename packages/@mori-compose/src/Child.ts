@@ -23,8 +23,6 @@ import * as Protocol from "@mori/core/Protocol";
 import type * as Bindings from "@mori/protocol/Bindings";
 import type * as Relations from "@mori/protocol/Relations";
 import type * as Results from "@mori/protocol/Results";
-import type * as Sql from "@mori/protocol/Sql";
-import { Features } from "@mori/sql/host";
 import type { Scope } from "effect";
 import {
   Cause,
@@ -98,24 +96,19 @@ export interface Child {
     revision: string,
     query: Relations.Query,
   ) => Effect.Effect<Relations.Result | null, ChildError>;
-  /** Writes a retained table as Parquet, or answers false when it is gone. */
   /** Reads the full text behind one of the child's capped outputs, or null once it is gone. */
   readonly readOutput?: (
     outputId: string,
     revision: string,
   ) => Effect.Effect<string | null>;
+  /** Writes a retained table in a format it lists, or answers false when it is gone. */
   readonly exportRelation?: (
     executionId: Protocol.ExecutionId,
     revision: string,
+    format: Relations.ExportFormat,
     selection: Relations.ExportSelection,
     destination: string,
-  ) => Effect.Effect<boolean, ChildError>;
-  /** Compiles a selection of a retained table into SQL, or answers null when it is gone. */
-  readonly sqlSelectionQuery?: (
-    executionId: Protocol.ExecutionId,
-    revision: string,
-    selection: Relations.ExportSelection,
-  ) => Effect.Effect<Sql.SelectionQuery | null, ChildError>;
+  ) => Effect.Effect<boolean, ChildError | Protocol.Problems.ConflictProblem>;
   /**
    * Reads the value `name` holds at `revision`, or answers null once the child holds it no
    * more. A value that cannot leave its engine is answered with the reason.
@@ -641,25 +634,19 @@ const embedded = Effect.fnUntraced(function* (
           .pipe(Effect.catchTag("NotFoundProblem", () => Effect.succeed(null))),
     }),
     ...(operations.includes("mori.relation.export") && {
-      exportRelation: (executionId, revision, selection, destination) =>
-        handle.exportRelation(executionId, revision, selection, destination).pipe(
-          Effect.as(true),
-          Effect.catchTags({
-            NotFoundProblem: () => Effect.succeed(false),
-            StaleRelationProblem: () => Effect.succeed(false),
-          }),
-          Effect.mapError(refused),
-        ),
-    }),
-    ...(operations.includes("mori.sql.selection") && {
-      sqlSelectionQuery: (executionId, revision, selection) =>
-        Features.selectionQuery(handle, executionId, revision, selection).pipe(
-          Effect.catchTags({
-            NotFoundProblem: () => Effect.succeed(null),
-            StaleRelationProblem: () => Effect.succeed(null),
-          }),
-          Effect.mapError(refused),
-        ),
+      exportRelation: (executionId, revision, format, selection, destination) =>
+        handle
+          .exportRelation(executionId, revision, format, selection, destination)
+          .pipe(
+            Effect.as(true),
+            Effect.catchTags({
+              NotFoundProblem: () => Effect.succeed(false),
+              StaleRelationProblem: () => Effect.succeed(false),
+            }),
+            Effect.mapError((error) =>
+              error._tag === "ConflictProblem" ? error : refused(error),
+            ),
+          ),
     }),
     ...(operations.includes("mori.binding.commit") && {
       bindings: handle.bindings,
@@ -793,15 +780,8 @@ export const open = (connection: Engines.Connection, options: Options) =>
 export const traced = (child: Child, engine: string): Child => {
   const span = (name: string, ids: Trace.Ids = {}) =>
     Trace.span(`Child.${name}`, { ...ids, engine, child_id: child.id });
-  const {
-    queryRelation,
-    readOutput,
-    exportRelation,
-    sqlSelectionQuery,
-    commitBinding,
-    rehearse,
-    solve,
-  } = child;
+  const { queryRelation, readOutput, exportRelation, commitBinding, rehearse, solve } =
+    child;
 
   return {
     ...child,
@@ -815,15 +795,9 @@ export const traced = (child: Child, engine: string): Child => {
       readOutput: (id, revision) => readOutput(id, revision).pipe(span("readOutput")),
     }),
     ...(exportRelation && {
-      exportRelation: (id, revision, selection, destination) =>
-        exportRelation(id, revision, selection, destination).pipe(
+      exportRelation: (id, revision, format, selection, destination) =>
+        exportRelation(id, revision, format, selection, destination).pipe(
           span("exportRelation", { execution_id: id }),
-        ),
-    }),
-    ...(sqlSelectionQuery && {
-      sqlSelectionQuery: (id, revision, selection) =>
-        sqlSelectionQuery(id, revision, selection).pipe(
-          span("sqlSelectionQuery", { execution_id: id }),
         ),
     }),
     readValue: (name, revision, accept) =>

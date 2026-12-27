@@ -1093,20 +1093,10 @@ export class Client {
             payload: { revision: Relations.Revision.make(revision), query },
           }),
         ),
-      sqlSelectionQuery: (
-        execution: string,
-        revision: string,
-        selection: Relations.ExportSelection,
-      ) =>
-        this.#send(
-          this.#api["mori.sql"].selection({
-            params: { ...params, executionId: Schemas.ExecutionId.make(execution) },
-            payload: { revision: Relations.Revision.make(revision), selection },
-          }),
-        ),
       exportRelation: (
         execution: string,
         revision: string,
+        format: Relations.ExportFormat,
         selection: Relations.ExportSelection,
       ) =>
         this.#send(
@@ -1114,7 +1104,7 @@ export class Client {
             params: { ...params, executionId: Schemas.ExecutionId.make(execution) },
             payload: {
               revision: Relations.Revision.make(revision),
-              format: "parquet",
+              format,
               selection,
             },
             responseMode: "response-only",

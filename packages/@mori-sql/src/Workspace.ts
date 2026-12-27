@@ -65,7 +65,6 @@ const operations: ReadonlyArray<string> = [
   "mori.sql.catalog",
   "mori.sql.preview",
   "mori.sql.catalog.query",
-  "mori.sql.selection",
 ];
 const sqlOperations = ["mori.sql.sources", "mori.sql.join"];
 const importOperations = ["mori.files.import", "mori.files.formats"];

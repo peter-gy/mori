@@ -16,7 +16,6 @@ import * as Popup from "@mori/design/Popup";
 import { Button, Icon } from "@mori/design";
 import { CodeTokens } from "@mori/design/Code";
 import * as Relations from "@mori/protocol/Relations";
-import type * as Sql from "@mori/protocol/Sql";
 import * as EditPlan from "@mori/clients/Edit";
 import * as Notebook from "@mori/view/Notebook";
 import * as Snapshot from "@mori/view/Snapshot";
@@ -49,12 +48,8 @@ const Active = Schema.Struct({ row: Schema.Number, column: Schema.Number });
 
 const RelationTableProps = Schema.Struct({
   target: Notebook.Target,
-  sqlSelection: Schema.optionalKey(
-    Schema.Struct({
-      after: Schema.NullOr(Schema.String),
-      editable: Schema.Boolean,
-    }),
-  ),
+  /** The cell to add a query of the selection after. Left out where nobody may add one. */
+  addQueryAfter: Schema.optionalKey(Schema.NullOr(Schema.String)),
   data: Table.Data,
   label: Schema.String,
 });
@@ -200,6 +195,10 @@ const sqlSelection = (model: RelationTableModel): Relations.ExportSelection => (
   sort: model.sort,
 });
 
+/** Whether the host writes the table's selection as a query. */
+const exportsSql = ({ data: { source } }: RelationTableProps) =>
+  source.kind === "host" && source.exports.includes("sql");
+
 const cleared = (model: RelationTableModel) => ({
   offset: 0,
   total: null,
@@ -297,14 +296,14 @@ const RelationTableDef = Html.component({
     notebook: {
       query: Notebook.Live,
       args: ({ props, model }) =>
-        model.showSql && props.sqlSelection?.editable ? props.target : undefined,
+        model.showSql && props.addQueryAfter !== undefined ? props.target : undefined,
       restore: false,
     },
     sql: {
-      query: Table.SelectionQuery,
+      query: Table.SelectionSql,
       args: ({ props, model }) => {
         const { source } = props.data;
-        return model.showSql && props.sqlSelection && source.kind === "host"
+        return model.showSql && source.kind === "host" && exportsSql(props)
           ? {
               target: props.target,
               execution: source.execution,
@@ -502,7 +501,7 @@ const readFailure = (cause: Cause.Cause<Table.Unavailable>, fallback: string) =>
     onSome: (error) => error.message,
   });
 
-const loadedSql = <E>(result: AsyncResult.AsyncResult<Sql.SelectionQuery, E>) =>
+const loadedSql = <E>(result: AsyncResult.AsyncResult<string, E>) =>
   AsyncResult.isSuccess(result) && !result.waiting ? result.value : null;
 
 const focus = (ref: typeof Grid | typeof SearchField | typeof SqlSection) =>
@@ -516,7 +515,8 @@ const formats = (props: RelationTableProps) =>
     : Table.ExportFormat.literals.filter(
         (format) =>
           format !== "parquet" ||
-          (props.data.source.kind === "host" && props.data.source.parquet),
+          (props.data.source.kind === "host" &&
+            props.data.source.exports.includes("parquet")),
       );
 
 const exportCommand = (
@@ -592,10 +592,10 @@ const update = RelationTableDef.update(($, message) => {
     case "ClosedSql":
       return $.evolve({ showSql: false }).run(focus(Grid));
     case "RequestedSqlCopy": {
-      const query = loadedSql($.queries.sql);
-      return query?.kind === "sql"
+      const sql = loadedSql($.queries.sql);
+      return sql !== null
         ? $.run(
-            Table.Copy.make({ value: query.sql }).pipe(
+            Table.Copy.make({ value: sql }).pipe(
               Command.match({
                 onSuccess: () => RelationTableMessage.CopiedSql(),
                 onFailure: failureMessage,
@@ -608,11 +608,11 @@ const update = RelationTableDef.update(($, message) => {
       return $.evolve({ notice: "SQL copied" });
     case "RequestedQueryCell": {
       const snapshot = Notebook.ready($.queries.notebook);
-      const query = loadedSql($.queries.sql);
+      const sql = loadedSql($.queries.sql);
       if (
-        !props.sqlSelection?.editable ||
+        props.addQueryAfter === undefined ||
         !snapshot?.operations.includes("notebook.edit") ||
-        query?.kind !== "sql"
+        sql === null
       ) {
         return model;
       }
@@ -624,8 +624,11 @@ const update = RelationTableDef.update(($, message) => {
           changes: [
             {
               kind: "create_cell",
-              cell: { id, code: query.code },
-              ...Snapshot.placement(snapshot, props.sqlSelection.after),
+              cell: {
+                id,
+                code: Snapshot.codeBeside(snapshot, props.addQueryAfter, sql),
+              },
+              ...Snapshot.placement(snapshot, props.addQueryAfter),
             },
           ],
         }).pipe(
@@ -1692,10 +1695,11 @@ const Caption = RelationTableDef.fragment(
 
 const SqlPanel = RelationTableDef.fragment((h, model: RelationTableModel) => {
   const props = h.props;
-  if (!model.showSql || !props.sqlSelection) {
+  if (!model.showSql || !exportsSql(props)) {
     return null;
   }
-  const query = loadedSql(h.queries.sql);
+  const sql = loadedSql(h.queries.sql);
+  const failed = AsyncResult.isFailure(h.queries.sql);
   const snapshot = Notebook.ready(h.queries.notebook);
   const close = h.button
     .class("md-icon-button")
@@ -1712,12 +1716,12 @@ const SqlPanel = RelationTableDef.fragment((h, model: RelationTableModel) => {
     )
     .children(
       h.header.children(h.strong.children("Selection SQL"), close),
-      query?.kind === "sql"
+      sql !== null
         ? [
             h.div.class("md-code").children(
               CodeTokens(h, {
-                key: query.sql,
-                props: { code: query.sql, language: "sql" },
+                key: sql,
+                props: { code: sql, language: "sql" },
               }),
             ),
             h.footer.children(
@@ -1728,7 +1732,7 @@ const SqlPanel = RelationTableDef.fragment((h, model: RelationTableModel) => {
                 .attrs({ type: "button" })
                 .on("click", RelationTableMessage.RequestedSqlCopy())
                 .children(Icon(h, "copy", 13), "Copy SQL"),
-              props.sqlSelection.editable &&
+              props.addQueryAfter !== undefined &&
                 Button(h, { variant: "primary", size: "sm" })
                   .attrs({ type: "button" })
                   .disabled(snapshot === undefined || h.isRunning(Notebook.Edit))
@@ -1736,23 +1740,20 @@ const SqlPanel = RelationTableDef.fragment((h, model: RelationTableModel) => {
                   .children(Icon(h, "plus", 13), "Add query cell"),
             ),
           ]
-        : query?.kind === "snapshot"
+        : failed
           ? h.footer.children(
               h.p
                 .attr("role", "status")
-                .children(query.reason, " Download the rows to keep a snapshot."),
+                .children(
+                  readFailure(h.queries.sql.cause, "Could not build SQL."),
+                  " Download the rows to keep a snapshot.",
+                ),
               Button(h, { variant: "secondary", size: "sm" })
                 .attrs({ type: "button" })
                 .on("click", RelationTableMessage.RequestedMenu({ open: true }))
                 .children("Export snapshot"),
             )
-          : h.p
-              .attr("role", "status")
-              .children(
-                AsyncResult.isFailure(h.queries.sql)
-                  ? readFailure(h.queries.sql.cause, "Could not build SQL.")
-                  : "Preparing SQL…",
-              ),
+          : h.p.attr("role", "status").children("Preparing SQL…"),
     );
 });
 
@@ -1862,7 +1863,7 @@ export const RelationTable = RelationTableDef.make({
         value: `download-${format}`,
         label: `Download ${menuLabels[`download-${format}` as const]}`,
       })),
-      ...(props.sqlSelection ? [{ value: "sql", label: "Selection SQL" }] : []),
+      ...(exportsSql(props) ? [{ value: "sql", label: "Selection SQL" }] : []),
     ];
     const busy = h.isRunning(Table.Deliver);
     const keep = Popup.keeper(h);

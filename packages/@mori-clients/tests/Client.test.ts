@@ -170,7 +170,9 @@ describe("a refused read of a value or a file", () => {
         ),
     }).notebook("n1");
 
-    const refused = await Effect.runPromise(notebook.exportRelation("e1", "r1", {}));
+    const refused = await Effect.runPromise(
+      notebook.exportRelation("e1", "r1", "parquet", {}),
+    );
 
     expect(refused.status).toBe(404);
     expect(await refused.json()).toEqual(problem);

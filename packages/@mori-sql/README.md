@@ -11,7 +11,7 @@ export function serveDatabase(path: string, token: string) {
 }
 ```
 
-`@mori/sql` declares the engine and `@mori/sql/host` runs it. `make(settings)` takes the read-write, import, engine, and cell format settings, and its host serves the file or directory `root` names. `Workspace.layer` builds the same host from a list of files and a polling interval. The host serves the `mori.sql` and `mori.files` extensions through `Features.sql` and `Features.files`. Another host can serve them too by passing them to `Host.make` and giving its backends a `Features.SqlEngine` in `services`, as the composite host does to forward Selection SQL from its SQL cells.
+`@mori/sql` declares the engine and `@mori/sql/host` runs it. `make(settings)` takes the read-write, import, engine, and cell format settings, and its host serves the file or directory `root` names. `Workspace.layer` builds the same host from a list of files and a polling interval. The host serves the `mori.sql` and `mori.files` extensions through `Features.sql` and `Features.files`. Another host can serve them too by passing them to `Host.make` and giving its backends a `Features.SqlEngine` in `services`.
 
 Mount the returned handler with `Http.nodeListener` and call `dispose()` when the server closes. The catalog includes the database filename. Opening its document shows the schema, and running a table cell displays its columns, constraints, row count, and up to 100 sample rows. [Serving a document](../@mori-core/README.md)
 

@@ -95,28 +95,13 @@ describe("the mori.sql extension", () => {
     ).toMatchObject({ reference: '"main"."orders"' });
   });
 
-  it("decodes a preview and Selection SQL with both replies", async () => {
+  it("decodes a preview", async () => {
     expect(
       await example(Sql.Draft, "extensions/sql/fixtures/preview-request.json"),
     ).toHaveProperty("code");
     expect(
       await example(Schemas.Media, "extensions/sql/fixtures/preview.json"),
     ).toHaveProperty("mimetype", "text/html");
-    expect(
-      await example(
-        Sql.SelectionRequest,
-        "extensions/sql/fixtures/selection-request.json",
-      ),
-    ).toHaveProperty("revision", "r1");
-    expect(
-      await example(Sql.SelectionQuery, "extensions/sql/fixtures/selection.json"),
-    ).toHaveProperty("kind", "sql");
-    expect(
-      await example(
-        Sql.SelectionQuery,
-        "extensions/sql/fixtures/selection-snapshot.json",
-      ),
-    ).toHaveProperty("kind", "snapshot");
   });
 
   it("decodes the sources and a join", async () => {

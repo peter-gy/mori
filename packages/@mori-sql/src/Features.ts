@@ -1,12 +1,11 @@
 /**
  * The `mori.sql` and `mori.files` host API extensions that SQL hosts serve.
  *
- * {@link sql} serves catalog reads, draft previews, Selection SQL, and project joins.
+ * {@link sql} serves catalog reads, draft previews, and project joins.
  * {@link files} serves file import. Pass both to `Host.make` with `features`, offer
  * their operations, and give each notebook's backend a {@link SqlEngine} in its
  * `services` and each project its {@link SqlProject} and {@link FileImport}. A
- * notebook lists a `mori.sql.*` operation only when its engine implements it, so a
- * composite engine that forwards Selection SQL alone lists `mori.sql.selection`.
+ * notebook lists a `mori.sql.*` operation only when its engine implements it.
  *
  * @example
  * ```ts
@@ -15,13 +14,13 @@
  * import { Features } from "@mori/sql";
  *
  * const host = Host.make({
- *   operations: [...Host.operations, "mori.sql.selection"],
+ *   operations: [...Host.operations, "mori.sql.catalog"],
  *   features: [Features.sql],
  * });
  *
  * const backend = {
  *   ...engine,
- *   services: Context.make(Features.SqlEngine, { selection: compileSelection }),
+ *   services: Context.make(Features.SqlEngine, { catalog: readCatalog }),
  * };
  * ```
  *
@@ -32,12 +31,11 @@ import type * as Backend from "@mori/core/Backend";
 import type * as Document from "@mori/core/Document";
 import * as Feature from "@mori/core/Feature";
 import * as Host from "@mori/core/Host";
-import type * as Notebook from "@mori/core/Notebook";
 import * as Protocol from "@mori/core/Protocol";
 import { FilesApi, SqlApi } from "@mori/protocol";
 import type * as Files from "@mori/protocol/Files";
 import { maxUploadBytes } from "@mori/protocol/Files";
-import * as Relations from "@mori/protocol/Relations";
+import type * as Relations from "@mori/protocol/Relations";
 import type * as Sql from "@mori/protocol/Sql";
 import { Context, Effect, Layer, Option, Stream } from "effect";
 import type { HttpServerRequest } from "effect/http";
@@ -76,18 +74,6 @@ export class SqlEngine extends Context.Service<
           Protocol.Media,
           Protocol.Problems.InvalidRequestProblem | Protocol.Problems.ConflictProblem
         >)
-      | undefined;
-    /**
-     * Compiles a selection of an execution's retained table against its source, or
-     * answers null when the table is gone.
-     */
-    readonly selection?:
-      | ((
-          document: Document.State,
-          executionId: Protocol.ExecutionId,
-          revision: string,
-          selection: Relations.ExportSelection,
-        ) => Effect.Effect<Sql.SelectionQuery | null, Backend.BackendError>)
       | undefined;
   }
 >()("@mori/sql/SqlEngine") {}
@@ -142,39 +128,6 @@ const unsupported = (detail: string) =>
 
 const internal = (error: Backend.BackendError) =>
   new Protocol.Problems.InternalProblem({ detail: error.message });
-
-/**
- * Compiles a selection of the table an execution displays at `revision` into SQL
- * through the notebook's {@link SqlEngine}, as `mori.sql.selection` does.
- */
-export const selectionQuery = (
-  notebook: Notebook.Interface,
-  executionId: Protocol.ExecutionId,
-  revision: string,
-  selection: Relations.ExportSelection,
-) =>
-  notebook.relation(executionId, revision, (relation) =>
-    Effect.gen(function* () {
-      if (!Relations.admits(relation.columns.length, selection)) {
-        return yield* new Protocol.Problems.InvalidRequestProblem({
-          detail: "Expected a SQL selection with valid column ordinals",
-        });
-      }
-      return yield* notebook.use(SqlEngine, (engine) =>
-        Effect.gen(function* () {
-          if (engine.selection === undefined) {
-            return yield* unsupported(
-              "This engine cannot generate SQL for retained tables",
-            );
-          }
-          const document = yield* notebook.document;
-          return yield* engine
-            .selection(document, executionId, revision, selection)
-            .pipe(Effect.mapError(internal));
-        }),
-      );
-    }),
-  );
 
 /**
  * The `mori.sql` extension. A notebook serves each `mori.sql.*` notebook operation its
@@ -263,16 +216,6 @@ export const sql = Feature.make(SqlApi, {
                 }),
               ),
             ).pipe(Effect.interruptible),
-          )
-          .handle("selection", ({ params, payload }) =>
-            Effect.flatMap(host.notebook(params.notebookId), (notebook) =>
-              selectionQuery(
-                notebook,
-                params.executionId,
-                payload.revision,
-                payload.selection,
-              ),
-            ),
           );
       }),
     ),
@@ -282,7 +225,6 @@ export const sql = Feature.make(SqlApi, {
     "mori.sql.catalog.query": (services) =>
       engine(services)?.queryCatalog !== undefined,
     "mori.sql.preview": (services) => engine(services)?.preview !== undefined,
-    "mori.sql.selection": (services) => engine(services)?.selection !== undefined,
   },
 });
 

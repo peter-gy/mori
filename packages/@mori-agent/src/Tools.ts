@@ -242,9 +242,9 @@ export const Source = Schema.Union([
   ),
   variant(
     "selection_sql",
-    "The SQL that selects these rows.",
+    "The query for these rows, if `export` lists sql.",
     { ...table, selection: Inputs.Selection },
-    access(["mori.sql.selection"]),
+    access(["mori.relation.export"]),
   ),
   variant(
     "variable",
