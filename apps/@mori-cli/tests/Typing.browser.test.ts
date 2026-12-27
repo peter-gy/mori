@@ -23,9 +23,15 @@ const program = [
   "rate * 2",
   "",
 ].join("\n");
+/** The same results from a cell that runs longer than a hand takes for the next keys. */
+const slow = program.replace(
+  "rate = 3;",
+  "rate = 3; for (volatile long i = 0; i < 100000000; i++) {}",
+);
 const engines = { chromium: Playwright.chromium, webkit: Playwright.webkit };
 const cases = [
   "follows",
+  "ahead",
   "holds",
   "endless",
   "forced",
@@ -48,7 +54,10 @@ beforeAll(async () => {
   await Promise.all(
     Object.keys(engines).flatMap((engine) =>
       cases.map((name) =>
-        NodeFs.writeFile(NodePath.join(directory, `${name}-${engine}.cpp`), program),
+        NodeFs.writeFile(
+          NodePath.join(directory, `${name}-${engine}.cpp`),
+          name === "ahead" ? slow : program,
+        ),
       ),
     ),
   );
@@ -191,8 +200,27 @@ describe.each(Object.keys(engines))("in %s", (engine) => {
     return { page, cell, editor, twice, place };
   };
 
-  it("follows every key and never goes back", async () => {
+  it("follows every key", async () => {
     const { page, editor, twice, place } = await open("follows");
+
+    try {
+      await place("rate = 3");
+      const { results } = await watch(page);
+      const numbers = ["62", "628", "6282", "62830", "628318"];
+
+      for (const [at, number] of numbers.entries()) {
+        await page.keyboard.press("14159".charAt(at));
+        await expect.poll(() => twice.innerText()).toBe(number);
+      }
+      expect(await editor.inputValue()).toBe("double rate = 314159;\nrate");
+      expect(await results()).toEqual(["6", ...numbers]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("never goes back while the hand is ahead of the compiler", async () => {
+    const { page, twice, place } = await open("ahead");
 
     try {
       await place("rate = 3");
@@ -200,13 +228,11 @@ describe.each(Object.keys(engines))("in %s", (engine) => {
 
       await page.keyboard.type("14159", { delay: 60 });
       await expect.poll(() => twice.innerText()).toBe("628318");
-      expect(await editor.inputValue()).toBe("double rate = 314159;\nrate");
       const all = ["6", "62", "628", "6282", "62830", "628318"];
       const shown = await results();
 
-      // A fast hand can be ahead of the compiler, which then leaves a number out.
+      // A later key stops a run that takes long, which leaves its number out.
       expect(shown).toEqual(all.filter((each) => shown.includes(each)));
-      expect(shown.length).toBeGreaterThan(2);
     } finally {
       await page.close();
     }
