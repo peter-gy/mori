@@ -17,7 +17,7 @@ Mount the returned handler with `Http.nodeListener` and call `dispose()` when th
 
 A SQL cell can bind a result for another cell to read. For example, running `totals = mo.sql("SELECT 42 AS revenue")` provides a session view named `totals`. A cell containing `SELECT revenue FROM totals` reruns when `totals` runs. Generated cells open in marimo's SQL and Markdown editors. Set `cellFormat: "raw"` to show generated SQL directly.
 
-Set `onCellChange: "lazy"` to run only the requested cells and the stale cells they read from, leaving the readers' results outdated. A composite host passes a `spool`, through which two cell forms exchange scalars and relations. `rate = mori.load("<handle>")` binds a staged JSON scalar as a parameter or an Arrow table as a relation. `mori.export(threshold)` captures the binding with its native encoding. Without a spool, those forms fail with `spool-unavailable`. [Composite documents](../@mori-compose/README.md)
+Set `onCellChange: "lazy"` to run only the requested cells and the stale cells they read from, leaving the readers' results outdated. A composite host passes a `spool`, from which the cell form `rate = mori.load("<handle>")` binds a staged JSON scalar as a parameter or an Arrow table as a relation. Without a spool, the form fails with `spool-unavailable`. [Composite documents](../@mori-compose/README.md)
 
 Files open read-only by default. Saving writes document edits to `<database>.mori.json`. Set `readWrite: true` to let SQL change the database itself. For an isolated writable copy of a database, use `forkDatabase(notebookId)` on the workspace returned by `Workspace.make`.
 

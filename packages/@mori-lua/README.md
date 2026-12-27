@@ -51,7 +51,7 @@ A list of records, such as `{ { region = "north", units = 120 }, ... }`, opens i
 
 `runtime.execute` evaluates scratch code against the document's values. Its assignments stay local, and when the contents of a table it reads by name differ afterwards, as after `table.insert(list, 3)`, the variable's revision advances and the results that read it become outdated.
 
-A composite host supplies a spool for cross-engine values. The cell form `local plan = mori.load("<handle>")` binds a fresh copy of a staged value, and the form `mori.export(plan)` captures its binding as JSON or, for a list of records, as an Arrow table. JSON `null` becomes `nil`, so it drops a field from a record. [Composite documents](../@mori-compose/README.md)
+A composite host supplies a spool for cross-engine values. The cell form `local plan = mori.load("<handle>")` binds a fresh copy of a staged value. The host reads a binding through `mori.value.read`, as JSON or, for a list of records, as an Arrow table. JSON `null` becomes `nil`, so it drops a field from a record. [Composite documents](../@mori-compose/README.md)
 
 Read a published variable with `GET /api/marimo/v1/extensions/mori.value/notebooks/{id}/value`, as for [@mori/js](../@mori-js/README.md#interrupting). Records are served as Arrow IPC and other values as JSON. A function or a table with a metatable has no JSON form, so reading it answers 406 with the reason.
 
