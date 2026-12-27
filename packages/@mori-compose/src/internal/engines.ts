@@ -49,6 +49,20 @@ export interface Remote {
 /** A launched engine host. */
 export type Connection = Embedded | Remote;
 
+/**
+ * Whether one of the launched hosts offers `operation`, so a composite document can for
+ * its cells. A host out of the composite's process is stock marimo, which offers nothing
+ * that mori adds.
+ */
+export const offers = (
+  engines: ReadonlyArray<{ readonly connection: Connection }>,
+  operation: string,
+): boolean =>
+  engines.some(
+    ({ connection }) =>
+      "host" in connection && connection.host.operations.includes(operation),
+  );
+
 /** How the coordinator writes an engine's import cells. */
 export type Forms = Declared.Forms;
 
@@ -78,8 +92,6 @@ export interface Engine {
   readonly forms: Forms;
   /** Whether its cells reach nothing but the names they read. */
   readonly contained: boolean;
-  /** The operations its host can offer, which say what it can do. */
-  readonly operations: ReadonlyArray<string>;
   /** Describes one cell's body for clients, as the engine's own host does. */
   readonly describe: (code: string) => Syntax.Description;
   /** What an agent needs to know about this engine's cells, published as `mori.guide`. */
@@ -136,7 +148,6 @@ export const embed = (
       guide: Declared.cellGuide(declaration),
       forms: implementation.forms,
       contained: declaration.contained === true,
-      operations: implementation.operations,
       describe: implementation.describe,
       launch: ({ root, directory, spool }) =>
         Effect.gen(function* () {
@@ -197,7 +208,5 @@ export const python = (
   launch: (context) => Marimo.engine({ ...context, ...options }),
   forms: Python.forms,
   contained: false,
-  // Stock marimo serves what the core defines and nothing that mori adds.
-  operations: Host.operations.filter((operation) => !operation.startsWith("mori.")),
   describe: MarimoSyntax.describe,
 });

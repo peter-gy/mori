@@ -390,27 +390,28 @@ export interface Opened<C extends Cell, S extends Session<C> = Session<C>> {
   readonly launch: (
     context: Launch<C>,
   ) => Effect.Effect<S, Backend.BackendError, Scope.Scope>;
-  /**
-   * Writes the selected rows of a {@link Retained.Kept} table as a Parquet file at
-   * `destination`. With it, notebooks offer `mori.relation.export`.
-   */
-  readonly exportTable?:
-    | ((
-        relation: Relations.Descriptor,
-        selection: Relations.ExportSelection,
-        destination: string,
-      ) => Effect.Effect<void, Backend.BackendError>)
-    | undefined;
+}
+
+/** What a client exports of a table that the engine keeps. */
+export interface Exported {
+  readonly relation: Relations.Descriptor;
+  readonly selection: Relations.ExportSelection;
+  /** The path of the file to write. */
+  readonly destination: string;
 }
 
 /**
  * What a language particular to an engine brings to {@link implement}.
  *
  * {@link Spec.assign}, {@link Spec.trials}, {@link Spec.solve} and
- * {@link Opened.exportTable} are abilities. Clients see an ability once its function is
+ * {@link Spec.exportTable} are abilities. Clients see an ability once its function is
  * there, so no engine offers one that it lacks.
  */
-export interface Spec<C extends Cell, S extends Session<C> = Session<C>> {
+export interface Spec<
+  C extends Cell,
+  S extends Session<C> = Session<C>,
+  O extends Opened<C, S> = Opened<C, S>,
+> {
   /**
    * The kinds of document file, such as `CellFile.make("//")` for files whose `// @cell`
    * lines mark the cells. A new document takes the first.
@@ -422,9 +423,7 @@ export interface Spec<C extends Cell, S extends Session<C> = Session<C>> {
    * Opens one document. What it acquires lives until the host lets go of the document, so
    * it can hold what a runtime leaves behind for the next one.
    */
-  readonly open: (
-    place: Place,
-  ) => Effect.Effect<Opened<C, S>, Backend.BackendError, Scope.Scope>;
+  readonly open: (place: Place) => Effect.Effect<O, Backend.BackendError, Scope.Scope>;
   /**
    * Describes one cell's code for clients. Defaults to the engine's language with no
    * parameters. Whether the cell is manual follows from {@link Spec.parse}.
@@ -461,6 +460,13 @@ export interface Spec<C extends Cell, S extends Session<C> = Session<C>> {
     | ((session: S, question: Question) => Effect.Effect<Solved | null>)
     | undefined;
   /**
+   * Writes the selected rows of a {@link Retained.Kept} table of an opened document as a
+   * Parquet file. With it, notebooks offer `mori.relation.export`.
+   */
+  readonly exportTable?:
+    | ((opened: O, table: Exported) => Effect.Effect<void, Backend.BackendError>)
+    | undefined;
+  /**
    * How a composite host writes the engine's import cells, which {@link Spec.parse} reads
    * back as the cell's `form`.
    */
@@ -473,19 +479,6 @@ export interface Spec<C extends Cell, S extends Session<C> = Session<C>> {
   readonly examples?: URL | undefined;
   readonly requires?: Engine.Requirement | undefined;
 }
-
-/** The operations an engine built by {@link implement} offers, from what `spec` can do. */
-const operationsOf = <C extends Cell, S extends Session<C>>(spec: Spec<C, S>) => {
-  const absent = new Set<string>([
-    "notebook.open",
-    "input.reply",
-    ...(spec.assign === undefined ? ["mori.binding.commit"] : []),
-    ...(spec.trials === undefined ? ["mori.cell.try"] : []),
-    ...(spec.solve === undefined ? ["mori.result.solve"] : []),
-  ]);
-
-  return Host.operations.filter((operation) => !absent.has(operation));
-};
 
 /** The range of a one-based line of `code`, from its first non-blank character. */
 export function lineRange(code: string, line: number | null): Graph.Range | null {
@@ -514,9 +507,9 @@ export interface Run {
 }
 
 /** What an engine's documents share: how a cell reads, which its code alone decides. */
-const settle = <C extends Cell, S extends Session<C>>(
+const settle = <C extends Cell, S extends Session<C>, O extends Opened<C, S>>(
   engine: Engine.Engine,
-  spec: Spec<C, S>,
+  spec: Spec<C, S, O>,
 ) => {
   const parse = Memo.byText(spec.parse);
   /** A cell's reading, or undefined for one that does not parse, which its analysis reports. */
@@ -546,18 +539,18 @@ const settle = <C extends Cell, S extends Session<C>>(
 };
 
 /** Builds the backend of one document of `engine`, as {@link implement}'s host does. */
-export function backend<C extends Cell, S extends Session<C>>(
+export function backend<C extends Cell, S extends Session<C>, O extends Opened<C, S>>(
   engine: Engine.Engine,
-  spec: Spec<C, S>,
+  spec: Spec<C, S, O>,
   run: Run,
 ): Backend.Make {
   return backendOf(engine, spec, settle(engine, spec), run);
 }
 
-function backendOf<C extends Cell, S extends Session<C>>(
+function backendOf<C extends Cell, S extends Session<C>, O extends Opened<C, S>>(
   engine: Engine.Engine,
-  spec: Spec<C, S>,
-  { parse, fingerprint, describe }: ReturnType<typeof settle<C, S>>,
+  spec: Spec<C, S, O>,
+  { parse, fingerprint, describe }: ReturnType<typeof settle<C, S, O>>,
   run: Run,
 ): Backend.Make {
   const place = run.place ?? {
@@ -578,9 +571,7 @@ function backendOf<C extends Cell, S extends Session<C>>(
     },
     open: spec.open(place),
     fingerprint,
-    assign: spec.assign,
-    trials: spec.trials,
-    solve: spec.solve,
+    abilities: spec,
     onCellChange: run.onCellChange,
     spool: run.spool,
     save: run.save,
@@ -595,18 +586,17 @@ const real = (path: string) =>
   });
 
 /** Builds the implementation of `engine` from what is particular to its language. */
-export function implement<C extends Cell, S extends Session<C>>(
+export function implement<C extends Cell, S extends Session<C>, O extends Opened<C, S>>(
   engine: Engine.Engine,
-  spec: Spec<C, S>,
+  spec: Spec<C, S, O>,
 ): Engine.Implementation {
   const settled = settle(engine, spec);
   const { readingOf, fingerprint, describe } = settled;
-  const operations = operationsOf(spec);
 
   const make = Effect.fnUntraced(function* (options: Engine.Options) {
     const guide = Engine.hostGuide(engine);
     const host = yield* Host.make({
-      operations,
+      operations: Host.operationsOf(Runtime.commandsOf(spec)),
       guides: guide ? [guide] : [],
     });
     const root = yield* real(options.root);
@@ -648,7 +638,6 @@ export function implement<C extends Cell, S extends Session<C>>(
         return reading === undefined ? [] : Graph.livesOf(reading);
       },
     },
-    operations,
     examples: spec.examples && FileHost.copy(spec.examples),
     requires: spec.requires,
   };

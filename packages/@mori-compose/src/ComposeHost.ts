@@ -93,14 +93,6 @@ export interface Options {
   readonly state?: string | undefined;
 }
 
-/** The operations a composite host offers. */
-export const operations = [
-  ...Host.operations.filter(
-    (operation) => operation !== "runtime.execute" && operation !== "notebook.open",
-  ),
-  "mori.sql.selection",
-];
-
 const internal = (cause: unknown) =>
   new Protocol.Problems.InternalProblem({
     detail: Predicate.isError(cause) ? cause.message : String(cause),
@@ -234,7 +226,10 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     ),
   );
   const host = yield* Host.make({
-    operations,
+    operations: [
+      ...Host.operationsOf(Coordinator.commandsOf(engines)),
+      "mori.sql.selection",
+    ],
     features: [Features.sql],
     guides: [Guides.guide(running), ...running.map((engine) => engine.guide)],
   });

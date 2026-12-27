@@ -48,7 +48,7 @@ export const isFault = (error: unknown): error is Fault =>
 export interface Engine {
   /**
    * The operations that need an optional command of the backend, each with whether the
-   * backend has it. This is the one place that ties the two together.
+   * backend has it.
    */
   readonly serves: Readonly<Record<string, boolean>>;
   readonly queryRelation?:
@@ -291,16 +291,7 @@ export const make = (
     const services = backend.services ?? Services.empty();
 
     return {
-      serves: {
-        "runtime.execute": execute !== undefined,
-        "input.reply": replyInput !== undefined,
-        "mori.binding.commit": commitBinding !== undefined,
-        "mori.cell.try": rehearse !== undefined,
-        "mori.result.solve": solve !== undefined,
-        "mori.relation.export": exportRelation !== undefined,
-        "mori.relation.query": queryRelation !== undefined,
-        "mori.value.read": readValue !== undefined,
-      },
+      serves: Backend.serves(Backend.commandsOf(backend)),
       syntax: backend.syntax,
       services,
       use: <I, S, A, E>(

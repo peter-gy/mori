@@ -665,3 +665,40 @@ export interface Context {
 export type Make = (
   context: Context,
 ) => Effect.Effect<Backend<unknown>, BackendError, Scope.Scope>;
+
+/**
+ * The operations that need an optional command of the backend, each with that command.
+ *
+ * This is the one place that ties the two together, for what a host offers and for what
+ * its notebooks list.
+ */
+const commands = {
+  "runtime.execute": "execute",
+  "input.reply": "replyInput",
+  "mori.relation.query": "queryRelation",
+  "mori.relation.export": "exportRelation",
+  "mori.binding.commit": "commitBinding",
+  "mori.cell.try": "rehearse",
+  "mori.result.solve": "solve",
+  "mori.value.read": "readValue",
+} as const satisfies Readonly<Record<string, keyof Backend>>;
+
+/** An optional command of a backend that an operation needs. */
+export type Command = (typeof commands)[keyof typeof commands];
+
+/** The optional commands that a backend has. */
+export const commandsOf = (
+  backend: Pick<Backend<never>, Command>,
+): ReadonlyArray<Command> =>
+  Object.values(commands).filter((name) => backend[name] !== undefined);
+
+/** Whether a backend with the commands in `has` serves each operation that needs one. */
+export const serves = (
+  has: ReadonlyArray<Command>,
+): Readonly<Record<string, boolean>> =>
+  Object.fromEntries(
+    Object.entries(commands).map(([operation, name]) => [
+      operation,
+      has.includes(name),
+    ]),
+  );

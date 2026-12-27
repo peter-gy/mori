@@ -94,8 +94,42 @@ interface Runtime<C extends Cells.Cell, S extends Cells.Session<C>> {
   trial: Trial | null;
 }
 
+/** The functions of a spec that not every engine has. */
+type Abilities<
+  C extends Cells.Cell,
+  S extends Cells.Session<C>,
+  O extends Cells.Opened<C, S>,
+> = Pick<Cells.Spec<C, S, O>, "assign" | "trials" | "solve" | "exportTable">;
+
+/**
+ * The optional commands that the backends of an engine have, from its spec, which a host
+ * knows before a document opens. {@link make} builds a backend with these.
+ */
+export const commandsOf = <
+  C extends Cells.Cell,
+  S extends Cells.Session<C>,
+  O extends Cells.Opened<C, S>,
+>({
+  assign,
+  trials,
+  solve,
+  exportTable,
+}: Abilities<C, S, O>): ReadonlyArray<Backend.Command> => [
+  "execute",
+  "queryRelation",
+  "readValue",
+  ...(assign === undefined ? [] : (["commitBinding"] as const)),
+  ...(trials === undefined ? [] : (["rehearse"] as const)),
+  ...(solve === undefined ? [] : (["solve"] as const)),
+  ...(exportTable === undefined ? [] : (["exportRelation"] as const)),
+];
+
 /** What one document's backend needs from its engine and host. */
-export interface Options<C extends Cells.Cell, S extends Cells.Session<C>> {
+export interface Options<
+  C extends Cells.Cell,
+  S extends Cells.Session<C>,
+  O extends Cells.Opened<C, S> = Cells.Opened<C, S>,
+> {
   readonly kind: string;
   readonly syntax: {
     readonly language: string;
@@ -104,11 +138,9 @@ export interface Options<C extends Cells.Cell, S extends Cells.Session<C>> {
   readonly parse: (code: string) => C;
   readonly graph: Omit<Graph.Options, "spool">;
   /** Opens the document, whose readings and runtimes it answers. */
-  readonly open: Effect.Effect<Cells.Opened<C, S>, Backend.BackendError, Scope.Scope>;
+  readonly open: Effect.Effect<O, Backend.BackendError, Scope.Scope>;
   readonly fingerprint: (code: string) => string;
-  readonly assign?: Cells.Spec<C, S>["assign"];
-  readonly trials?: Cells.Spec<C, S>["trials"];
-  readonly solve?: Cells.Spec<C, S>["solve"];
+  readonly abilities: Abilities<C, S, O>;
   readonly onCellChange: "autorun" | "lazy";
   readonly save?: Backend.Backend["save"];
   /** Where imports reach values another engine owns. */
@@ -139,11 +171,16 @@ const refused = (message: string): Cells.Result => ({
 });
 
 /** Builds the backend of one document. */
-export const make = <C extends Cells.Cell, S extends Cells.Session<C>>(
-  options: Options<C, S>,
+export const make = <
+  C extends Cells.Cell,
+  S extends Cells.Session<C>,
+  O extends Cells.Opened<C, S>,
+>(
+  options: Options<C, S, O>,
 ): Backend.Make =>
   Effect.fnUntraced(function* (ctx) {
     const scope = yield* Scope.Scope;
+    const { abilities } = options;
     const opened = yield* options.open;
     const report = (event: Backend.Event) => Effect.runSync(ctx.report(event));
     /** The last readings that `refine` gave, each with the code it is of. */
@@ -229,7 +266,7 @@ export const make = <C extends Cells.Cell, S extends Cells.Session<C>>(
     let current: Runtime<C, S> | null = null;
     /** How the runtime tries cells, once its session is there and when it can. */
     const trialsOf = ({ session }: Runtime<C, S>) =>
-      session === null ? undefined : options.trials?.(session);
+      session === null ? undefined : abilities.trials?.(session);
     /** The token of the run accepted last. */
     let token = 0;
     /** The latest revision of the document that a run or an analysis came with. */
@@ -590,10 +627,10 @@ export const make = <C extends Cells.Cell, S extends Cells.Session<C>>(
       // The namespace changes before the revision does, so a cell that runs in between
       // can look outdated, and none looks current with the earlier value.
       yield* free(runtime);
-      if (runtime.session !== null && options.assign !== undefined) {
+      if (runtime.session !== null && abilities.assign !== undefined) {
         const text = JSON.stringify(value);
 
-        yield* options.assign(runtime.session, { name, text, cell });
+        yield* abilities.assign(runtime.session, { name, text, cell });
       }
 
       if (!runtime.results.update(name)) {
@@ -695,7 +732,7 @@ export const make = <C extends Cells.Cell, S extends Cells.Session<C>>(
                   output: Results.attach(result.output, {
                     parts: result.parts,
                     inputs:
-                      options.solve === undefined
+                      abilities.solve === undefined
                         ? []
                         : leading(runtime, graph, cell.id),
                   }),
@@ -1181,7 +1218,7 @@ export const make = <C extends Cells.Cell, S extends Cells.Session<C>>(
       }
       if (
         runtime === null ||
-        options.solve === undefined ||
+        abilities.solve === undefined ||
         !session ||
         only === undefined ||
         held === undefined ||
@@ -1205,7 +1242,7 @@ export const make = <C extends Cells.Cell, S extends Cells.Session<C>>(
         return refuse("outdated", "This result is out of date. Run its cell again");
       }
       asking = ++token;
-      const { solve: look } = options;
+      const { solve: look } = abilities;
       const wanted = {
         executionId: Ids.execution(),
         token: asking,
@@ -1482,13 +1519,16 @@ export const make = <C extends Cells.Cell, S extends Cells.Session<C>>(
     const backend: Backend.Backend = {
       queryRelation: tables.query,
       exportRelation:
-        opened.exportTable &&
+        abilities.exportTable &&
         ((executionId, revision, selection, destination) =>
           Effect.suspend(() => {
             const relation = tables.kept(executionId, revision);
 
-            return relation && opened.exportTable
-              ? Effect.as(opened.exportTable(relation, selection, destination), true)
+            return relation && abilities.exportTable
+              ? Effect.as(
+                  abilities.exportTable(opened, { relation, selection, destination }),
+                  true,
+                )
               : Effect.succeed(false);
           })),
       prepare: () => Effect.void,
@@ -1535,7 +1575,7 @@ export const make = <C extends Cells.Cell, S extends Cells.Session<C>>(
           );
         }),
       commitBinding:
-        options.assign &&
+        abilities.assign &&
         ((id, value) =>
           Effect.gen(function* () {
             const runtime = current;
@@ -1600,8 +1640,8 @@ export const make = <C extends Cells.Cell, S extends Cells.Session<C>>(
           ),
         ),
       runCells: (run) => accept(run.runId, (work) => runCells(run, work)),
-      rehearse: options.trials === undefined ? undefined : rehearse,
-      solve: options.solve
+      rehearse: abilities.trials && rehearse,
+      solve: abilities.solve
         ? (question) =>
             runner.whenIdle(
               // A question that is dropped ends in the worker before anything else runs.

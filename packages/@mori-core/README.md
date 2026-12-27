@@ -156,8 +156,9 @@ without a `stop`.
 Some commands are optional, and a notebook lists the operation that needs one only when
 its backend has it: `runtime.execute` with `execute`, `mori.value.read` with
 `readValue`, `mori.binding.commit` with `commitBinding`, `mori.cell.try` with `rehearse`, `mori.result.solve` with `solve`, `mori.relation.query` with
-`queryRelation`, and `mori.relation.export` with `exportRelation`. Pass `operations` to
-the host to leave one out for every notebook. Add `analyze` to publish each cell's definitions,
+`queryRelation`, and `mori.relation.export` with `exportRelation`. Give the host the same
+answer with `operations: Host.operationsOf(["execute", "queryRelation"])`, so that a
+client reads there what its notebooks can do. Add `analyze` to publish each cell's definitions,
 references, and parents, `syntax` to declare each cell's language, source
 parameters, and SQL span as `mori.syntax`, and `save` to write revisions to a store.
 

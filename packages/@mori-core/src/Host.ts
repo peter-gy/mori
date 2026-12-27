@@ -52,7 +52,7 @@ import type * as Guide from "@mori/protocol/Guide";
 import type * as Relations from "@mori/protocol/Relations";
 import type * as Results from "@mori/protocol/Results";
 import type * as Trials from "@mori/protocol/Trials";
-import type * as Backend from "./Backend.ts";
+import * as Backend from "./Backend.ts";
 import type * as Feature from "./Feature.ts";
 import * as Document from "./Document.ts";
 import * as Idempotency from "./Idempotency.ts";
@@ -96,6 +96,23 @@ export const operations = [
   "mori.result.solve",
   "mori.value.read",
 ] as const;
+
+/**
+ * The operations of a host whose backends have the commands in `has`. Its notebooks then
+ * list the same ones.
+ *
+ * It leaves out `notebook.open`, which shows a notebook in the host's own interface, for
+ * a host without one.
+ */
+export const operationsOf = (
+  has: ReadonlyArray<Backend.Command>,
+): ReadonlyArray<string> => {
+  const served = Backend.serves(has);
+
+  return operations.filter(
+    (operation) => operation !== "notebook.open" && served[operation] !== false,
+  );
+};
 
 /** Why a project's store did not create, remove, or move a notebook. */
 export type StoreProblem =

@@ -408,7 +408,8 @@ it.live("offers commits and exports only when the engine has a function for them
       {
         ...spec,
         assign: () => Effect.void,
-        open: () => Effect.succeed({ ...opened, exportTable: () => Effect.void }),
+        exportTable: () => Effect.void,
+        open: () => Effect.succeed(opened),
       },
       run,
     )(context);
