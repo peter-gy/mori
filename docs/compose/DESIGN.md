@@ -391,11 +391,6 @@ items, inputs, cells in `related` lists, and the execution named by `caused_by_i
 live as long as their owners, and an entry that a retained dependency or receipt still names
 stays until that reference goes.
 
-A **fork** is another composite notebook with its own document, runtime, projections, link
-watchers, and spool pins. It shares immutable blobs with its origin through independent pins.
-A fork has no path, so its relative locators resolve against its origin's project root, which
-the fork records when it is created.
-
 ### 2.8 The catalog
 
 The composite host serves one project per root directory, with `root` set to that directory.
@@ -464,8 +459,8 @@ keeps ordinary fences inert.
 **A federation of existing notebooks.** The composite could present the cells of existing
 notebooks as its own and add edges between them. Members stay shared, so another client can
 start a run in a member while a composite run is active, against "Hosts that offer execution
-MUST execute one run at a time". An edit across two members cannot apply atomically. A fork
-needs a fork of every member. The composite would report state held by kernels it does not
+MUST execute one run at a time". An edit across two members cannot apply atomically. A copy
+needs a copy of every member. The composite would report state held by kernels it does not
 own. A read-only federated view remains possible as a client.
 
 **Imports written inside engine code**, such as `segments = mori.ref(…)` in a user's marimo
