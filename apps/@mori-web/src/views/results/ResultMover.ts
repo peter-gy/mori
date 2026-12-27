@@ -124,6 +124,29 @@ const placeOf = ({ runtime_id, id }: Snapshot.Binding): Sent.Place => ({
 
 const nameOf = ({ label, id }: Snapshot.Binding) => label ?? id;
 
+/** What to tell of an answer about the input `label`, or null for nothing. */
+const saidOf = (
+  solved: Results.Solved,
+  label: string,
+  final: boolean,
+): string | null => {
+  switch (solved.kind) {
+    case "found":
+      return null;
+    case "closest":
+      // On the way a hand passes many results that an input can only come close to.
+      return final ? Results.say(solved, label) : null;
+    case "most":
+    case "least":
+    case "unrelated":
+      return Results.say(solved, label);
+    case "refused":
+      return solved.message;
+    case "stopped":
+      return final ? "Something else ran first. Try again" : null;
+  }
+};
+
 /** The input that moves: the one someone chose, or moved last, or the first. */
 const inputOf = (
   { target, bindings }: Props,
@@ -412,13 +435,12 @@ export const ResultMover = Mover.make({
           return model;
         }
         const value = "value" in solved ? solved.value : null;
-        // On the way a hand passes many results that an input can only come close to.
-        const said =
-          "message" in solved && (solved.kind !== "closest" || gesture.final)
-            ? solved.message
-            : solved.kind === "stopped" && gesture.final
-              ? "Something else ran first. Try again"
-              : null;
+        const moved = bindings.find(({ id }) => id === gesture.input);
+        const said = saidOf(
+          solved,
+          moved === undefined ? gesture.input : nameOf(moved),
+          gesture.final,
+        );
 
         const state = Moving.answered(gesture.state, question, value);
         const short =

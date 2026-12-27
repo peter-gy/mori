@@ -28,7 +28,6 @@ import * as Ids from "../Ids.ts";
 import * as Protocol from "../Protocol.ts";
 import * as Retained from "../Retained.ts";
 import * as Runner from "../Runner.ts";
-import * as Search from "../Search.ts";
 import type * as Transfer from "../Transfer.ts";
 
 /** The run an execution belongs to. */
@@ -1177,7 +1176,6 @@ export const make = <C extends Cells.Cell, S extends Cells.Session<C>>(
             kind: "unrelated",
             input: only,
             shown: solved.shown,
-            message: Search.say(solved, name, ""),
           } as const;
         case "refused":
           return refuse(
@@ -1202,7 +1200,6 @@ export const make = <C extends Cells.Cell, S extends Cells.Session<C>>(
                 kind: solved.kind,
                 shown: solved.shown,
                 ...found,
-                message: Search.say(solved, name, text),
               };
         }
       }

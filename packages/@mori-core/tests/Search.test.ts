@@ -1,5 +1,6 @@
 /** The search finds the nearest input for a result, and says when there is none. */
 import * as Vitest from "@effect/vitest";
+import * as Results from "@mori/protocol/Results";
 import * as Search from "../src/Search.ts";
 
 const continuous = { min: 0, max: 2000, step: 10, continuous: true } as const;
@@ -299,7 +300,7 @@ const relation = (next: () => number, max: number) => {
 
   return rounded;
 };
-/** Whether what {@link Search.say} says is so, given every result there is. */
+/** Whether what {@link Results.say} says is so, given every result there is. */
 const isTrue = (said: string, results: ReadonlyArray<number | null>, text: number) => {
   const all = results.flatMap((result) => result ?? []);
 
@@ -419,7 +420,10 @@ Vitest.it("says only what is so, over random relations", () => {
       }
     }
     const text = "result" in answer ? answer.result : (curve(from) ?? 0);
-    const said = Search.say(answer, "X", String(text));
+    const said = Results.say(
+      answer.kind === "unrelated" ? answer : { ...answer, text: String(text) },
+      "X",
+    );
 
     if (answer.shown === "proven") {
       Vitest.expect(

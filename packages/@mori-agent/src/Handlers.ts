@@ -16,6 +16,7 @@ import * as Trace from "@mori/core/Trace";
 import * as Canvas from "@mori/protocol/Canvas";
 import type * as Config from "@mori/protocol/Config";
 import * as Guide from "@mori/protocol/Guide";
+import * as Results from "@mori/protocol/Results";
 import type { NotebookOutput } from "@mori/protocol/Schemas";
 import type * as Sql from "@mori/protocol/Sql";
 import * as Values from "@mori/protocol/Values";
@@ -1921,13 +1922,24 @@ export const layer = Tools.toolkit.toLayer(
               const operations = yield* permit(Tools.jobOf(Tools.Source, source));
               const { cell, target, binding } = source;
 
+              const { bindings, cells } = opened.session.state;
+              const solved = yield* operations["mori.result.solve"]({
+                cell_id: cell,
+                etag: cells.get(cell)?.etag ?? "",
+                target,
+                ...(binding !== undefined && { input: binding }),
+              });
+
               return json(
-                yield* operations["mori.result.solve"]({
-                  cell_id: cell,
-                  etag: opened.session.state.cells.get(cell)?.etag ?? "",
-                  target,
-                  ...(binding !== undefined && { input: binding }),
-                }),
+                "shown" in solved
+                  ? {
+                      ...solved,
+                      message: Results.say(
+                        solved,
+                        bindings.get(solved.input)?.label ?? solved.input,
+                      ),
+                    }
+                  : solved,
               );
             }
             case "draft": {
