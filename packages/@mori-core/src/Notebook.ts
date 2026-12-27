@@ -1382,17 +1382,6 @@ export const make = Effect.fnUntraced(function* (options: Options) {
         return yield* apply(
           executions.finish(event.runId, event.outcome, event.message ?? null, now()),
         );
-      case "DocumentChanged": {
-        const previous = yield* Ref.get(document);
-
-        const applied = Document.replace(previous, {
-          cells: event.cells,
-          appConfig: event.appConfig,
-          saved: event.saved,
-        });
-
-        return yield* publishChanged(previous, applied, null);
-      }
     }
   });
 
@@ -1436,8 +1425,8 @@ export const make = Effect.fnUntraced(function* (options: Options) {
   });
 
   /**
-   * Applies one report. One the notebook cannot apply, as a document with two cells of
-   * one id, is logged and dropped, since the reports after it still count.
+   * Applies one report. One the notebook cannot apply, as one that lacks its record,
+   * is logged and dropped, since the reports after it still count.
    */
   const receive = (event: Backend.Event) =>
     observe(event).pipe(

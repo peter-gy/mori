@@ -1121,21 +1121,6 @@ group("documents", () => {
     }).pipe(Effect.scoped),
   );
 
-  it.live("adopts a document the store changed outside the host", () =>
-    Effect.gen(function* () {
-      const { host, instance, notebook } = yield* setup();
-      const stream = yield* open(host);
-      yield* stream.ready;
-      yield* instance.report(
-        Backend.Event.DocumentChanged({ cells: [cell("a", "let x = 9")], saved: true }),
-      );
-      const events = yield* stream.until((entry) => entry.event === "document");
-      expect(names(events)).toEqual(["cell", "cell.removed", "document"]);
-      const document = yield* notebook.document;
-      expect(document.savedEtag).toBe(document.etag);
-    }).pipe(Effect.scoped),
-  );
-
   it.live("saves to memory and checks If-Match against the document etag", () =>
     Effect.gen(function* () {
       const { host, notebook } = yield* setup();
