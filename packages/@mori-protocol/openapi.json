@@ -4609,9 +4609,6 @@
             "$ref": "#/components/schemas/MoriHostGuide"
           },
           {
-            "$ref": "#/components/schemas/MoriEngineGuide"
-          },
-          {
             "$ref": "#/components/schemas/MoriProjectGuide"
           }
         ],
@@ -4625,7 +4622,7 @@
             "enum": [
               "project"
             ],
-            "description": "Where the guide applies, from the broadest layer to the narrowest: `host`, `engine`, then `project`."
+            "description": "Whose notebooks the guide covers: those of the `host`, or those of one `project`."
           },
           "project_id": {
             "$ref": "#/components/schemas/ProjectId",
@@ -4659,58 +4656,6 @@
         ],
         "description": "Guidance for every notebook of one project."
       },
-      "MoriEngineGuide": {
-        "type": "object",
-        "properties": {
-          "layer": {
-            "type": "string",
-            "enum": [
-              "engine"
-            ],
-            "description": "Where the guide applies, from the broadest layer to the narrowest: `host`, `engine`, then `project`."
-          },
-          "languages": {
-            "anyOf": [
-              {
-                "type": "array",
-                "items": {
-                  "type": "string"
-                }
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "The cell languages the guide covers, as `mori.syntax` names them, or null for every notebook of the host."
-          },
-          "id": {
-            "type": "string",
-            "minLength": 1,
-            "description": "Stable within the host, such as `mori.sql` or `project:<project id>`. Publishing a guide again under its id replaces it."
-          },
-          "source": {
-            "type": "string",
-            "description": "Who wrote it, such as `@mori/sql` or `AGENTS.md`."
-          },
-          "title": {
-            "type": "string",
-            "description": "The section's title."
-          },
-          "body": {
-            "type": "string",
-            "description": "The guidance as Markdown."
-          }
-        },
-        "required": [
-          "layer",
-          "languages",
-          "id",
-          "source",
-          "title",
-          "body"
-        ],
-        "description": "Guidance for the cells one of the host's engines runs."
-      },
       "MoriHostGuide": {
         "type": "object",
         "properties": {
@@ -4719,7 +4664,7 @@
             "enum": [
               "host"
             ],
-            "description": "Where the guide applies, from the broadest layer to the narrowest: `host`, `engine`, then `project`."
+            "description": "Whose notebooks the guide covers: those of the `host`, or those of one `project`."
           },
           "languages": {
             "anyOf": [
@@ -4761,7 +4706,7 @@
           "title",
           "body"
         ],
-        "description": "Guidance for the notebooks of a whole host."
+        "description": "Guidance for the notebooks of a host, or for those with cells in some languages."
       },
       "MoriFileFormats": {
         "type": "object",

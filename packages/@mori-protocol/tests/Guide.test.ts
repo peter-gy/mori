@@ -12,29 +12,31 @@ const project = (id: string, projectId: string): Guide.Guide => ({
 describe("Guide.compose", () => {
   const guides: ReadonlyArray<Guide.Guide> = [
     project("project-a", "a"),
-    { ...text("engine-lua"), layer: "engine", languages: ["lua"] },
     { ...text("host"), layer: "host", languages: null },
-    { ...text("engine-sql"), layer: "engine", languages: ["sql"] },
+    { ...text("sql-cells"), layer: "host", languages: ["sql"] },
+    { ...text("lua-cells"), layer: "host", languages: ["lua"] },
+    { ...text("js-cells"), layer: "host", languages: ["javascript"] },
     project("project-b", "b"),
   ];
 
-  it("layers the host, matching engines, project, and notebook guides in order", () => {
+  it("puts the host's guides for the cells first, as published, then project and notebook", () => {
     const composed = Guide.compose({
       guides,
       projectId: "a",
-      languages: ["sql", "markdown"],
+      languages: ["javascript", "sql", "markdown"],
       notebook: "Use notebook_interact for in_person.",
     });
     expect(composed.sections.map((section) => section.title)).toEqual([
       "host",
-      "engine-sql",
+      "sql-cells",
+      "js-cells",
       "project-a",
       "This notebook",
     ]);
     expect(composed.text).toContain(
       "_From AGENTS.md_".replace("AGENTS.md", "project-a"),
     );
-    expect(composed.text.indexOf("engine-sql body")).toBeLessThan(
+    expect(composed.text.indexOf("sql-cells body")).toBeLessThan(
       composed.text.indexOf("Use notebook_interact"),
     );
   });

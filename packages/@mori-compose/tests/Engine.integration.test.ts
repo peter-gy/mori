@@ -215,6 +215,12 @@ it("runs sums cells in a composite document, hands values both ways, and rebuild
       const guide = live.guides.get("mori.compose");
       expect(guide?.body).toContain("`%%sums`");
       expect(guide?.body).not.toContain("`%%sql`");
+      // The guide for every notebook comes before the ones for the cells of an engine.
+      expect([...live.guides.values()].map(({ id, layer }) => [id, layer])).toEqual([
+        ["mori.compose", "host"],
+        ["mori.compose.sums", "host"],
+        ["mori.compose.js", "host"],
+      ]);
     } finally {
       catalog.close();
     }
