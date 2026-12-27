@@ -61,7 +61,7 @@ Every cell can use `md`, `html`, and `svg` template tags, which render as HTML a
 
 `runtime.execute` evaluates scratch code against the document's values. Its declarations and assignments stay local, so it binds nothing, and an assigned name starts from the document's value, so `a += 1` reads `a`. Scratch code shares the objects cells hold. When the contents of a value it reads by name differ afterwards, as after `list.push(1)`, the variable's revision advances and the results that read it become outdated. Changes cells make to the values they read, and changes made through closures or by background work, are not tracked.
 
-A composite host supplies a spool for cross-engine values. The cell form `const plan = await mori.load("<handle>");` binds a fresh copy of a staged value. The form `mori.export(plan);` captures its binding as JSON or, for an array of plain records, as an Arrow table. Both forms require a spool. [Composite documents](../@mori-compose/README.md)
+A composite host supplies a spool for cross-engine values. The cell form `const plan = await mori.load("<handle>");` binds a fresh copy of a staged value. The host reads a binding through `mori.value.read`, as JSON or, for an array of plain records, as an Arrow table. [Composite documents](../@mori-compose/README.md)
 
 Document code runs in the worker with the privileges of the user running the host, so serve only documents you trust.
 

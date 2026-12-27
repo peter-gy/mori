@@ -109,8 +109,8 @@ declaration without loading that code.
 
 An engine whose documents are files and whose cells share one namespace per runtime
 builds its host with `Cells.implement`, which takes the format of the files, how one
-cell reads, how a runtime evaluates it, and how a composite host writes its import and
-export cells. Core supplies the rest: `CellFile` is the format of files of marked cells,
+cell reads, how a runtime evaluates it, and how a composite host writes its import
+cells. Core supplies the rest: `CellFile` is the format of files of marked cells,
 `FileHost` serves a directory of them as a project, `Graph` joins the cells into the
 dependency graph, and the run loop plans and evaluates runs. `Worker` runs a session
 in a worker thread that a busy cell cannot keep from stopping.

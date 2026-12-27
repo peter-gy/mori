@@ -33,9 +33,9 @@ const tier = threshold > 400 ? "premium" : "standard";
 
 The composite evaluates each engine's cells in private **engine notebooks** on that engine's
 host: DuckDB through `@mori/sql`, JavaScript through `@mori/js`, and Python through a
-`marimo edit` process the composite owns. A value crosses engines as immutable bytes. A
-private **export cell** captures it in the same child run as the cell that produced it, and a
-private **bridge cell** materializes it in the consuming engine. Over the marimo host
+`marimo edit` process the composite owns. A value crosses engines as immutable bytes. The
+composite reads it from the engine that holds it once a cell of another engine needs it, and
+a private **bridge cell** materializes it in the consuming engine. Over the marimo host
 protocol, the composite's document, analysis, runs, executions, and variables are those of a
 single notebook, and a composite execution records in `depends_on` the revision it read,
 whichever engine bound it. Fields that play no part are left out of this excerpt.
@@ -68,15 +68,15 @@ and transfers.
 
 ## Decisions
 
-| Question                             | Decision                                                                                                                                                                                                                       | Section                                                   |
-| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------- |
-| What a composite notebook is         | A notebook with its own document, whose cells name an engine on their first line, plus link cells that import variables from other notebooks                                                                                   | [2](#2-the-composite-model)                               |
-| How cells reach other hosts          | Engine cells delegate to private engine notebooks. Link cells sample variables of granted source notebooks                                                                                                                     | [2.4](#24-engines-and-projections), [2.5](#25-link-cells) |
-| How the coordinator controls engines | Direct calls on the embedded hosts' services, with admission, cancellation, interrupt, and stop ordered under one lock and records applied in log order. The private marimo is a process generation that any ambiguity retires | [3.6](#36-cancel-interrupt-stop-and-restart)              |
-| Identity                             | Public ids minted by the composite. File path and variable name for anything durable, resolved per host session                                                                                                                | [2.7](#27-identity-and-addressing)                        |
-| Runs and freshness                   | A run plans against its accepted document and the matching analysis, executes as engine segments in a run-owned scope, and stamps `depends_on` with composite revisions                                                        | [3](#3-execution-and-freshness)                           |
-| Data plane                           | Export cells capture values inside the managed evaluation into a spool the composite process owns. Bridges materialize a fresh copy whenever the revision an engine reads changes. Links sample their sources                  | [4](#4-the-data-plane)                                    |
-| Protocol surface                     | The stable protocol unchanged. `mori.value` and `mori.composite` are mori extensions, needed from slice 3                                                                                                                      | [5](#5-protocol-surface)                                  |
+| Question                             | Decision                                                                                                                                                                                                                                           | Section                                                   |
+| ------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------- |
+| What a composite notebook is         | A notebook with its own document, whose cells name an engine on their first line, plus link cells that import variables from other notebooks                                                                                                       | [2](#2-the-composite-model)                               |
+| How cells reach other hosts          | Engine cells delegate to private engine notebooks. Link cells sample variables of granted source notebooks                                                                                                                                         | [2.4](#24-engines-and-projections), [2.5](#25-link-cells) |
+| How the coordinator controls engines | Direct calls on the embedded hosts' services, with admission, cancellation, interrupt, and stop ordered under one lock and records applied in log order. The private marimo is a process generation that any ambiguity retires                     | [3.6](#36-cancel-interrupt-stop-and-restart)              |
+| Identity                             | Public ids minted by the composite. File path and variable name for anything durable, resolved per host session                                                                                                                                    | [2.7](#27-identity-and-addressing)                        |
+| Runs and freshness                   | A run plans against its accepted document and the matching analysis, executes as engine segments in a run-owned scope, and stamps `depends_on` with composite revisions                                                                            | [3](#3-execution-and-freshness)                           |
+| Data plane                           | The coordinator reads a value from the engine that holds it, at the revision its reader needs, into a spool the composite process owns. Bridges materialize a fresh copy whenever the revision an engine reads changes. Links sample their sources | [4](#4-the-data-plane)                                    |
+| Protocol surface                     | The stable protocol unchanged. `mori.value` and `mori.composite` are mori extensions, needed from slice 3                                                                                                                                          | [5](#5-protocol-surface)                                  |
 
 ## 1. Principles
 
@@ -132,7 +132,7 @@ words it shares with the rest of mori.
   **execution projection** per engine.
 - **Foreign name**: a name a cell of another engine or a link defines.
 - **Bridge cell**: a private cell that defines one foreign name from an immutable blob.
-- **Export cell**: a private cell that captures one name's value into an immutable blob.
+- **Capture**: the blob that holds what a name's value was at one revision.
 - **Spool**: the directory of immutable blobs one composite host process owns.
 - **Link cell**: a cell that starts with `%%link <locator>` and binds local names to sampled
   values of a source notebook.
@@ -196,10 +196,10 @@ kind    = "sql" | "js" | "lua" | "python" | "link" | "md"
    so the text identifies the computation.
 7. Ranges an engine reports are relative to the body. The composite adds one line to every
    range of a cell that has a marker.
-8. A body that is exactly an engine's import or export form ([4.1](#41-export-and-bridge-cells))
-   is an error diagnostic with `kind: "private-form"`, and the cell fails without running.
-   The coordinator owns those forms in its projections, so a user cell cannot stand in for a
-   bridge or capture a value outside a plan.
+8. A body that is exactly an engine's import form ([4.1](#41-reads-and-bridge-cells)) is an
+   error diagnostic with `kind: "private-form"`, and the cell fails without running.
+   The coordinator owns that form in its projections, so a user cell cannot stand in for a
+   bridge.
 
 The marker is the whole first line, so `%%sql` followed by a newline and nothing else is an
 empty SQL cell, and a first line that does not start with `%%` makes the whole code a Python
@@ -241,7 +241,7 @@ first use and removed with the composite notebook.
   revision at a time, and reads its `analysis` records. It never starts a runtime.
 - The **execution projection** holds one **projection generation** at a time: every cell of
   that engine at one accepted document, with configs and order, plus a bridge for every
-  foreign name those cells read and the export cells one child run needs. Only the run
+  foreign name those cells read. Only the run
   orchestration writes it, one generation per child run, and it stays fixed from the edit
   through the child run's completion.
 
@@ -251,8 +251,7 @@ takes the etags the edit's answer returns. A `412 precondition-failed` means ano
 changed the projection, and fails the segment's cells with the engine's message.
 
 Private cell ids are minted independently of public ids and mapped both ways
-([2.7](#27-identity-and-addressing)), so no public cell id can collide with a bridge or an
-export cell.
+([2.7](#27-identity-and-addressing)), so no public cell id can collide with a bridge.
 
 A private marimo is a second process running as the same OS user. Its host record stays out
 of shared discovery, which hides it from clients. It isolates nothing from other code that
@@ -421,7 +420,7 @@ composite notebook's `operations` are `notebook.edit`, `notebook.save`, `noteboo
 `mori.value.read`. The host's own list omits `runtime.execute` and `notebook.open`, so both
 answer `501` everywhere. `input.reply` stays offered with no pending input in slice 1, so a
 reply names an unknown input and answers `404`. `runtime.execute` stays unadvertised, because stock marimo's scratch context
-describes the child projection, exposes bridge and export cells, and can edit and run the
+describes the child projection, exposes bridge cells, and can edit and run the
 projection behind the coordinator (`get_context().run_cell` in `marimo/_code_mode/_context.py`).
 
 ### 2.9 The document file
@@ -575,14 +574,14 @@ leave its result current, as the protocol's freshness, which compares code finge
 does. Two more rules close the plan, so that every value a consumer
 reads exists as bytes and no child needs work the plan left out:
 
-- **Captures.** A foreign input is usable only when a verified capture of exactly the
-  revision the consumer reads is pinned ([4.3](#43-the-spool)). When a planned cell reads a
-  foreign name whose producer is current but has no capture of its current revision,
-  because no cell of another engine read it when it ran or its export failed, the producer
-  joins the plan as if it were stale. Its segment runs it with its export, binding a new
-  public revision that the consumer reads. Running the producer again is ordinary reactive
-  execution, as an engine runs a stale ancestor, side effects included. A producer that
-  cannot run, because it is disabled, fails, or its engine is unavailable, makes the
+- **Values that are gone.** A cell of another engine reads a value from the engine that
+  holds it, at the revision its name holds, so a reader that somebody adds leaves the
+  producer as it ran. A producer whose result is current joins the plan when that revision is
+  gone: the spool lost the bytes that earlier readers got ([4.3](#43-the-spool)), and
+  another read of a view that evaluates again could give others. Its segment then binds a
+  new public revision that the consumer reads. Running the producer again is ordinary
+  reactive execution, as an engine runs a stale ancestor, side effects included. A producer
+  that cannot run, because it is disabled, fails, or its engine is unavailable, makes the
   consumer skip as any upstream cause does.
 - **Fresh bridges.** A bridge runs again in a child run whose planned cells read it when the
   engine does not hold the revision it reads, or when the plan runs the name's producer. In
@@ -600,6 +599,10 @@ stretch of the plan with one engine, and a cell that reads from a segment the st
 wait for yet begins another one. `%%md` cells form local steps the coordinator
 renders itself, and from slice 3 link cells form segments of their own.
 
+Before any step begins, the coordinator reads each value that a planned cell needs from an
+engine whose cell the plan leaves out ([4.1](#41-reads-and-bridge-cells)). The engines are at
+rest then, so no cell changes the value under the read.
+
 Steps that nothing orders go on side by side. A step waits for every earlier one of its
 engine and for every one with a cell it reads from. Two cells can also share something that no
 name tells: a file that Python writes and R reads, a service that a `%%hurl` POST changes, or a
@@ -615,40 +618,39 @@ child receives it, and its readers skip. For each engine segment it then:
 
 1. Checks the run's cancellation fence ([3.6](#36-cancel-interrupt-stop-and-restart)).
 2. Starts the engine's child runtime if this composite runtime has none yet.
-3. Resolves each foreign name the segment's cells read to the pinned capture of the revision
-   the name holds now: one an earlier segment just installed, or one an earlier run captured
-   for the same revision. The plan's capture rule guarantees one exists.
-4. Writes a projection generation for `D`: every cell of the engine at `D`, a bridge for every
-   foreign name those cells read, staged with its capture's handle when the name has one and
-   unstaged otherwise, and one export cell per name the segment's cells bind that any cell of
-   another engine reads.
+3. Resolves each foreign name the segment's cells read to the capture of the revision the
+   name holds now. A name that a client committed a value to since the run read it resolves to
+   the newest capture there is, and the cell shows outdated until its next run. A cell whose
+   value could not be read starts and fails with `transfer` and the reason.
+4. Writes a projection generation for `D`: every cell of the engine at `D` and a bridge for
+   every foreign name those cells read, staged with its capture's handle when the name has
+   one and unstaged otherwise.
 5. Admits the attempt in one step under the coordinator's lock, which checks the fence,
    stages the segment's handles, and asks the child to admit `runtime.run` with the
-   segment's bridges whose engine does not hold their revision yet, then its cells, then
-   its export cells, each with the etag the
-   generation's edit returned for it. The child answers with its run, or refuses it, and a
+   segment's bridges whose engine does not hold their revision yet, then its cells, each
+   with the etag the generation's edit returned for it. The child answers with its run, or refuses it, and a
    refusal fails the segment's cells with the child's message.
-6. Mirrors the child run's events, verifies each export receipt, and installs its blob for
-   the revision the export read.
-7. Unstages the attempt's handles, removes its unadopted temporary files, and starts the next
-   step once the child run has completed.
+6. Mirrors the child run's events, and unstages the attempt's handles once it has completed.
+7. Reads the values its engine now holds that later cells of other engines need, and then
+   lets go of the steps that wait for this one. The engine's own next step is among them, so
+   no later cell changes a value in place before it is read.
 
 Every execution a child run produces runs the code of generation `D`, so mirroring it under
 `D`'s fingerprints is truthful, including an ancestor the child discovers and runs on its
 own. Such an evaluation receives a public execution of its own in the same run
 ([3.3](#33-ids-and-translation)).
 
-A capture belongs to the revision its export execution read: the coordinator translates the
-child revision in the export's `depends_on` into the composite revision, rather than assuming
-the revision the plan expected. So the bytes come from the receipt and the revision from the
-engine's own record, and a capture is never filed under a revision it does not hold.
+A capture belongs to the revision the read named. The coordinator translates the composite
+revision into the engine's own, and the engine answers only while the name holds it. When a
+commit moved the value first, the coordinator applies the engine's records and reads the
+revision the name holds now.
 
 The demo's edit to `threshold` produces three child runs.
 
 ```text
 composite run, origin cells [threshold]
-  segment 1  sql      run [threshold, segments, export threshold, export segments]
-  segment 2  python   run [bridge segments, plan, export plan]
+  segment 1  sql      run [threshold, segments]                      then read threshold, segments
+  segment 2  python   run [bridge segments, plan]                    then read plan
   segment 3  js       run [bridge plan, bridge threshold, customers, margin, trend, summary]
 ```
 
@@ -678,7 +680,7 @@ child records:
 | ---------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
 | execution of a projected cell in a child run                                                               | the planned public execution of that cell in the composite run                                                                                    |
 | execution of a projected cell the plan left out, or a second one in the same child run                     | a new public execution in the same composite run, published with an added `Planned`, which retires the cell's previous one                        |
-| execution of a bridge or export cell                                                                       | none. The coordinator keeps the bridge's staged revision and the export's capture                                                                 |
+| execution of a bridge cell                                                                                 | none. The coordinator keeps the bridge's staged revision                                                                                          |
 | variable revision `{e, u}`, `e` mirrored as `x`                                                            | `{x, u}`                                                                                                                                          |
 | variable revision `{e0, u}` carried forward from an earlier execution `e0`                                 | `{x0, u}`, the translation of `e0`, through the new `VariableBound.revision`                                                                      |
 | `depends_on` entry `{b, u}`, `b` a bridge execution                                                        | the composite revision whose blob `b` materialized                                                                                                |
@@ -696,7 +698,7 @@ Child ids are unique only within their child, so the coordinator keeps each chil
 executions, items, and variables apart, within one composite runtime. An entry leaves when
 the child retires its record, when core forgets the public run, or with the composite
 runtime, and the item mappings of an execution leave with it. A cell's own entries leave
-when the cell leaves the document. Private cell, bridge, and export ids encode what they
+when the cell leaves the document. Private cell and bridge ids encode what they
 stand for, a prefix and the hex of the public id or the name, so they need no table.
 
 A child variable record names its binding's execution and revision. The coordinator brings
@@ -847,8 +849,8 @@ from the child's answers and records alone.
 coordinator's lock. The step checks the run's fence and that the composite runtime is live,
 stages the segment's handles, and calls `runtime.run` on the child, which answers with the
 child run or refuses it. Cancelling, interrupting, and stopping fence the run and then take
-the same lock. The fence makes an admission or an adoption that waits for the spool let go of
-the lock. Once a cancellation holds the lock, an attempt was admitted and its child run is
+the same lock. The fence makes an admission that waits for the spool let go of the lock, and it
+ends a read that the run waits for, which holds no lock. Once a cancellation holds the lock, an attempt was admitted and its child run is
 known, or the fence came first and nothing was admitted.
 
 | From       | Event                                                                                                      | To         | Effect                                                                                                                                             |
@@ -1014,12 +1016,19 @@ steps.
 Outcomes are the ones children report. Acceptance of a cancel or interrupt marks nothing
 cancelled on its own.
 
-The fence also stops transfer publication: after it, no handle is staged and no bridge is
-written. A capture that verifies after the fence is still installed, because it describes the
-revision a producer execution already bound, not work of the cancelled run. Private
-verification can fail a public execution only while it has not completed. A capture that
-fails verification after its producer completed leaves that revision without a capture, and
-the next consumer's plan runs the producer again.
+The fence also ends the read of a value: after it, no handle is staged and no bridge is
+written. A value that the engine handed over before the fence is still kept, because it
+describes a revision a producer execution already bound, not work of the cancelled run.
+
+A read can hold its engine as long as the code behind the value takes, as a JavaScript getter
+that never returns, or as a large table takes to write down. A cancelled run leaves it, and so
+does a client that goes away. The read goes on, because the runtime belongs to others too. It
+gives way once somebody needs the engine, by running a cell or interrupting it, and then has
+as long to end as a cell that was asked to stop. A worker that is still at it is terminated.
+JavaScript and Lua lose their values with the worker, so the composite runtime ends and says
+that reading a value did not end. The C++ worker saves its values before a read, so another
+one goes on with them and evaluates the cell that waited. `WorkerStop.tla.ts` checks that a
+client that leaves takes the worker from nobody.
 
 ### 3.7 Records and faults
 
@@ -1056,8 +1065,8 @@ protocol, and ends the composite runtime with the engine named.
 | A child is slow                                                  | the composite run stays `running`, and cancel and interrupt reach the child                                                                                                                                                                                                    |
 | A source host exits                                              | its links go `disconnected`, samples stay, dependents keep their freshness                                                                                                                                                                                                     |
 | A source host restarts                                           | links resolve again by path and report `replaced` when the document differs. A new sample commits as usual                                                                                                                                                                     |
-| A staged blob is missing or damaged when a bridge runs           | the spool drops it, the reading execution fails with `kind: "transfer"`, and the next reader's plan runs the producer again                                                                                                                                                    |
-| A client reads a value whose blob is missing or damaged          | the spool drops it, the engine that still holds the value answers, and the next run that needs it captures it again                                                                                                                                                            |
+| A staged blob is missing or damaged when a bridge runs           | the spool drops it, the reading execution fails with `kind: "transfer"`, and the next reader\'s plan runs the producer again, since the bytes of that revision are gone                                                                                                        |
+| A client reads a value whose blob is missing or damaged          | the spool drops it, and the engine that still holds the value answers with a sample                                                                                                                                                                                            |
 | A value exceeds a limit                                          | the producer refuses it, and the reading execution fails with `kind: "transfer"` naming the size and limit                                                                                                                                                                     |
 
 Public attachments survive composite runtime replacement. A follower of an embedded child is
@@ -1105,8 +1114,11 @@ computing `z = x + 10`, and `y = back * 2` in `a` reading `z` back form the chai
 
 The composite guarantees:
 
-- Every value that crosses engines is an immutable blob, captured by an export cell in the
-  producer's child run or committed as a link sample, and identified by its digest.
+- Every value that crosses engines is an immutable blob, read from the engine that holds it
+  or committed as a link sample, and identified by its digest.
+- Every cell that reads one revision from another engine gets the same bytes.
+- A cell runs again for a reader in another engine only when its result is outdated or the
+  bytes of its value are gone.
 - A bridge materializes a fresh copy of its blob in every child run that reads it.
 - `depends_on` records the composite revisions each execution read, so freshness derived
   from the composite stream is exact as far as each engine's revisions describe its values.
@@ -1116,9 +1128,10 @@ The composite guarantees:
 The composite does not guarantee:
 
 - Freshness for mutation without a new binding. A cell that appends to a list another cell
-  bound changes the value without a revision in marimo and in `@mori/js`, and an export that
-  runs after such a cell captures the mutated value. Every engine leaves this mutation outside
-  its own freshness, and the composite inherits that boundary.
+  bound changes the value without a revision in marimo and in `@mori/js`. The first reader in
+  another engine gets what a new cell of the producer's engine would see then, and every
+  later reader of that revision gets the same bytes. Every engine leaves this mutation
+  outside its own freshness, and the composite inherits that boundary.
 - A consistent cut across sources, or delivery of every intermediate source revision.
 - That a source result is current. `mori.links` reports it.
 - Atomicity across engines. A run that fails in its third segment keeps the results of the
@@ -1192,142 +1205,71 @@ lock, so cancellation could not reach the run it needs to stop.
 
 ## 4. The data plane
 
-### 4.1 Export and bridge cells
+### 4.1 Reads and bridge cells
 
-An **export cell** is a private cell that reads exactly one name and produces one output, a
-**receipt**: `application/json` media whose JSON is
+The coordinator reads a value with the child host's `readValue`, the operation behind
+`mori.value.read`. It names the value and its revision, and the answer is one of three:
 
-```json
-{
-  "mori": "receipt",
-  "version": 1,
-  "name": "threshold",
-  "encoding": "json",
-  "file": "3f9c….part",
-  "bytes": 3,
-  "sha256": "9f3c…"
-}
-```
+| Answer        | Meaning                                                                     | What the coordinator does                                                         |
+| ------------- | --------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| JSON or Arrow | what the name held at that revision                                         | keeps the bytes in the spool under the revision                                   |
+| null          | the name holds another revision, or its runtime ended                       | applies the child's records, and reads again when the revision moved              |
+| a refusal     | why the value cannot cross, such as `$ is function, which JSON cannot hold` | fails each reader with `transfer`, the reason, and the cell that defines the name |
 
-It defines no names. The coordinator places it in the same child run as the producer, after
-it, so no run of another client can intervene, and the export captures the value the
-producing engine holds when the export cell runs. `sha256` is the digest of the bytes the
-producer wrote, computed as it wrote them, so the receipt attests the bytes themselves and
-not only their shape and length: the bytes of `500` and of `501` have the same length and
-different digests.
+It reads a value once per revision, when the first planned cell of another engine needs it.
+A refusal counts for the whole run as bytes do, so two cells of a run never see two answers. A
+SQL view evaluates again on each read, so the first answer decides what the revision was for
+every reader in another engine, and the spool keeps those bytes
+([4.3](#43-the-spool)). `make.take` in
+[Coordinator.ts](../../packages/@mori-compose/src/Coordinator.ts) is the one place that does
+this, for every engine.
 
-Import and export cells are **cell forms** each engine parses, not code calling a helper. An
-engine's analyzer recognizes a cell whose whole code is one of its forms, and its runtime
-executes it. So a user binding named `mori` never intercepts a form, and a cell that merely
-mentions `mori` is ordinary code. A host that was given no spool fails a form with an error
-diagnostic whose `kind` is `spool-unavailable`, so a stray form on a standalone host fails
-plainly instead of reaching another composite's values.
+- **Engines in the composite's process.** A JavaScript or Lua worker checks the revision and
+  serializes the value in one turn. SQL reads a parameter or streams a relation under the
+  session's lock. R and C++ encode the value in their own process or worker.
+- **Python.** Stock marimo has no operation that reads a value, so the adapter in
+  [Marimo.ts](../../packages/@mori-compose/src/Marimo.ts) answers the same question with a
+  scratch run in the private process. The coordinator alone submits work to that process, and
+  marimo runs one thing at a time, so the code sees the revision that the stream shows as the
+  run starts. The adapter answers null unless that revision and the one at the run's end are
+  the one it was asked for. A scratch run takes marimo about 10 ms, and no cell joins the
+  child's notebook for it.
 
-| Engine   | Export form                                                                             | Import form, staged                                       | Import form, unstaged                                    |
-| -------- | --------------------------------------------------------------------------------------- | --------------------------------------------------------- | -------------------------------------------------------- |
-| `sql`    | `mori.export(threshold)`                                                                | `threshold = mori.load("sha256-9f3c….json")`              | `threshold = mori.load(null)`                            |
-| `js`     | `mori.export(threshold);`                                                               | `const threshold = await mori.load("sha256-9f3c….json");` | `const threshold = await mori.load(null);`               |
-| `python` | generated standard-library code, ending in an object whose `_mime_` returns the receipt | generated code that opens the staged blob                 | `raise RuntimeError(...)` followed by `threshold = None` |
+A run that ends as its read is on the way leaves that request to finish, because marimo may
+have admitted it. Once the answer names the scratch run, the adapter cancels it, so nothing
+nobody waits for keeps the process busy.
+
+The scratch code writes the value into a file, because an output passes through marimo's
+stream and its limits. The spool makes the file empty and tells the code its path and its
+room. The code checks the value with `_mori_json`, the checker of
+[4.2](#42-encodings-and-the-json-contract), streams the JSON into the file, and fails where
+the room ends. The spool reads the file once the run succeeded. It follows no link, and
+requires a regular file the current user owns that kept to its room.
+[Scratch.ts](../../packages/@mori-compose/src/Scratch.ts) holds the whole read, which the
+sampler of [4.4](#44-sampling-sources) shares.
+
+An **import form** is syntax each engine parses, not code calling a helper. An engine's
+analyzer recognizes a cell whose whole code is the form, and its runtime executes it. So a
+user binding named `mori` never intercepts it, and a cell that merely mentions `mori` is
+ordinary code. A host that was given no spool fails the form with an error diagnostic whose
+`kind` is `spool-unavailable`.
+
+| Engine   | Import form, staged                                       | Import form, unstaged                                    |
+| -------- | --------------------------------------------------------- | -------------------------------------------------------- |
+| `sql`    | `threshold = mori.load("sha256-9f3c….json")`              | `threshold = mori.load(null)`                            |
+| `js`     | `const threshold = await mori.load("sha256-9f3c….json");` | `const threshold = await mori.load(null);`               |
+| `python` | generated code that opens the staged blob                 | `raise RuntimeError(...)` followed by `threshold = None` |
 
 An unstaged import fails with "mori has not transferred `threshold` to `js`" if it ever runs.
 Analysis projections hold only unstaged imports, which define their names and never run.
 
-**Embedded engines.** `@mori/sql` and `@mori/js` take a `spool` option, the interface
-`@mori/core/Transfer` defines, with three members. `limit` is the most bytes one value may
-take. `capture(notebookId, name, json)` reserves the bytes in the spool's budget, writes them
-to a new `incoming/<32 hex>.part` with an exclusive, no-follow create, hashes them as it
-writes, and returns the receipt media the export cell shows. `load(notebookId, handle)`
-returns a staged blob's JSON, and admits only handles the coordinator staged for that
-notebook's current attempt.
-
-- **JavaScript.** The runtime resolves an import's handle on the host side with `load`, and
-  sends the worker a `load` message with the JSON text. The worker decodes a fresh value and
-  binds it, so every child run that reads a bridge starts from the staged bytes. An export
-  sends the worker an `export` message naming the binding and the limit. The worker
-  serializes the value bound to that name in one turn with the bounded writer of
-  [4.2](#42-encodings-and-the-json-contract), which stops at the limit, and answers with
-  the text or the refusal. The runtime hands the text to `capture`. The name comes from the
-  form, so two names that hold the same value export separately.
-- **SQL.** An import decodes a JSON scalar and binds it as a parameter whose SQL literal keeps
-  its type: an integer as `INTEGER` or `BIGINT`, other numbers as `DOUBLE`, strings, booleans,
-  and `NULL`. An export reads the parameter's typed value under the session's lock with a
-  scalar read independent of the preview driver, converts it under the JSON contract, and
-  captures it. A relation is untransferable until slice 4, when it is materialized once into
-  an immutable temporary table and streamed as Arrow through a typed export path independent
-  of the preview driver and its 100-row `PREVIEW_LIMIT`.
-
-The Python export cell for `plan` (slice 2), with the generator's literals in place:
-
-```python
-import hashlib as _hashlib
-import json as _json
-import os as _os
-import secrets as _secrets
-
-
-class _Receipt:
-    def __init__(self, receipt):
-        self._receipt = receipt
-
-    def _mime_(self):
-        return ("application/json", _json.dumps(self._receipt))
-
-
-def _room(incoming):
-    try:
-        with _os.fdopen(_os.open(_os.path.join(incoming, "room.json"), _os.O_RDONLY | _os.O_NOFOLLOW), "rb") as held:
-            return _json.loads(held.read())
-    except (OSError, ValueError):
-        return {"bytes": 0, "budget": None}
-
-
-def _export(value, name, incoming, limit):
-    room = _room(incoming)
-    file = _secrets.token_hex(16) + ".part"
-    flags = _os.O_WRONLY | _os.O_CREAT | _os.O_EXCL | _os.O_NOFOLLOW
-    digest = _hashlib.sha256()
-    written = 0
-    encoder = _json.JSONEncoder(allow_nan=False, separators=(",", ":"))
-    try:
-        with _os.fdopen(_os.open(_os.path.join(incoming, file), flags, 0o600), "wb") as out:
-            for chunk in encoder.iterencode(_mori_json(value, name)):
-                data = chunk.encode()
-                if written + len(data) > limit:
-                    raise ValueError(f"{name} is over the {limit}-byte transfer limit")
-                if written + len(data) > room["bytes"]:
-                    raise ValueError(f"The spool's {room['budget']}-byte budget has room for {room['bytes']} more bytes, and {name} takes more")
-                digest.update(data)
-                out.write(data)
-                written += len(data)
-    finally:
-        if written > 0:
-            with _os.fdopen(_os.open(_os.path.join(incoming, "room.json"), _os.O_WRONLY | _os.O_TRUNC | _os.O_NOFOLLOW), "w") as held:
-                held.write(_json.dumps({**room, "bytes": room["bytes"] - written}))
-    return _Receipt({"mori": "receipt", "version": 1, "name": name, "encoding": "json", "file": file, "bytes": written, "sha256": digest.hexdigest()})
-
-
-_export(plan, "plan", "/Users/me/.local/state/mori/compose/i-7f2c/spool/incoming/x-6e31", 16777216)
-```
-
-The generator emits `_mori_json`, the checker of [4.2](#42-encodings-and-the-json-contract),
-in the same cell, which this excerpt leaves out. The writer streams chunks, so it stops at the
-limit, or at the end of the room the spool reserved for the attempt
-([4.3](#43-the-spool)), without building the whole value first. What it wrote leaves the room
-whether it finished or not, and a write that stops leaves a partial file the coordinator
-removes when the attempt settles. Names that start with `_` stay private to
-the cell in marimo, so the export cell defines nothing. Its code is constant per name, so a
-generation reuses it unchanged.
-
-**Verification.** The coordinator parses a receipt only from the output of an export execution
-it mapped in a live attempt, never from a media type alone, since ordinary cells can show the
-same JSON. It requires the receipt's `name` to be that export's name and `file` to be one
-generated basename, `^[0-9a-f]{32}\.part$`, inside its own instance's `incoming/`. It opens the
-file with `O_NOFOLLOW`, requires a regular file the current user owns whose size equals
-`bytes`, hashes the opened file and requires the digest to equal `sha256`, decodes it as
-complete JSON under the contract, or from slice 4 as a complete Arrow IPC stream, and
-installs it by digest. Adoption consumes the temporary file, so each receipt is adopted once,
-and the coordinator offers each export execution's receipt to the spool once. A receipt that
-fails any check fails the transfer.
+Embedded engines take a `spool` option, the interface `@mori/core/Transfer` defines. Its
+`load(notebookId, handle)` returns a staged blob's JSON, and admits only handles the
+coordinator staged for that notebook's current attempt. A JavaScript worker decodes a fresh
+value from the text and binds it, so every import starts from the staged bytes. SQL binds a
+JSON scalar as a parameter whose literal keeps its type: an integer as `INTEGER` or `BIGINT`,
+other numbers as `DOUBLE`, strings, booleans, and `NULL`. It binds an Arrow table as a
+relation.
 
 A **bridge cell** defines one foreign name from a **blob handle**, `sha256-<digest>.<encoding>`.
 Embedded engines resolve handles through the spool's `load`, which admits only handles staged
@@ -1366,7 +1308,7 @@ enumerates an object's own keys once and reads each key's descriptor and value o
 reaches that key, escapes strings in slices against the room left, and builds a path only
 for a refusal. So an oversized value is refused after the limit's worth of output plus one
 key enumeration per object reached, and nothing past the refusal is read. A proxy's traps
-run as code of the exporting cell, under its run's cancel and interrupt like any cell code. The JavaScript
+run as code of the cell that made the value, and a cancelled run stops waiting for them. The JavaScript
 worker serializes live values with the writer, the SQL runtime converts typed scalars with
 it, and the coordinator decodes captured bytes with the reader, so producers and the
 coordinator agree on one implementation. Slice 2's generated Python checker follows the same
@@ -1402,7 +1344,7 @@ version, so a policy change never serves an old conversion.
 
 ```text
 <state>/mori/compose/<instance>/        0700, owner.json names the owning process
-  spool/incoming/                       exclusive temporary files from export cells
+  spool/incoming/                       values on their way in, and the files Python writes
   spool/sha256/9f/9f3c….json            0600, immutable
   engines/js/  engines/python/          projection roots
   state/                                the private marimo's XDG_STATE_HOME
@@ -1414,33 +1356,28 @@ version, so a policy change never serves an old conversion.
   another start time for the one that does. It keeps a directory when `ps` cannot tell, and
   leaves one the disk does not let go of to the next host.
 - Pins hold blobs that a bridge stages, a link holds, a reader streams, or a conversion uses.
-  The blob captured for a composite revision stays pinned while the execution that bound the
-  revision is retained, and is released when core forgets that execution's run or the
-  notebook goes away, so a
-  revision never needs a second capture that could differ. A handle staged for an attempt is
+  The blob captured for a composite revision stays pinned while the name holds that revision
+  and its execution is retained, so a revision never needs a second capture that could
+  differ. It is released when a newer update of the name is kept, since no cell reads the
+  older one after that, when core forgets the execution's run, or when the notebook goes
+  away. A handle staged for an attempt is
   pinned until the attempt settles. A blob leaves the spool when its last pin is released,
   so the spool holds only blobs that something can still read.
 - The budget, 2 GiB by default, counts every resident byte: installed blobs, temporary files
-  in `incoming/`, and reservations of captures still writing. A capture reserves its bytes
-  before it writes, and a capture that does not fit fails its transfer with the budget in
-  the message. An embedded engine's capture reserves the bytes it is about to write. The
-  private marimo writes its own files, so staging an attempt of its child reserves room for
-  the attempt's exports, each up to the transfer limit or what the budget has left, and
-  records it as `{"bytes": room, "budget": budget}` in `room.json` in the child's incoming
-  directory. Each export reads the room, stops at its end, and leaves what it did not write
-  for the next. Adoption moves a capture's bytes out of the room and refuses a file larger
-  than the room left, and settling the attempt frees the rest, so an attempt that exports
-  holds up to 16 MiB of the budget per export until it settles.
-- Captures, loads, adoptions, stagings, releases, and settlements take turns. A segment that
-  stages no handle and exports nothing takes no turn, so a run that transfers nothing never
-  waits for another notebook's spool work. An adoption pins its blob for its owner before
-  its turn ends, so no release can remove a blob that an adoption is verifying or has just
-  answered. Turns run in the order they were asked for. Each runs to its end once it began,
-  whatever interrupts its caller: a capture's file is created, written, closed, and charged,
-  an adoption's file is installed and indexed, and a deletion finishes, before any other
-  turn begins.
+  in `incoming/`, and the room reserved for programs still to write. Keeping a value reserves its bytes
+  before the spool writes them, and a value that does not fit fails its readers with the
+  budget in the message. A Python process writes its own file, so each read
+  reserves room for one value, up to the transfer limit or what the budget has left. The code
+  stops at its end, and closing the read frees it.
+- Keeping, loads, stagings, releases, and settlements take turns. A segment that stages no
+  handle takes no turn, so a run that transfers nothing never waits for another notebook's
+  spool work. Keeping a value pins its blob for its owner before its turn ends, so no release
+  can remove a blob that the spool is verifying or has just answered. Turns run in the order
+  they were asked for. Each runs to its end once it began, whatever interrupts its caller: a
+  file is written, installed, and indexed, and a deletion finishes, before any other turn
+  begins.
 - An interrupted caller leaves its turn at once, so a stop ends while the disk does not
-  answer. Cancelling an attempt fails the captures and loads its child waits for, and a
+  answer. Cancelling an attempt fails the loads its child waits for, and a
   settlement or a release waits a second for its turn, which runs all the same.
   `TransferStop.tla.ts` checks that every stop ends.
 - A file whose deletion fails stays charged against the budget, and every later turn
@@ -1452,17 +1389,15 @@ version, so a policy change never serves an old conversion.
   value over the limit stops the writer instead of being built first. Concurrent transfers
   are bounded per notebook.
 - A blob whose file is missing, or whose bytes no longer match its digest, leaves the spool
-  when a bridge or a client reads it, pins and all, and the captures that name it leave with it, so the
-  next reader's plan runs the producer again. Adoption that finds an installed copy of the
-  same digest verifies it and replaces a damaged one. A read that fails because the process
-  is out of file descriptors or memory leaves the blob in place.
-- The directory of a child out of the composite's process, and of a sampler's scratch run,
-  is held by the scope of that child or run and goes with it.
+  when a bridge or a client reads it, pins and all. A value whose capture names
+  a blob that is not there is gone, so the next reader's plan runs the producer again. A
+  Python import opens the file itself, so the spool looks at the blob when one fails. Keeping a value whose digest is
+  installed verifies the copy and replaces a damaged one. A read that fails because the
+  process is out of file descriptors or memory leaves the blob in place.
 - A capture of a value carried forward names the execution that first bound it. It stays
   while a name holds that revision, and the next release of a run removes it afterwards.
-- A temporary file belongs to the attempt whose export wrote it. When the attempt settles,
-  the coordinator removes every temporary file of that attempt it did not adopt, including
-  partial files of exports that stopped mid-write, so an aborted export leaves no blob.
+- The file of a Python read goes with that read, also a partial one of a run that stopped
+  mid-write.
 - The spool requires a filesystem the composite and each engine share. The embedded engines
   share the composite's process, and the private marimo runs on the same machine as the same
   user. Each adapter writes and reads a probe blob when it starts, and fails to start when it
@@ -1478,7 +1413,7 @@ taken ([5.2](#52-the-morivalue-extension)), and a link records it with the diges
 and the source revision.
 
 A source on stock marimo has no value endpoint. A grant that includes `runtime.execute`
-enables the **sampler**, which submits generated export code as a scratch run on the source.
+enables the **sampler**, which submits the generated code of [4.1](#41-reads-and-bridge-cells) as a scratch run on the source.
 marimo starts runs one at a time in acceptance order, and publishes a run's bindings before
 the run completes, so the revision the sampler reads from the source stream when its scratch
 execution starts is the revision its code sees. The sampler requires the same revision when
@@ -1490,10 +1425,15 @@ needs the shared filesystem of [4.3](#43-the-spool).
 
 ### 4.5 Rejected alternatives
 
-**Before-and-after revision checks around a deferred read.** Scratch mutation emits no
-variable record in stock marimo, a queued rebind can change the value before the read runs,
-`@mori/js` checked revisions on the host while the worker holds the value, and `@mori/sql`
-binds views whose volatile expressions evaluate again on every read.
+**Export cells.** A private cell beside the producer that captures its value as part of the
+same child run. It runs only when the producer does, so a new reader ran the producer again
+and got another value, and each engine needed a form, a parser, and a second serializer for
+it.
+
+**A deferred read of a stock marimo source by revision checks alone.** Scratch code of the
+source's clients changes a value without a variable record, which the private process never
+sees, since the coordinator alone submits work to it. The sampler of
+[4.4](#44-sampling-sources) accepts this for sources a grant trusts.
 
 **One store shared by every composite process.** Each process would hold pins the others
 cannot see, and either could evict the other's staged blobs or clear its temporary files.
@@ -1510,8 +1450,7 @@ WebAssembly decoder.
 
 A composite notebook is served through the stable protocol as any notebook is. mori serves
 marimo's two experimental features, `analysis` and `notebook.emit`. Slices 1 and 2 add
-nothing else to the protocol: export receipts are ordinary outputs of private executions on
-private notebooks.
+nothing else to the protocol.
 
 Later slices add a feature and an extension of mori's own.
 
@@ -1538,8 +1477,7 @@ Behavior, in the spec's terms:
   permits it for this client (`403` otherwise) before it looks up the name, builds a problem
   that carries state, or serves held bytes.
 - The response carries `Mori-Capture`. `snapshot` means the host serves an immutable capture
-  of that revision taken at a defined evaluation point, such as an export or a committed link
-  sample. `sample` means the host captured the value now, while the name held the revision,
+  of that revision that a cell of another engine read or a link committed. `sample` means the host captured the value now, while the name held the revision,
   and the bytes are what a cell of that notebook would read at that moment. `Mori-Digest`
   and `Mori-Captured-At` identify the bytes.
 - A host that holds no snapshot and whose name holds another revision answers
@@ -1549,8 +1487,7 @@ Behavior, in the spec's terms:
   acceptable, including through wildcards and weights, and `406 not-acceptable` otherwise.
 - Responses carry `Cache-Control: no-store`. Readers cache by digest within the grant that
   admitted the read.
-- `@mori/sql` takes a sample under the session lock with the export path of
-  [4.1](#41-export-and-bridge-cells). `@mori/js` checks the binding's revision in the worker
+- `@mori/sql` takes a sample under the session lock. `@mori/js` checks the binding's revision in the worker
   and serializes in the same turn. `@mori/compose` serves its held blobs as snapshots.
 
 `@mori/core` answers the route with a raw `HttpServerResponse.stream` whose content type is
@@ -1620,7 +1557,7 @@ with its planned executions once the run plans, and again when it stages a value
 bridge loaded one, and when the child evaluated a cell on its own. A client derives the
 status, times, and outcome of a segment from its executions. The child run that evaluated an engine segment
 stays inside the coordinator, which cancels it by that id. `Transfer` names the foreign name, the composite revision the bytes
-hold, the digest, encoding, byte count, `capture_ms` from the producer's export or the link's
+hold, the digest, encoding, byte count, `capture_ms` from the read of the engine or the link's
 read, and `materialize_ms` from the segment's bridge. `@mori/core` holds a run's segments
 through `Event.Segment` while it holds the run, routes them with the run, so `run_id` filters
 and snapshots carry them, and publishes `mori.segment.removed` when it releases the run.
@@ -1689,8 +1626,8 @@ export const Api = HostApi.prefix(basePath);
 - `fails a planned execution as indeterminate when its child run ends without reporting it`
 - `serves value reads only after checking permission, including stale requests`
 - `answers 406 and 412 and honors wildcard and weighted Accept`
-- `captures an exported list after a same-engine cell appended to it, as the consistency rules state`
-- `evaluates a volatile SQL relation once per export`
+- `gives the first reader what a cell of the producer's engine would see, and the next one the same`
+- `reads the value that is there for a newly added reader, SQL to JavaScript`
 - `serves one digest to simultaneous reads of one revision`
 - `publishes one update when a source cell reruns, through pending and held`
 - `commits the newer of two samples completing in reverse order`
@@ -1749,7 +1686,7 @@ ended.
 - `ends the run of an input whose answer never reached the backend, and keeps the reply`, `drops a run a runtime scheduled once a replacement took over`, and `lets a backend wait, inside a command, for another notebook's command` in `@mori/core` (slice 1)
 - `Child.test.ts`: `keeps the records its owner has not applied while they fit`, `counts the UTF-8 bytes of the records its owner has not applied`, and `holds no record larger than its budget, though nothing waits before it` (slice 1)
 - `deletes only the file a removed notebook held, though a new notebook took its path`, `deletes a removed notebook's file though its first attempt could not read the file`, `keeps a new notebook's file at the path though the first attempt could not read the old file`, `keeps a file another program wrote at the path after the disk refused the removal`, and `after the first attempt could not read the old file`, in `@mori/js` and, for scratch files, in `@mori/sql`, three of them in `@mori/compose`, and the ledger's contract in `@mori/core`'s `Files.test.ts` (slice 1)
-- `removes the file of a removed child once the disk lets it go`, `faults a runtime whose child outgrew its record budget, and runs afresh`, and `runs another notebook's cell that transfers nothing while a capture holds the spool` (slice 1)
+- `removes the file of a removed child once the disk lets it go`, `faults a runtime whose child outgrew its record budget, and runs afresh`, and `runs another notebook's cell that transfers nothing while a value holds the spool` (slice 1)
 - `skips nothing of a run cancelled as soon as the notebook hands it over` in both engines (slice 1)
 - `hands a follower each later event of its notebook as it is written` and `runs a mutation without a key on each call, keeping no receipt` in `@mori/core` (slice 1)
 - `starts nothing of a cells run cancelled as soon as the notebook hands it over` in both engines, and the same for a code run in JavaScript (slice 1)
@@ -1764,12 +1701,12 @@ ended.
 - `names the public cause of an evaluation a child adds on its own` (slice 1)
 - `names the public cause a child gives an evaluation the composite planned` (slice 1)
 - `names the public cause a child first gives on a running record` (slice 1)
-- `keeps a duplicate it is adopting when its other owner is released meanwhile` (slice 1)
-- `indexes an adoption interrupted once its file was installed, so releasing it deletes the file` (slice 1)
+- `keeps a value it already has when its other owner is released meanwhile` (slice 1)
+- `indexes a value whose reader left once its file was installed, so releasing it deletes the file` (slice 1)
 - `keeps a blob whose deletion failed charged, and deletes it on the next turn` (slice 1)
-- `keeps a blob an adoption installed when a release queued behind it begins` (slice 1)
-- `keeps a blob an adoption installs while an interrupted release's deletion finishes` (slice 1)
-- `charges a capture interrupted as it writes, and deletes its file with its notebook` (slice 1)
+- `keeps a blob it installed again when a release queued behind it begins` (slice 1)
+- `keeps a blob it installs while an interrupted release's deletion finishes` (slice 1)
+- `pins a value whose reader left as the disk wrote it, until its owner is released` (slice 1)
 - `shares one preparation between starts that arrive while it runs` in `@mori/core` (slice 2)
 - `retires the private marimo when its stream resets with an attempt live` (slice 2)
 - `answers a cancellation of a sent marimo submission only once its run is cancelled or its process has exited` (slice 2)
@@ -1777,7 +1714,8 @@ ended.
 - `stops the child runtimes the preparation started, and publishes no runtime`, and in `@mori/core`, `cancels a preparation that a stop arrives during, and prepares afresh after its release` (slice 2)
 - `publishes an input answered before what its answer led to` in `@mori/core` (slice 2)
 - `keeps a cell current past a state update its own thread made after it completed`, and in `@mori/core`, `advances a completed result past an update its own code made, only from the revision just before` (slice 2)
-- `reserves room for the exports of a child out of the process before they write`, and `stops at the room the spool reserved, and leaves what it did not write to the next export` (slice 2)
+- `has room reserved for it, which goes with what the program left`, and `stops at the room the spool reserved, and gives it back` (slice 2)
+- `cancels a run whose engine never answers a read, and runs afterwards`, `ends a run whose engine goes down as it is read`, and `fails the reader of a function with the reason, and leaves the producer alone`
 
 - `LinkLifecycle.integration.test.ts`: `keeps the sample a result read once its link runs again, so a chain can trace it`, `traces a result through the name its link bound before an edit renamed it`, `fails a cold chain of two notebooks at once, saying what to run first`, `fails a link that reads a name from its own notebook`, `ends a link's wait for a busy source at its bound, and follows other links meanwhile`, `names what a source never published once the link's bound passes`, `shows an edited link unresolved under the document that holds the edit`, and `releases the links and engines of a runtime whose engine exited`
 
@@ -1837,8 +1775,8 @@ stdin probe and a bearer-only submission that must fail it.
 - The embedded engines share the composite's process. A JavaScript cell that never yields
   ignores its cancellation until a stop terminates its worker, and a shutdown waits for each
   engine's stop to end.
-- A child's records wait in its buffer while the coordinator's lock is held, as during a
-  long adoption. The buffer holds at most 16 MiB, and a child that outgrows it costs its
+- A child's records wait in its buffer while the coordinator's lock is held, as while an
+  admission stages. The buffer holds at most 16 MiB, and a child that outgrows it costs its
   composite runtime, which faults, rather than memory. A single output or console record
   larger than the budget faults the runtime too. The soaks sampled at most two waiting records.
 - A backend that waited, inside a command, for a command of its own notebook, directly
