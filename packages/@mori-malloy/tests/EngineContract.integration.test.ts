@@ -1,10 +1,12 @@
 import * as NodeFs from "node:fs/promises";
 import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
+import * as Cells from "@mori/core/Cells";
 import * as Protocol from "@mori/core/Protocol";
 import * as EngineContract from "@mori/core/testing/EngineContract";
 import { Effect } from "effect";
-import * as Runtime from "../src/internal/runtime.ts";
+import { spec } from "../src/host.ts";
+import { engine } from "../src/index.ts";
 
 EngineContract.runs(
   "Malloy",
@@ -15,7 +17,10 @@ EngineContract.runs(
     (root) => Effect.promise(() => NodeFs.rm(root, { recursive: true, force: true })),
   ).pipe(
     Effect.map((root) => ({
-      make: Runtime.make({ onCellChange: "autorun", root, path: () => null }),
+      make: Cells.backend(engine, spec, {
+        onCellChange: "autorun",
+        place: { root, path: () => null },
+      }),
       cells: [
         {
           id: Protocol.Schemas.CellId.make("numbers"),
