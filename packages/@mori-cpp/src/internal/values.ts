@@ -442,12 +442,7 @@ const writeText = (text: string, out: Array<Uint8Array>) => {
   out.push(lengthOf(bytes.length), bytes);
 };
 const writeNumber = (value: unknown, out: Array<Uint8Array>) => {
-  out.push(
-    typeof value === "bigint" ||
-      (Number.isInteger(value) && !Number.isSafeInteger(value))
-      ? scalar("l", 8, (view) => view.setBigInt64(1, BigInt(String(value)), true))
-      : scalar("d", 8, (view) => view.setFloat64(1, Number(value), true)),
-  );
+  out.push(scalar("d", 8, (view) => view.setFloat64(1, Number(value), true)));
 };
 const isObject = Schema.is(Schema.Record(Schema.String, Schema.Unknown));
 
@@ -480,8 +475,9 @@ function member(
 /**
  * Finds the C++ type that holds every one of `values`, or says why there is none.
  *
- * A number becomes a `double`. As a whole number, `total / count` would drop its fraction
- * without a word, and a `double` where C++ needs a whole number does not compile.
+ * A number becomes a `double`, which holds every number that crosses exactly. As a whole
+ * number, `total / count` would drop its fraction without a word, and a `double` where C++
+ * needs a whole number does not compile.
  */
 function shapeOf(
   values: ReadonlyArray<unknown>,
@@ -507,16 +503,8 @@ function shapeOf(
           },
         };
   }
-  if (
-    present.every((value) => typeof value === "number" || typeof value === "bigint")
-  ) {
-    const wide = present.some(
-      (value) =>
-        typeof value === "bigint" ||
-        (Number.isInteger(value) && !Number.isSafeInteger(value)),
-    );
-
-    return { type: wide ? "long" : "double", declarations: [], write: writeNumber };
+  if (present.every((value) => typeof value === "number")) {
+    return { type: "double", declarations: [], write: writeNumber };
   }
   if (present.every((value) => typeof value === "string")) {
     return {
