@@ -35,6 +35,7 @@ notebook
 |-- document
 |   |-- cells
 |   |-- app_config["mori.canvas"], app_config["mori.guide"]   kept with the document
+|   |-- analysis                                              marimo's, one per document revision
 |   `-- mori.syntax                                           one per document revision
 |-- runtime
 |   `-- mori.binding                                          one per live value, while the runtime is ready
@@ -46,6 +47,8 @@ notebook
 |-- mori.composite                                            on the catalog stream, one per composite notebook
 `-- mori.guide                                                on the catalog stream, one per guide a host declares
 ```
+
+`analysis` is marimo's record of its experimental protocol, which every mori host publishes: the names each cell defines and reads, the cells it depends on, and its diagnostics. A client needs it to tell which cells a change reaches and what to run. [Spec](https://github.com/marimo-team/marimo/blob/0daeb3a54395f6cc4841ddf96460097daf1cbf15/protocols/host/experimental/analysis/spec.md)
 
 ### Freshness and residency
 
