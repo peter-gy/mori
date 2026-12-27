@@ -32,6 +32,7 @@ const analyzer = Effect.fnUntraced(function* (
     notebookId: document.notebookId,
     engine,
     connection: {
+      operations: [],
       open: (options) => {
         let lost = false;
 

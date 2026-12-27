@@ -712,11 +712,32 @@ const commands = {
 /** An optional command of a backend that an operation needs. */
 export type Command = (typeof commands)[keyof typeof commands];
 
+/** The optional commands behind `operations`, such as the ones a host offers. */
+export const commandsFor = (
+  operations: ReadonlyArray<string>,
+): ReadonlyArray<Command> =>
+  Object.entries(commands).flatMap(([operation, name]) =>
+    operations.includes(operation) ? [name] : [],
+  );
+
 /** The optional commands that a backend has. */
 export const commandsOf = (
   backend: Pick<Backend<never>, Command>,
 ): ReadonlyArray<Command> =>
   Object.values(commands).filter((name) => backend[name] !== undefined);
+
+/** `backend` without the optional commands that `has` leaves out. */
+export const only = <Prepared>(
+  backend: Backend<Prepared>,
+  has: ReadonlyArray<Command>,
+): Backend<Prepared> => ({
+  ...backend,
+  ...Object.fromEntries(
+    commandsOf(backend)
+      .filter((name) => !has.includes(name))
+      .map((name) => [name, undefined]),
+  ),
+});
 
 /** Whether a backend with the commands in `has` serves each operation that needs one. */
 export const serves = (

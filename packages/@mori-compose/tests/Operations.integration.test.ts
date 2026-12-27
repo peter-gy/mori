@@ -8,16 +8,16 @@ import { expect, it } from "vite-plus/test";
 import * as Engines from "../src/Engines.ts";
 import { document, open } from "./host.ts";
 
-/** What a host offers beside what its projects do, and what one of its notebooks lists. */
+/** What a host offers beside what its projects do, and what its notebook `id` lists. */
 async function listed(
   served: { readonly url: string; readonly token: string },
-  id: string,
+  id: string | null,
 ) {
   const catalog = new Session.HostSession(Session.connect(served));
 
   try {
     const state = await catalog.waitFor(
-      ({ phase, notebooks }) => phase === "live" && notebooks.has(id),
+      ({ phase, notebooks }) => phase === "live" && (id === null || notebooks.has(id)),
     );
 
     const own = new Set(
@@ -28,7 +28,7 @@ async function listed(
       host: (state.host?.operations ?? [])
         .filter((operation) => !own.has(operation))
         .toSorted(),
-      notebook: (state.notebooks.get(id)?.operations ?? []).toSorted(),
+      notebook: (state.notebooks.get(id ?? "")?.operations ?? []).toSorted(),
     };
   } finally {
     catalog.close();
@@ -66,29 +66,60 @@ it.each(
   },
 );
 
-it.each([
-  { engines: [Engines.js, Engines.lua], offered: [] },
-  {
-    engines: [Engines.js, Engines.cpp],
-    offered: ["mori.cell.try", "mori.result.solve"],
-  },
-])("a composite offers $offered with its engines", async ({ engines, offered }) => {
-  const compose = await open(
-    { "doc.mori": document({ one: "%%js\nconst one = 1;" }) },
-    { engines },
-  );
+/** What an engine's own host offers beside what its projects do. */
+async function offeredBy({ kind, load }: (typeof Engines.engines)[number]) {
+  const implementation = await load?.();
+
+  if (implementation === undefined) {
+    throw new Error(`The ${kind} engine has no host of its own`);
+  }
+  const served = await Served.open({ host: implementation.host }, {});
 
   try {
-    const { id } = await compose.notebook("doc.mori");
-    const { host, notebook } = await listed(
-      { url: String(compose.client.url), token: "compose" },
-      id,
-    );
-    const abilities = new Set(["mori.cell.try", "mori.result.solve"]);
-
-    expect(notebook).toEqual(host);
-    expect(notebook.filter((operation) => abilities.has(operation))).toEqual(offered);
+    return (await listed(served, null)).host;
   } finally {
-    await compose.close();
+    await served.close();
   }
-});
+}
+
+/** What a cell can do, which depends on its engine. */
+const abilities = [
+  "input.reply",
+  "mori.binding.commit",
+  "mori.cell.try",
+  "mori.relation.export",
+  "mori.relation.query",
+  "mori.result.solve",
+  "mori.value.read",
+];
+
+it.each([
+  { engines: [Engines.js] },
+  { engines: [Engines.sql] },
+  { engines: [Engines.js, Engines.lua] },
+  { engines: [Engines.js, Engines.cpp] },
+])(
+  "a composite does for its cells what one of its engines can",
+  async ({ engines }) => {
+    const compose = await open(
+      { "doc.mori": document({ one: "%%js\nconst one = 1;" }) },
+      { engines },
+    );
+
+    try {
+      const { id } = await compose.notebook("doc.mori");
+      const { host, notebook } = await listed(
+        { url: String(compose.client.url), token: "compose" },
+        id,
+      );
+      const own = new Set((await Promise.all(engines.map(offeredBy))).flat());
+
+      expect(notebook).toEqual(host);
+      expect(abilities.filter((operation) => host.includes(operation))).toEqual(
+        abilities.filter((operation) => own.has(operation)),
+      );
+    } finally {
+      await compose.close();
+    }
+  },
+);
