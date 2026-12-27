@@ -66,6 +66,26 @@ for (auto& row : sales) shares.push_back({row.region, row.units / total, row.uni
   }
 });
 
+it("takes a large number as the number it is", async () => {
+  const { notebook, session, close } = await start({
+    sizes: `%%js
+const large = 2 ** 60;
+const larger = 1e19;
+const largest = 1e21;
+const mixed = [2 ** 60, 0.5];`,
+    held: `%%cpp
+bool held = large == 0x1p60 && larger == 1e19 && largest == 1e21 && mixed[0] == 0x1p60 && mixed[1] == 0.5;`,
+  });
+
+  try {
+    await notebook.run("held");
+    await session.waitFor((state) => variable(state, "held") !== undefined);
+    expect(variable(session.state, "held")?.preview).toBe("true");
+  } finally {
+    await close();
+  }
+});
+
 it.skipIf(checkout === undefined)(
   "takes rows from Python and hands structs back",
   async () => {
