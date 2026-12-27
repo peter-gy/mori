@@ -6,19 +6,21 @@
  * moment and reads files of its own. A client reads the value a cell bound, or a page
  * of the table it showed, while the document has moved on or the run is forgotten.
  *
- * Each exported action is one step between two waits of `runtime.ts`. The query never
+ * Each exported action is one step between two waits of `session.ts`. The query never
  * ends by itself, so only an interrupt that reaches it ends its run.
  *
- * @covers packages/@mori-malloy/src/internal/runtime.ts#make.analyze f93f1340f027d81f
- * @covers packages/@mori-malloy/src/internal/runtime.ts#make.capture 8fa5978db30ae7ab
- * @covers packages/@mori-malloy/src/internal/runtime.ts#make.evaluate 3f755373a54a9922
- * @covers packages/@mori-malloy/src/internal/runtime.ts#make.halt 36d6fbae4ebd56b3
- * @covers packages/@mori-malloy/src/internal/runtime.ts#stream 9ae5bc85880c40c5
+ * @covers packages/@mori-malloy/src/internal/session.ts#refine 2dcb72b785b59694
+ * @covers packages/@mori-malloy/src/internal/session.ts#launch.capture a8f7a339b83c4609
+ * @covers packages/@mori-malloy/src/internal/session.ts#launch.evaluate 7b6571f56886a90c
+ * @covers packages/@mori-malloy/src/internal/session.ts#launch.working 088097e71ec0140b
+ * @covers packages/@mori-malloy/src/internal/session.ts#stream 9ae5bc85880c40c5
+ * @covers packages/@mori-core/src/internal/cells.ts#runCells 3bbd612d6d334ed2
+ * @covers packages/@mori-core/src/internal/cells.ts#stoppable 22a5823b057785ec
  * @covers packages/@mori-sql/src/DuckDbResults.ts#open 9c10559116cbf54e
  * @bounds one cell that imports two files, two versions of its code, one cancellation
  * @omits the order of cells, which `@mori/core/Graph` plans, and the text of the files,
  *   which a model keeps with its documents and so changes as the code does
- * @mutation sharesImports runKnowsItsImports an analysis keeps the files it read to itself
+ * @mutation sharesImports runKnowsItsImports a run plans with the readings it made, not with those of a later analysis
  * @mutation readsDocument valueIsWhatTheRunBound a value read uses the code that ran
  * @mutation skipsRecheck cancelledRunEnds a query that was prepared meanwhile checks for a cancellation
  * @mutation deletesAtOnce pageFindsItsRows deleting a result waits for its reads
@@ -44,7 +46,7 @@ let running: Version = 1;
 let found: ReadonlyArray<File> = [];
 let known: ReadonlyArray<File> = [];
 let analyzing = false;
-// The runner's signal, and whether an interrupt reached the running query.
+// The signal of the work, and whether an interrupt reached the running query.
 let aborted = false;
 let interrupted = false;
 let cancels = 0;
@@ -148,7 +150,7 @@ export const unwind = () => {
   }
 };
 
-// `halt`: DuckDB interrupts a query that runs, and one that is being prepared goes on.
+// `working`: DuckDB interrupts a query that runs, and one that is being prepared goes on.
 export const cancel = () => {
   if (run === "idle" || aborted || cancels === 1) {
     return;

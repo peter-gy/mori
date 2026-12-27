@@ -19,9 +19,7 @@
  * @module
  */
 import * as Malloy from "@malloydata/malloy";
-import type * as Document from "@mori/core/Document";
-import * as Graph from "@mori/core/Graph";
-import type * as Protocol from "@mori/core/Protocol";
+import type * as Graph from "@mori/core/Graph";
 import type * as Syntax from "@mori/protocol/Syntax";
 import * as Format from "./Format.ts";
 
@@ -41,7 +39,7 @@ const source = "malloy";
  * whose handle is null defines the name and fails if it runs. `mori.export(name)`
  * captures what `name` holds.
  */
-export type Form = Exclude<Graph.Form, Graph.Live>;
+type Form = Exclude<Graph.Form, Graph.Live>;
 
 /** A `given:` declaration and its default when the default is one literal. */
 interface Given {
@@ -679,90 +677,33 @@ export function definitions(text: string): ReadonlyArray<string> {
 }
 
 /**
- * Analyzes every cell of one revision, with `resolve` answering the names each
- * `import` of a whole file brings in. Without `spool`, which is the default, import and
- * export forms get a `spool-unavailable` error. A file `resolve` cannot read gives its
- * import an `import-not-found` error.
+ * A cell's reading with the names its imports of whole files bring in, as `resolve`
+ * answers them. A file it cannot read gives the cell an `import-not-found` error.
  */
-export function analyze(
-  document: Document.State,
-  options: { readonly spool?: boolean | undefined; readonly resolve?: Resolve } = {},
-): Graph.Graph<Cell> {
-  const sources = new Map<string, Cell>();
-  const missing = new Map<string, ReadonlyArray<Diagnostic>>();
+export function withImports(cell: Cell, resolve: Resolve): Cell {
+  const sites = new Map(cell.sites);
+  const findings: Array<Diagnostic> = [];
 
-  for (const cell of document.cells.values()) {
-    const parsed = parseCell(cell.code);
-    const found: Array<Diagnostic> = [];
-    const imported = parsed.imports.flatMap((entry) => {
-      if (entry.names !== null) {
-        return [];
-      }
-      const names = options.resolve?.(entry.url) ?? null;
+  for (const entry of cell.imports) {
+    const names = entry.names === null ? resolve(entry.url) : [];
 
-      if (names === null) {
-        found.push(error("import-not-found", "Cannot read " + entry.url, entry.range));
-        return [];
-      }
-      return names.map((name) => [name, entry.range] as const);
-    });
-    const sites = new Map(parsed.sites);
-
-    for (const [name, at] of imported) {
+    if (names === null) {
+      findings.push(error("import-not-found", "Cannot read " + entry.url, entry.range));
+    }
+    for (const name of names ?? []) {
       if (!sites.has(name)) {
-        sites.set(name, at);
-      }
-    }
-    sources.set(cell.id, {
-      ...parsed,
-      defs: [...sites.keys()],
-      sites,
-      reads: parsed.reads.filter((name) => !sites.has(name)),
-    });
-    missing.set(cell.id, found);
-  }
-
-  const graph = Graph.analyze(document, sources, {
-    source,
-    spool: options.spool === true,
-    transfer: "mori.load and mori.export",
-    provided: () => false,
-    isPrivate: () => false,
-  });
-  const cells: Record<string, Protocol.CellAnalysis> = {};
-
-  // An import Malloy cannot read comes right after the cell's own error, so it blocks
-  // the cell before what the graph found.
-  for (const [id, analysis] of Object.entries(graph.cells)) {
-    const at = sources.get(id)?.error ? 1 : 0;
-
-    cells[id] = {
-      ...analysis,
-      diagnostics: analysis.diagnostics.toSpliced(at, 0, ...(missing.get(id) ?? [])),
-    };
-  }
-
-  return { cells, sources };
-}
-
-/** The cells that `roots` read from, directly or not. */
-export function ancestors(
-  graph: Pick<Graph.Graph, "cells">,
-  roots: Iterable<string>,
-): Set<string> {
-  const found = new Set<string>();
-  const queue = [...roots];
-
-  for (let id = queue.shift(); id !== undefined; id = queue.shift()) {
-    for (const parent of graph.cells[id]?.parents ?? []) {
-      if (!found.has(parent)) {
-        found.add(parent);
-        queue.push(parent);
+        sites.set(name, entry.range);
       }
     }
   }
 
-  return found;
+  return {
+    ...cell,
+    defs: [...sites.keys()],
+    sites,
+    reads: cell.reads.filter((name) => !sites.has(name)),
+    findings,
+  };
 }
 
 /**

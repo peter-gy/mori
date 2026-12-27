@@ -1,6 +1,6 @@
 /**
- * Engines whose documents are files of marked cells and whose cells share one
- * namespace per runtime, as JavaScript, Lua, and R do.
+ * Engines whose documents are files and whose cells share one namespace per runtime, as
+ * JavaScript, Malloy, and Hurl do.
  *
  * {@link implement} turns what is particular to a language into an engine's
  * {@link Engine.Implementation}: how one cell reads ({@link Spec.parse}), how a

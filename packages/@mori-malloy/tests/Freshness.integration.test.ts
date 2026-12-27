@@ -7,13 +7,14 @@ import * as NodeTimers from "node:timers/promises";
 import { DuckDBConnection } from "@duckdb/node-api";
 import { expect, it, vi } from "@effect/vitest";
 import type * as Backend from "@mori/core/Backend";
+import * as Cells from "@mori/core/Cells";
 import * as Document from "@mori/core/Document";
 import * as Protocol from "@mori/core/Protocol";
 import * as Served from "@mori/core/testing/Served";
 import * as ValueContract from "@mori/core/testing/ValueContract";
 import { Effect, Fiber } from "effect";
-import { implementation } from "../src/host.ts";
-import * as Runtime from "../src/internal/runtime.ts";
+import { implementation, spec } from "../src/host.ts";
+import { engine } from "../src/index.ts";
 
 const numbers = (value: number) =>
   `source: numbers is duckdb.sql("SELECT ${value} AS n")`;
@@ -119,16 +120,18 @@ const backendOf = Effect.fnUntraced(function* (
     ),
   );
   const events: Array<Backend.Event> = [];
-  const backend = yield* Runtime.make({
+  const backend = yield* Cells.backend(engine, spec, {
     onCellChange: "autorun",
-    root,
-    path: () => "a.malloynb",
+    place: { root, path: () => "a.malloynb" },
   })({
     notebookId: document.notebookId,
     document,
     report: (event) => Effect.sync(() => events.push(event)),
   });
   yield* backend.start(Protocol.Schemas.RuntimeId.make("rt"), undefined);
+  while (!events.some((event) => event._tag === "Running")) {
+    yield* Effect.sleep(5);
+  }
   let runs = 0;
 
   return {
@@ -190,7 +193,10 @@ it.live("keeps a run's imports while an edit is analyzed", () =>
     NodeChild.execFileSync("mkfifo", [slow]);
     const runId = yield* s.submit("reader");
     yield* Effect.sleep(100);
-    yield* s.backend.analyze?.(documentOf({ note: numbers(2) })) ?? Effect.void;
+    const edited = documentOf({ note: numbers(2) });
+    yield* (
+      s.backend.analyze?.({ ...edited, version: edited.version + 1 }) ?? Effect.void
+    );
     const writing = (async () => {
       while (s.outcome(runId) === undefined) {
         await NodeFs.writeFile(slow, numbers(3).replace("numbers", "others") + "\n");

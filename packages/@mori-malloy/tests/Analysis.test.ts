@@ -1,5 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
 import * as Document from "@mori/core/Document";
+import * as Graph from "@mori/core/Graph";
 import * as Protocol from "@mori/core/Protocol";
 import * as Syntax from "@mori/protocol/Syntax";
 import * as Analysis from "../src/Analysis.ts";
@@ -12,6 +13,23 @@ const document = (cells: Readonly<Record<string, string>>) =>
       code,
     })),
   });
+
+/** Analyzes a document as the host does, with `resolve` answering its imports. */
+const analyze = (
+  cells: Readonly<Record<string, string>>,
+  resolve: Analysis.Resolve = () => null,
+) =>
+  Graph.analyze(
+    document(cells),
+    (code) => Analysis.withImports(Analysis.parseCell(code), resolve),
+    {
+      source: "malloy",
+      spool: true,
+      transfer: "mori.load and mori.export",
+      provided: () => false,
+      isPrivate: () => false,
+    },
+  );
 
 describe("cells", () => {
   it("defines sources, queries, and givens, and reads sources, joins, and $givens", () => {
@@ -67,14 +85,14 @@ describe("cells", () => {
 
 describe("notebooks", () => {
   it("connects cells through the names they define and read, imports included", () => {
-    const graph = Analysis.analyze(
-      document({
+    const graph = analyze(
+      {
         model: 'import "orders.malloy"',
         params: "##! experimental.givens\ngiven: floor :: number is 50",
         query: "run: orders -> { where: total > $floor; aggregate: n is count() }",
         notes: ">>>markdown\n# Notes",
-      }),
-      { resolve: (url) => (url === "orders.malloy" ? ["orders"] : null) },
+      },
+      (url) => (url === "orders.malloy" ? ["orders"] : null),
     );
 
     expect(graph.cells["query"]).toMatchObject({
@@ -86,14 +104,11 @@ describe("notebooks", () => {
   });
 
   it("defines a loaded name and reads an exported one, as a composite host writes them", () => {
-    const graph = Analysis.analyze(
-      document({
-        bridge: "orders = mori.load(null)",
-        model: "source: big is orders extend { where: total > 100 }",
-        out: "mori.export(big)",
-      }),
-      { spool: true },
-    );
+    const graph = analyze({
+      bridge: "orders = mori.load(null)",
+      model: "source: big is orders extend { where: total > 100 }",
+      out: "mori.export(big)",
+    });
 
     expect(graph.cells["model"]).toMatchObject({
       parents: ["bridge"],
@@ -103,16 +118,13 @@ describe("notebooks", () => {
   });
 
   it("reports an import it cannot read, a name two cells define, and cycles", () => {
-    const graph = Analysis.analyze(
-      document({
-        missing: 'import "gone.malloy"',
-        a: "source: s is duckdb.table('a.csv')",
-        b: "source: s is duckdb.table('b.csv')",
-        c: "source: c is d",
-        d: "source: d is c",
-      }),
-      { resolve: () => null },
-    );
+    const graph = analyze({
+      missing: 'import "gone.malloy"',
+      a: "source: s is duckdb.table('a.csv')",
+      b: "source: s is duckdb.table('b.csv')",
+      c: "source: c is d",
+      d: "source: d is c",
+    });
     const kinds = (id: string) => graph.cells[id]?.diagnostics.map((item) => item.kind);
 
     expect(kinds("missing")).toEqual(["import-not-found"]);
