@@ -54,7 +54,7 @@ const originOf = (
   variable: Snapshot.Variable,
   engine: string | null,
 ): Origin | null => {
-  if (engine === null) {
+  if (engine === null || !snapshot.composite) {
     return null;
   }
   if (engine === "link") {
@@ -139,6 +139,8 @@ const cellData = (
     cell.execution === null
       ? { root: undefined, reads: [] }
       : Composite.lineage(snapshot, cell.execution);
+  /** The engine a record names, which only a composite document shows. */
+  const named = (engine: string | null) => (snapshot.composite ? engine : null);
   const linkOf = (id: string) =>
     Object.hasOwn(snapshot.links, id) ? (snapshot.links[id] ?? null) : null;
 
@@ -146,7 +148,7 @@ const cellData = (
     label: cell.label,
     status: cell.status,
     state: cell.status === "outdated" ? "outdated" : statusText(cell),
-    engine: root?.engine ?? cell.engine,
+    engine: named(root?.engine ?? cell.engine),
     execution: cell.execution,
     reason: cell.status === "outdated" ? reasonOf(cell) : null,
     facts: [
@@ -174,13 +176,13 @@ const cellData = (
         read,
         depth,
         reader: reader?.label ?? consumer.cell ?? "scratch",
-        readerEngine: consumer.engine,
+        readerEngine: named(consumer.engine),
         source: source === undefined ? null : { id: source.id, label: source.label },
         producer:
           read.revision === null
             ? "Unbound"
             : (producer?.cell ?? "Producer record unavailable"),
-        producerEngine: producer?.engine ?? null,
+        producerEngine: named(producer?.engine ?? null),
         transfer:
           transfer === undefined
             ? null

@@ -200,6 +200,8 @@ export interface NotebookProps {
   readonly connected: boolean;
   /** Whether a control of a cell may run it, once the runtime has started. */
   readonly canRun: boolean;
+  /** Whether each cell names its engine, which its caption then shows. */
+  readonly composite: boolean;
   /** Whether scratch code is in SQL, so a selection of a cell's SQL can run. */
   readonly scratchSql: boolean;
   /** The names SQL can bind. */
@@ -511,7 +513,9 @@ export const CellContent = NotebookViewDef.fragment(
             .on("blur", NotebookViewMessage.SubmittedCellName());
 
     const caption = h.header.class("nb-caption").children(
-      cell.engine !== null && EngineBadge(h, cell.engine, cell.code),
+      props.notebook.composite &&
+        cell.engine !== null &&
+        EngineBadge(h, cell.engine, cell.code),
       name,
       cell.config.disabled && h.span.class("nb-flag").children("disabled"),
       cell.manual &&
@@ -1207,7 +1211,7 @@ const CellFrameView = NotebookViewDef.fragment(
             : undefined,
         "data-collapsed":
           !code.shown && !hasOutput(cell) && cell.code !== null ? "" : undefined,
-        "data-engine": cell.engine ?? undefined,
+        "data-engine": (props.notebook.composite && cell.engine) || undefined,
         "data-manual": cell.manual ? "" : undefined,
         "data-waits": cell.waitsFor ?? undefined,
         "data-selected": selected ? "" : undefined,

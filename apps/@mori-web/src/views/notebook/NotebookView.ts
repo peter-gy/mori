@@ -1273,6 +1273,7 @@ export const NotebookView = NotebookViewDef.make({
           operations: snapshot.operations,
           connected,
           canRun: Snapshot.canRun(snapshot),
+          composite: snapshot.composite,
           scratchSql: snapshot.language === "sql",
           names: Snapshot.names(snapshot),
           catalog,
