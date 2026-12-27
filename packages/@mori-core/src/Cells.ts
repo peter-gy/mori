@@ -19,7 +19,7 @@
  * cell the run does not reach has no current result. A cell whose own diagnostic
  * blocks it fails, a cell whose parent failed or was skipped is skipped as
  * `upstream-failed`, and a disabled cell and the cells below it as `disabled`. A manual
- * cell, whose reading says what it {@link Graph.Cell.changes}, runs only when a run names
+ * cell, whose reading says why it is {@link Graph.Cell.manual}, runs only when a run names
  * it, and `@mori/core/Graph` says what becomes of the cells that read from it. When
  * dependents run automatically, a skipped cell also runs again with a cell that defines a
  * name it read when it was skipped, though its code may be read differently by now.
@@ -78,6 +78,9 @@ import * as Runtime from "./internal/cells.ts";
 import type * as Search from "./Search.ts";
 import type * as Transfer from "./Transfer.ts";
 import type { ReadResult } from "./Value.ts";
+
+/** What an engine tells clients about one cell's code. */
+export type Description = Omit<Syntax.Description, "manual" | "reversible">;
 
 /** What one cell declares and reads on its own, as an engine's parser reads it. */
 export interface Cell extends Graph.Cell {
@@ -440,9 +443,9 @@ export interface Language<C extends Cell, S extends Session<C> = Session<C>> {
   readonly parse: (code: string) => C;
   /**
    * Describes one cell's code for clients. Defaults to the engine's language with no
-   * parameters.
+   * parameters. Whether the cell is manual follows from {@link Spec.parse}.
    */
-  readonly describe?: ((code: string) => Syntax.Description) | undefined;
+  readonly describe?: ((code: string) => Description) | undefined;
   /**
    * Whether the language provides `name`, so a cell reading it refers to no other cell.
    * Defaults to none.
@@ -528,20 +531,33 @@ export interface Run {
 const settle = <C extends Cell, S extends Session<C>>(
   engine: Engine.Engine,
   spec: Language<C, S>,
-) => ({
-  parse: Memo.byText(spec.parse),
-  fingerprint: (code: string) =>
-    engine.kind + "-v1:" + NodeCrypto.createHash("sha256").update(code).digest("hex"),
-  describe: (code: string): Syntax.Description => ({
-    ...(spec.describe?.(code) ?? {
-      language: engine.language,
-      parameters: [],
-      sql: null,
-      manual: false,
+) => {
+  const parse = Memo.byText(spec.parse);
+  /** A cell's reading, or undefined for one that does not parse, which its analysis reports. */
+  const readingOf = (code: string) => {
+    try {
+      return parse(code);
+    } catch {
+      return undefined;
+    }
+  };
+
+  return {
+    parse,
+    readingOf,
+    fingerprint: (code: string) =>
+      engine.kind + "-v1:" + NodeCrypto.createHash("sha256").update(code).digest("hex"),
+    describe: (code: string): Syntax.Description => ({
+      ...(spec.describe?.(code) ?? {
+        language: engine.language,
+        parameters: [],
+        sql: null,
+      }),
+      manual: (readingOf(code)?.manual ?? null) !== null,
+      ...(spec.trials !== undefined && { reversible: true }),
     }),
-    ...(spec.trials !== undefined && { reversible: true }),
-  }),
-});
+  };
+};
 
 /** Builds the backend of one document of `engine`, as {@link implement}'s host does. */
 export function backend<C extends Cell, S extends Session<C>>(
@@ -594,16 +610,8 @@ export function implement<C extends Cell, S extends Session<C>>(
   spec: Spec<C, S>,
 ): Engine.Implementation {
   const settled = settle(engine, spec);
-  const { parse, fingerprint, describe } = settled;
+  const { readingOf, fingerprint, describe } = settled;
   const operations = operationsOf(spec);
-  /** A cell's reading, or undefined for one that does not parse, which its analysis reports. */
-  const readingOf = (code: string) => {
-    try {
-      return parse(code);
-    } catch {
-      return undefined;
-    }
-  };
 
   const make = Effect.fnUntraced(function* (options: Engine.Options) {
     const guide = Engine.hostGuide(engine);

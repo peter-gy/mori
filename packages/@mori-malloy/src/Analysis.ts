@@ -18,6 +18,7 @@
  *
  * @module
  */
+import type * as Cells from "@mori/core/Cells";
 import * as Malloy from "@malloydata/malloy";
 import type * as Graph from "@mori/core/Graph";
 import type * as Syntax from "@mori/protocol/Syntax";
@@ -711,15 +712,15 @@ export function withImports(cell: Cell, resolve: Resolve): Cell {
  * parameter for each `given:` whose default is one number, string, or boolean
  * literal, such as `given: min_orders :: number is 5`.
  */
-export function describe(code: string): Syntax.Description {
+export function describe(code: string): Cells.Description {
   const parsed = parseCell(code);
 
   if (parsed.kind === "markdown") {
-    return { language: "markdown", parameters: [], sql: null, manual: false };
+    return { language: "markdown", parameters: [], sql: null };
   }
 
   if (parsed.kind === "sql") {
-    return { language: "sql", parameters: [], sql: null, manual: false };
+    return { language: "sql", parameters: [], sql: null };
   }
 
   return {
@@ -736,7 +737,6 @@ export function describe(code: string): Syntax.Description {
           ],
     ),
     sql: null,
-    manual: false,
   };
 }
 

@@ -14,7 +14,7 @@
  * @covers packages/@mori-malloy/src/internal/session.ts#launch.evaluate 7b6571f56886a90c
  * @covers packages/@mori-malloy/src/internal/session.ts#launch.working 088097e71ec0140b
  * @covers packages/@mori-malloy/src/internal/session.ts#stream 9ae5bc85880c40c5
- * @covers packages/@mori-core/src/internal/cells.ts#runCells 3bbd612d6d334ed2
+ * @covers packages/@mori-core/src/internal/cells.ts#runCells 7782dbb78417b3dc
  * @covers packages/@mori-core/src/internal/cells.ts#stoppable 22a5823b057785ec
  * @covers packages/@mori-sql/src/DuckDbResults.ts#open 9c10559116cbf54e
  * @bounds one cell that imports two files, two versions of its code, one cancellation

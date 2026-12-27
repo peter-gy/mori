@@ -16,10 +16,10 @@
  * @covers packages/@mori-core/src/internal/executions.ts#removeCell 1cf3d281529a98cc
  * @covers packages/@mori-core/src/internal/executions.ts#bind cfc7f1e0c38493eb
  * @covers packages/@mori-core/src/internal/executions.ts##settle bdfe9d2963c2c48e
- * @covers packages/@mori-core/src/internal/cells.ts#runCells 3bbd612d6d334ed2
+ * @covers packages/@mori-core/src/internal/cells.ts#runCells 7782dbb78417b3dc
  * @covers packages/@mori-core/src/internal/cells.ts#prune 2ffda7cfd0623c47
  * @covers packages/@mori-core/src/Graph.ts#Results 1d376637589736fa
- * @covers packages/@mori-core/src/Graph.ts#plan 300b04cb9dd403de
+ * @covers packages/@mori-core/src/Graph.ts#plan ccf37acf5b3a8552
  * @covers packages/@mori-core/src/Document.ts#commit 65f95975de539705
  * @bounds two cells, two runs, one deletion of `a` and one undo of it
  * @omits failed and skipped cells and `lazy` runs, which release results the same way, and the result a rerun replaces, which stays only until the rerun completes

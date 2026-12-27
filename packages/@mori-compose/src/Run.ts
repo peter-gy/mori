@@ -11,7 +11,7 @@ import type * as Document from "@mori/core/Document";
 import * as Graph from "@mori/core/Graph";
 import * as Protocol from "@mori/core/Protocol";
 import { Deferred, Effect, Exit } from "effect";
-import * as Analysis from "./Analysis.ts";
+import type * as Analysis from "./Analysis.ts";
 import type * as Child from "./Child.ts";
 import type * as Results from "./Results.ts";
 
@@ -133,8 +133,8 @@ export const plan = (
 /** Why the readers of `cell` skip in `run`, or undefined while nothing stops them. */
 function obstacle(
   run: Pick<RunState, "executions" | "settling">,
-  cell: string,
-): { readonly reason: string; readonly cause: string } | undefined {
+  cell: Protocol.CellId,
+): Graph.Skip | undefined {
   const state = run.executions.get(cell)?.state;
   const outcome =
     run.settling.get(cell) ??
@@ -161,60 +161,37 @@ export const prevented = (
   run: Pick<RunState, "analysis" | "document" | "executions" | "settling" | "waiting">,
   source: Document.Cell,
 ): Protocol.ExecutionOutcome | undefined => {
-  if (source.config.disabled) {
-    return {
-      kind: "skipped",
-      reason: "disabled",
-      message: "This cell is disabled.",
-      related: [],
-    };
-  }
-  const held = run.waiting.get(source.id);
+  const analysis = run.analysis?.cells[source.id];
+  const parents = analysis?.parents ?? [];
+  const manual = run.waiting.get(source.id);
+  const skip = Graph.skip(
+    source,
+    analysis,
+    new Map(
+      parents.flatMap((parent) => {
+        const found = obstacle(run, parent);
 
-  if (held !== undefined) {
-    return Graph.skipped(
-      {
-        reason: "manual",
-        cause: Protocol.Schemas.CellId.make(held),
-        changes: "something outside the document",
-      },
-      source.id,
-    );
-  }
-  const blocking = Analysis.blocking(run.analysis?.cells[source.id]);
-
-  if (blocking !== undefined) {
-    return {
-      kind: "failed",
-      error: { ...blocking, name: null, traceback: null },
-    };
-  }
-  const cause = Graph.foremost(
-    (run.analysis?.cells[source.id]?.parents ?? []).flatMap(
-      (parent) => obstacle(run, parent) ?? [],
+        return found === undefined ? [] : [[parent, found] as const];
+      }),
+    ),
+    new Map(
+      manual === undefined
+        ? []
+        : [
+            [
+              source.id,
+              { reason: "manual", cause: Protocol.Schemas.CellId.make(manual) },
+            ],
+          ],
     ),
   );
 
-  return cause === undefined
-    ? undefined
-    : {
-        kind: "skipped",
-        reason: cause.reason,
-        message:
-          cause.reason === "disabled"
-            ? "A cell this one reads from is disabled."
-            : cause.reason === "manual"
-              ? "A cell this one reads from waits for a cell that runs only when you run it."
-              : "A cell this one reads from did not complete.",
-        related: [
-          {
-            cell_id: Protocol.Schemas.CellId.make(cause.cause),
-            range: null,
-            message: "Did not complete",
-          },
-          { cell_id: source.id, range: null, message: "Reads from it" },
-        ],
-      };
+  if (skip !== undefined) {
+    return Graph.skipped(skip, source.id, parents);
+  }
+  const blocking = Graph.blocking(analysis);
+
+  return blocking && Graph.diagnosed(blocking);
 };
 
 /** A failed outcome with an error from mori. */

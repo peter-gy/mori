@@ -99,11 +99,12 @@ export interface Cell {
    */
   readonly findings?: ReadonlyArray<Diagnostic> | undefined;
   /**
-   * What running the cell changes outside the runtime, such as `the server`, or null.
+   * What the cell does that keeps it from running unasked, such as `sends a POST request`,
+   * or null.
    *
    * Such a cell is manual. It runs only when a run names it, and what reads from it waits.
    */
-  readonly changes?: string | null | undefined;
+  readonly manual?: string | null | undefined;
   /** The transfer or live form the cell is, or null for ordinary code. */
   readonly form: Form | null;
   /** The live values that ordinary code declares among other things. */
@@ -828,14 +829,14 @@ export interface Plan {
  */
 export function plan(
   run: Pick<Backend.CellRun, "document" | "cellIds">,
-  graph: Pick<Graph, "cells"> & Partial<Pick<Graph, "sources">>,
+  graph: Graph,
   results: Held,
   onCellChange: "autorun" | "lazy",
   joins: (cellId: string) => boolean = () => true,
 ): Plan {
   const children = childrenOf(graph);
   const skippedBefore = results.waiting(run.document);
-  const changes = (id: string) => graph.sources?.get(id)?.changes ?? null;
+  const manual = (id: string) => graph.sources.get(id)?.manual ?? null;
   const { selected, waiting } = select(graph, {
     requested: run.cellIds,
     dependents: (id) => {
@@ -851,7 +852,7 @@ export function plan(
         ),
       ];
     },
-    manual: (id) => changes(id) !== null,
+    manual: (id) => manual(id) !== null,
     close: (cells, need) => {
       // Only outdated ancestors join, so what the rule answered so far stays right.
       const isCurrent = results.currency(run.document, graph, cells);
@@ -876,25 +877,20 @@ export function plan(
 
         return cause === undefined
           ? []
-          : [[id, { reason: "manual", cause, changes: changes(cause) ?? "" }] as const];
+          : [[id, { reason: "manual", cause, does: manual(cause) ?? "" }] as const];
       }),
     ),
   };
 }
 
 /** Why a run completes a cell without evaluating it, and the cell that caused it. */
-export type Skip =
-  | {
-      readonly reason: "upstream-failed" | "disabled";
-      readonly cause: Protocol.CellId;
-    }
-  | {
-      /** The cell reads from one that has to run first, and runs only when named. */
-      readonly reason: "manual";
-      readonly cause: Protocol.CellId;
-      /** What that cell changes, as {@link Cell.changes} says it. */
-      readonly changes: string;
-    };
+export interface Skip {
+  /** `disabled`, `manual`, `upstream-failed`, or what another host said of its cell. */
+  readonly reason: string;
+  readonly cause: Protocol.CellId;
+  /** What a manual cause does, as {@link Cell.manual} says it. */
+  readonly does?: string | undefined;
+}
 
 /** The reasons that are known before a run evaluates anything, the lasting one first. */
 const known = ["disabled", "manual"];
@@ -943,39 +939,46 @@ export function skip<S extends { readonly reason: string }>(
   );
 }
 
-/** The outcome of a cell a run skipped. */
+/**
+ * The outcome of a cell a run skipped, whose `parents` it reads from.
+ *
+ * The cause can lie further up, so the outcome says that the cell reads from it only when
+ * it is a parent.
+ */
 export function skipped(
-  skip: Skip,
+  { reason, cause, does = "changes something outside the document" }: Skip,
   cellId: Protocol.CellId,
+  parents: ReadonlyArray<string>,
 ): Protocol.ExecutionOutcome {
-  const { reason, cause } = skip;
-  const reads = { cell_id: cellId, range: null, message: "Reads from it" };
-
-  if (reason === "manual") {
-    return {
-      kind: "skipped",
-      reason,
-      message: `Cell ${cause} changes ${skip.changes}, so it runs only when you run it. Run it first.`,
-      related: [
-        { cell_id: cause, range: null, message: "Runs only when you run it" },
-        reads,
-      ],
-    };
+  if (cause === cellId) {
+    return { kind: "skipped", reason, message: "This cell is disabled.", related: [] };
   }
+  const isParent = parents.includes(cause);
 
   return {
     kind: "skipped",
     reason,
     message:
-      cause === cellId
-        ? "This cell is disabled."
+      reason === "manual"
+        ? `Cell ${cause} ${does}, so it runs only when a run names it.`
         : reason === "disabled"
-          ? "A cell this one reads from is disabled."
+          ? isParent
+            ? "A cell this one reads from is disabled."
+            : "A cell above this one is disabled."
           : "A cell this one reads from did not complete.",
-    related:
-      cause === cellId
-        ? []
-        : [{ cell_id: cause, range: null, message: "Did not complete" }, reads],
+    related: [
+      {
+        cell_id: cause,
+        range: null,
+        message:
+          reason === "manual"
+            ? "Runs only when a run names it"
+            : reason === "disabled"
+              ? "Is disabled"
+              : "Did not complete",
+      },
+      ...(isParent ? [{ cell_id: cellId, range: null, message: "Reads from it" }] : []),
+    ],
   };
 }
 

@@ -157,7 +157,7 @@ A language whose cells declare live values adds `assign`, which takes the runtim
 
 An engine that has to know where a document is supplies `open` in place of `refine` and `launch`, and answers both for one document. `open` gets the document's place, with the directory of the project's files and the document's path in it, and what it acquires lives until the host lets go of the document. Malloy keeps the tables of its results there, so clients page through them after the runtime ended.
 
-A cell whose reading has `changes`, such as `the server` for an HTTP POST, changes something outside its runtime. It is manual: it runs only when a run names it, and a cell that reads from it is held back until then.
+A cell whose reading has `manual`, such as `sends a POST request`, changes something outside its runtime. It runs only when a run names it, and a cell that reads from it is held back until then. `parse` has to find it in the code alone, since clients learn from it which cells they may run unasked. When a slower parser finds what `parse` missed, answer an error for that cell, as Hurl does.
 
 A result carries what the engine has to say about it. A table's `rows` are a snapshot in memory, or a `Kept` table that the engine pages itself and that the `exportTable` of `open` writes as a file. A failure can name its `kind`, such as `timeout`, and show an `output`, such as the response that an assert refused. `launch`'s `show` adds HTML or another medium to the console. A session with `tables` takes a table of another engine as SQL, where one without gets JSON records.
 

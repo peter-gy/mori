@@ -947,7 +947,7 @@ export const make = <C extends Cells.Cell, S extends Cells.Session<C>>(
             cell,
             executionId,
             results.inputs(analysis?.refs ?? []),
-            Graph.skipped(skip, cell.id),
+            Graph.skipped(skip, cell.id, analysis?.parents ?? []),
           );
           continue;
         }
