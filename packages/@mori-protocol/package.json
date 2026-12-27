@@ -23,6 +23,7 @@
     "./Relations": "./src/extensions/relations.ts",
     "./Sql": "./src/extensions/sql.ts",
     "./Syntax": "./src/extensions/syntax.ts",
+    "./Marker": "./src/Marker.ts",
     "./Bundle": "./src/Bundle.ts",
     "./Http": "./src/extensions/http.ts"
   },

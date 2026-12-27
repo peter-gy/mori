@@ -1495,18 +1495,18 @@ the encoding the backend chose, as its `events` route answers with `text/event-s
 The [extension spec](../../packages/@mori-protocol/extensions/composite/spec.md) defines each
 object's identity, lifetime, and reset behavior, with a stream example its tests decode.
 
-`mori.composite` is one record per composite notebook on the catalog and notebook streams,
-replaced in full. A snapshot carries the latest one, which names the document it describes. Its state
-is bounded by the document: one name per engine. A launcher reads it from the catalog
-stream.
+`mori.composite` is one record per composite notebook on the catalog stream, replaced in
+full. A snapshot carries the latest one, which names the document it describes. Its state is
+bounded by the document: one name per engine. A launcher reads it. A client of the notebook
+stream reads each cell's engine from `mori.syntax`.
 
 ```ts
 export const Composite = Schema.Struct({
   /** The notebook's id. */
   id: NotebookId,
-  /** The document revision whose engine markers the entries describe. */
+  /** The document revision whose cells the entries describe. */
   document_etag: Etag,
-  /** The marker kinds the cells name. */
+  /** The kind of each engine the cells belong to, in the order of the cells. */
   engines: Schema.Array(Schema.String),
 }).annotate({ identifier: "MoriComposite" });
 ```

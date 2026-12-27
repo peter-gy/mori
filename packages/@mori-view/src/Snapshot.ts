@@ -21,6 +21,7 @@
  */
 import { Binding as ProtocolBinding } from "@mori/protocol/Bindings";
 import { Links } from "@mori/protocol/Composite";
+import * as Marker from "@mori/protocol/Marker";
 import { Relation } from "@mori/protocol/Relations";
 import { Exchange } from "@mori/protocol/Http";
 import { OutputPreview } from "@mori/protocol/Output";
@@ -159,11 +160,9 @@ export const Cell = Schema.Struct({
   name: Schema.String,
   /** The source, or null when the host withholds it. */
   code: Schema.NullOr(Schema.String),
-  /** Source passed to the engine, after the composite marker. */
-  body: Schema.NullOr(Schema.String),
   /**
-   * The first-line marker kind, or `python` for unmarked composite code.
-   * Null when the source is withheld or the engine is implicit in a single-engine host.
+   * The engine the cell belongs to in a composite document, such as `sql`. Null when the
+   * cell names no engine the host knows, and in a document whose cells share one engine.
    */
   engine: Schema.NullOr(Schema.String),
   config: CellConfig,
@@ -413,7 +412,7 @@ export const Snapshot = Schema.Struct({
   canvas: Canvas.Canvas,
   /** The notebook's guidance for agents, from `app_config["mori.guide"]`. */
   guide: Schema.NullOr(Schema.String),
-  /** Whether the notebook uses the composite cell grammar. */
+  /** Whether each cell names an engine of its own. */
   composite: Schema.Boolean,
   /** The language of a new cell and of scratch code, as an LSP language identifier. */
   language: Schema.String,
@@ -507,12 +506,6 @@ const millis = (iso: string | null | undefined): number | null =>
   iso === null || iso === undefined
     ? null
     : DateTime.make(iso).pipe(Option.map(DateTime.toEpochMillis), Option.getOrNull);
-
-/** The code after a first-line engine marker, or all of it without one. */
-const bodyOf = (code: string) =>
-  Graph.engine(code) === null
-    ? code
-    : code.slice(code.indexOf("\n") + 1 || code.length);
 
 /**
  * The code with one parameter's literal replaced by `value`, or undefined when the
@@ -631,7 +624,12 @@ const firstLine = (code: string) =>
     )
     .find((line) => line !== "") ?? "";
 
-function labelOf(cell: CellOutput, defs: ReadonlyArray<string>, index: number) {
+function labelOf(
+  cell: CellOutput,
+  defs: ReadonlyArray<string>,
+  index: number,
+  composite: boolean,
+) {
   const { name, code } = cell;
   if (name !== "_" && name !== "") {
     return name;
@@ -644,7 +642,8 @@ function labelOf(cell: CellOutput, defs: ReadonlyArray<string>, index: number) {
   if (cell.config.hide_code || code === null) {
     return `Cell ${index + 1}`;
   }
-  const line = firstLine(bodyOf(code));
+  const marker = composite ? Marker.line(code) : null;
+  const line = firstLine(marker === null ? code : code.slice(marker.length));
 
   return line === "" ? "empty cell" : line.length > 48 ? `${line.slice(0, 47)}…` : line;
 }
@@ -777,7 +776,6 @@ function topology(
   );
   return {
     ordered,
-    markers: new Map(ordered.map((cell) => [cell.id, Graph.engine(cell.code)])),
     nodes: new Map(graph.nodes.map((node) => [node.id, node])),
     edges: graph.edges,
   };
@@ -1024,20 +1022,9 @@ export function projector() {
   );
   const byCell = memoizeLast(Freshness.cellExecutions);
   const enginesOf = memoizeLast(
-    (
-      cells: State["cells"],
-      markers: ReadonlyMap<string, string | null>,
-      composite: boolean,
-    ) =>
+    (described: ReturnType<typeof Session.describe>, composite: boolean) =>
       new Map(
-        [...markers].map(([id, marker]) => {
-          const code = cells.get(id)?.code;
-
-          return [
-            id,
-            marker ?? (composite && typeof code === "string" ? "python" : null),
-          ];
-        }),
+        [...described].map(([id, { engine }]) => [id, composite ? engine : null]),
       ),
   );
   let observed: ReadonlyMap<string, Execution> = new Map();
@@ -1075,11 +1062,7 @@ export function projector() {
   let previous: Snapshot | undefined;
   const project = (state: State): Snapshot => {
     const analysis = Session.analysis(state);
-    const { ordered, markers, nodes, edges } = graph(
-      state.cells,
-      state.document,
-      analysis,
-    );
+    const { ordered, nodes, edges } = graph(state.cells, state.document, analysis);
     const { freshness, residency } = compute(
       state.cells,
       state.executions,
@@ -1087,11 +1070,9 @@ export function projector() {
       state.runtime,
     );
     const { current: latest, completed: results } = byCell(state.executions);
-    const composite =
-      state.composite !== null ||
-      /\.mori$/i.test(state.notebook?.path ?? state.notebook?.name ?? "") ||
-      [...markers.values()].some((marker) => marker !== null);
-    const engines = enginesOf(state.cells, markers, composite);
+    const described = syntaxOf(state.cells, state.syntax);
+    const composite = Session.isComposite(state);
+    const engines = enginesOf(described, composite);
     const { runs, executions } = historyOf(
       state.runs,
       state.segments,
@@ -1106,7 +1087,6 @@ export function projector() {
     const consoles = byExecution(state.consoles);
     const inputs = byExecution(state.inputs);
 
-    const described = syntaxOf(state.cells, state.syntax);
     const needs = Stale.of(ordered, {
       freshness,
       residency,
@@ -1153,8 +1133,6 @@ export function projector() {
         index,
         name: cell.name,
         code: cell.code,
-        body: cell.code === null ? null : bodyOf(cell.code),
-        engine: engines.get(cell.id) ?? null,
         config: {
           column: cell.config.column,
           disabled: cell.config.disabled,
@@ -1163,7 +1141,7 @@ export function projector() {
         },
         etag: cell.etag,
         version: cell.version,
-        label: labelOf(cell, defs, index),
+        label: labelOf(cell, defs, index, composite),
         defs,
         refs: node?.refs ?? [],
         parents: node?.parents ?? [],
@@ -1227,6 +1205,7 @@ export function projector() {
           sql: null,
           manual: false,
         }),
+        engine: engines.get(cell.id) ?? null,
       };
     });
     const cells = settled.map((cell) =>

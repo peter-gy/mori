@@ -1,10 +1,10 @@
 /**
- * How a client reads and edits each cell's source: its language, the literals a client
- * may rewrite in place, the span of SQL a cell embeds, and whether the cell runs only
- * when a run names it.
+ * How a client reads and edits each cell's source: the engine that runs it, its language,
+ * the literals a client may rewrite in place, the span of SQL a cell embeds, and whether
+ * the cell runs only when a run names it.
  *
  * A host parses its own language and publishes the result as `mori.syntax`, so a client
- * never guesses a host's language from file names or source patterns. The
+ * never guesses a cell's engine or language from file names or source patterns. The
  * [spec](../../extensions/syntax/spec.md) defines the record and the rules a client
  * follows to rewrite a literal and to decode embedded SQL.
  *
@@ -119,6 +119,10 @@ export const Cell = Schema.Struct({
     description:
       "The etag of the cell this description belongs to. A cell with another etag has none.",
   }),
+  engine: Schema.NullOr(Schema.String).annotateKey({
+    description:
+      "The kind of the engine the cell belongs to, such as `sql`, also when this host cannot start it. `md` and `link` name the Markdown and link cells that a composite host evaluates itself. Null when the cell names no engine the host knows, so nothing can run it.",
+  }),
   language: Schema.String.annotateKey({
     description:
       "The language to edit and highlight the code in, as an LSP language identifier.",
@@ -150,6 +154,10 @@ export const Syntax = Schema.Struct({
   }),
   document_etag: Etag.annotateKey({
     description: "The document revision the record describes.",
+  }),
+  engine: Schema.NullOr(Schema.String).annotateKey({
+    description:
+      "The kind of the one engine that runs every cell of the notebook, such as `js`, or null when each cell names its own, as in a composite document.",
   }),
   language: Schema.String.annotateKey({
     description:

@@ -384,6 +384,7 @@ describe("NotebookSession", () => {
     const served = await host([["anchor", "let x = 1"]], {
       mock: {
         syntax: {
+          engine: "mock",
           language: "mock",
           describe: () => ({
             language: "mock",
@@ -464,6 +465,7 @@ describe("NotebookSession", () => {
     const served = await host([["anchor", "let x = 1"]], {
       mock: {
         syntax: {
+          engine: "mock",
           language: "mock",
           describe: () => ({
             language: "mock",

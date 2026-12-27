@@ -129,6 +129,6 @@ BrowserHost.mount(Root, props, element).pipe(Layer.provide(Gateway.layerBrowser(
 
 The catalog projects each project’s `operations`. Use `Host.creatable(catalog)` to find projects whose host and project grant `notebook.create`. `Manage.ManageNotebook` runs standard notebook operations and invalidates the catalog for the affected host.
 
-The catalog model exposes each composite notebook’s `engines` list. Its entries come from the notebook’s `mori.composite` record and follow changes to the document’s engine markers.
+The catalog model exposes each composite notebook’s `engines` list. Its entries come from the notebook’s `mori.composite` record and follow each document revision.
 
-A cell exposes its full source in `code` and the source following its engine marker in `body`. Each analysis diagnostic retains its source, kind, severity, and range. A featured parameter requires edit permission and ranks ahead of parameters with fewer downstream cells.
+A cell exposes its source in `code`, and in a composite document the kind of its engine in `engine`, which is null when the host knows no engine for it. Each analysis diagnostic retains its source, kind, severity, and range. A featured parameter requires edit permission and ranks ahead of parameters with fewer downstream cells.

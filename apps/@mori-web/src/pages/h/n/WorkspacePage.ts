@@ -147,13 +147,11 @@ const decodeDecisions = Schema.decodeUnknownOption(Schema.Array(Notebook.Decisio
 
 /**
  * Whether scratch code may change something outside the notebook: the notebook runs
- * Hurl, whose requests may write to a server, the code is a `%%hurl` cell's, or the
- * notebook already holds a manual cell.
+ * Hurl, whose requests may write to a server, or already holds a manual cell. A
+ * composite notebook runs no scratch code.
  */
-const mayWrite = (live: Snapshot.Snapshot, code: string) =>
-  live.language === "hurl" ||
-  /^\s*%%hurl\b/.test(code) ||
-  live.cells.some((cell) => cell.manual || cell.engine === "hurl");
+const mayWrite = (live: Snapshot.Snapshot) =>
+  live.language === "hurl" || live.cells.some((cell) => cell.manual);
 
 /** Answers an agent's question about running manual cells. */
 const answerRun = (asked: number, confirmed: boolean) =>
@@ -1252,7 +1250,7 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
             // A cell the page does not know may be manual, so the person decides.
             const asked =
               question._tag === "Execute"
-                ? mayWrite(live, question.code)
+                ? mayWrite(live)
                   ? [question.code]
                   : []
                 : question.cells.flatMap((reference) => {

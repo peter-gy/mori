@@ -688,6 +688,7 @@ describe("a host that took another's address", () => {
           "mori.syntax": {
             notebook_id: "n1",
             document_etag: "doc-a",
+            engine: "sql",
             language: "sql",
             cells: {},
           },

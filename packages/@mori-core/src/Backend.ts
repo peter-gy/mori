@@ -80,8 +80,6 @@ export interface PlannedExecution {
  * notebook has replaced is ignored. Reports about unknown executions are ignored too.
  */
 export type Event = Data.TaggedEnum<{
-  /** Replaces the engines that a document revision names. */
-  Composite: { readonly composite: Protocol.Composite };
   /** Replaces the link status and samples for a document revision. */
   Links: { readonly links: Protocol.Links };
   /**
@@ -277,6 +275,12 @@ export type Event = Data.TaggedEnum<{
 
 /** Constructors and matchers for {@link Event}. */
 export const Event = Data.taggedEnum<Event>();
+
+/** What a backend's parser finds in one cell's code. */
+export interface Described extends Omit<Syntax.Description, "engine"> {
+  /** The engine the cell names. Defaults to the one that runs every cell. */
+  readonly engine?: string | null;
+}
 
 /** A run handed to the backend, one at a time in acceptance order. */
 export interface CellRun {
@@ -573,9 +577,11 @@ export interface Backend<Prepared = void> {
    */
   readonly syntax?:
     | {
+        /** The one engine that runs every cell, or null when each cell names its own. */
+        readonly engine: string | null;
         /** The language of a cell `describe` has not seen, such as a client's new cell. */
         readonly language: string;
-        readonly describe: (code: string) => Syntax.Description;
+        readonly describe: (code: string) => Described;
       }
     | undefined;
   /**

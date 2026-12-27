@@ -36,8 +36,8 @@
  *
  * @module
  */
+import type * as Backend from "./Backend.ts";
 import type * as Guide from "@mori/protocol/Guide";
-import type * as Syntax from "@mori/protocol/Syntax";
 import type { Layer } from "effect";
 import type * as Host from "./Host.ts";
 import type * as Protocol from "./Protocol.ts";
@@ -162,7 +162,7 @@ export interface Implementation {
     | ((name: string) => Protocol.Of<typeof Protocol.Schemas.CreateNotebookRequest>)
     | undefined;
   /** Describes one cell's code for clients, as its host publishes it in `mori.syntax`. */
-  readonly describe: (code: string) => Syntax.Description;
+  readonly describe: (code: string) => Backend.Described;
   readonly forms: Forms;
   /**
    * Writes the engine's example documents into `directory`, which exists and holds no
@@ -178,7 +178,7 @@ export const hostGuide = (engine: Engine): Guide.Guide | undefined =>
   engine.guides.host && {
     id: "mori." + engine.kind,
     layer: "host",
-    languages: null,
+    engines: null,
     source: "@mori/" + engine.kind,
     title: engine.guides.host.title,
     body: engine.guides.host.body,
@@ -188,7 +188,7 @@ export const hostGuide = (engine: Engine): Guide.Guide | undefined =>
 export const cellGuide = (engine: Engine): Guide.Guide => ({
   id: "mori.compose." + engine.kind,
   layer: "host",
-  languages: [engine.language],
+  engines: [engine.kind],
   source: "@mori/compose",
   title: "%%" + engine.kind + " cells",
   body: engine.guides.cells,

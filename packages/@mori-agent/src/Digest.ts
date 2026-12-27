@@ -236,36 +236,16 @@ function results(state: State, execution: Events.Execution) {
   };
 }
 
-/** The language each composite engine's cells are in. */
-const engineLanguages = new Map([
-  ["js", "javascript"],
-  ["md", "markdown"],
-  ["link", "plaintext"],
-]);
-
-/**
- * The languages a notebook's cells are written in, counting SQL a cell embeds, which
- * select the guides that apply to it.
- */
-export function languages(state: State): ReadonlyArray<string> {
-  if (state.composite !== null) {
-    // A composite notebook names the engines its cells use.
-    return state.composite.engines.map(
-      (engine) => engineLanguages.get(engine) ?? engine,
-    );
-  }
-  const found = new Set<string>();
-  for (const description of Session.describe(state).values()) {
-    found.add(description.language);
-    if (description.sql !== null) {
-      found.add("sql");
-    }
-  }
-  if (found.size === 0) {
-    found.add(state.syntax?.language ?? MarimoSyntax.language);
-  }
-  return [...found];
-}
+/** The languages a notebook's cells are written in, counting SQL a cell embeds. */
+const languages = (state: State): ReadonlyArray<string> => [
+  ...new Set(
+    state.cells.size === 0
+      ? [state.syntax?.language ?? MarimoSyntax.language]
+      : [...Session.describe(state).values()].flatMap(({ language, sql }) =>
+          sql === null ? language : [language, "sql"],
+        ),
+  ),
+];
 
 /** How many single-character edits turn one name into another. */
 const distance = (from: string, to: string) => {

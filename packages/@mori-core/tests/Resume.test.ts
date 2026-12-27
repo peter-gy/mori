@@ -104,7 +104,7 @@ const readers: ReadonlyArray<Reader> = [
   { notebook: true },
   { notebook: true, kinds: "cell,document" },
   { notebook: true, kinds: "run,execution,output,console,variable" },
-  { notebook: true, kinds: "mori.composite,mori.links,analysis" },
+  { notebook: true, kinds: "mori.syntax,mori.links,analysis" },
   { notebook: true, kinds: "runtime,mori.binding,custom" },
   { notebook: true, kinds: "run,mori.segment" },
   { notebook: true, run: true },
@@ -128,7 +128,6 @@ const commands = [
   "execute",
   "commit",
   "emit",
-  "composite",
   "links",
   "segment",
   "expire",
@@ -191,7 +190,20 @@ const world = Effect.fnUntraced(function* (history: number | undefined) {
     history,
     retention: "1 minute",
   });
-  const mock = MockBackend.make();
+  // A composite document, so its edits also reach the catalog's `mori.composite`.
+  const mock = MockBackend.make({
+    syntax: {
+      engine: null,
+      language: "mock",
+      describe: (code) => ({
+        engine: code.includes("print") ? "printer" : "mock",
+        language: "mock",
+        parameters: [],
+        sql: null,
+        manual: false,
+      }),
+    },
+  });
   const backend = bound(mock.backend);
   const register = (id: Protocol.NotebookId) =>
     host.registerNotebook({
@@ -310,13 +322,6 @@ const play = Effect.fnUntraced(function* (
           .emit({ type: "test.note", data: serial }, null)
           .pipe(Effect.ignore);
         break;
-      case "composite":
-        yield* report(
-          Backend.Event.Composite({
-            composite: { id: n1, document_etag: etag, engines: [] },
-          }),
-        );
-        break;
       case "links":
         yield* report(
           Backend.Event.Links({
@@ -344,17 +349,7 @@ const play = Effect.fnUntraced(function* (
         break;
       case "other":
         if (host.record(n2) === undefined) {
-          const { etag: described } = yield* Effect.flatMap(
-            other,
-            (registered) => registered.document,
-          );
-          yield* (
-            mock.instances.get(n2)?.report(
-              Backend.Event.Composite({
-                composite: { id: n2, document_etag: described, engines: [] },
-              }),
-            ) ?? Effect.void
-          );
+          yield* other;
         } else {
           yield* host.removeNotebook(n2);
         }
@@ -420,10 +415,7 @@ group("a resumed stream", () => {
     (kinds) =>
       Effect.gen(function* () {
         const w = yield* world(undefined);
-        yield* play(w, [
-          { command: "start", pick: 0 },
-          { command: "composite", pick: 0 },
-        ]);
+        yield* play(w, [{ command: "start", pick: 0 }]);
         const request: Host.EventsRequest = { kinds };
         const live = yield* Effect.flatMap(w.host.events(request), watch);
         const before = yield* read(w.host, request);

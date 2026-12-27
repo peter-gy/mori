@@ -61,12 +61,14 @@ const manualSyntax = (
   ({
     notebook_id: "n1",
     document_etag: "doc-1",
+    engine: "python",
     language: "python",
     cells: Object.fromEntries(
       cells.map((item) => [
         item.id,
         {
           etag: item.etag,
+          engine: "python",
           language: "python",
           parameters: item.id === manual ? parameters : [],
           sql: null,
@@ -658,10 +660,12 @@ describe("cell syntax", () => {
         syntax: {
           notebook_id: "n1",
           document_etag: "doc-1",
+          engine: "lua",
           language: "lua",
           cells: {
             scene: {
               etag: scene.etag,
+              engine: "lua",
               language: "lua",
               parameters: [
                 {
@@ -695,6 +699,7 @@ describe("cell syntax", () => {
         syntax: {
           notebook_id: "n1",
           document_etag: "doc-0",
+          engine: "sql",
           language: "sql",
           cells: {},
         },
@@ -737,6 +742,52 @@ describe("cell syntax", () => {
       quoted: { quote: '"', escapes: true, braces: true },
     });
     expect(snapshot.cells[2]?.parameters).toEqual([]);
+  });
+
+  it("names no engine of a stock marimo notebook, whatever its cells and its file say", () => {
+    const stock = state({
+      cells: [cell("timed", "%%time\nslow()"), cell("plain", "a = 1")],
+      graph: {},
+    });
+    const snapshot = Snapshot.fromState({
+      ...stock,
+      notebook: stock.notebook && { ...stock.notebook, path: "model.mori" },
+    });
+
+    expect(snapshot.composite).toBe(false);
+    expect(snapshot.cells.map(({ engine }) => engine)).toEqual([null, null]);
+  });
+
+  it("names the engines of a composite notebook whose source is withheld", () => {
+    const cells = [cell("query", "%%sql\nSELECT 1"), cell("total", "total = 1")].map(
+      (item) => ({ ...item, code: null }),
+    );
+    const snapshot = Snapshot.fromState(
+      state({ cells, graph: {}, engines: { query: "sql", total: "python" } }),
+    );
+
+    expect(snapshot.composite).toBe(true);
+    expect(snapshot.cells.map(({ engine }) => engine)).toEqual(["sql", "python"]);
+  });
+
+  it("names no engine in a notebook whose cells share one", () => {
+    const query = cell("query", "%%sql\nSELECT 1");
+    const snapshot = Snapshot.fromState(
+      state({
+        cells: [query],
+        graph: {},
+        syntax: {
+          notebook_id: "n1",
+          document_etag: "doc-1",
+          engine: "js",
+          language: "javascript",
+          cells: {},
+        },
+      }),
+    );
+
+    expect(snapshot.composite).toBe(false);
+    expect(only(snapshot).engine).toBeNull();
   });
 
   it("follows the SQL span of a draft that keeps the code around it", () => {

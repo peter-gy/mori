@@ -1,15 +1,17 @@
 # Cell syntax
 
-A host publishes `mori.syntax` on the notebook stream to tell clients how to read and edit each cell: the language to edit and highlight it in, the literals a client may rewrite in place, the span of SQL the cell evaluates, and whether the cell is manual. Each host's own parser produces the record, so a client edits a Lua literal, a JavaScript literal, and a Python literal through the same rules.
+A host publishes `mori.syntax` on the notebook stream to tell clients how to read and edit each cell: the engine that runs it, the language to edit and highlight it in, the literals a client may rewrite in place, the span of SQL the cell evaluates, and whether the cell is manual. Each host's own parser produces the record, so a client edits a Lua literal, a JavaScript literal, and a Python literal through the same rules.
 
 ```json
 {
   "notebook_id": "n1",
   "document_etag": "d7",
-  "language": "sql",
+  "engine": null,
+  "language": "python",
   "cells": {
     "growth": {
       "etag": "c3",
+      "engine": "python",
       "language": "python",
       "parameters": [
         {
@@ -26,6 +28,7 @@ A host publishes `mori.syntax` on the notebook stream to tell clients how to rea
     },
     "orders": {
       "etag": "c4",
+      "engine": "python",
       "language": "python",
       "parameters": [],
       "sql": {
@@ -48,10 +51,15 @@ Capitalized MUST, MUST NOT, SHOULD, and MAY follow [RFC 2119](https://www.rfc-ed
 | Field           | Meaning                                                                                                                   |
 | --------------- | ------------------------------------------------------------------------------------------------------------------------- |
 | `document_etag` | The document revision the record describes.                                                                               |
+| `engine`        | The kind of the one engine that runs every cell, or null when each cell names its own, as in a composite document.        |
 | `language`      | The language of a cell the record does not describe, such as a client's new cell, and of the code `runtime.execute` runs. |
 | `cells`         | Each described cell by id.                                                                                                |
 
 Each cell entry carries the cell `etag` it describes, and a client MUST apply an entry only while the cell's current etag matches it. A cell without a matching entry reads as code in the record's `language` with no parameters, and as SQL throughout when that language is `sql`.
+
+An engine is named by its kind, such as `sql`, `js`, or `python`. A cell's `engine` is the one the cell belongs to, and it stays the same when this host cannot start that engine, which the cell's `analysis` reports. `md` and `link` name the Markdown and link cells a composite host evaluates itself. The host MUST set `engine` to null for a cell that names no engine it knows, so nothing can run it, and MUST give each cell the record's `engine` when that is not null.
+
+A client MUST take a cell's engine from the record, and MUST NOT work it out from the cell's code, its language, or the document's name. When the record's `engine` is null, a client that writes a new cell names the cell's engine in its first line, as [`Marker`](../../src/Marker.ts) does. A cell without a matching entry belongs to the record's `engine`, and to an unknown one when that is null.
 
 Languages are [LSP language identifiers](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#textDocumentItem), such as `python`, `sql`, `javascript`, `lua`, `markdown`, and `plaintext`. A client that has no grammar for a language shows the code as plain text.
 
@@ -63,7 +71,7 @@ A record describes one document revision and lives until the next one replaces i
 
 A client SHOULD expose the record together with the cells and the document it describes, at the `document` that ends the group, so a parameter control stays on screen through an edit. A client whose subscription leaves out `document` exposes each record as it arrives. A `reset` discards the record with the rest of the notebook's records.
 
-A host that publishes no record leaves clients to read cells by the marimo convention: every cell is Python, a cell whose every statement assigns a literal to a name declares those literals, and a `mo.sql` call on a string literal embeds SQL. [`MarimoSyntax`](../../../@mori-clients/src/MarimoSyntax.ts) implements that convention.
+A host that publishes no record says nothing about engines, so a client reports none, and leaves clients to read cells by the marimo convention: every cell is Python, a cell whose every statement assigns a literal to a name declares those literals, and a `mo.sql` call on a string literal embeds SQL. [`MarimoSyntax`](../../../@mori-clients/src/MarimoSyntax.ts) implements that convention.
 
 ## Parameters
 

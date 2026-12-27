@@ -8,7 +8,6 @@
  */
 import * as Results from "@mori/protocol/Results";
 import * as Bindings from "@mori/protocol/Bindings";
-import type * as Syntax from "@mori/protocol/Syntax";
 import {
   Cause,
   Deferred,
@@ -131,10 +130,7 @@ export interface Options<
   O extends Cells.Opened<C, S> = Cells.Opened<C, S>,
 > {
   readonly kind: string;
-  readonly syntax: {
-    readonly language: string;
-    readonly describe: (code: string) => Syntax.Description;
-  };
+  readonly syntax: NonNullable<Backend.Backend["syntax"]>;
   readonly parse: (code: string) => C;
   readonly graph: Omit<Graph.Options, "spool">;
   /** Opens the document, whose readings and runtimes it answers. */

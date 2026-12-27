@@ -1,15 +1,15 @@
 # Composite notebook state
 
 A composite host publishes three objects for each composite notebook. `mori.composite`
-reports the engines a document revision uses. `mori.links` reports the notebook's link
+tells a launcher the engines a document uses. `mori.links` reports the notebook's link
 cells, the samples they hold, and where each sample derives from. `mori.segment` reports
 one step of a run's plan. The [Effect module](../../src/extensions/composite.ts) defines
-their schemas, and the [stream example](fixtures/notebook-events.sse) shows complete
-messages.
+their schemas. The [catalog](fixtures/catalog-events.sse) and
+[notebook](fixtures/notebook-events.sse) stream examples show complete messages.
 
 | Object           | Streams            | Identity            | Removal                                               |
 | ---------------- | ------------------ | ------------------- | ----------------------------------------------------- |
-| `mori.composite` | catalog, notebook  | the notebook's `id` | `mori.composite.removed` when the notebook is removed |
+| `mori.composite` | catalog            | the notebook's `id` | `mori.composite.removed` when the notebook is removed |
 | `mori.links`     | notebook           | one per notebook    | with the notebook                                     |
 | `mori.segment`   | notebook, with run | `id` within its run | `mori.segment.removed` when the host releases the run |
 
@@ -17,10 +17,12 @@ MUST, SHOULD, and MAY have the meanings of [RFC 2119](https://www.rfc-editor.org
 
 ## Engines
 
-`mori.composite` names the notebook, the `document_etag` whose engine markers it describes,
-and in `engines` the marker kind of each engine the cells name, once each. The host MUST
-publish a new record in full for each document revision. A launcher MAY read the catalog
-stream to show each notebook's engines without opening its notebook stream.
+`mori.composite` names the notebook, the `document_etag` whose cells it describes, and in
+`engines` the kind of each engine the cells belong to, once each, in the order of the cells.
+The host MUST publish a new record in full for each document revision. A launcher MAY read it
+to show each notebook's engines without opening its notebook stream. On the notebook stream,
+[`mori.syntax`](../syntax/spec.md) names the engine of each cell, and `engines` MUST list the
+same kinds.
 
 The notebook's one `runtime` stands for the engines it started, so the record does not say
 whether one runs. An engine that is not on the machine is an error in the `analysis` of its
@@ -109,12 +111,13 @@ succeeded unless its run did, since a missing execution may have failed.
 
 ## Lifetime and reset
 
-A record replaces the previous record of the same kind in full. A snapshot carries the
-latest `mori.composite` and `mori.links`, as it carries the latest `analysis`, and either MAY
-describe an earlier document than the snapshot does. A client MUST compare `document_etag`
+A record replaces the previous record of the same kind in full. A catalog snapshot carries
+the latest `mori.composite` and a notebook snapshot the latest `mori.links`, as it carries the
+latest `analysis`, and either MAY describe an earlier document than the notebook's own. A client MUST compare `document_etag`
 with the notebook's document before it reads a record as a description of the current cells.
-A client that receives `reset` MUST discard both and rebuild them from the snapshot that
-follows, which carries the current samples with their provenance.
+A client that receives `reset` MUST discard the record that stream carried and rebuild it
+from the snapshot that follows. A notebook's carries the current samples with their
+provenance.
 
 When a composite notebook is removed, the host MUST send `mori.composite.removed` before
 `notebook.removed`, so a catalog stream filtered to `mori.composite` drops the record too.

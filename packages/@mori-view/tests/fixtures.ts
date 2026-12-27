@@ -97,6 +97,8 @@ export function state(options: {
   readonly inputs?: ReadonlyArray<Protocol.InputOutput>;
   /** The host's `mori.syntax` record, as the stream carries it. */
   readonly syntax?: typeof Syntax.Syntax.Encoded;
+  /** The engine of each cell, by id, in a composite document. */
+  readonly engines?: Readonly<Record<string, string | null>>;
   /** The notebook's runtime. Defaults to none. */
   readonly runtime?: Protocol.RuntimeOutput;
 }): State {
@@ -114,14 +116,33 @@ export function state(options: {
 
   return {
     phase: "live",
-    composite: null,
     links: null,
     breakpoints: null,
     configuration: null,
     syntax:
-      options.syntax === undefined
+      options.syntax === undefined && options.engines === undefined
         ? null
-        : Schema.decodeUnknownSync(Syntax.Syntax)(options.syntax),
+        : Schema.decodeUnknownSync(Syntax.Syntax)(
+            options.syntax ?? {
+              notebook_id: "n1",
+              document_etag: etag,
+              engine: null,
+              language: "python",
+              cells: Object.fromEntries(
+                options.cells.map((item) => [
+                  item.id,
+                  {
+                    etag: item.etag,
+                    engine: options.engines?.[item.id] ?? null,
+                    language: "plaintext",
+                    parameters: [],
+                    sql: null,
+                    manual: false,
+                  },
+                ]),
+              ),
+            },
+          ),
     status: "connected",
     notebook: {
       id: "n1",

@@ -38,7 +38,6 @@ const notebook = (runs: Snapshot.Snapshot["runs"]): Snapshot.Snapshot => ({
     {
       ...base.cells[0],
       code: "SELECT 1",
-      body: "SELECT 1",
       language: "sql",
       parameters: [],
       sql: {

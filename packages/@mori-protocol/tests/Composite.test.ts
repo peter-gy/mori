@@ -4,10 +4,8 @@ import { describe, expect, it } from "vite-plus/test";
 import { events } from "../src/Contract.ts";
 import { Composite, Links, Segment } from "../src/extensions/composite.ts";
 
-const fixture = new URL(
-  "../extensions/composite/fixtures/notebook-events.sse",
-  import.meta.url,
-);
+const fixture = (stream: "catalog" | "notebook") =>
+  new URL(`../extensions/composite/fixtures/${stream}-events.sse`, import.meta.url);
 
 /** The events of a server-sent event stream with one `data` line each. */
 async function read(url: URL) {
@@ -26,15 +24,18 @@ async function read(url: URL) {
 const inline = (property: unknown) => JSON.stringify(property).includes('"properties"');
 
 describe("the composite feature", () => {
-  it("decodes the stream example on the notebook stream", async () => {
+  it("decodes the stream example of each stream", async () => {
     const decode = Schema.decodeUnknownSync(events.NotebookStreamEvent);
-    const decoded = (await read(fixture)).map((event) => decode(event));
+    const decoded = (await read(fixture("notebook"))).map((event) => decode(event));
     expect(decoded.map(({ event }) => event)).toEqual([
-      "mori.composite",
       "mori.links",
       "mori.segment",
       "mori.segment.removed",
     ]);
+    const catalog = Schema.decodeUnknownSync(events.CatalogStreamEvent);
+    expect(
+      (await read(fixture("catalog"))).map((event) => catalog(event).event),
+    ).toEqual(["mori.composite", "mori.composite.removed"]);
   });
 
   it("describes every property and names every object", () => {
@@ -57,10 +58,16 @@ describe("the composite feature", () => {
     expect(lacking).toEqual([]);
   });
 
-  it("carries engines on the catalog stream and links on notebook streams alone", async () => {
-    const decode = Schema.decodeUnknownResult(events.CatalogStreamEvent);
-    const [composite, links] = await read(fixture);
-    expect(decode(composite)._tag).toBe("Success");
-    expect(decode(links)._tag).toBe("Failure");
+  it("carries engines on the catalog stream alone, and links on the notebook stream alone", async () => {
+    const catalog = Schema.decodeUnknownResult(events.CatalogStreamEvent);
+    const notebook = Schema.decodeUnknownResult(events.NotebookStreamEvent);
+    const [composite] = await read(fixture("catalog"));
+    const [links] = await read(fixture("notebook"));
+
+    expect([catalog(composite)._tag, notebook(composite)._tag]).toEqual([
+      "Success",
+      "Failure",
+    ]);
+    expect([catalog(links)._tag, notebook(links)._tag]).toEqual(["Failure", "Success"]);
   });
 });

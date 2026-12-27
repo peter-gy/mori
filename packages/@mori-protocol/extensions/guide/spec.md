@@ -6,17 +6,17 @@ Capitalized MUST, MUST NOT, SHOULD, and MAY follow [RFC 2119](https://www.rfc-ed
 
 ```text
 event: mori.guide
-data: {"mori.guide":{"id":"mori.sql","layer":"host","languages":null,"source":"@mori/sql","title":"SQL notebooks","body":"Read the schema with data_query before you write SQL."}}
+data: {"mori.guide":{"id":"mori.sql","layer":"host","engines":null,"source":"@mori/sql","title":"SQL notebooks","body":"Read the schema with data_query before you write SQL."}}
 ```
 
 `layer` tags the record.
 
-| `layer`   | Covers                        | Fields of its own                                                                                  |
-| --------- | ----------------------------- | -------------------------------------------------------------------------------------------------- |
-| `host`    | The notebooks of the host.    | `languages`, the cell languages it covers as LSP language identifiers, or null for every notebook. |
-| `project` | The notebooks of one project. | `project_id`, the project.                                                                         |
+| `layer`   | Covers                        | Fields of its own                                                                      |
+| --------- | ----------------------------- | -------------------------------------------------------------------------------------- |
+| `host`    | The notebooks of the host.    | `engines`, the kinds of the engines whose cells it covers, or null for every notebook. |
+| `project` | The notebooks of one project. | `project_id`, the project.                                                             |
 
-A host MAY publish several `host` guides. A composite host publishes one for all its notebooks and one for the cells of each engine it runs, whose `languages` select it. A host MUST publish a guide before the ones that narrow it, since a client keeps their order.
+A host MAY publish several `host` guides. A composite host publishes one for all its notebooks and one for the cells of each engine it runs, whose `engines` name it. A host MUST publish a guide before the ones that narrow it, since a client keeps their order.
 
 Every guide also has an `id`, a `source` that says who wrote it, such as `@mori/sql` or `AGENTS.md`, a `title`, and a Markdown `body`. The `id` MUST be unique within the host, such as `mori.sql` or `project:<project id>`. A project guide MUST name a project the catalog carries.
 
@@ -26,7 +26,7 @@ A notebook adds its own guidance as Markdown under `app_config["mori.guide"]`, w
 
 A client MUST compose a notebook's guide in this order:
 
-1. the `host` guides whose `languages` are null or name a language of the notebook's cells, in the order the host published them,
+1. the `host` guides whose `engines` are null or name an engine of the notebook's cells, which [`mori.syntax`](../syntax/spec.md) gives, in the order the host published them,
 2. the `project` guide of the notebook's project,
 3. the notebook's own guidance.
 

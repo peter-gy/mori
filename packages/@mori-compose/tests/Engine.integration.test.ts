@@ -12,6 +12,7 @@ import * as Cells from "@mori/core/Cells";
 import type * as Engine from "@mori/core/Engine";
 import * as Host from "@mori/core/Host";
 import * as Value from "@mori/core/Value";
+import * as Guide from "@mori/protocol/Guide";
 import { data, open as serve, result } from "@mori/core/testing/Served";
 import { Effect, Layer } from "effect";
 import { ComposeHost, Engines } from "../src/index.ts";
@@ -209,6 +210,27 @@ it("runs sums cells in a composite document, hands values both ways, and rebuild
         ["mori.compose.sums", "host"],
         ["mori.compose.js", "host"],
       ]);
+
+      // An engine whose language says nothing of it still reaches agents with its guide.
+      const { id } = await s.notebook("prices.mori");
+      const session = new Session.NotebookSession(
+        Session.connect({ url: s.client.url, token: "compose" }).notebook(id),
+      );
+      try {
+        const engines = Session.engines(
+          await session.waitFor((current) => current.phase === "live"),
+        );
+        expect(engines).toEqual(["sums", "js"]);
+        expect(
+          Guide.compose({
+            guides: live.guides.values(),
+            projectId: null,
+            engines,
+          }).text,
+        ).toContain("`%%sums` cells bind a name");
+      } finally {
+        session.close();
+      }
     } finally {
       catalog.close();
     }
@@ -276,13 +298,13 @@ it("distinguishes a missing engine program from an unregistered marker", async (
         (current) =>
           current.phase === "live" &&
           current.analysis !== null &&
-          current.composite !== null,
+          Session.isComposite(current),
       );
       expect(state.analysis?.cells.price?.diagnostics[0]?.kind).toBe(
         "engine-unavailable",
       );
       expect(state.analysis?.cells.query?.diagnostics[0]?.kind).toBe("unknown-engine");
-      expect(state.composite?.engines).toEqual(["sums"]);
+      expect(Session.engines(state)).toEqual(["sums"]);
     } finally {
       session.close();
     }

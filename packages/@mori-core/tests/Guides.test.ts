@@ -13,7 +13,7 @@ import * as Observed from "./Observed.ts";
 const declared: Guide.Guide = {
   id: "example",
   layer: "host",
-  languages: null,
+  engines: null,
   source: "@example/host",
   title: "Example notebooks",
   body: "Read the catalog first.",

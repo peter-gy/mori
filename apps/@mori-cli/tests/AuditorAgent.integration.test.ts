@@ -25,7 +25,7 @@ async function collaborate(
   language = "python",
 ) {
   const served: Served = await serve(cells, {
-    mock: { syntax: { language, describe: MarimoSyntax.describe } },
+    mock: { syntax: { engine: "mock", language, describe: MarimoSyntax.describe } },
   });
   cleanup.push(() => served.close());
 

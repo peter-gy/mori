@@ -24,11 +24,11 @@ export const Composite = Schema.Struct({
   }),
   document_etag: Etag.annotateKey({
     description:
-      "The document revision whose engine markers the entries describe. Equal to the document's `etag` while the record is current.",
+      "The document revision whose cells the entries describe. Equal to the document's `etag` while the record is current.",
   }),
   engines: Schema.Array(Schema.String).annotateKey({
     description:
-      "The marker kind of each engine the document's cells name, such as `sql`, in the order the cells first name them.",
+      "The kind of each engine the document's cells belong to, as `mori.syntax` names them, in the order of the cells.",
   }),
 }).annotate({
   description: "The engines one revision of a composite document uses.",
@@ -250,7 +250,7 @@ export default defineHostExtension({
     {
       kind: "mori.composite",
       put: Composite,
-      streams: ["catalog", "notebook"],
+      streams: ["catalog"],
       delete: true,
     },
     {

@@ -263,6 +263,7 @@ export const make = Effect.fnUntraced(function* (
       }),
     // Any cell can be tried, and one that fails does not fit.
     syntax: {
+      engine: "mock",
       language: "text",
       describe: () => ({
         language: "text",

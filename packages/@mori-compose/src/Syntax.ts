@@ -8,11 +8,13 @@
  *
  * @module
  */
+import type * as Backend from "@mori/core/Backend";
 import * as MarimoSyntax from "@mori/clients/MarimoSyntax";
 import type * as Syntax from "@mori/protocol/Syntax";
 import * as Grammar from "./Grammar.ts";
 
-const plain = (language: string): Syntax.Description => ({
+const plain = (engine: string | null, language: string): Syntax.Description => ({
+  engine,
   language,
   parameters: [],
   sql: null,
@@ -40,26 +42,35 @@ function shifted(description: Syntax.Description, parsed: Grammar.Parsed) {
  */
 export const make = (
   languages: ReadonlyMap<string, string>,
-  describers: ReadonlyMap<string, (code: string) => Syntax.Description>,
+  describers: ReadonlyMap<string, (code: string) => Backend.Described>,
 ) => ({
+  engine: null,
   language: MarimoSyntax.language,
   describe: (code: string): Syntax.Description => {
     const parsed = Grammar.parse(code);
 
     switch (parsed.kind) {
       case "python":
-        return shifted(MarimoSyntax.describe(parsed.body), parsed);
+        return shifted(
+          { ...MarimoSyntax.describe(parsed.body), engine: parsed.kind },
+          parsed,
+        );
       case "md":
-        return plain("markdown");
+        return plain(parsed.kind, "markdown");
       case "link":
       case null:
-        return plain("plaintext");
+        return plain(parsed.kind, "plaintext");
       default: {
         const describe = describers.get(parsed.kind);
+        const language = languages.get(parsed.kind);
 
+        // An engine without its program keeps its cells, and the analysis says why they
+        // cannot run. A marker that names no engine of the host belongs to none.
         return describe === undefined
-          ? plain(languages.get(parsed.kind) ?? "plaintext")
-          : shifted(describe(parsed.body), parsed);
+          ? language === undefined
+            ? plain(null, "plaintext")
+            : plain(parsed.kind, language)
+          : shifted({ ...describe(parsed.body), engine: parsed.kind }, parsed);
       }
     }
   },

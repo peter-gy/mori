@@ -542,7 +542,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
   /** The latest published state of each run a cancellation is answering for. */
   const answering = new Map<string, Protocol.Run>();
   /** The description of each cell code the current document holds. */
-  let described = new Map<string, Syntax.Description>();
+  let described = new Map<string, Backend.Described>();
   /** The names each analyzed source reads, by code fingerprint, newest last. */
   const sources = new Map<string, ReadonlyArray<string>>();
   const executions = new Executions();
@@ -889,7 +889,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       return;
     }
     const cells: Record<string, Syntax.Cell> = {};
-    const next = new Map<string, Syntax.Description>();
+    const next = new Map<string, Backend.Described>();
 
     for (const cell of state.cells.values()) {
       let description = next.get(cell.code) ?? described.get(cell.code);
@@ -906,7 +906,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
         }
       }
       next.set(cell.code, description);
-      cells[cell.id] = { etag: cell.etag, ...description };
+      cells[cell.id] = { etag: cell.etag, engine: parser.engine, ...description };
     }
     described = next;
     records.put(
@@ -914,6 +914,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       {
         notebook_id: notebookId,
         document_etag: state.etag,
+        engine: parser.engine,
         language: parser.language,
         cells,
       },
@@ -1248,11 +1249,6 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     };
 
     switch (event._tag) {
-      case "Composite":
-        if (event.composite.document_etag === Ref.getUnsafe(document).etag) {
-          records.put("mori.composite", event.composite);
-        }
-        return;
       case "Links":
         if (event.links.document_etag === Ref.getUnsafe(document).etag) {
           records.put("mori.links", event.links);
@@ -2815,7 +2811,6 @@ export const make = Effect.fnUntraced(function* (options: Options) {
           records.remove("attachment", id);
         }
         yield* advance(Lifecycle.close(state, requestId));
-        records.remove("mori.composite", notebookId, requestId);
 
         if (preparation !== null) {
           Deferred.doneUnsafe(preparation.done, Exit.fail(gone));

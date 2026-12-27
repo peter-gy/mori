@@ -20,19 +20,6 @@
  */
 import type { AnalysisOutput, CellDiagnosticOutput } from "@mori/protocol/Schemas";
 
-/**
- * The engine a cell's first-line marker names, such as `sql` for `%%sql`, or null for
- * code without a marker.
- *
- * Composite notebooks name each cell's engine this way, and the rest of the cell is
- * that engine's code.
- */
-export function engine(code: string | null): string | null {
-  const line = code === null ? "" : (code.split("\n")[0] ?? "");
-
-  return line.startsWith("%%") ? line.slice(2).split(" ")[0] || null : null;
-}
-
 /** A cell placed in the graph. */
 export interface Node {
   readonly id: string;

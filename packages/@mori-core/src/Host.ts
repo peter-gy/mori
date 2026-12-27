@@ -49,6 +49,7 @@ import { objectDefinitions } from "@mori/protocol";
 import type * as Bindings from "@mori/protocol/Bindings";
 import type * as Config from "@mori/protocol/Config";
 import type * as Guide from "@mori/protocol/Guide";
+import type * as Syntax from "@mori/protocol/Syntax";
 import type * as Relations from "@mori/protocol/Relations";
 import type * as Results from "@mori/protocol/Results";
 import type * as Trials from "@mori/protocol/Trials";
@@ -639,8 +640,38 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
     }),
   );
 
+  /**
+   * Tells the catalog which engines the cells of a composite document belong to, for a
+   * launcher that opens no notebook stream.
+   */
+  const publishEngines = (
+    { engine, notebook_id: id, document_etag, cells }: Syntax.Syntax,
+    requestId: string | null,
+  ) => {
+    if (engine === null) {
+      const engines = new Set(
+        Object.values(cells).flatMap((cell) => cell.engine ?? []),
+      );
+
+      catalog.put(
+        "mori.composite",
+        { id, document_etag, engines: [...engines] },
+        requestId,
+      );
+    }
+  };
+
   /** Writes what the catalog stream carries of a notebook's change. */
-  const mirror = ({ change, requestId }: Records.Written) => {
+  const mirror = (written: Records.Written) => {
+    const { change, requestId } = written;
+    const syntax = Records.recordOf("mori.syntax", written);
+
+    if (syntax !== undefined) {
+      publishEngines(syntax, requestId);
+    }
+    if (change._tag === "Removed" && change.kind === "notebook") {
+      catalog.remove("mori.composite", change.id, requestId);
+    }
     if (!catalogKinds.has(change.kind)) {
       return;
     }

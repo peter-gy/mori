@@ -1,0 +1,5 @@
+event: mori.composite
+data: {"mori.composite":{"id":"nb-b","document_etag":"d41c9e07","engines":["link","js"]}}
+
+event: mori.composite.removed
+data: {"id":"nb-b"}

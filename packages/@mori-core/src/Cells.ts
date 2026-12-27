@@ -66,7 +66,6 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFs from "node:fs/promises";
 import type * as Relations from "@mori/protocol/Relations";
 import type * as Results from "@mori/protocol/Results";
-import type * as Syntax from "@mori/protocol/Syntax";
 import { Effect, Layer } from "effect";
 import type { Scope } from "effect";
 import type * as Backend from "./Backend.ts";
@@ -84,7 +83,7 @@ import type * as Transfer from "./Transfer.ts";
 import type { ReadResult } from "./Value.ts";
 
 /** What an engine tells clients about one cell's code. */
-export type Description = Omit<Syntax.Description, "manual" | "reversible">;
+export type Description = Omit<Backend.Described, "engine" | "manual" | "reversible">;
 
 /** What one cell declares and reads on its own, as an engine's parser reads it. */
 export interface Cell extends Graph.Cell {
@@ -526,7 +525,7 @@ const settle = <C extends Cell, S extends Session<C>, O extends Opened<C, S>>(
     readingOf,
     fingerprint: (code: string) =>
       engine.kind + "-v1:" + NodeCrypto.createHash("sha256").update(code).digest("hex"),
-    describe: (code: string): Syntax.Description => ({
+    describe: (code: string): Backend.Described => ({
       ...(spec.describe?.(code) ?? {
         language: engine.language,
         parameters: [],
@@ -561,7 +560,7 @@ function backendOf<C extends Cell, S extends Session<C>, O extends Opened<C, S>>
 
   return Runtime.make({
     kind: engine.kind,
-    syntax: { language: engine.language, describe },
+    syntax: { engine: engine.kind, language: engine.language, describe },
     parse,
     graph: {
       source: engine.kind,

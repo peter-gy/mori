@@ -15,7 +15,7 @@ export function guide(engines: ReadonlyArray<Engine>): Guide.Guide {
   return {
     id: "mori.compose",
     layer: "host",
-    languages: null,
+    engines: null,
     source: "@mori/compose",
     title: "Composite notebooks",
     body: `A composite notebook's cells run in different engines, and the first line of each cell names it: ${markers.slice(0, -1).join(", ")}, or ${markers.at(-1)}. Keep that line when you replace a cell. Cells share one graph of names. A cell can read the values another engine defines. Each engine's guide describes its syntax and how it represents values.

@@ -301,45 +301,25 @@ export const make =
 
       let statusDocument = ctx.document;
       let graph: Analysis.Result | undefined;
-      /** The records last published, which a link source's followers wake on. */
-      let published = { composite: "", links: "" };
+      /** The record last published, which a link source's followers wake on. */
+      let published = "";
       const publishState: Effect.Effect<void> = Effect.suspend(() => {
-        const engines = new Set(
-          [...statusDocument.cells.values()].flatMap((cell) => {
-            const { kind } = Grammar.parse(cell.code);
-
-            return kind !== null && options.languages.has(kind) ? [kind] : [];
-          }),
-        );
-        const composite: Protocol.Composite = {
-          id: ctx.notebookId,
-          document_etag: statusDocument.etag,
-          engines: [...engines],
-        };
         const linked: Protocol.Links = {
           notebook_id: ctx.notebookId,
           document_etag: statusDocument.etag,
           host_id: options.instance,
           links: links.state(statusDocument),
         };
-        const next = {
-          composite: JSON.stringify(composite),
-          links: JSON.stringify(linked),
-        };
-        const previous = published;
+        const next = JSON.stringify(linked);
 
         // Composites that link each other follow each other's records, so publishing
         // an unchanged one would wake the other side to publish its own, and so on.
+        if (next === published) {
+          return Effect.void;
+        }
         published = next;
 
-        return Effect.andThen(
-          next.composite === previous.composite
-            ? Effect.void
-            : report(Backend.Event.Composite({ composite })),
-          next.links === previous.links
-            ? Effect.void
-            : report(Backend.Event.Links({ links: linked })),
-        );
+        return report(Backend.Event.Links({ links: linked }));
       });
       /** The cells that read `name` from `cell`. */
       const readers = (cell: string, name: string) =>

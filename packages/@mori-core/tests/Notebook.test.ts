@@ -1038,6 +1038,7 @@ group("documents", () => {
       const { host } = yield* setup({
         mock: {
           syntax: {
+            engine: "mock",
             language: "mock",
             describe: (code) => {
               described += 1;

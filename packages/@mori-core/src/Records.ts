@@ -244,7 +244,7 @@ interface Placed {
 }
 
 /** The record a write put, when it is of `kind`. */
-const recordOf = <K extends Kind>(
+export const recordOf = <K extends Kind>(
   kind: K,
   { change }: Written,
 ): Kinds[K] | undefined => {

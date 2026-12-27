@@ -57,7 +57,7 @@ export const guideOf = (opened: Hosts.Watched) => {
   return Instructions.compose({
     guides: opened.host.catalog.state.guides.values(),
     projectId: opened.record.project_id,
-    languages: Digest.languages(state),
+    engines: Session.engines(state),
     notebook: state.document?.app_config[Guide.key],
   });
 };
