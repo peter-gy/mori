@@ -13,6 +13,7 @@
     "./Client": "./src/Client.ts",
     "./MarimoSyntax": "./src/MarimoSyntax.ts",
     "./Mutations": "./src/Mutations.ts",
+    "./Stale": "./src/Stale.ts",
     "./testing/Served": "./tests/fixtures.ts"
   },
   "dependencies": {

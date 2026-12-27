@@ -150,7 +150,7 @@ const manual = following(runs, {
     cell.id === "forecast"
       ? { ...cell, manual: true }
       : cell.id === "summary"
-        ? { ...cell, waitsFor: "forecast" }
+        ? { ...cell, waitsFor: "forecast", stale: false }
         : cell,
   ),
 });

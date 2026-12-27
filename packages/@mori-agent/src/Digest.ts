@@ -469,9 +469,7 @@ function shownLine(state: State, execution: Events.Execution): string | null {
 
 /** The cells in document order with what each needs, read once for the whole notebook. */
 const described = (state: State) => {
-  const { freshness, residency, descriptions, dependents } =
-    Session.dependencies(state);
-  const waiting = Freshness.held(dependents);
+  const { freshness, residency, descriptions, needs } = Session.dependencies(state);
   const executions = Freshness.cellExecutions(state.executions);
   const label = (id: string) => {
     const cell = state.cells.get(id);
@@ -482,7 +480,7 @@ const described = (state: State) => {
     const analysis = state.analysis?.cells[cell.id];
     const fresh = freshness.get(cell.id) ?? { status: "unexecuted" as const };
     const latest = executions.current.get(cell.id);
-    const holder = waiting.get(cell.id);
+    const holder = needs.held.get(cell.id);
     return {
       cell,
       description,
@@ -704,10 +702,10 @@ export function runs(
 
 /**
  * The cells a run of the stale cells reaches, in document order, as
- * `Freshness.stale` decides for every client.
+ * `@mori/clients/Stale` decides for every client.
  */
 export function stale(state: State): ReadonlyArray<string> {
-  return Freshness.stale(Session.dependencies(state).dependents);
+  return Session.dependencies(state).needs.stale;
 }
 
 /** `ids` and every cell that reads them, directly or through another cell. */

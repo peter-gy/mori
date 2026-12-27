@@ -92,7 +92,7 @@ The demo now also starts marimo's Python host and enables Python cells and links
 | variable    | A name a cell binds. Its value has a revision.                                                                                                                 |
 | revision    | The execution that bound a value and how often it was updated since.                                                                                           |
 | outdated    | A result whose code or inputs changed since it ran.                                                                                                            |
-| stale       | A cell that needs a run because it never ran, its result is outdated, or its values are no longer live.                                                        |
+| stale       | A cell that needs a run: it never ran, its result is outdated, its values are no longer live, or what kept it from running is gone.                            |
 | manual cell | A cell that changes something outside the document, such as an HTTP POST. It runs only when someone names it, and Run stale leaves out the cells that read it. |
 | transfer    | A value one engine read from another, with its size and encoding.                                                                                              |
 | parameter   | A literal in a cell's code that a client can change.                                                                                                           |

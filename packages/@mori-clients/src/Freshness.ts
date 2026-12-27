@@ -447,8 +447,11 @@ export function isCancelled(freshness: Freshness): boolean {
 }
 
 /**
- * Whether a cell needs to run: it never ran, its run was cancelled, its result is
- * outdated, or the live runtime does not hold its values.
+ * Whether a cell's own result says that it needs to run: it never ran, its run was
+ * cancelled, its result is outdated, or the live runtime does not hold its values.
+ *
+ * `@mori/clients/Stale` answers it for a whole notebook, where a cell that was kept from
+ * running needs a run as well once nothing stands in its way.
  */
 export function needsRun(freshness: Freshness, residency?: Residency): boolean {
   return (
@@ -456,92 +459,6 @@ export function needsRun(freshness: Freshness, residency?: Residency): boolean {
     freshness.status === "outdated" ||
     isCancelled(freshness) ||
     (freshness.status === "current" && residency !== undefined && residency !== "live")
-  );
-}
-
-/** A cell as {@link held} reads it. */
-export interface Dependent {
-  readonly id: string;
-  readonly parents: ReadonlyArray<string>;
-  /** Whether the cell runs only when a run names it, as `mori.syntax` says. */
-  readonly manual: boolean;
-  /** Whether the cell needs a run, as {@link needsRun} decides. */
-  readonly needsRun: boolean;
-  /** Whether the cell's latest execution failed, as {@link isFailed} decides. */
-  readonly failed: boolean;
-}
-
-/**
- * The manual cell each held cell waits for, by cell id.
- *
- * A host runs a manual cell, such as an HTTP POST, only when a run names it. A parent
- * is pending when it needs a run or failed, because a host runs it again before a cell
- * that reads it. A cell is held while a parent that is pending is manual or held
- * itself, because a run that
- * leaves the manual cell out can only skip the cell with the reason `manual`. Clients
- * leave held cells out of the stale cells they run, so the cells keep their results
- * until someone runs the manual cell.
- */
-export function held(cells: Iterable<Dependent>): ReadonlyMap<string, string> {
-  const byId = new Map([...cells].map((cell) => [cell.id, cell]));
-  /** Cells no pending manual cell lies above. */
-  const free = new Set<string>();
-
-  /** The first pending manual cell above `id`, not looking again at the cells `seen`. */
-  const above = (id: string, seen: Set<string>): string | undefined => {
-    seen.add(id);
-
-    for (const parentId of byId.get(id)?.parents ?? []) {
-      const parent = byId.get(parentId);
-
-      if (parent === undefined || !(parent.needsRun || parent.failed)) {
-        continue;
-      }
-      if (parent.manual) {
-        return parent.id;
-      }
-      const found =
-        seen.has(parent.id) || free.has(parent.id) ? undefined : above(parent.id, seen);
-
-      if (found !== undefined) {
-        return found;
-      }
-    }
-    return undefined;
-  };
-
-  const result = new Map<string, string>();
-
-  for (const id of byId.keys()) {
-    const seen = new Set<string>();
-    const found = above(id, seen);
-
-    if (found === undefined) {
-      // Everything above a free cell is free too, which a cell of a cycle that is held
-      // through another one is not.
-      for (const cell of seen) {
-        free.add(cell);
-      }
-    } else {
-      result.set(id, found);
-    }
-  }
-  return result;
-}
-
-/**
- * The cells a run of the stale cells runs, in the order given: those that need a run,
- * other than manual cells and the cells {@link held} by one.
- *
- * A failed cell whose result is current is left out, because running it again gives
- * the same failure until something it reads changes. A caller reruns it by naming it.
- */
-export function stale(cells: Iterable<Dependent>): ReadonlyArray<string> {
-  const all = [...cells];
-  const waiting = held(all);
-
-  return all.flatMap((cell) =>
-    cell.needsRun && !cell.manual && !waiting.has(cell.id) ? [cell.id] : [],
   );
 }
 

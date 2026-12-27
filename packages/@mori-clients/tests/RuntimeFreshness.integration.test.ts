@@ -282,9 +282,7 @@ describe("cell freshness across runtimes", () => {
         (state) => Freshness.compute(state).get("a")?.status === "current",
       );
       expect(words(session.state).a).toBe("cancelled");
-      expect(Freshness.stale(Session.dependencies(session.state).dependents)).toEqual([
-        "a",
-      ]);
+      expect(Session.dependencies(session.state).needs.stale).toEqual(["a"]);
     } finally {
       session.close();
       await served.close();

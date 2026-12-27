@@ -2,10 +2,12 @@
  * Every engine runs the same cells of the same document, and each ends the same way.
  *
  * A random document of numbers is written in each language: a cell holds a number plus
- * the cells it reads. The same edits, switches and runs are played on every engine, and
- * a run of the whole document has to show the sums that the test adds up itself.
+ * the cells it reads. The same edits, switches and runs are played on every engine. A
+ * client then runs the stale cells once, which has to show the sums that the test adds up
+ * itself and leave nothing stale.
  */
 import * as Served from "@mori/core/testing/Served";
+import * as Session from "@mori/clients/Session";
 import type * as Engine from "@mori/core/Engine";
 import * as Cpp from "@mori/cpp/host";
 import * as Js from "@mori/js/host";
@@ -24,6 +26,8 @@ interface Slot {
   /** Whether its code throws. */
   readonly broken: boolean;
   readonly disabled: boolean;
+  /** The name it defines. Defaults to its id. */
+  readonly defines?: string;
 }
 
 /** An empty document an engine serves, and how the engine writes a cell of it. */
@@ -31,9 +35,16 @@ interface Language {
   readonly write: (id: string, slot: Slot) => string;
   readonly serve: (onCellChange: "autorun" | "lazy") => Promise<{
     readonly notebook: Served.Notebook;
+    /** What a client sees of it. */
+    readonly session: Session.NotebookSession;
     readonly close: () => Promise<void>;
   }>;
 }
+
+const follow = (
+  { url, token }: { readonly url: string; readonly token: string },
+  { id }: Served.Notebook,
+) => new Session.NotebookSession(Session.connect({ url, token }).notebook(id));
 
 const sum = ({ number, reads }: Slot) => [number, ...reads].join(" + ");
 const query = (id: string, slot: Slot, error: string) =>
@@ -54,7 +65,9 @@ const file = (
       { onCellChange },
     );
 
-    return { notebook: await served.notebook(path), close: served.close };
+    const notebook = await served.notebook(path);
+
+    return { notebook, session: follow(served, notebook), close: served.close };
   },
 });
 
@@ -72,10 +85,9 @@ const database = (
       await served.client.createNotebook({ name: "sums", project_id: "sql" }),
     );
 
-    return {
-      notebook: await Served.attach(served.client, served.host, id),
-      close: served.close,
-    };
+    const notebook = await Served.attach(served.client, served.host, id);
+
+    return { notebook, session: follow(served, notebook), close: served.close };
   },
 });
 
@@ -89,8 +101,11 @@ const composite = (write: Language["write"]): Language => ({
     );
     const { id } = await source.notebook("sums.mori");
 
+    const notebook = await Served.attach(source.client, source.host, id);
+
     return {
-      notebook: await Served.attach(source.client, source.host, id),
+      notebook,
+      session: follow({ url: String(source.client.url), token: "compose" }, notebook),
       close: source.close,
     };
   },
@@ -202,6 +217,16 @@ function play(seed: number) {
   return { steps, cells };
 }
 
+/** Whether every run skips a cell, because it or a cell above it is disabled. */
+const isIdle = (
+  cells: ReadonlyMap<string, Slot>,
+  id: string,
+  above: ReadonlyArray<string> = [],
+): boolean =>
+  !above.includes(id) &&
+  (cells.get(id)?.disabled === true ||
+    (cells.get(id)?.reads ?? []).some((name) => isIdle(cells, name, [...above, id])));
+
 /** The sum a cell holds, or null while it or a cell it needs cannot run. */
 function total(
   cells: ReadonlyMap<string, Slot>,
@@ -250,7 +275,7 @@ async function run(
   steps: ReadonlyArray<Step>,
   onCellChange: "autorun" | "lazy",
 ) {
-  const { notebook, close } = await serve(onCellChange);
+  const { notebook, session, close } = await serve(onCellChange);
   const known = new Set<string>();
 
   try {
@@ -276,7 +301,7 @@ async function run(
       const cell = {
         id: step.id,
         name: step.id,
-        code: write(step.id, step.slot),
+        code: write(step.slot.defines ?? step.id, step.slot),
         config: { disabled: step.slot.disabled },
       };
 
@@ -289,7 +314,27 @@ async function run(
       );
       known.add(step.id);
     }
-    await notebook.run(...known);
+    /** What a client that knows the document as it is would run. */
+    const stale = async (): Promise<ReadonlyArray<string>> => {
+      const { cells } = await notebook.state();
+      const state = await session.waitFor(
+        (seen) =>
+          Session.analysis(seen) !== null &&
+          cells.every(({ id, etag }) => seen.cells.get(id)?.etag === etag) &&
+          [...seen.runs.values()].every((item) => item.state.status === "completed"),
+      );
+
+      return Session.dependencies(state).needs.stale.filter((id) => known.has(id));
+    };
+    const pressed = await stale();
+
+    if (pressed.length > 0) {
+      const { id } = await notebook.run(...pressed);
+
+      await session.settled(id);
+    }
+    // One run of the stale cells leaves nothing that running it again would change.
+    expect(await stale(), `stale after running ${pressed.join(", ")}`).toEqual([]);
     const state = await notebook.state();
 
     return {
@@ -299,11 +344,15 @@ async function run(
       ),
     };
   } finally {
+    session.close();
     await close();
   }
 }
 
-/** Plays `steps` in every language, and expects the same runs and `sums` of each. */
+/**
+ * Plays `steps` in every language, and expects the same runs and `sums` of each. A cell
+ * that every run skips keeps what it showed before, which `sums` leaves out.
+ */
 async function agree(
   steps: ReadonlyArray<Step>,
   sums: Readonly<Record<string, number | null>>,
@@ -318,7 +367,7 @@ async function agree(
   const runs = played[0]?.[1].runs ?? [];
 
   for (const [name, result] of played) {
-    expect(result, `${name}\n${told}`).toEqual({ runs, sums });
+    expect(result, `${name}\n${told}`).toMatchObject({ runs, sums });
   }
 
   return runs;
@@ -346,7 +395,7 @@ it("skips every cell below a disabled one", async () => {
       { kind: "write", id: "x1", slot: disabled },
       { kind: "run", ids: ["x3"] },
     ],
-    { x1: null, x2: null, x3: null },
+    {},
     "autorun",
   );
 
@@ -377,6 +426,34 @@ it("fails every cell of a cycle and skips the cells that read from it", async ()
   expect(runs.at(-1)).toEqual(["x1 failed", "x2 failed", "x3 skipped"]);
 }, 60_000);
 
+it("fails the cell whose name is gone, and skips the cells below it", async () => {
+  const runs = await agree(
+    [
+      ...chain,
+      { kind: "write", id: "x1", slot: { ...plain(1), defines: "z1" } },
+      { kind: "run", ids: ["x3"] },
+    ],
+    { x1: 1, x2: null, x3: null },
+    "autorun",
+  );
+
+  expect(runs.at(-1)).toEqual(["x2 failed", "x3 skipped"]);
+}, 60_000);
+
+it("runs a cell again once another one lets go of its name", async () => {
+  await agree(
+    [
+      { kind: "write", id: "x1", slot: plain(1) },
+      { kind: "write", id: "x2", slot: plain(10, "x1") },
+      { kind: "write", id: "x3", slot: { ...plain(100), defines: "x1" } },
+      { kind: "run", ids: ["x1", "x2", "x3"] },
+      { kind: "write", id: "x3", slot: plain(100) },
+    ],
+    { x1: 1, x2: 11, x3: 100 },
+    "autorun",
+  );
+}, 60_000);
+
 /** `MORI_PLAN_SEEDS` plays other documents, such as `1-40`. */
 const [first = 17, last = first] = (process.env["MORI_PLAN_SEEDS"] ?? "17-19")
   .split("-")
@@ -392,7 +469,9 @@ it.each(
   async (mode, seed) => {
     const { steps, cells } = play(seed);
     const sums = Object.fromEntries(
-      [...cells.keys()].toSorted().map((id) => [id, total(cells, id)]),
+      [...cells.keys()].flatMap((id) =>
+        isIdle(cells, id) ? [] : [[id, total(cells, id)] as const],
+      ),
     );
 
     expect((await agree(steps, sums, mode)).length).toBeGreaterThan(1);

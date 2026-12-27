@@ -798,25 +798,13 @@ export const prepare = (
     }
     // A manual cell changes something outside the notebook, so a link never runs it,
     // nor a cell it holds, which a run could only skip.
-    const manual = (id: string) => state.syntax?.cells[id]?.manual === true;
-    const freshness = Freshness.compute(state);
-    const residency = Freshness.residency(state);
-    const held = Freshness.held(
-      Object.entries(analysis.cells).map(([id, cell]) => {
-        const fresh = freshness.get(id) ?? { status: "unexecuted" as const };
-        return {
-          id,
-          parents: cell.parents ?? [],
-          manual: manual(id),
-          needsRun: Freshness.needsRun(fresh, residency.get(id)),
-          failed: Freshness.isFailed(fresh),
-        };
-      }),
-    );
+    const { descriptions, needs } = Session.dependencies(state);
     const cells = Object.entries(analysis.cells)
       .filter(
         ([id, cell]) =>
-          cell.defs.some((def) => defs.includes(def)) && !manual(id) && !held.has(id),
+          cell.defs.some((def) => defs.includes(def)) &&
+          descriptions.get(id)?.manual !== true &&
+          !needs.held.has(id),
       )
       .map(([id]) => ({ id }));
     if (cells.length === 0) {
