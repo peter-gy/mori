@@ -408,7 +408,7 @@ it("plans a cell it skipped with what the cell read then, until the cell runs or
   expect(planned("a", "autorun")).toEqual(["a", "b"]);
 });
 
-it("skips a cell for its own setting first, then for the first parent that did not complete", () => {
+it("skips a cell for its own setting first, then for a parent that did not complete", () => {
   const cells = document({ a: "a <-", b: "b <- a", c: "c <- c2", c2: "c2 <- c" });
   const graph = Graph.analyze(cells, parse, options);
   const cause = Protocol.Schemas.CellId.make("a");
@@ -434,6 +434,17 @@ it("skips a cell for its own setting first, then for the first parent that did n
   expect(skip("b", true)).toEqual({ reason: "disabled", cause: "b" });
   // A member of a cycle fails with its own diagnostic instead.
   expect(skip("c")).toBeUndefined();
+});
+
+it("gives the reason that lasts when several parents did not complete, in any order", () => {
+  const failed = { reason: "upstream-failed" };
+  const manual = { reason: "manual" };
+  const disabled = { reason: "disabled" };
+
+  expect(Graph.foremost([failed, manual, disabled])).toBe(disabled);
+  expect(Graph.foremost([failed, manual])).toBe(manual);
+  expect(Graph.foremost([failed, { reason: "upstream-stopped" }])).toBe(failed);
+  expect(Graph.foremost([])).toBeUndefined();
 });
 
 /** Every graph of four cells without self-reads, as each cell's parents. */
