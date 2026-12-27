@@ -40,7 +40,7 @@ import { Commit } from "@mori/protocol/Bindings";
 import * as Canvas from "@mori/protocol/Canvas";
 import * as Protocol from "@mori/protocol/Schemas";
 import * as Sql from "@mori/protocol/Sql";
-import type * as Trials from "@mori/protocol/Trials";
+import * as Trials from "@mori/protocol/Trials";
 import { Command, Query } from "effect/ui";
 import * as EditPlan from "@mori/clients/Edit";
 import * as Session from "@mori/clients/Session";
@@ -945,10 +945,10 @@ export const Tried = Schema.TaggedUnion({
     message: Schema.String,
     range: Schema.NullOr(Protocol.Schemas.Range),
   },
-  /** Something else went first. The code can go out again. */
-  Stopped: {},
-  /** Someone stopped the code or the runtime. It waits until someone changes or runs it. */
-  Halted: { message: Schema.String },
+  /** The code did not run to its end. */
+  Stopped: { by: Trials.StoppedBy },
+  /** The runtime had ended, so the code did not go out. */
+  Ended: {},
 });
 export type Tried = typeof Tried.Type;
 
@@ -968,12 +968,7 @@ const triedOf = (tried: typeof Trials.Tried.Encoded): Tried => {
         range: tried.error.range,
       };
     case "stopped":
-      return tried.again
-        ? { _tag: "Stopped" }
-        : {
-            _tag: "Halted",
-            message: "This was stopped before its end",
-          };
+      return { _tag: "Stopped", by: tried.by };
   }
 };
 
@@ -1006,10 +1001,7 @@ export class Try extends Command.Service<Try>()("@mori/view/Notebook/Try", {
         const { runtime } = Option.getOrUndefined(open)?.state ?? {};
 
         if (runtime?.state.status === "ended") {
-          return {
-            _tag: "Halted",
-            message: "The runtime is stopped. Run the cell to start it",
-          } satisfies Tried;
+          return { _tag: "Ended" } satisfies Tried;
         }
 
         return triedOf(

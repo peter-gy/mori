@@ -17,6 +17,7 @@
  *
  * @module
  */
+import type * as Trials from "@mori/protocol/Trials";
 import type * as DraftEdits from "./DraftEdits.ts";
 
 /** How long a try may take, in milliseconds, before the next text goes out beside it. */
@@ -258,7 +259,7 @@ export const accepted = <Error, Settings>(
       };
 };
 
-/** The host tried the code and refused it, or someone stopped it, which `lasts`. */
+/** The host tried the code and refused it, or nobody wants it to run, which `lasts`. */
 export const refused = <Error, Settings>(
   before: Lane<Error, Settings>,
   key: string,
@@ -281,15 +282,15 @@ export const lost = <Error, Settings>(
   key: string,
   now: number,
 ): Lane<Error, Settings> => ({
-  ...stopped(before, key, now),
+  ...delayed(before, key, now),
   lost: [
     ...before.lost,
     ...before.out.flatMap((each) => (each.key === key ? [each.code] : [])),
   ],
 });
 
-/** The host did not finish the try, and takes the code again soon. */
-export const stopped = <Error, Settings>(
+/** The try came to nothing, and the host takes the code again soon. */
+export const delayed = <Error, Settings>(
   before: Lane<Error, Settings>,
   key: string,
   now: number,
@@ -298,6 +299,20 @@ export const stopped = <Error, Settings>(
 
   return newest ? { ...lane, after: now + pause } : lane;
 };
+
+/**
+ * The host stopped the try before its end. Code that made room for other work goes out
+ * again soon. Whoever interrupted the runtime wants nothing to run, so the code then rests
+ * with `error` until someone changes it or asks for it.
+ */
+export const stopped = <Error, Settings>(
+  before: Lane<Error, Settings>,
+  key: string,
+  by: Trials.StoppedBy,
+  error: Error,
+  now: number,
+): Lane<Error, Settings> =>
+  by === "interrupt" ? refused(before, key, error, true) : delayed(before, key, now);
 
 /** The text is in conflict with what someone else wrote. */
 const conflicting = <Error, Settings>(

@@ -457,8 +457,8 @@ interface Resources {
 /** Someone's code for a cell on its way into the document. */
 interface Try {
   readonly cellId: Protocol.CellId;
-  /** Done once it has to stop, with whether its client may send the code again. */
-  readonly stop: Deferred.Deferred<boolean>;
+  /** Done once it has to stop, with what stopped it first. */
+  readonly stop: Deferred.Deferred<Trials.StoppedBy>;
 }
 
 /** How long a try may keep others waiting who want to use the runtime. */
@@ -597,7 +597,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
 
     return slow === null
       ? Effect.void
-      : Deferred.succeed(slow.stop, true).pipe(
+      : Deferred.succeed(slow.stop, "other-work").pipe(
           Effect.delay(courtesy),
           Effect.forkIn(scope),
           Effect.asVoid,
@@ -1972,8 +1972,10 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       ),
       Effect.tapCause(() => resume),
     );
-    const again =
-      !(yield* Deferred.isDone(own.stop)) || (yield* Deferred.await(own.stop));
+    // The backend also ends a trial by itself, for a binding that waits for it.
+    const by = (yield* Deferred.isDone(own.stop))
+      ? yield* Deferred.await(own.stop)
+      : "other-work";
 
     trial = null;
     switch (rehearsed._tag) {
@@ -1987,9 +1989,9 @@ export const make = Effect.fnUntraced(function* (options: Options) {
         } as const;
       case "Stopped":
         // Whoever interrupts the runtime wants the cells that made room to stay as well.
-        yield* again ? resume : Effect.void;
+        yield* by === "interrupt" ? Effect.void : resume;
 
-        return { kind: "stopped", again } as const;
+        return { kind: "stopped", by } as const;
       case "Fits":
         return yield* locked(
           Effect.gen(function* () {
@@ -2017,7 +2019,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
   /** Stops every try, since someone wants nothing to run. */
   const haltTries = Effect.sync(() => {
     for (const each of tries.values()) {
-      Deferred.doneUnsafe(each.stop, Exit.succeed(false));
+      Deferred.doneUnsafe(each.stop, Exit.succeed("interrupt"));
     }
   });
 
@@ -2358,12 +2360,12 @@ export const make = Effect.fnUntraced(function* (options: Options) {
 
     tryCell: (cellId, typing, requestId) =>
       Effect.suspend(() => {
-        const own: Try = { cellId, stop: Deferred.makeUnsafe<boolean>() };
+        const own: Try = { cellId, stop: Deferred.makeUnsafe<Trials.StoppedBy>() };
         const before = tries.get(cellId);
 
         tries.set(cellId, own);
         if (before !== undefined) {
-          Deferred.doneUnsafe(before.stop, Exit.succeed(true));
+          Deferred.doneUnsafe(before.stop, Exit.succeed("newer-try"));
         }
 
         return Effect.andThen(
@@ -2371,7 +2373,10 @@ export const make = Effect.fnUntraced(function* (options: Options) {
           trying.withPermits(1)(
             Effect.suspend(() => {
               if (tries.get(cellId) !== own) {
-                return Effect.succeed<Trials.Tried>({ kind: "stopped", again: true });
+                return Effect.map(Deferred.await(own.stop), (by): Trials.Tried => ({
+                  kind: "stopped",
+                  by,
+                }));
               }
               trial = own;
 
