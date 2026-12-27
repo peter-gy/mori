@@ -1248,6 +1248,36 @@ describe("mori mcp drives every host type", () => {
     }
   }, 120_000);
 
+  it("tells how far a result goes in the words the web app uses", async () => {
+    const session = await mcp();
+    const notebook = { host: "mori-cpp", notebook: "savings.cpp" };
+
+    try {
+      await session.call(Schema.Json, "notebook_run", {
+        ...notebook,
+      });
+      const solved = await session.call(
+        Schema.Struct({
+          kind: Schema.String,
+          text: Schema.String,
+          message: Schema.String,
+        }),
+        "data_query",
+        {
+          ...notebook,
+          source: { kind: "input", cell: "savings", target: 1e12, binding: "monthly" },
+        },
+      );
+
+      expect(solved).toMatchObject({
+        kind: "most",
+        message: `Found nothing above ${solved.text}`,
+      });
+    } finally {
+      await session.close();
+    }
+  }, 120_000);
+
   it("keeps a C++ cell's new code only if it works", async () => {
     const session = await mcp();
     const notebook = { host: "mori-cpp", notebook: "savings.cpp" };

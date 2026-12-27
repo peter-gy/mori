@@ -143,10 +143,6 @@ export const Solve = Schema.Struct({
 });
 export type Solve = typeof Solve.Type;
 
-const Message = Schema.String.annotateKey({
-  description: "What to tell the person, without the last period.",
-});
-
 const shown = Schema.Literals(["proven", "tried", "rushed"]).annotateKey({
   description:
     "What stands behind it: `proven` when every value of the input was tried, `tried` when some were, and `rushed` when time ran out.",
@@ -178,7 +174,6 @@ const Nearest = Schema.Struct({
   }),
   shown,
   ...point,
-  message: Message,
 }).annotate({
   identifier: "MoriSolvedNearest",
   description:
@@ -189,7 +184,6 @@ const Unrelated = Schema.Struct({
   kind: kind("unrelated"),
   input: point.input,
   shown,
-  message: Message,
 }).annotate({
   identifier: "MoriSolvedUnrelated",
   description: "Every value that was tried gives the same result.",
@@ -213,7 +207,10 @@ export type Reason = typeof Reason.Type;
 const Refused = Schema.Struct({
   kind: kind("refused"),
   reason: Reason.annotateKey({ description: "Why, for a client to act on." }),
-  message: Message,
+  message: Schema.String.annotateKey({
+    description:
+      "Why in words for a person, with what the program said when a cell fails. It has no period at the end.",
+  }),
   inputs: Schema.Array(Schema.String).annotateKey({
     description: "The bindings that lead to the result.",
   }),
@@ -241,6 +238,47 @@ export const Solved = Schema.Union([
   description: "The value of an input that gives a result, tagged on `kind`.",
 });
 export type Solved = typeof Solved.Type;
+
+/**
+ * An answer without the target in words for a person, without a period at the end.
+ * `label` names the input, as its binding does.
+ *
+ * The words claim what `shown` stands for and no more: only an input whose every value was
+ * tried has a most or a least. Every client uses them, so all say the same of an answer.
+ */
+export function say(
+  answer:
+    | Pick<typeof Nearest.Type, "kind" | "shown" | "text">
+    | Pick<typeof Unrelated.Type, "kind" | "shown">,
+  label: string,
+): string {
+  const proven = answer.shown === "proven";
+
+  if (answer.kind === "unrelated") {
+    return proven
+      ? `${label} does not change this result`
+      : `Found no value of ${label} that changes this result`;
+  }
+  const { kind, shown, text } = answer;
+
+  if (shown === "rushed") {
+    return `Time ran out. The closest so far is ${text}`;
+  }
+  switch (kind) {
+    case "most":
+      return proven
+        ? `The most ${label} can reach is ${text}`
+        : `Found nothing above ${text}`;
+    case "least":
+      return proven
+        ? `The least ${label} can reach is ${text}`
+        : `Found nothing below ${text}`;
+    case "closest":
+      return proven
+        ? `${text} is the closest ${label} can reach`
+        : `Found nothing closer than ${text}`;
+  }
+}
 
 const solve = HttpApiEndpoint.post("solve", "/solve", {
   params: P.notebook,

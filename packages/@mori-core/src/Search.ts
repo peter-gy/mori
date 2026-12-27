@@ -12,7 +12,7 @@
  *
  * An answer other than an input that gives the target says what the search has shown. Only
  * when it tried every input there is, as on a small grid, is it {@link Shown | proven} how
- * far the results go. {@link say} puts exactly that into words.
+ * far the results go. `say` in `@mori/protocol/Results` puts exactly that into words.
  *
  * @example
  * ```ts
@@ -86,40 +86,6 @@ export type Answer =
   | { readonly kind: "unrelated"; readonly shown: Shown }
   /** The present input gives no result. */
   | { readonly kind: "none" };
-
-/**
- * An answer without the target in words for a person: what is known of `input`, whose
- * nearest result reads `text`.
- */
-export function say(
-  { kind, shown }: Pick<Exclude<Answer, { kind: "found" | "none" }>, "kind" | "shown">,
-  input: string,
-  text: string,
-): string {
-  if (shown === "rushed") {
-    return `Time ran out. The closest so far is ${text}`;
-  }
-  const proven = shown === "proven";
-
-  switch (kind) {
-    case "most":
-      return proven
-        ? `The most ${input} can reach is ${text}`
-        : `Found nothing above ${text}`;
-    case "least":
-      return proven
-        ? `The least ${input} can reach is ${text}`
-        : `Found nothing below ${text}`;
-    case "closest":
-      return proven
-        ? `${text} is the closest ${input} can reach`
-        : `Found nothing closer than ${text}`;
-    case "unrelated":
-      return proven
-        ? `${input} does not change this result`
-        : `Found no value of ${input} that changes this result`;
-  }
-}
 
 /** Thrown by an evaluation that finds the time of the whole search used up. */
 export class Spent extends Data.TaggedError("Spent") {}

@@ -5801,7 +5801,7 @@
           },
           "message": {
             "type": "string",
-            "description": "What to tell the person, without the last period."
+            "description": "Why in words for a person, with what the program said when a cell fails. It has no period at the end."
           },
           "inputs": {
             "type": "array",
@@ -5854,17 +5854,12 @@
               "rushed"
             ],
             "description": "What stands behind it: `proven` when every value of the input was tried, `tried` when some were, and `rushed` when time ran out."
-          },
-          "message": {
-            "type": "string",
-            "description": "What to tell the person, without the last period."
           }
         },
         "required": [
           "kind",
           "input",
-          "shown",
-          "message"
+          "shown"
         ],
         "description": "Every value that was tried gives the same result."
       },
@@ -5904,10 +5899,6 @@
           "text": {
             "type": "string",
             "description": "The result as the output would show it."
-          },
-          "message": {
-            "type": "string",
-            "description": "What to tell the person, without the last period."
           }
         },
         "required": [
@@ -5916,8 +5907,7 @@
           "input",
           "value",
           "result",
-          "text",
-          "message"
+          "text"
         ],
         "description": "No value that was tried gives the target. This one comes nearest, and is the present one when no other is better."
       },

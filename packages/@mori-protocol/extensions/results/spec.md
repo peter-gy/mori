@@ -50,9 +50,10 @@ Content-Type: application/json
 - When several values do, the host SHOULD take the one whose result is nearest to the target, then the one with the fewest decimals, and then the one nearest to the present value.
 - When no value that was tried gives the target, the host answers the one that comes nearest: `most` when every result lies below the target, `least` when every one lies above it, and `closest` otherwise. It MUST NOT answer a value whose result is farther from the target than the present one.
 - `unrelated` means that every value that was tried gives the same result.
-- `shown` says what stands behind an answer without the target. The host MUST answer `proven` only when it tried every value the `control` accepts, and MUST answer `rushed` when time ran out. `message` MUST NOT claim more, such as that a result is the most there is when it was not proven.
+- `shown` says what stands behind an answer without the target. The host MUST answer `proven` only when it tried every value the `control` accepts, and MUST answer `rushed` when time ran out.
+- A client that tells a person what came of a question MUST NOT claim more than `shown` does, such as that a result is the most there is when it was not proven. `say` in the Effect module builds the words from the `kind`, `shown`, and `text` of the answer and the `label` of the binding, and every mori client uses it.
 - The host SHOULD end its search after `time_ms`, which defaults to 250. A client gives a number that someone typed longer than a step of a drag.
-- The host MUST answer `refused` rather than guess, with the bindings that lead to the result in `inputs` and one of these as the `reason`: `outdated` when a cell on the way has no current result, `no-number` when the place holds none, `no-input` when the input does not lead there, `several-inputs` when the question has to name one, `fails` when a cell throws, `too-long` when one run takes too long, and `varies` when a cell reads the clock or random numbers or each run differs.
+- The host MUST answer `refused` rather than guess, with the bindings that lead to the result in `inputs` and one of these as the `reason`: `outdated` when a cell on the way has no current result, `no-number` when the place holds none, `no-input` when the input does not lead there, `several-inputs` when the question has to name one, `fails` when a cell throws, `too-long` when one run takes too long, and `varies` when a cell reads the clock or random numbers or each run differs. `message` says why in words, with what the program said when a cell throws.
 - A question without `input` MUST be refused as `several-inputs` when more than one leads there.
 - The host SHOULD wait for runs that are queued or active, since the commit of the last answer has started one. A later question for the notebook stops the one before, which answers `stopped`, and so does anyone who waits long for the runtime.
 
@@ -68,4 +69,4 @@ A client applies the answer with [`mori.binding.commit`](../bindings/spec.md), u
 | 412    | `precondition-failed`   | The cell changed or is gone. `cell` is the cell as it now is.       |
 | 501    | `unsupported-operation` | The host does not offer the operation.                              |
 
-The [conformance tests](conformance/test_results.py) hold a host to these requirements.
+The [conformance tests](conformance/test_results.py) hold a host to these requirements, and a [test of random searches](../../../@mori-core/tests/Search.test.ts) holds `say` to what each answer stands for.

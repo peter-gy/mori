@@ -388,7 +388,6 @@ describe.each(["chromium", "webkit"])("in %s", (engine) => {
                 value: 1000,
                 result: 120_000,
                 text: "$120,000",
-                message: "Time ran out. The closest so far is $120,000",
               },
             }),
       );

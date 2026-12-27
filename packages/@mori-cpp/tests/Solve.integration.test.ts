@@ -83,7 +83,7 @@ Vitest.it("asks which of several inputs is meant", async () => {
     kind: "most",
     value: 2000,
     text: "$2,009,030",
-    message: "Found nothing above $2,009,030",
+    shown: "tried",
   });
 });
 
@@ -120,7 +120,6 @@ Vitest.it.each([
     {
       kind: "unrelated",
       shown: "tried",
-      message: "Found no value of X that changes this result",
     },
   ],
   [
@@ -285,13 +284,13 @@ Vitest.it("says how far results go only after it tried every step", async () => 
     kind: "closest",
     shown: "proven",
     value: 75,
-    message: "-11.04 is the closest X can reach",
+    text: "-11.04",
   });
   Vitest.expect(await living.solve("code", 120)).toMatchObject({
     kind: "most",
     shown: "proven",
     value: 93,
-    message: "The most X can reach is 99.87",
+    text: "99.87",
   });
 });
 
@@ -312,10 +311,6 @@ Vitest.it(
     const rushed = await living.solve("code", 1000, { time_ms: 60 });
 
     Vitest.expect(rushed).toMatchObject({ shown: "rushed" });
-    Vitest.expect(rushed).toHaveProperty(
-      "message",
-      Vitest.expect.stringMatching(/^Time ran out\. The closest so far is /),
-    );
     Vitest.expect("result" in rushed && rushed.result).toBeGreaterThanOrEqual(40);
   },
 );
