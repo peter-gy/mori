@@ -12,21 +12,10 @@ import { Problems } from "../Protocol.ts";
 
 const isCanvas = Schema.is(Canvas.Canvas);
 
-const keys = new Set([Canvas.key, Guide.key]);
-
-/** The problem a change answers with, or null when the client may make it. */
+/** The problem with a value a change sets, or null when it can be made. */
 export function check({
   set = {},
-  remove = [],
-}: Config.Change): Problems.InvalidRequestProblem | Problems.ForbiddenProblem | null {
-  const owned = [...Object.keys(set), ...remove].find(
-    (key) => key.startsWith("mori.") && !keys.has(key),
-  );
-  if (owned !== undefined) {
-    return new Problems.ForbiddenProblem({
-      detail: `The host owns ${owned}, so clients cannot change it`,
-    });
-  }
+}: Config.Change): Problems.InvalidRequestProblem | null {
   for (const [key, value] of Object.entries(set)) {
     if (key === Canvas.key) {
       if (!isCanvas(value)) {

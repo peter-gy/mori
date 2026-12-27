@@ -60,7 +60,7 @@ async def test_configure_refuses_a_stale_etag_with_the_current_document(host, sc
     assert "app_config_etag" in stale["document"]
 
 
-async def test_configure_checks_the_keys_the_host_owns(host, scratch):
+async def test_configure_checks_the_values_of_mori_keys(host, scratch):
     require(scratch, "mori.notebook.configure")
 
     problem(await configure(host, scratch, "*", set={"mori.guide": 3}), 400, "invalid-request")
@@ -69,8 +69,6 @@ async def test_configure_checks_the_keys_the_host_owns(host, scratch):
         400,
         "invalid-request",
     )
-    problem(await configure(host, scratch, "*", set={"mori.example": 1}), 403, "forbidden")
-    problem(await configure(host, scratch, "*", remove=["mori.example"]), 403, "forbidden")
 
 
 async def test_configure_keeps_null_and_ignores_a_missing_key(host, scratch):
