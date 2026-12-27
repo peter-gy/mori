@@ -18,7 +18,7 @@
  * @covers packages/@mori-core/src/internal/executions.ts##settle 3481a05b5b428432
  * @covers packages/@mori-core/src/internal/cells.ts#runCells f107a748b843a533
  * @covers packages/@mori-core/src/internal/cells.ts#prune ff0d082ff331e7f8
- * @covers packages/@mori-core/src/Graph.ts#Results 0bd9714569951fd9
+ * @covers packages/@mori-core/src/Graph.ts#Results 79740f5ce6b097e4
  * @covers packages/@mori-core/src/Graph.ts#currency c923c465c49cab56
  * @covers packages/@mori-core/src/Graph.ts#plan 046ab1bf77e7f8b9
  * @covers packages/@mori-core/src/Document.ts#commit 65f95975de539705

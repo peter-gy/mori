@@ -617,11 +617,6 @@ export class Results {
     );
   }
 
-  /** Whether a cell's last execution succeeded and no run has planned it since. */
-  has(cellId: string): boolean {
-    return this.#last.get(cellId)?.outcome === "succeeded";
-  }
-
   /** Records that an execution of `cell` bound `name`. */
   bind(name: string, cell: Document.Cell, executionId: Protocol.ExecutionId): void {
     this.#owners.set(name, { id: cell.id, created: cell.created });
@@ -694,13 +689,6 @@ export class Results {
         !holds(owner.id, owner.created) ||
         (graph !== undefined && !(graph.cells[owner.id]?.defs ?? []).includes(name)),
     );
-  }
-
-  /** Forgets everything, as when the runtime ends. */
-  clear(): void {
-    this.#owners.clear();
-    this.#revisions.clear();
-    this.#last.clear();
   }
 
   /** Whether a cell's result still holds, as {@link currency} says. */

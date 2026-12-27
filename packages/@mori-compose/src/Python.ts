@@ -256,23 +256,14 @@ ${name} = _json.loads(_read(${args}).decode("utf-8"), parse_constant=_refuse)
 `;
 }
 
-/** An import that fails with `message` if it ever runs, and still defines its name. */
-const failing = (name: string, message: string) =>
-  `# mori.load(${literal(name)})\nraise RuntimeError(${literal(message)})\n${name} = None\n`;
-
+/** An import of a value nobody handed over, which fails if it runs and still defines its name. */
 const unstaged = (name: string) =>
-  failing(name, `mori has not transferred \`${name}\` to \`python\``);
+  `# mori.load(${literal(name)})\nraise RuntimeError(${literal(`mori has not transferred \`${name}\` to \`python\``)})\n${name} = None\n`;
 
-/** The forms without a spool, which analysis projections use. */
+/** The forms an analysis reads, which only defines the names that imports bind. */
 export const forms: Engines.Forms = {
   accepts: (name) => /^[A-Za-z][A-Za-z0-9_]*$/.test(name) && !keywords.has(name),
-  load: (name, handle) =>
-    handle === null
-      ? unstaged(name)
-      : failing(
-          name,
-          "spool-unavailable: this Python engine was given no spool, so it moves no values",
-        ),
+  load: unstaged,
   isForm: (body) => body.startsWith("# mori.load("),
   declares: () => [],
 };

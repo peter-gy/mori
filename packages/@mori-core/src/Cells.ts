@@ -394,6 +394,8 @@ export interface Opened<C extends Cell, S extends Session<C> = Session<C>> {
 /** What a client exports of a table that the engine keeps. */
 export interface Exported {
   readonly relation: Relations.Descriptor;
+  /** One of the formats that the table's `export` lists. */
+  readonly format: Relations.ExportFormat;
   readonly selection: Relations.ExportSelection;
   /** The path of the file to write. */
   readonly destination: string;
@@ -459,8 +461,9 @@ export interface Spec<
     | ((session: S, question: Question) => Effect.Effect<Solved | null>)
     | undefined;
   /**
-   * Writes the selected rows of a {@link Retained.Kept} table of an opened document as a
-   * Parquet file. With it, notebooks offer `mori.relation.export`.
+   * Writes the selected rows of a {@link Retained.Kept} table of an opened document in the
+   * format asked for. With it, notebooks offer `mori.relation.export`, and a table lists
+   * Parquet unless its descriptor names other formats.
    */
   readonly exportTable?:
     | ((opened: O, table: Exported) => Effect.Effect<void, Backend.BackendError>)
