@@ -629,10 +629,7 @@ export class Results {
 
   /**
    * Answers whether a cell's result still holds for `document` once a run evaluates the
-   * cells in `rerun`.
-   *
-   * `rerun` may gain cells the answer already called outdated, as a plan does while it
-   * grows. Cells of a cycle are never current.
+   * cells in `rerun`. Cells of a cycle are never current.
    */
   currency(
     document: Document.State,
@@ -752,13 +749,12 @@ export interface Selecting {
   /** Whether a cell runs only when a run names it. */
   readonly manual: (cellId: string) => boolean;
   /**
-   * Calls `need` for each ancestor that a selected cell needs a run of. `selected` gains
-   * the ancestor within the call, unless it is manual.
+   * Answers for a run of `selected` whether one of its cells needs a run of a `parent`
+   * that is not among them. An answer that is true stays true for more cells.
    */
-  readonly close: (
+  readonly needs: (
     selected: ReadonlySet<string>,
-    need: (cellId: string, ancestor: string) => void,
-  ) => void;
+  ) => (cellId: string, parent: string) => boolean;
 }
 
 /** The cells of a run, and those among them that wait, each with the cell it waits for. */
@@ -777,33 +773,46 @@ interface Selected {
  */
 export function select(
   graph: Parents,
-  { requested, dependents, manual, close }: Selecting,
+  { requested, dependents, manual, needs }: Selecting,
 ): Selected {
   const named = new Set(requested);
   const isHeld = (id: string) => manual(id) && !named.has(id);
   let joined = reach(named, (id) =>
     [...dependents(id)].filter((dependent) => !isHeld(dependent)),
   );
+  let selected = new Set([...named, ...joined]);
+  let waiting = new Map<string, string>();
 
   for (;;) {
-    const selected = new Set([...named, ...joined]);
-    const waiting = new Map<string, string>();
+    const { size } = selected;
+    const isNeeded = needs(new Set(selected));
 
-    close(selected, (id, ancestor) => {
-      if (!isHeld(ancestor)) {
-        selected.add(ancestor);
-      } else if (!waiting.has(id)) {
-        waiting.set(id, ancestor);
+    // It goes on through the parents that join, so a chain takes one round.
+    for (const id of selected) {
+      for (const parent of graph.cells[id]?.parents ?? []) {
+        if (selected.has(parent) || !isNeeded(id, parent)) {
+          continue;
+        }
+        if (!isHeld(parent)) {
+          selected.add(parent);
+        } else if (!waiting.has(id)) {
+          waiting.set(id, parent);
+        }
       }
-    });
+    }
+    if (selected.size > size) {
+      continue;
+    }
     const below = descendants(graph, waiting.keys());
-    // Without these the run may need fewer ancestors, so it is closed again.
+    // Without these the run may need fewer ancestors, so it starts from the others.
     const kept = [...joined].filter((id) => !waiting.has(id) && !below.has(id));
 
     if (kept.length === joined.size) {
       return { selected, waiting };
     }
     joined = new Set(kept);
+    selected = new Set([...named, ...joined]);
+    waiting = new Map();
   }
 }
 
@@ -851,17 +860,10 @@ export function plan(
       ];
     },
     manual: (id) => manual(id) !== null,
-    close: (cells, need) => {
-      // Only outdated ancestors join, so what the rule answered so far stays right.
+    needs: (cells) => {
       const isCurrent = results.currency(run.document, graph, cells);
 
-      for (const id of cells) {
-        for (const parent of graph.cells[id]?.parents ?? []) {
-          if (!cells.has(parent) && !isCurrent(parent) && joins(parent)) {
-            need(id, parent);
-          }
-        }
-      }
+      return (_id, parent) => !isCurrent(parent) && joins(parent);
     },
   });
 

@@ -260,6 +260,52 @@ describe("a run's plan", () => {
     expect(cells).toEqual(["reader", "total"]);
   });
 
+  it("leaves out what only a manual cell that it does not run would read", () => {
+    const { cells, waiting } = plan(
+      {
+        parents: {
+          source: [],
+          sent: ["source"],
+          post: ["sent"],
+          reader: ["source", "post"],
+        },
+        engines: { source: "sql", sent: "js", post: "js", reader: "js" },
+        manual: ["post"],
+        results: ["source", "sent", "post"],
+        loaded: false,
+      },
+      ["reader"],
+      "lazy",
+    );
+
+    expect(cells).toEqual(["reader"]);
+    expect([...waiting]).toEqual([["reader", "post"]]);
+  });
+
+  it("runs a dependent beside one of its engine that waits for a manual cell", () => {
+    const { cells, waiting } = plan(
+      {
+        parents: {
+          source: [],
+          post: ["source"],
+          input: [],
+          middle: ["post", "input"],
+          reader: ["middle"],
+          waits: ["source", "post", "input"],
+        },
+        engines: { source: "lua", post: "sql", reader: "sql", waits: "sql" },
+        manual: ["post"],
+        results: ["source", "post", "input", "middle", "reader", "waits"],
+        loaded: false,
+      },
+      ["input"],
+      "autorun",
+    );
+
+    expect(cells).toEqual(["input", "middle", "reader"]);
+    expect([...waiting]).toEqual([]);
+  });
+
   it("keeps its promises for every notebook of three cells", () => {
     const ids = ["a", "b", "c"];
     const broken = new Map<string, unknown>();

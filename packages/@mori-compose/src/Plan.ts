@@ -209,125 +209,83 @@ export function make(input: Input): Planned {
     });
   };
 
+  /** The names of other engines that a run of `selected` loads into each engine. */
+  const loadedBy = (selected: ReadonlySet<string>) => {
+    const names = new Map<string, Set<string>>();
+
+    for (const id of selected) {
+      const engine = engineOf(analysis, id);
+
+      for (const name of engine === null ? [] : foreignReads(id)) {
+        const definer = analysis.definers.get(name);
+        const revision = state.revision(name);
+
+        if (
+          engine !== null &&
+          ((definer !== undefined && selected.has(definer)) ||
+            revision === undefined ||
+            !state.loaded(engine, name, revision))
+        ) {
+          names.set(engine, (names.get(engine) ?? new Set()).add(name));
+        }
+      }
+    }
+
+    return names;
+  };
   /**
-   * The same-engine cells outdated in a child once `names` are bridged afresh: their
-   * readers, and every cell of the engine downstream of one.
+   * The cells whose results a run of `selected` outdates in their engine, since it loads a
+   * name anew that they read directly or through other cells of the engine.
    */
-  const outdated = (engine: string, names: ReadonlySet<string>) => {
-    const found = new Set<string>();
-    const queue = order.filter(
-      (id) =>
-        engineOf(analysis, id) === engine &&
-        foreignReads(id).some((name) => names.has(name)),
+  const reloadedBy = (selected: ReadonlySet<string>) => {
+    const names = loadedBy(selected);
+    const found = new Set(
+      order.filter((id) => {
+        const loaded = names.get(engineOf(analysis, id) ?? "");
+
+        return (
+          loaded !== undefined && foreignReads(id).some((name) => loaded.has(name))
+        );
+      }),
     );
 
-    for (const id of queue) {
-      if (!found.has(id)) {
-        found.add(id);
-        queue.push(
-          ...(children.get(id) ?? []).filter(
-            (child) => engineOf(analysis, child) === engine,
-          ),
-        );
+    for (const id of found) {
+      for (const child of children.get(id) ?? []) {
+        if (engineOf(analysis, child) === engineOf(analysis, id)) {
+          found.add(child);
+        }
       }
     }
 
     return found;
   };
+  /** Whether no cell of another engine can get what `id` reads from `parent` any more. */
+  const isGone = (id: string, parent: string) =>
+    (analysis.cells[id]?.refs ?? []).some((name) => {
+      const revision = state.revision(name);
 
-  /** Names every ancestor of the selected cells that the two rules add. */
-  const close: Graph.Selecting["close"] = (selected, need) => {
-    for (let size = 0; size !== selected.size;) {
-      ({ size } = selected);
-      // A cell that joins outdates its readers, so the next pass sees them.
-      const outdatedByPlan = readersOf(selected);
-
-      for (const id of selected) {
-        const engine = engineOf(analysis, id);
-
-        for (const parent of parentsOf(id)) {
-          if (selected.has(parent)) {
-            continue;
-          }
-
-          const foreign = engineOf(analysis, parent) !== engine;
-          const gone =
-            foreign &&
-            (analysis.cells[id]?.refs ?? []).some((name) => {
-              const revision = state.revision(name);
-
-              return (
-                analysis.definers.get(name) === parent &&
-                (revision === undefined || !state.readable(name, revision))
-              );
-            });
-
-          if (!isCurrent(parent) || outdatedByPlan.has(parent) || gone) {
-            need(id, parent);
-          }
-        }
-      }
-
-      const bridged = new Map<string, Set<string>>();
-
-      for (const id of selected) {
-        const engine = engineOf(analysis, id);
-
-        if (engine !== null) {
-          const afresh = foreignReads(id).filter((name) => {
-            const definer = analysis.definers.get(name);
-            const revision = state.revision(name);
-
-            return (
-              (definer !== undefined && selected.has(definer)) ||
-              revision === undefined ||
-              !state.loaded(engine, name, revision)
-            );
-          });
-
-          bridged.set(engine, new Set([...(bridged.get(engine) ?? []), ...afresh]));
-        }
-      }
-
-      for (const [engine, names] of bridged) {
-        const stale = outdated(engine, names);
-        const ancestors = new Set<string>();
-        const visit = (id: string) => {
-          for (const parent of parentsOf(id)) {
-            if (engineOf(analysis, parent) === engine && !ancestors.has(parent)) {
-              ancestors.add(parent);
-              visit(parent);
-            }
-          }
-        };
-
-        for (const id of selected) {
-          if (engineOf(analysis, id) === engine) {
-            visit(id);
-          }
-        }
-
-        for (const id of ancestors) {
-          if (stale.has(id) && !selected.has(id)) {
-            const readers = readersOf([id]);
-
-            for (const reader of selected) {
-              if (engineOf(analysis, reader) === engine && readers.has(reader)) {
-                need(reader, id);
-              }
-            }
-          }
-        }
-      }
-    }
-  };
+      return (
+        analysis.definers.get(name) === parent &&
+        (revision === undefined || !state.readable(name, revision))
+      );
+    });
 
   const { selected, waiting } = Graph.select(analysis, {
     requested,
     dependents: (id) =>
       input.mode === "autorun" ? [...(children.get(id) ?? []), ...waitingFor(id)] : [],
     manual: (id) => analysis.info.get(id)?.manual === true,
-    close,
+    needs: (cells) => {
+      const outdated = readersOf(cells);
+      const reloaded = reloadedBy(cells);
+
+      return (id, parent) =>
+        !isCurrent(parent) ||
+        outdated.has(parent) ||
+        (engineOf(analysis, parent) === engineOf(analysis, id)
+          ? reloaded.has(parent)
+          : isGone(id, parent));
+    },
   });
 
   // Kahn's order over the selected cells, preferring the engine of the last cell placed.
