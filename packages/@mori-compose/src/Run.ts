@@ -181,7 +181,7 @@ function obstacle(
 }
 
 /** How a cell ends that `run` cannot evaluate, or undefined for one it can. */
-export const kept = (
+export const prevented = (
   run: Pick<RunState, "analysis" | "document" | "executions" | "settling" | "waiting">,
   source: Document.Cell,
 ): Protocol.ExecutionOutcome | undefined => {

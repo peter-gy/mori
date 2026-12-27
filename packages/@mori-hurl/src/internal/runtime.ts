@@ -729,8 +729,6 @@ export const make = (options: Options): Backend.Make =>
           continue;
         }
 
-        report(Backend.Event.Started({ executionId }));
-
         if (blocked !== undefined || parsed === undefined) {
           complete(
             cell,
@@ -751,6 +749,7 @@ export const make = (options: Options): Backend.Make =>
           skips.set(cell.id, { reason: "upstream-failed", cause: cell.id });
           continue;
         }
+        report(Backend.Event.Started({ executionId }));
 
         const ended = yield* Effect.result(
           evaluate(cell, parsed, graph, {

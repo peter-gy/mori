@@ -816,6 +816,21 @@ export const makeRuntime = Effect.fnUntraced(function* (
         continue;
       }
 
+      const blocked = Graph.blocking(node);
+
+      if (blocked !== undefined) {
+        yield* report(
+          Backend.Event.Completed({
+            executionId,
+            dependsOn: bindings.inputs(node.refs),
+            outcome: Graph.diagnosed(blocked),
+          }),
+        );
+        ended.set(cell.id, { reason: "upstream-failed", cause: cell.id });
+        failed = true;
+        continue;
+      }
+
       yield* report(Backend.Event.Started({ executionId }));
 
       const parsed = Cell.parseSqlCell(cell.code);
@@ -831,27 +846,7 @@ export const makeRuntime = Effect.fnUntraced(function* (
           : inputs;
       const info = Analysis.analyzeCell(cell.code, catalog.engine);
       const spool = options.spool;
-      const blocked = Graph.blocking(node);
       const session = sessionOf(cell.id);
-
-      if (blocked !== undefined) {
-        yield* report(
-          Backend.Event.OutputDisplayed({
-            executionId,
-            media: Render.sqlError(blocked.message, parsed.text),
-          }),
-        );
-        yield* report(
-          Backend.Event.Completed({
-            executionId,
-            dependsOn,
-            outcome: Graph.diagnosed(blocked),
-          }),
-        );
-        ended.set(cell.id, { reason: "upstream-failed", cause: cell.id });
-        failed = true;
-        continue;
-      }
 
       const executed = yield* abortable(
         signal,

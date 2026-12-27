@@ -470,7 +470,8 @@ export const make =
 
           run.done = true;
 
-          return settle(run, true).pipe(
+          // What a cancelled run left ends cancelled with it.
+          return (run.fenced ? Effect.void : settle(run, true)).pipe(
             Effect.andThen(
               Effect.forEach(
                 run.segments,
@@ -914,6 +915,15 @@ export const make =
           yield* results.complete(exec, { kind: "succeeded" });
         });
 
+      /** The revisions that the names a cell reads hold now. */
+      const readsOf = (run: RunState, cell: string): Results.Reads =>
+        Object.fromEntries(
+          (run.analysis?.cells[cell]?.refs ?? []).map((name) => [
+            name,
+            results.binding(name)?.revision ?? null,
+          ]),
+        );
+
       /**
        * Completes the cells of `run` that a step could not run, once every cell above them
        * ended, with the revisions they would have read. At the end of a run nothing more
@@ -927,7 +937,12 @@ export const make =
             const waits = (node?.parents ?? []).some((parent) => {
               const above = run.executions.get(parent);
 
-              return above !== undefined && above.state.status !== "completed";
+              // A cell that fails binds nothing, so a cycle waits for none of its members.
+              return (
+                above !== undefined &&
+                above.state.status !== "completed" &&
+                run.settling.get(parent)?.kind !== "failed"
+              );
             });
 
             if (waits && !last) {
@@ -935,16 +950,7 @@ export const make =
             }
             run.settling.delete(cell);
             if (exec !== undefined) {
-              yield* results.complete(
-                exec,
-                outcome,
-                Object.fromEntries(
-                  (node?.refs ?? []).map((name) => [
-                    name,
-                    results.binding(name)?.revision ?? null,
-                  ]),
-                ),
-              );
+              yield* results.complete(exec, outcome, readsOf(run, cell));
             }
           }
         });
@@ -969,7 +975,7 @@ export const make =
             ) {
               continue;
             }
-            const outcome = Run.kept(run, source);
+            const outcome = Run.prevented(run, source);
 
             if (outcome === undefined) {
               runnable.push(exec);
@@ -1134,6 +1140,8 @@ export const make =
               if (missing === undefined) {
                 ready.push(exec);
               } else {
+                // Reading its values is the first thing that the cell does.
+                yield* results.start(exec);
                 yield* results.complete(
                   exec,
                   Run.failure(
@@ -1141,6 +1149,7 @@ export const make =
                     run.transfers.get(missing) ??
                       `No capture of ${missing} reached ${kind}`,
                   ),
+                  readsOf(run, cell),
                 );
               }
             }
@@ -1161,7 +1170,11 @@ export const make =
               (exec) =>
                 run.fenced
                   ? Effect.void
-                  : results.complete(exec, Run.failure("engine", message)),
+                  : results.complete(
+                      exec,
+                      Run.failure("engine", message),
+                      readsOf(run, exec.cell),
+                    ),
               { discard: true },
             ),
           );
@@ -1419,6 +1432,7 @@ export const make =
                       "indeterminate",
                       `The ${kind} engine did not run this cell`,
                     ),
+                    readsOf(run, exec.cell),
                   ),
             { discard: true },
           ),
