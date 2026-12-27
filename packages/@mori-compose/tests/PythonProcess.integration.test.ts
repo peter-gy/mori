@@ -1,5 +1,6 @@
 import * as NodeFs from "node:fs/promises";
 import * as NodeNet from "node:net";
+import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
 import * as NodeTimers from "node:timers/promises";
 import { describe, expect, it } from "@effect/vitest";
@@ -38,6 +39,23 @@ vi.mock("node:net", async (importOriginal) => {
     },
   };
 });
+
+/**
+ * Lets another program listen on the port the engine finds next. It takes connections and
+ * answers none, and calls `asked` for each.
+ */
+async function occupied(asked: () => void = () => {}) {
+  const other = NodeNet.createServer(asked);
+
+  await new Promise<void>((resolve) => {
+    other.listen(0, "127.0.0.1", resolve);
+  });
+  const address = other.address();
+
+  taken.port = typeof address === "object" ? (address?.port ?? 0) : 0;
+
+  return other;
+}
 
 /** A marimo checkout at the revision mori vendors. These cases run only with one. */
 const checkout = process.env["MARIMO_CHECKOUT"];
@@ -550,14 +568,7 @@ live("a Python process", () => {
   }, 120_000);
 
   it("starts though another program took the port it was given", async () => {
-    const other = NodeNet.createServer();
-
-    await new Promise<void>((resolve) => {
-      other.listen(0, "127.0.0.1", resolve);
-    });
-    const address = other.address();
-
-    taken.port = typeof address === "object" ? (address?.port ?? 0) : 0;
+    const other = await occupied();
     const python = watched();
     const { s, stream } = await opened(
       document({ value: "%%python\nvalue = 1" }),
@@ -572,6 +583,47 @@ live("a Python process", () => {
     } finally {
       await s.close();
       other.close();
+    }
+  }, 120_000);
+
+  it("starts though the program that took its port never answers", async () => {
+    const folder = await NodeFs.mkdtemp(NodePath.join(NodeOs.tmpdir(), "mori-port-"));
+    const asked = NodePath.join(folder, "asked");
+    const heard = latch();
+    const other = await occupied(() => {
+      void NodeFs.writeFile(asked, "").then(heard.open);
+    });
+
+    // marimo publishes its address before it listens there. Python loads this file first,
+    // which keeps marimo between the two until the engine asked the other program.
+    await NodeFs.writeFile(
+      NodePath.join(folder, "sitecustomize.py"),
+      [
+        "import asyncio, os",
+        "listen = asyncio.BaseEventLoop.create_server",
+        "async def late(*args, **kwargs):",
+        `    while not os.path.exists(${JSON.stringify(asked)}):`,
+        "        await asyncio.sleep(0.01)",
+        "    return await listen(*args, **kwargs)",
+        "asyncio.BaseEventLoop.create_server = late",
+      ].join("\n"),
+    );
+    vi.stubEnv("PYTHONPATH", folder);
+    const python = watched();
+    const { s, stream } = await opened(
+      document({ value: "%%python\nvalue = 1" }),
+      python,
+    );
+
+    try {
+      await heard.until;
+      await until(() => stream.state.analysis !== null, 30_000);
+      stream.close();
+    } finally {
+      vi.unstubAllEnvs();
+      await s.close();
+      other.close();
+      await NodeFs.rm(folder, { recursive: true, force: true });
     }
   }, 120_000);
 });
