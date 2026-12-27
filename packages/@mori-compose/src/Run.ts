@@ -30,7 +30,6 @@ export interface Segment {
   readonly engine: string;
   /** The public executions the step evaluates, in plan order. */
   readonly executions: Array<Results.Execution>;
-  state: Protocol.Segment["state"];
   /** What each private bridge cell of the segment's child run loads. */
   readonly inputs: Map<string, Transfer>;
 }
@@ -57,32 +56,8 @@ export const record = (run: RunState, segment: Segment): Protocol.Segment => ({
   run_id: run.id,
   engine: segment.engine,
   execution_ids: segment.executions.map((execution) => execution.id),
-  state: segment.state,
   inputs: [...segment.inputs.values()],
 });
-
-type SegmentOutcome = Extract<
-  Protocol.Segment["state"],
-  { readonly status: "completed" }
->["outcome"];
-
-/**
- * How a segment's work ended, by the rules a run's outcome follows. An execution that
- * was cancelled, or that the segment left unfinished, cut the segment short.
- */
-export function outcomeOf(segment: Segment): SegmentOutcome {
-  const kinds = new Set(
-    segment.executions.map(({ state }) =>
-      state.status === "completed" ? state.outcome.kind : "cancelled",
-    ),
-  );
-
-  return kinds.has("cancelled")
-    ? { kind: "cancelled" }
-    : kinds.has("failed")
-      ? { kind: "failed", message: null }
-      : { kind: "succeeded" };
-}
 
 /** One child run a composite run admitted, until it ends. */
 export interface Attempt {

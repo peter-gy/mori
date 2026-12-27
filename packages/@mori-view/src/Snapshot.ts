@@ -300,21 +300,27 @@ export const Transfer = Schema.Struct({
 });
 export type Transfer = typeof Transfer.Type;
 
-/** Where a segment is: waiting, running, or ended with its outcome. */
+/** Where a segment is, as its own executions tell: waiting, running, or ended. */
 export const SegmentState = Schema.Union([
   Schema.Struct({ status: Schema.Literal("queued") }),
-  Schema.Struct({ status: Schema.Literal("running"), startedAt: Schema.Number }),
+  Schema.Struct({
+    status: Schema.Literal("running"),
+    /** When its first execution started. */
+    startedAt: Schema.Number,
+  }),
   Schema.Struct({
     status: Schema.Literal("completed"),
-    /** Null when the segment's run ended before it began. */
+    /** When its first execution started, or null when none did. */
     startedAt: Schema.NullOr(Schema.Number),
-    completedAt: Schema.Number,
-    outcome: Schema.Literals(["succeeded", "failed", "cancelled"]),
+    /** When its last execution ended, or null when later runs replaced them all. */
+    completedAt: Schema.NullOr(Schema.Number),
+    /** Null when later runs replaced an execution that could have decided it. */
+    outcome: Schema.NullOr(Schema.Literals(["succeeded", "failed", "cancelled"])),
   }),
 ]);
 export type SegmentState = typeof SegmentState.Type;
 
-/** A stretch of a composite run that one engine evaluated, as the host reported it. */
+/** A stretch of a composite run that one engine evaluated. */
 export const Segment = Schema.Struct({
   id: Schema.String,
   /** `sql`, `js`, `python`, `link`, `md`, or another kind the host names. */
@@ -779,29 +785,56 @@ function topology(
 
 type SegmentOutput =
   Session.NotebookState["segments"] extends ReadonlyMap<string, infer S> ? S : never;
+type RunOutput =
+  Session.NotebookState["runs"] extends ReadonlyMap<string, infer R> ? R : never;
 
-function segmentState(state: SegmentOutput["state"]): SegmentState {
-  switch (state.status) {
-    case "queued":
-      return state;
-    case "running":
-      return { status: "running", startedAt: millis(state.started_at) ?? 0 };
-    case "completed":
-      return {
-        status: "completed",
-        startedAt: millis(state.started_at),
-        completedAt: millis(state.completed_at) ?? 0,
-        outcome: state.outcome.kind,
-      };
+/**
+ * Where a segment of `run` is, by the rules of a run's outcome over its own executions.
+ *
+ * The host keeps only the latest execution of a cell, so some of an earlier run's can be
+ * gone. They all ended, and in a run that succeeded none of them failed.
+ */
+function segmentState(
+  { execution_ids: ids }: SegmentOutput,
+  run: RunOutput,
+  items: State["executions"],
+): SegmentState {
+  const states = ids.flatMap((id) => items.get(id)?.state ?? []);
+  const starts = states.flatMap((state) =>
+    state.status === "queued" ? [] : (millis(state.started_at) ?? []),
+  );
+  const startedAt = starts.length === 0 ? null : Math.min(...starts);
+  const ended = states.filter((state) => state.status === "completed");
+
+  if (ended.length < states.length) {
+    return startedAt === null ? { status: "queued" } : { status: "running", startedAt };
   }
+  const ends = ended.flatMap((state) => millis(state.completed_at) ?? []);
+  const kinds = new Set(ended.map(({ outcome }) => Events.kindOf(outcome)));
+  const succeeded =
+    ended.length === ids.length ||
+    (run.state.status === "completed" && run.state.outcome.kind === "succeeded");
+
+  return {
+    status: "completed",
+    startedAt,
+    completedAt: ends.length === 0 ? null : Math.max(...ends),
+    outcome: kinds.has("cancelled")
+      ? "cancelled"
+      : kinds.has("failed")
+        ? "failed"
+        : succeeded
+          ? "succeeded"
+          : null,
+  };
 }
 
-function segmentOf(segment: SegmentOutput): Segment {
+function segmentOf(segment: SegmentOutput, state: SegmentState): Segment {
   return {
     id: segment.id,
     engine: segment.engine,
     executions: segment.execution_ids,
-    state: segmentState(segment.state),
+    state,
     inputs: segment.inputs.map((input) => ({
       name: input.name,
       revision: {
@@ -874,7 +907,7 @@ function projectHistory(
         );
       const segments = [...(segmentsByRun.get(run.id) ?? [])]
         .sort((a, b) => placeOf(a) - placeOf(b))
-        .map(segmentOf);
+        .map((segment) => segmentOf(segment, segmentState(segment, run, items)));
 
       for (const segment of segments) {
         for (const id of segment.executions) {

@@ -1612,18 +1612,15 @@ export const Segment = Schema.Struct({
   run_id: RunId,
   engine: Schema.String,
   execution_ids: Schema.Array(ExecutionId),
-  /** `queued`, `running` with `started_at`, or `completed` with its times and `outcome`. */
-  state: SegmentState,
   inputs: Schema.Array(Transfer),
 }).annotate({ identifier: "MoriSegment" });
 ```
 
 A segment is one step of the run's plan: an engine segment, a link segment, a Markdown
 segment, or `blocked` for cells that cannot run. The coordinator publishes every segment
-`queued` with its planned executions once the run plans, then `running` and `completed` with
-their times, adds the execution of any cell the child evaluated on its own, and completes
-every segment a fenced run never reached `cancelled`. A completed segment carries the
-outcome of its own executions, by the rules of a run's outcome. The child run that evaluated an engine segment
+with its planned executions once the run plans, and again when it stages a value, when a
+bridge loaded one, and when the child evaluated a cell on its own. A client derives the
+status, times, and outcome of a segment from its executions. The child run that evaluated an engine segment
 stays inside the coordinator, which cancels it by that id. `Transfer` names the foreign name, the composite revision the bytes
 hold, the digest, encoding, byte count, `capture_ms` from the producer's export or the link's
 read, and `materialize_ms` from the segment's bridge. `@mori/core` holds a run's segments

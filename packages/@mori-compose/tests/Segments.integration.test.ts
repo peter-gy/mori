@@ -8,17 +8,32 @@ const watch = (url: string | URL, notebookId: string) =>
     Session.connect({ url, token: "compose" }).notebook(notebookId),
   );
 
-/** When a completed segment began and ended. */
-const times = (segment: ReturnType<typeof segmentsOf>[number] | undefined) =>
-  segment?.state.status === "completed"
-    ? {
-        started: Date.parse(segment.state.started_at ?? ""),
-        completed: Date.parse(segment.state.completed_at),
-      }
-    : { started: Number.NaN, completed: Number.NaN };
-
 const segmentsOf = (state: Session.NotebookState, runId: string) =>
   [...state.segments.values()].filter((segment) => segment.run_id === runId);
+
+type Segment = ReturnType<typeof segmentsOf>[number];
+
+/** The states of the executions a segment names, in plan order. */
+const statesOf = (state: Session.NotebookState, segment: Segment) =>
+  segment.execution_ids.flatMap((id) => state.executions.get(id)?.state ?? []);
+
+/** When the first execution of a segment started and the last one ended. */
+const times = (state: Session.NotebookState, segment: Segment | undefined) => {
+  const states = segment === undefined ? [] : statesOf(state, segment);
+
+  return {
+    started: Math.min(
+      ...states.map((own) =>
+        own.status === "queued" ? Number.NaN : Date.parse(own.started_at ?? ""),
+      ),
+    ),
+    completed: Math.max(
+      ...states.map((own) =>
+        own.status === "completed" ? Date.parse(own.completed_at ?? "") : Number.NaN,
+      ),
+    ),
+  };
+};
 
 it("publishes each engine segment of a run with its executions and transfers", async () => {
   const compose = await open({
@@ -40,20 +55,15 @@ it("publishes each engine segment of a run with its executions and transfers", a
       const settled = await session.settled(run.id);
       expect(settled.state).toMatchObject({ outcome: { kind: "succeeded" } });
 
-      const state = await session.waitFor(
-        (s) =>
-          segmentsOf(s, run.id).length === 3 &&
-          segmentsOf(s, run.id).every(
-            (segment) => segment.state.status === "completed",
-          ),
-      );
+      const state = session.state;
+      expect(segmentsOf(state, run.id)).toHaveLength(3);
       const byCell = new Map(
         [...state.executions.values()].flatMap((execution) =>
           execution.run_id === run.id ? [[execution.cell_id, execution] as const] : [],
         ),
       );
       const [markdown, sql, js] = segmentsOf(state, run.id).sort(
-        (a, b) => times(a).started - times(b).started,
+        (a, b) => times(state, a).started - times(state, b).started,
       );
 
       expect(markdown).toMatchObject({
@@ -80,10 +90,9 @@ it("publishes each engine segment of a run with its executions and transfers", a
           },
         ],
       });
-      expect(times(js).started).toBeGreaterThanOrEqual(times(sql).completed);
-      for (const segment of [markdown, sql, js]) {
-        expect(segment?.state).toMatchObject({ outcome: { kind: "succeeded" } });
-      }
+      expect(times(state, js).started).toBeGreaterThanOrEqual(
+        times(state, sql).completed,
+      );
 
       // A client that connects later rebuilds the run's lanes from the snapshot.
       const late = watch(compose.client.url, nb.id);
@@ -124,7 +133,7 @@ it("publishes each engine segment of a run with its executions and transfers", a
   }
 }, 60_000);
 
-it("completes the segments a cancelled run never reached", async () => {
+it("cancels the executions of every segment a cancelled run never reached", async () => {
   const compose = await open(
     {
       "hold.mori": document({
@@ -149,28 +158,26 @@ it("completes the segments a cancelled run never reached", async () => {
       }
       const runId = submitted.data.id;
       await session.waitFor((s) =>
-        segmentsOf(s, runId).some((segment) => segment.state.status === "running"),
+        segmentsOf(s, runId).some((segment) =>
+          statesOf(s, segment).some(({ status }) => status === "running"),
+        ),
       );
       await session.client.cancel({ runId });
       await session.settled(runId);
-      const state = await session.waitFor((s) =>
-        segmentsOf(s, runId).every((segment) => segment.state.status === "completed"),
-      );
-      const unreached = segmentsOf(state, runId).filter(
-        (segment) =>
-          segment.state.status === "completed" && segment.state.started_at === null,
+      const ends = segmentsOf(session.state, runId).map((segment) =>
+        statesOf(session.state, segment).map((own) =>
+          own.status === "completed"
+            ? [own.started_at === null ? "never started" : "started", own.outcome.kind]
+            : [own.status],
+        ),
       );
 
-      expect(
-        unreached.length,
-        JSON.stringify(segmentsOf(state, runId)),
-      ).toBeGreaterThan(0);
       // The segment the cancellation reached and those it never did end cancelled.
-      expect(
-        segmentsOf(state, runId).map((segment) =>
-          segment.state.status === "completed" ? segment.state.outcome.kind : null,
-        ),
-      ).toEqual(segmentsOf(state, runId).map(() => "cancelled"));
+      expect(ends).toEqual([
+        [["started", "cancelled"]],
+        [["never started", "cancelled"]],
+        [["never started", "cancelled"]],
+      ]);
     } finally {
       session.close();
     }
@@ -203,28 +210,19 @@ it("runs a contained engine beside another one, and each one's cells in turn", a
       await session.ready;
       await nb.start();
       const run = await nb.run("slow", "other", "reader", "next");
-      const state = await session.waitFor((s) => {
-        const found = segmentsOf(s, run.id);
-
-        return (
-          found.length > 0 &&
-          found.every((segment) => segment.state.status === "completed")
-        );
-      });
-      const times = segmentsOf(state, run.id).map(({ engine, state: at }) => ({
-        engine,
-        from: at.status === "completed" ? Date.parse(at.started_at ?? "") : Number.NaN,
-        to: at.status === "completed" ? Date.parse(at.completed_at) : Number.NaN,
-      }));
+      await session.settled(run.id);
+      const { state } = session;
       const [js, lua] = ["js", "lua"].map((engine) =>
-        times.filter((segment) => segment.engine === engine),
+        segmentsOf(state, run.id)
+          .filter((segment) => segment.engine === engine)
+          .map((segment) => times(state, segment)),
       );
 
       // Lua's first cell waits for nothing that JavaScript binds.
-      expect(lua?.[0]?.to).toBeLessThan(js?.[0]?.to ?? 0);
+      expect(lua?.[0]?.completed).toBeLessThan(js?.[0]?.completed ?? 0);
       for (const own of [js ?? [], lua ?? []]) {
         for (const [index, segment] of own.slice(1).entries()) {
-          expect(segment.from).toBeGreaterThanOrEqual(own[index]?.to ?? 0);
+          expect(segment.started).toBeGreaterThanOrEqual(own[index]?.completed ?? 0);
         }
       }
     } finally {
@@ -235,7 +233,7 @@ it("runs a contained engine beside another one, and each one's cells in turn", a
   }
 }, 60_000);
 
-it("ends each segment with the outcome of its own executions", async () => {
+it("publishes each segment once for its plan and again only for what it read", async () => {
   const compose = await open({
     "broken.mori": document({
       one: "%%sql\none = 1",
@@ -251,21 +249,76 @@ it("ends each segment with the outcome of its own executions", async () => {
     try {
       await session.ready;
       await nb.start();
+      const published: Array<string> = [];
+      const stop = session.subscribe((event) => {
+        if (event?.event === "mori.segment") {
+          published.push(event.data["mori.segment"].id);
+        }
+      });
       const run = await nb.run("one");
       await session.settled(run.id);
-      const outcomes = segmentsOf(session.state, run.id).map((segment) => [
-        segment.execution_ids.map(
-          (id) => session.state.executions.get(id)?.cell_id ?? null,
+      stop();
+      const told = segmentsOf(session.state, run.id).map((segment) => [
+        segment.engine,
+        statesOf(session.state, segment).map((own) =>
+          own.status === "completed" ? own.outcome.kind : own.status,
         ),
-        segment.state.status === "completed" ? segment.state.outcome : null,
+        published.filter((id) => id === segment.id).length,
       ]);
 
-      expect(outcomes).toEqual([
-        [["one"], { kind: "succeeded" }],
-        [["broken"], { kind: "failed", message: null }],
-        // A skipped cell does not fail its segment, as it does not fail a run.
-        [["total"], { kind: "succeeded" }],
+      // Only the segment that read a value has more to say after the plan: that the value
+      // was staged, and how long it took to load.
+      expect(told).toEqual([
+        ["sql", ["succeeded"], 1],
+        ["js", ["failed"], 3],
+        ["sql", ["skipped"], 1],
       ]);
+    } finally {
+      session.close();
+    }
+  } finally {
+    await compose.close();
+  }
+}, 60_000);
+
+it("names cells that failed without starting in a segment that never began", async () => {
+  const compose = await open({
+    "twice.mori": document({
+      one: "%%sql\nx = 1",
+      two: "%%js\nconst x = 2;",
+      fine: "%%js\nconst fine = 3;",
+    }),
+  });
+
+  try {
+    const nb = await compose.notebook("twice.mori");
+    const session = watch(compose.client.url, nb.id);
+
+    try {
+      await session.ready;
+      await nb.start();
+      const run = await nb.run("one", "two", "fine");
+      await session.settled(run.id);
+      const { state } = session;
+      const ends = segmentsOf(state, run.id).flatMap((segment) =>
+        segment.execution_ids.map((id) => {
+          const execution = state.executions.get(id);
+          const own = execution?.state;
+
+          return [
+            execution?.cell_id,
+            own?.status === "completed"
+              ? { started: own.started_at !== null, outcome: own.outcome.kind }
+              : own?.status,
+          ];
+        }),
+      );
+
+      expect(Object.fromEntries(ends)).toEqual({
+        fine: { started: true, outcome: "succeeded" },
+        one: { started: false, outcome: "failed" },
+        two: { started: false, outcome: "failed" },
+      });
     } finally {
       session.close();
     }

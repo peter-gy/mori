@@ -27,7 +27,7 @@ const initial = state({
   ],
 });
 
-/** A completed segment of run r1. */
+/** A segment of run r1. */
 const segment = (
   id: string,
   engine: string,
@@ -39,12 +39,6 @@ const segment = (
     run_id: "r1",
     engine,
     execution_ids: executions,
-    state: {
-      status: "completed",
-      started_at: "2026-11-27T12:00:01.000Z",
-      completed_at: "2026-11-27T12:00:01.010Z",
-      outcome: { kind: "succeeded" },
-    },
     inputs,
   });
 
@@ -187,7 +181,7 @@ describe("Composite notebooks", () => {
     expect(Composite.segmentOf(snapshot, js.id)?.state).toEqual({
       status: "completed",
       startedAt: Date.parse("2026-11-27T12:00:01.000Z"),
-      completedAt: Date.parse("2026-11-27T12:00:01.010Z"),
+      completedAt: Date.parse("2026-11-27T12:00:01.000Z"),
       outcome: "succeeded",
     });
 
@@ -211,5 +205,155 @@ describe("Composite notebooks", () => {
       ["tier", undefined],
       ["threshold", transfer],
     ]);
+  });
+});
+
+const at = (ms: number) => `2026-11-27T12:00:01.${String(ms).padStart(3, "0")}Z`;
+const time = (ms: number) => Date.parse(at(ms));
+
+const queued = { status: "queued" };
+const running = (from: number) => ({ status: "running", started_at: at(from) });
+const ended = (from: number | null, to: number, outcome: unknown) => ({
+  status: "completed",
+  started_at: from === null ? null : at(from),
+  completed_at: at(to),
+  outcome,
+  depends_on: {},
+});
+const succeeded = { kind: "succeeded" };
+const cancelled = { kind: "cancelled" };
+const skipped = {
+  kind: "skipped",
+  reason: "disabled",
+  message: "This cell is disabled.",
+  related: [],
+};
+const failed = {
+  kind: "failed",
+  error: {
+    kind: "exception",
+    message: "broken",
+    source: "js",
+    severity: "error",
+    range: null,
+    name: null,
+    traceback: null,
+    related: [],
+  },
+};
+
+/** The state of a segment whose executions stand at `states`, or are gone for null. */
+const stateOf = (
+  states: ReadonlyArray<unknown>,
+  outcome: unknown = null,
+): Snapshot.SegmentState | undefined => {
+  const executions = states.flatMap((own, index) =>
+    own === null
+      ? []
+      : [
+          Schema.decodeUnknownSync(Schemas.Execution)({
+            id: `e${index}`,
+            run_id: "r1",
+            runtime_id: "rt1",
+            caused_by_id: null,
+            cell_id: null,
+            code_fingerprint: "fp",
+            created_at: at(0),
+            state: own,
+          }),
+        ],
+  );
+  const run = Schema.decodeUnknownSync(Schemas.Run)({
+    id: "r1",
+    notebook_id: "n1",
+    runtime_id: "rt1",
+    origin: { kind: "cells", cell_ids: [threshold.id] },
+    created_at: at(0),
+    state:
+      outcome === null
+        ? { status: "running", started_at: at(0) }
+        : {
+            status: "completed",
+            started_at: at(0),
+            completed_at: at(900),
+            outcome,
+          },
+  });
+  const only = segment(
+    "s1",
+    "js",
+    states.map((_, index) => `e${index}`),
+  );
+
+  return Snapshot.fromState({
+    ...initial,
+    executions: new Map(executions.map((item) => [item.id, item])),
+    runs: new Map([[run.id, run]]),
+    segments: new Map([[only.id, only]]),
+  }).runs[0]?.segments[0]?.state;
+};
+
+describe("Where a segment is", () => {
+  it("waits, runs from its first execution on, and also runs between two of them", () => {
+    expect(stateOf([queued, queued])).toEqual({ status: "queued" });
+    expect(stateOf([ended(null, 5, skipped), queued])).toEqual({ status: "queued" });
+    expect(stateOf([running(10), queued])).toEqual({
+      status: "running",
+      startedAt: time(10),
+    });
+    expect(stateOf([ended(10, 20, succeeded), queued])).toEqual({
+      status: "running",
+      startedAt: time(10),
+    });
+  });
+
+  it("ends as a run of its own executions would, and spans them", () => {
+    const outcomes = (...own: ReadonlyArray<unknown>) =>
+      stateOf(own.map((outcome, index) => ended(index * 10, index * 10 + 5, outcome)));
+
+    expect(outcomes(succeeded, skipped)).toEqual({
+      status: "completed",
+      startedAt: time(0),
+      completedAt: time(15),
+      outcome: "succeeded",
+    });
+    expect(outcomes(failed, skipped)).toMatchObject({ outcome: "failed" });
+    expect(outcomes(failed, cancelled)).toMatchObject({ outcome: "cancelled" });
+    expect(stateOf([ended(null, 5, cancelled)])).toMatchObject({
+      startedAt: null,
+      outcome: "cancelled",
+    });
+  });
+
+  it("ends without having begun when its cells all failed before they started", () => {
+    expect(stateOf([ended(null, 5, failed), queued])).toEqual({ status: "queued" });
+    expect(stateOf([ended(null, 5, failed), ended(null, 6, failed)])).toEqual({
+      status: "completed",
+      startedAt: null,
+      completedAt: time(6),
+      outcome: "failed",
+    });
+    expect(stateOf([ended(null, 5, failed), ended(10, 20, succeeded)])).toEqual({
+      status: "completed",
+      startedAt: time(10),
+      completedAt: time(20),
+      outcome: "failed",
+    });
+  });
+
+  it("claims no outcome that a replaced execution could have decided", () => {
+    const rest = ended(10, 20, succeeded);
+
+    expect(stateOf([null, rest], succeeded)).toMatchObject({ outcome: "succeeded" });
+    expect(stateOf([null, rest], { kind: "failed", message: null })).toMatchObject({
+      completedAt: time(20),
+      outcome: null,
+    });
+    expect(stateOf([null], cancelled)).toEqual({
+      status: "completed",
+      startedAt: null,
+      completedAt: null,
+      outcome: null,
+    });
   });
 });
