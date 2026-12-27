@@ -10,9 +10,13 @@
  * gone. What a client sends without waiting for an answer is kept until a copy has it, and
  * the next worker is told again.
  *
- * @covers packages/@mori-core/src/Worker.ts#spawn b20c1871d3f05715
+ * A read that nobody waits for any more can cost the worker as well, once an execution waits
+ * behind it or somebody interrupted. Nobody asked to stop that execution, or the next one,
+ * which can come before the next worker does.
+ *
+ * @covers packages/@mori-core/src/Worker.ts#spawn f1083d6ae3be7008
  * @covers packages/@mori-core/src/WorkerMessages.ts#save a30162b70371ac70
- * @bounds a copy of two parts, one cell and one export, one replacement, one value a client commits at any moment
+ * @bounds a copy of two parts, one cell, one question and one read, one replacement, one value a client commits at any moment
  * @omits when the supervisor loses patience, which `WorkerStop` checks, a worker that saved nothing, whose end costs the namespace, and that messages of an ended worker arrive before it counts as gone, as Node.js and Bun do it
  * @omits a trial and its second copy, which `WorkerTrial` checks
  * @mutation reportsBeforeCopy successorHasWhatEnded a cell is reported before the copy has its values
@@ -22,6 +26,8 @@
  * @mutation tellsOnce committedValueArrives what the ended worker was told goes with it
  * @mutation tellsAll committedValueCountsOnce the next worker is told again what the copy has
  * @mutation keepsWaiting executionEnds the execution of the ended worker is not settled
+ * @mutation refusesLate lateExecutionRuns an execution that comes while the worker is replaced waits for the next one
+ * @mutation endsLate lateExecutionRuns an execution behind a read that costs the worker is handed on
  * @mutation neverRetries executionEnds a supervisor that finds the lock taken does not ask again
  * @module
  */
@@ -34,6 +40,8 @@ const variant = "none" as
   | "tellsOnce"
   | "tellsAll"
   | "keepsWaiting"
+  | "refusesLate"
+  | "endsLate"
   | "neverRetries";
 
 /** A namespace: how many cells it has the values of, and how often a client's value came. */
@@ -50,14 +58,16 @@ let first: Namespace = { cells: 0, told: 0 };
 let second: Namespace = { cells: 0, told: 0 };
 // The thread: what it does, and what it works on. It copies before and after a cell.
 let thread: "idle" | "asked" | "copying" | "half" | "running" | "gone" = "idle";
-let kind: "cell" | "export" = "cell";
+let kind: "cell" | "question" | "read" = "cell";
 let ran = false;
-let sent = { cell: false, export: false };
+let sent = { cell: false, question: false, read: false };
 // The supervisor: whether it waits for an execution, wants it gone, and has a worker.
 let waiting = false;
 let impatient = false;
 let gaveUp = false;
 let worker: "first" | "none" | "next" = "first";
+// An execution that comes while the worker is replaced, and what became of it.
+let late: "none" | "waits" | "sent" | "refused" = "none";
 // How many cells it was told have ended.
 let ended = 0;
 // A value a client commits: whether it was, and whether a worker has yet to read it.
@@ -69,15 +79,19 @@ let next: Namespace = { cells: 0, told: 0 };
 
 const same = (a: Namespace, b: Namespace) => a.cells === b.cells && a.told === b.told;
 
-/** `Supervisor.run`: a cell or an export is sent. */
-export const run = (what: "cell" | "export") => {
-  if (waiting || worker !== "first" || sent[what]) {
+/** `Supervisor.run` or `read`: a cell or a question is sent, or a read whose caller leaves. */
+export const run = (what: "cell" | "question" | "read") => {
+  if (waiting || worker !== "first" || thread !== "idle" || sent[what]) {
     return;
   }
-  sent = what === "cell" ? { ...sent, cell: true } : { ...sent, export: true };
+  sent = {
+    cell: sent.cell || what === "cell",
+    question: sent.question || what === "question",
+    read: sent.read || what === "read",
+  };
   kind = what;
   ran = false;
-  waiting = true;
+  waiting = what !== "read";
   thread = "asked";
 };
 
@@ -122,6 +136,7 @@ const report = () => {
     ended = kind === "cell" ? ended + 1 : ended;
     waiting = false;
     impatient = false;
+    late = late === "waits" ? "sent" : late;
   }
 };
 
@@ -141,7 +156,7 @@ export const copySecond = () => {
   }
 };
 
-/** The cell or the export ends by itself. A cell is copied before it is reported. */
+/** The cell or the question ends by itself. A cell is copied before it is reported. */
 export const finish = () => {
   if (thread !== "running" || worker !== "first") {
     return;
@@ -150,7 +165,7 @@ export const finish = () => {
   if (kind === "cell") {
     namespace = { ...namespace, cells: namespace.cells + 1 };
   }
-  if (kind === "export" || variant === "reportsBeforeCopy") {
+  if (kind !== "cell" || variant === "reportsBeforeCopy") {
     report();
   } else {
     // Another `save`, which finds the lock as `beginCopy` does.
@@ -158,9 +173,11 @@ export const finish = () => {
   }
 };
 
-/** The execution was asked to stop and took too long. */
+/** The execution was asked to stop, or the caller of the read left, and it took too long. */
 export const losePatience = () => {
-  if (!waiting || worker !== "first" || impatient || gaveUp) {
+  const holds = waiting || (kind === "read" && thread !== "idle");
+
+  if (!holds || worker !== "first" || impatient || gaveUp) {
     return;
   }
   impatient = true;
@@ -181,6 +198,23 @@ export const terminate = () => {
   lock = "ended";
   impatient = false;
   worker = "none";
+  if (late === "waits" && variant === "endsLate") {
+    late = "refused";
+  }
+};
+
+/**
+ * `Supervisor.run` behind such a read, or while there is no worker. The execution waits for
+ * whichever worker comes to it.
+ */
+export const runLate = () => {
+  const behind = worker === "first" && kind === "read" && thread !== "idle";
+
+  if (!(behind || worker === "none") || waiting || late !== "none") {
+    return;
+  }
+  waiting = true;
+  late = variant === "refusesLate" && worker === "none" ? "refused" : "waits";
 };
 
 /** The thread of the ended worker is gone, at some moment. @fair */
@@ -203,6 +237,9 @@ export const succeed = () => {
     variant === "tellsOnce" ? false : variant === "tellsAll" || second.told === 0;
 
   next = { cells: first.cells, told: first.told + (committed && again ? 1 : 0) };
+  if (late === "waits") {
+    late = "sent";
+  }
   if (variant !== "keepsWaiting") {
     waiting = false;
   }
@@ -236,6 +273,10 @@ export const committedValueArrives = () =>
 
 /** It reaches it once, since a second time would count as another change. */
 export const committedValueCountsOnce = () => next.told <= 1;
+
+/** An execution that comes while the worker is replaced is not cancelled for it. */
+export const lateExecutionRuns = () =>
+  late !== "refused" && !(late === "waits" && worker === "next");
 
 const settled = () => !waiting;
 
