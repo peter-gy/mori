@@ -34,6 +34,16 @@ const pairs = {
   },
 } satisfies Readonly<Record<string, Pair>>;
 
+/** A Python value whose items never end once `arm` ran, with a cell beside its reader. */
+const endless = {
+  // marimo looks at the items for its preview, so they are endless only once armed.
+  box: "box = []",
+  a: "import time as _time\nclass _Slow(dict):\n    def items(self):\n        while box:\n            _time.sleep(0.01)\n        return super().items()\nk = _Slow(a=1)",
+  arm: "box.append(1)",
+  b: "%%js\nconst seen = k.a;",
+  after: "after = 5",
+};
+
 /** Opens a document of `cells` and follows it. */
 const setup = async (
   cells: Readonly<Record<string, string>>,
@@ -487,21 +497,11 @@ describe.skipIf(checkout === undefined)("of a Python engine", () => {
 
       return answer;
     };
-    const { notebook, stream, run, close } = await setup(
-      {
-        // marimo looks at the items for its preview, so they are endless only once armed.
-        box: "box = []",
-        a: "import time as _time\nclass _Slow(dict):\n    def items(self):\n        while box:\n            _time.sleep(0.01)\n        return super().items()\nk = _Slow(a=1)",
-        arm: "box.append(1)",
-        b: "%%js\nconst seen = k.a;",
-        after: "after = 5",
-      },
-      {
-        engines: [Engines.js, Engines.python],
-        python: { ...python, fetch: slow },
-        onCellChange: "lazy",
-      },
-    );
+    const { notebook, stream, run, close } = await setup(endless, {
+      engines: [Engines.js, Engines.python],
+      python: { ...python, fetch: slow },
+      onCellChange: "lazy",
+    });
 
     try {
       await run("box", "a");
@@ -525,6 +525,73 @@ describe.skipIf(checkout === undefined)("of a Python engine", () => {
       ]);
 
       expect(next).toMatchObject({ state: { outcome: { kind: "succeeded" } } });
+    } finally {
+      await close();
+    }
+  }, 120_000);
+
+  it("cancels a read again that marimo did not interrupt", async () => {
+    const reading = Promise.withResolvers<void>();
+    const admitted = new Map<
+      string,
+      { readonly text: string; readonly init: object }
+    >();
+    let cancels = 0;
+    // The kernel misses the first interrupt, as it can when a run is just starting.
+    const deaf: typeof globalThis.fetch = async (input, init) => {
+      const url =
+        typeof input === "object" && "url" in input ? input.url : String(input);
+      const missed = admitted.get(url.split("/").at(-1) ?? "");
+
+      if (missed !== undefined && init?.method === "DELETE") {
+        cancels += 1;
+        if (cancels === 1) {
+          return new Response(missed.text, missed.init);
+        }
+      }
+      const answer = await fetch(input, init);
+
+      if (url.endsWith("/runtime/execute")) {
+        const text = await answer.clone().text();
+
+        admitted.set(JSON.parse(text).id, {
+          text,
+          init: { status: answer.status, headers: answer.headers },
+        });
+        reading.resolve();
+      }
+
+      return answer;
+    };
+    const { notebook, stream, run, close } = await setup(endless, {
+      engines: [Engines.js, Engines.python],
+      python: { ...python, fetch: deaf },
+      onCellChange: "lazy",
+    });
+
+    try {
+      await run("box", "a");
+      await run("arm");
+      const submitted = data(await notebook.client.run({ cells: [{ id: "b" }] }));
+
+      await reading.promise;
+      // Before the code is at the value, it ends by itself once its file is gone.
+      await new Promise((resolve) => {
+        setTimeout(resolve, 100);
+      });
+      data(await notebook.client.cancel({ runId: submitted.id }));
+      await until(
+        () => stream.state.runs.get(submitted.id)?.state.status === "completed",
+      );
+      const next = await Promise.race([
+        run("after"),
+        new Promise((resolve) => {
+          setTimeout(resolve, 8000, "the process is busy");
+        }),
+      ]);
+
+      expect(next).toMatchObject({ state: { outcome: { kind: "succeeded" } } });
+      expect(cancels).toBe(2);
     } finally {
       await close();
     }
