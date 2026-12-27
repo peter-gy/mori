@@ -92,6 +92,45 @@ it("runs scratch code on the model the last runs built", async () => {
   }
 });
 
+it("runs scratch code without the names that left, though a reader was evaluated on one", async () => {
+  const { s, notebook } = await serve({
+    params: "##! experimental.givens\ngiven: k :: number is 3",
+    numbers: numbers(1),
+    kept: "query: kept is numbers -> { select: n }",
+  });
+  const scratch = async (code: string) => {
+    const { id } = await notebook.execute(code);
+    const { executions } = await notebook.state();
+    const state = executions.find((item) => item.run_id === id)?.state;
+
+    return state?.status === "completed" && state.outcome.kind === "failed"
+      ? state.outcome.error.message
+      : state?.status === "completed" && state.outcome.kind;
+  };
+  const leave = async (id: string, name: string) => {
+    Served.data(
+      await notebook.client.edit([{ kind: "delete_cell", id, base_etag: "*" }]),
+    );
+    await Served.until(async () =>
+      (await notebook.state()).variables.every((variable) => variable.name !== name),
+    );
+  };
+
+  try {
+    await notebook.run("params", "numbers", "kept");
+    expect(await scratch("run: numbers -> { select: n, z is $k }")).toBe("succeeded");
+    await leave("params", "k");
+    expect(await scratch("run: numbers -> { select: n, z is $k }")).toContain("'k'");
+    await leave("numbers", "numbers");
+    expect(await scratch("run: numbers -> { select: n }")).toBe(
+      "Reference to undefined object 'numbers'",
+    );
+    expect(await scratch("run: kept")).toBe("succeeded");
+  } finally {
+    await s.close();
+  }
+});
+
 const documentOf = (cells: Readonly<Record<string, string>>) =>
   Document.make({
     notebookId: Protocol.Schemas.NotebookId.make("n"),
@@ -122,7 +161,7 @@ const backendOf = Effect.fnUntraced(function* (
   const events: Array<Backend.Event> = [];
   const backend = yield* Cells.backend(engine, spec, {
     onCellChange: "autorun",
-    place: { root, path: () => "a.malloynb" },
+    place: { root, path: () => "a.malloynb", workspace: null },
   })({
     notebookId: document.notebookId,
     document,
@@ -322,3 +361,29 @@ it("stops a query whose run was cancelled as DuckDB prepared it", async () => {
     await s.close();
   }
 }, 20_000);
+
+it.live("closes a document at once while a run reads a file it imports", () =>
+  Effect.gen(function* () {
+    const s = yield* backendOf(
+      documentOf({ model: 'import { numbers } from "slow.malloy"' }),
+    );
+    // Reading a FIFO waits for its writer, which comes only after the document closed.
+    const slow = NodePath.join(s.root, "slow.malloy");
+
+    NodeChild.execFileSync("mkfifo", [slow]);
+    const runId = yield* s.submit("model");
+    yield* Effect.sleep(200);
+    yield* s.backend.stop(Protocol.Schemas.RuntimeId.make("rt"));
+    yield* Effect.sleep(500);
+    const outcome = s.outcome(runId);
+    yield* Effect.promise(async () => {
+      const writer = await NodeFs.open(slow, "r+");
+
+      await writer.write(numbers(1) + "\n");
+      await NodeTimers.setTimeout(50);
+      await writer.close();
+    });
+
+    expect(outcome).toBe("cancelled");
+  }).pipe(Effect.scoped),
+);

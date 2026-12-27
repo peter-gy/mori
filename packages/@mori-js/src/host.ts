@@ -17,6 +17,8 @@
  */
 import * as CellFile from "@mori/core/CellFile";
 import * as Cells from "@mori/core/Cells";
+import type * as Worker from "@mori/core/Worker";
+import { Effect } from "effect";
 import { engine } from "./index.ts";
 import * as Analysis from "./Analysis.ts";
 import * as Session from "./internal/session.ts";
@@ -25,14 +27,14 @@ const literal = (handle: string | null) =>
   handle === null ? "null" : JSON.stringify(handle);
 
 /** What is particular to JavaScript. */
-export const spec: Cells.Spec<Analysis.Cell, Cells.Live<Analysis.Cell>> = {
+export const spec: Cells.Spec<Analysis.Cell, Worker.Session<Analysis.Cell>> = {
   formats: [CellFile.make("//")],
   parse: Analysis.parseCell,
   describe: Analysis.describe,
   provided: Analysis.provided,
   isPrivate: Analysis.isPrivate,
-  launch: Session.launch,
-  assign: (session) => session.assign,
+  open: () => Effect.succeed({ launch: Session.launch }),
+  assign: (session, commit) => session.assign(commit),
   forms: {
     accepts: (name) =>
       !Analysis.isPrivate(name) &&

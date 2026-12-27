@@ -19,7 +19,7 @@ EngineContract.runs(
     Effect.map((root) => ({
       make: Cells.backend(engine, spec, {
         onCellChange: "autorun",
-        place: { root, path: () => null },
+        place: { root, path: () => null, workspace: null },
       }),
       cells: [
         {

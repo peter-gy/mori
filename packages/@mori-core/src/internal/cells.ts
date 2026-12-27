@@ -88,6 +88,8 @@ interface Runtime<C extends Cells.Cell, S extends Cells.Session<C>> {
   session: S | null;
   /** The scope the session lives in. */
   scope: Scope.Closeable | null;
+  /** The work under way that only an interruption stops, by its token. */
+  readonly working: Map<number, Fiber.Fiber<unknown>>;
   launching: Fiber.Fiber<void> | null;
   trial: Trial | null;
 }
@@ -104,9 +106,9 @@ export interface Options<C extends Cells.Cell, S extends Cells.Session<C>> {
   /** Opens the document, whose readings and runtimes it answers. */
   readonly open: Effect.Effect<Cells.Opened<C, S>, Backend.BackendError, Scope.Scope>;
   readonly fingerprint: (code: string) => string;
-  readonly assign?: Cells.Language<C, S>["assign"];
-  readonly trials?: Cells.Language<C, S>["trials"];
-  readonly solve?: Cells.Language<C, S>["solve"];
+  readonly assign?: Cells.Spec<C, S>["assign"];
+  readonly trials?: Cells.Spec<C, S>["trials"];
+  readonly solve?: Cells.Spec<C, S>["solve"];
   readonly onCellChange: "autorun" | "lazy";
   readonly save?: Backend.Backend["save"];
   /** Where import and export forms reach values another engine owns. */
@@ -183,15 +185,6 @@ export const make = <C extends Cells.Cell, S extends Cells.Session<C>>(
           return [];
         }
       });
-    /** The cells of an analyzed document, as a session hears of a run. */
-    const placed = (
-      document: Document.State,
-      graph: Graph.Graph<C>,
-    ): ReadonlyArray<Cells.Placed<C>> =>
-      partsOf(document).map((part) => ({
-        ...part,
-        parents: graph.cells[part.id]?.parents ?? [],
-      }));
     /** A failed outcome for an error the session reported, or a refused transfer. */
     const thrown = (
       result: Extract<Cells.Result, { status: "failed" }>,
@@ -283,7 +276,7 @@ export const make = <C extends Cells.Cell, S extends Cells.Session<C>>(
           // It can succeed in the moment it is asked to stop, and waits to be taken back
           // then.
           return Effect.andThen(
-            runtime.session?.interrupt ?? Effect.void,
+            halt(runtime),
             Effect.andThen(
               Deferred.await(trial.ended),
               Effect.suspend(() => giveUp(runtime, trial)),
@@ -361,58 +354,65 @@ export const make = <C extends Cells.Cell, S extends Cells.Session<C>>(
         FiberSet.awaitEmpty(detaching),
       );
 
+    /** Stops the work under way in a runtime's session, or what `of` names of it. */
+    const halt = ({ session, working }: Runtime<C, S>, of?: number) =>
+      Effect.suspend(() => {
+        if (session?.stops !== undefined) {
+          return of === undefined ? session.stops.all : session.stops.run(of);
+        }
+        for (const [token, fiber] of working) {
+          if (of === undefined || of === token) {
+            fiber.interruptUnsafe();
+          }
+        }
+
+        return Effect.void;
+      });
     /**
-     * Waits for what a session does for a run, or answers null once the run was asked to
-     * end. A session that cannot stop its work on its own has it interrupted. The work
-     * ends before the session's scope closes, whoever asks first.
+     * Waits for what a session does for `token`, or answers null once {@link halt} ended
+     * it. The work ends before the session's scope closes, whoever asks first.
      */
     const stoppable = <A>(
-      { runtime, signal }: Work<C, S>,
-      work: Effect.Effect<A>,
+      { runtime, token }: Pick<Work<C, S>, "runtime" | "token">,
+      work: (session: S) => Effect.Effect<A>,
     ): Effect.Effect<A | null> =>
       Effect.suspend(() => {
-        const { session, scope: held } = runtime;
+        const { session, scope: held, working } = runtime;
 
         if (session === null || held === null) {
           return Effect.succeed(null);
         }
-        if (session.interrupt !== undefined) {
-          return work;
+        if (session.stops !== undefined) {
+          return work(session);
         }
 
-        return Effect.flatMap(Effect.forkIn(work, held), (fiber) => {
-          const stop = () => fiber.interruptUnsafe();
+        return Effect.flatMap(
+          Effect.forkIn(
+            Effect.suspend(() => work(session)),
+            held,
+          ),
+          (fiber) => {
+            working.set(token, fiber);
 
-          signal.addEventListener("abort", stop, { once: true });
-          if (signal.aborted) {
-            stop();
-          }
+            return Effect.flatMap(Fiber.await(fiber), (exit) => {
+              working.delete(token);
 
-          return Effect.flatMap(Fiber.await(fiber), (exit) => {
-            signal.removeEventListener("abort", stop);
-
-            return Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)
-              ? Effect.succeed(null)
-              : exit;
-          });
-        });
+              return Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)
+                ? Effect.succeed(null)
+                : exit;
+            });
+          },
+        );
       });
     /** An execution in the session of a run's runtime. */
     const inSession = (
       work: Work<C, S>,
       evaluate: (session: S) => Effect.Effect<Cells.Done>,
     ) =>
-      Effect.map(
-        stoppable(
-          work,
-          Effect.suspend(() => {
-            const { session } = work.runtime;
-
-            return session === null ? Effect.succeed(cancelledRun) : evaluate(session);
-          }),
-        ),
-        (done) => done ?? cancelledRun,
-      );
+      // A run can be asked to end between two steps of an execution.
+      work.signal.aborted
+        ? Effect.succeed(cancelledRun)
+        : Effect.map(stoppable(work, evaluate), (done) => done ?? cancelledRun);
 
     const print = (
       executionId: Protocol.ExecutionId,
@@ -523,6 +523,7 @@ export const make = <C extends Cells.Cell, S extends Cells.Session<C>>(
      * the execution's output.
      */
     const transfer = Effect.fnUntraced(function* (
+      id: string,
       cell: C,
       form: Exclude<Graph.Form, { kind: "live" }>,
       executionId: Protocol.ExecutionId,
@@ -550,7 +551,7 @@ export const make = <C extends Cells.Cell, S extends Cells.Session<C>>(
         }
 
         const request = { notebookId: ctx.notebookId, handle: form.handle };
-        const own = { executionId, token, name: form.name, cell };
+        const own = { executionId, token, id, name: form.name, cell };
         const { tables: taken } = running;
 
         if (taken && spool.loadTable && form.handle.endsWith(".arrow")) {
@@ -620,13 +621,11 @@ export const make = <C extends Cells.Cell, S extends Cells.Session<C>>(
       // The namespace changes before the revision does, so a cell that runs in between
       // can look outdated, and none looks current with the earlier value.
       yield* free(runtime);
-      yield* (
-        (runtime.session && options.assign?.(runtime.session))?.(
-          name,
-          JSON.stringify(value),
-          cell,
-        ) ?? Effect.void
-      );
+      if (runtime.session !== null && options.assign !== undefined) {
+        const text = JSON.stringify(value);
+
+        yield* options.assign(runtime.session, { name, text, cell });
+      }
 
       if (!runtime.results.update(name)) {
         return false;
@@ -700,11 +699,18 @@ export const make = <C extends Cells.Cell, S extends Cells.Session<C>>(
           const text = loaded;
 
           ({ result } = yield* inSession(work, (session) =>
-            session.load({ executionId, token, name: form.name, cell: parsed, text }),
+            session.load({
+              executionId,
+              token,
+              id: cell.id,
+              name: form.name,
+              cell: parsed,
+              text,
+            }),
           ));
         } while (result.status === "succeeded" && liveText(runtime, form) !== loaded);
       } else {
-        result = yield* transfer(parsed, form, executionId, work);
+        result = yield* transfer(cell.id, parsed, form, executionId, work);
       }
 
       switch (result.status) {
@@ -852,7 +858,7 @@ export const make = <C extends Cells.Cell, S extends Cells.Session<C>>(
         same &&
         (yield* (
           trialsOf(runtime)?.keep(
-            placed(run.document, graph),
+            partsOf(run.document),
             cells.map(({ id }) => id),
           ) ?? Effect.succeed(false)
         ));
@@ -875,7 +881,7 @@ export const make = <C extends Cells.Cell, S extends Cells.Session<C>>(
       const { results } = runtime;
 
       seen(run.document);
-      const readings = yield* stoppable(work, refine(run.document));
+      const readings = yield* stoppable(work, () => refine(run.document));
 
       if (readings === null) {
         return "cancelled" as const;
@@ -914,12 +920,19 @@ export const make = <C extends Cells.Cell, S extends Cells.Session<C>>(
       );
       retire(runtime, (_value, name) => rebound.has(name));
       report(Backend.Event.Planned({ runId: run.runId, executions }));
-      yield* (
-        runtime.session?.plan?.(
-          placed(run.document, graph),
-          cells.map(({ id }) => id),
-        ) ?? Effect.void
+      const told = yield* stoppable(
+        work,
+        (session) =>
+          session.plan?.(
+            partsOf(run.document),
+            cells.map(({ id }) => id),
+            graph,
+          ) ?? Effect.void,
       );
+
+      if (told === null) {
+        return "cancelled" as const;
+      }
       const ended = new Map<string, Graph.Skip>();
       let outcome: Runner.Outcome = "succeeded";
 
@@ -1036,35 +1049,37 @@ export const make = <C extends Cells.Cell, S extends Cells.Session<C>>(
 
       runtime.trial = trial;
       const began = performance.now();
-      const { result } = yield* trials
-        .run(
+      const own = ++token;
+      const { result } = yield* stoppable({ runtime, token: own }, () =>
+        trials.run(
           executionOf(runtime, graph, cell, {
             executionId: trial.executionId,
-            token: ++token,
+            token: own,
             live,
           }),
           partsOf(document),
           Graph.plan(run, graph, runtime.results, options.onCellChange).cells.map(
             ({ id }) => id,
           ),
-        )
-        .pipe(
-          Effect.onExit((exit) =>
-            Effect.suspend(() => {
-              // Whoever gives up the trial looks at it in the same step.
-              if (Exit.isSuccess(exit) && exit.value.result.status === "succeeded") {
-                trial.result = exit.value.result;
-                trial.took = performance.now() - began;
-                Deferred.doneUnsafe(trial.ended, Exit.void);
-
-                return Effect.void;
-              }
+        ),
+      ).pipe(
+        Effect.map((done) => done ?? cancelledRun),
+        Effect.onExit((exit) =>
+          Effect.suspend(() => {
+            // Whoever gives up the trial looks at it in the same step.
+            if (Exit.isSuccess(exit) && exit.value.result.status === "succeeded") {
+              trial.result = exit.value.result;
+              trial.took = performance.now() - began;
               Deferred.doneUnsafe(trial.ended, Exit.void);
 
-              return settle(runtime, trial);
-            }),
-          ),
-        );
+              return Effect.void;
+            }
+            Deferred.doneUnsafe(trial.ended, Exit.void);
+
+            return settle(runtime, trial);
+          }),
+        ),
+      );
 
       switch (result.status) {
         case "cancelled":
@@ -1074,7 +1089,7 @@ export const make = <C extends Cells.Cell, S extends Cells.Session<C>>(
             cellId,
             error: {
               source: options.kind,
-              kind: "exception",
+              kind: result.kind ?? "exception",
               severity: "error",
               message: result.message,
               range: result.range,
@@ -1221,7 +1236,8 @@ export const make = <C extends Cells.Cell, S extends Cells.Session<C>>(
         return refuse("outdated", "This result is out of date. Run its cell again");
       }
       asking = ++token;
-      const solved = yield* options.solve(session, {
+      const { solve: look } = options;
+      const wanted = {
         executionId: Ids.execution(),
         token: asking,
         patience,
@@ -1244,7 +1260,10 @@ export const make = <C extends Cells.Cell, S extends Cells.Session<C>>(
           step: control.step,
           continuous: control.continuous === true,
         },
-      });
+      } satisfies Cells.Question;
+      const solved = yield* stoppable({ runtime, token: asking }, (open) =>
+        look(open, wanted),
+      );
 
       if (solved === null) {
         return { kind: "stopped" } as const;
@@ -1396,7 +1415,7 @@ export const make = <C extends Cells.Cell, S extends Cells.Session<C>>(
     const interrupt = Effect.suspend(() => {
       runner.active()?.controller.abort();
 
-      return current?.session?.interrupt ?? Effect.void;
+      return current === null ? Effect.void : halt(current);
     });
 
     const cancel = (runId: Protocol.RunId) =>
@@ -1408,7 +1427,7 @@ export const make = <C extends Cells.Cell, S extends Cells.Session<C>>(
         }
         active.controller.abort();
 
-        return current?.session?.cancel?.(token) ?? Effect.void;
+        return current === null ? Effect.void : halt(current, token);
       });
 
     yield* Effect.addFinalizer(() =>
@@ -1513,6 +1532,7 @@ export const make = <C extends Cells.Cell, S extends Cells.Session<C>>(
             live,
             session: null,
             scope: null,
+            working: new Map(),
             launching: null,
             trial: null,
           };
@@ -1621,8 +1641,8 @@ export const make = <C extends Cells.Cell, S extends Cells.Session<C>>(
                   restore(Fiber.join(looking)).pipe(
                     Effect.onInterrupt(() =>
                       Effect.andThen(
-                        Effect.suspend(
-                          () => current?.session?.cancel?.(asking) ?? Effect.void,
+                        Effect.suspend(() =>
+                          current === null ? Effect.void : halt(current, asking),
                         ),
                         Fiber.await(looking),
                       ),

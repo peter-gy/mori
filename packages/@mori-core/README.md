@@ -119,9 +119,14 @@ in a worker thread that a busy cell cannot keep from stopping.
 import * as CellFile from "@mori/core/CellFile";
 import * as Cells from "@mori/core/Cells";
 import * as Http from "@mori/core/Http";
+import { Effect } from "effect";
 
-const formats = [CellFile.make("#")] as const;
-const implementation = Cells.implement(engine, { formats, parse, launch, forms });
+const implementation = Cells.implement(engine, {
+  formats: [CellFile.make("#")],
+  parse,
+  open: () => Effect.succeed({ launch }),
+  forms,
+});
 const app = Http.toWebHandler(implementation.host({ root: "documents" }), {
   token: "secret",
 });

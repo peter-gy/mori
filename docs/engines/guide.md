@@ -64,9 +64,14 @@ function parse(code: string): Cells.Cell {
   };
 }
 
+/** The numbers of a runtime, which clients can change when they are live. */
+interface Numbers extends Cells.Session<Cells.Cell> {
+  readonly assign: (commit: Cells.Commit<Cells.Cell>) => Effect.Effect<void>;
+}
+
 /** A runtime's namespace of numbers, which each execution reads and binds. */
 const launch = () =>
-  Effect.sync((): Cells.Live<Cells.Cell> => {
+  Effect.sync((): Numbers => {
     const values = new Map<string, number>();
     const bind = (name: string, value: number): Cells.Done => {
       values.set(name, value);
@@ -99,7 +104,8 @@ const launch = () =>
           },
           updated: [],
         }),
-      assign: (name, text) => Effect.sync(() => void values.set(name, Number(text))),
+      assign: ({ name, text }) =>
+        Effect.sync(() => void values.set(name, Number(text))),
       forget: (names) =>
         Effect.sync(() => names.forEach((name) => values.delete(name))),
       read: (name) =>
@@ -131,8 +137,8 @@ const sums: Engine.Engine = {
 const implementation = Cells.implement(sums, {
   formats: [CellFile.make("#")],
   parse,
-  launch,
-  assign: (session) => session.assign,
+  open: () => Effect.succeed({ launch }),
+  assign: (session: Numbers, commit) => session.assign(commit),
   forms: {
     accepts: (name) => /^[a-z]\w*$/.test(name),
     load: (name, handle) => `${name} = mori.load(${JSON.stringify(handle)})`,
@@ -143,19 +149,19 @@ const implementation = Cells.implement(sums, {
 
 `Cells.implement` builds a host from what is particular to the language. `parse` reads one cell on its own into the names it defines, the names it reads, the error that keeps it from running, and the import or export form it is. Core joins those readings into the dependency graph, with `multiple-definitions` and `cycle-dependencies` diagnostics and the order a run follows.
 
-`launch` starts the session of one runtime, which holds its namespace. Core plans each run, retires the previous executions of the cells it runs, skips the cells below a failure, and asks the session to evaluate one execution at a time. Closing the scope `launch` runs in stops the session.
+`open` answers `launch`, which starts the session of one runtime. The session holds its namespace. Core plans each run, retires the previous executions of the cells it runs, skips the cells below a failure, and asks the session to evaluate one execution at a time. Closing the scope `launch` runs in stops the session.
 
 The session's side of the work comes with three promises, which `@mori/core/testing/CellsContract` checks against the engine's own cells:
 
 - Send what an execution prints through `launch`'s `console` while it runs, joined into entries, and everything it printed before its result. `Console.merge` from `@mori/core/Console` joins the output of a process into one entry per 10 milliseconds or 16 KiB, and a `Console.Budget` per execution drops what passes the 1 MiB of text or the 10,000 entries a host keeps. An engine on `Worker.session` writes with `Console.writer` instead, so text arrives while the worker is busy.
-- Answer `cancelled` for an execution that `interrupt` or `cancel` stopped, with the namespace as it was. When the engine has to end its worker, call `reset`, and report nothing for that runtime afterwards. A session without `interrupt`, as those of Malloy and Hurl are, has the effect of its execution interrupted instead. The effect then ends its query or process before it completes, and the session's scope closes after that.
+- Answer `cancelled` for an execution that `stops` ended, with the namespace as it was. `stops.all` ends all work under way and `stops.run` the work of one token. When the engine has to end its worker, call `reset`, and report nothing for that runtime afterwards. A session without `stops`, as those of Malloy and Hurl are, has the effect of its work interrupted instead. The effect ends its query or process before it completes, and the session's scope closes after that.
 - Decode what a worker or a process sends with a `Schema`, and end the runtime with `exit` when it does not match.
 
-A language whose cells only make sense together, such as one with types, adds `refine` to its specification. It gets all cells of a document with the readings of `parse` and answers better ones, and it may take its time, as Hurl does to ask `hurlfmt` and Malloy to read imported files. A session's `plan` hears which cells a run evaluates before the first of them, with the parents of every cell, so C++ compiles them once and Malloy builds each one's model.
+A language whose cells only make sense together, such as one with types, answers `refine` from `open` beside `launch`. It gets all cells of a document with the readings of `parse` and answers better ones, and it may take its time, as Hurl does to ask `hurlfmt` and Malloy to read imported files. A session's `plan` hears which cells a run evaluates before the first of them, with the parents of every cell, so C++ compiles them once and Malloy builds the model of each.
 
-A language whose cells declare live values adds `assign`, which takes the runtime's session and answers how it puts a committed value in place. Without it, documents offer no commit.
+A language whose cells declare live values adds `assign`, which puts a value that a client committed into the runtime's session. Without it, documents offer no commit.
 
-An engine that has to know where a document is supplies `open` in place of `refine` and `launch`, and answers both for one document. `open` gets the document's place, with the directory of the project's files and the document's path in it, and what it acquires lives until the host lets go of the document. Malloy keeps the tables of its results there, so clients page through them after the runtime ended.
+`open` runs once for each document, and what it acquires lives until the host lets go of the document. Malloy keeps the tables of its results there, so clients page through them after the runtime ended. It gets the document's place: the directory of the project's documents, the document's path in it, and the `workspace` that a composite host names when the project's files are elsewhere.
 
 A cell whose reading has `manual`, such as `sends a POST request`, changes something outside its runtime. It runs only when a run names it, and a cell that reads from it is held back until then. `parse` has to find it in the code alone, since clients learn from it which cells they may run unasked. When a slower parser finds what `parse` missed, answer an error for that cell, as Hurl does.
 

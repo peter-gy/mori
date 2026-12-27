@@ -89,7 +89,8 @@ interface Script {
 }
 
 /** A session of words, which can take a cell back. */
-interface Session extends Cells.Live<Cells.Cell> {
+interface Session extends Cells.Session<Cells.Cell> {
+  readonly assign: (commit: Cells.Commit<Cells.Cell>) => Effect.Effect<void>;
   readonly trials: Cells.Trials<Cells.Cell>;
 }
 
@@ -143,7 +144,7 @@ const setup = Effect.fnUntraced(function* (
             return succeed([name]);
           }),
         export: () => Effect.sync(() => succeed([])),
-        assign: (name, text) =>
+        assign: ({ name, text }) =>
           Effect.andThen(
             script.assigning ?? Effect.void,
             Effect.sync(() => void namespace.set(name, text)),
@@ -153,7 +154,10 @@ const setup = Effect.fnUntraced(function* (
         read: () => Effect.succeed(null),
         ...(script.trying && {
           // The cell is done in the moment it is asked to stop, and does not hear of it.
-          interrupt: script.trying.open.pipe(Effect.asVoid),
+          stops: {
+            all: script.trying.open.pipe(Effect.asVoid),
+            run: () => Effect.void,
+          },
         }),
         trials: {
           run: ({ label, outputs }) =>
@@ -175,8 +179,8 @@ const setup = Effect.fnUntraced(function* (
     {
       formats: [CellFile.make("#")],
       parse,
-      launch,
-      assign: (held: Session) => held.assign,
+      open: () => Effect.succeed({ launch }),
+      assign: (held: Session, commit) => held.assign(commit),
       trials: script.trying && ((held: Session) => held.trials),
       forms: { accepts: () => false, load: () => "", export: () => "" },
     },

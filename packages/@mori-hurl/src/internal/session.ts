@@ -351,13 +351,14 @@ export const open = Effect.fnUntraced(function* (access: Access, place: Cells.Pl
     );
   /** The document's cells as `hurlfmt` read them last. */
   let readings: ReadonlyMap<string, Analysis.Cell> = new Map();
-  /** The directory that request body files resolve against. */
+  /** The directory of request body files: the workspace, or else the document's own. */
   const directory = () => {
+    const { root, workspace } = place;
     const path = place.path();
 
-    return path === null
-      ? place.root
-      : NodePath.dirname(NodePath.join(place.root, path));
+    return (
+      workspace ?? (path === null ? root : NodePath.dirname(NodePath.join(root, path)))
+    );
   };
 
   const launch = Effect.fnUntraced(function* (context: Cells.Launch<Analysis.Cell>) {
@@ -512,12 +513,16 @@ export const open = Effect.fnUntraced(function* (access: Access, place: Cells.Pl
       const cell = id === null ? yield* read(code) : execution.cell;
 
       if (cell.error !== null) {
-        const { message, range } = cell.error;
+        const { kind, message, range } = cell.error;
 
         return failed(
-          fail("SyntaxError", "syntax-error", message, range?.start.line ?? null),
+          fail("SyntaxError", kind, message, range?.start.line ?? null),
           code,
         );
+      }
+      // A cell that is a transfer never gets here, only scratch code does.
+      if (cell.form !== null) {
+        return refused("Scratch code cannot run mori.load or mori.export");
       }
       if (cell.markdown !== null) {
         return {

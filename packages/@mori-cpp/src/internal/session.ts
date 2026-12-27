@@ -179,7 +179,8 @@ function missing(
 
 /** Starts the worker of one runtime, which closing the scope stops. */
 /** The program of one runtime, which can take a cell back and look for an input. */
-export interface Session extends Cells.Live<Reader.Cell> {
+export interface Session extends Cells.Session<Reader.Cell> {
+  readonly assign: (commit: Cells.Commit<Reader.Cell>) => Effect.Effect<void>;
   readonly trials: Cells.Trials<Reader.Cell>;
   readonly solve: (question: Cells.Question) => Effect.Effect<Cells.Solved | null>;
 }
@@ -464,7 +465,7 @@ const start = (context: Cells.Launch<Reader.Cell>) =>
 
       /** Declares an import with the type of its data and fills it. */
       const load = Effect.fnUntraced(function* (request: Cells.Load<Reader.Cell>) {
-        const { name, cell, text } = request;
+        const { id, name, cell, text } = request;
         const decoded = Transfer.decode(text);
 
         if (Result.isFailure(decoded)) {
@@ -476,11 +477,7 @@ const start = (context: Cells.Launch<Reader.Cell>) =>
           return refusal(`${name} cannot become a C++ value. ${incoming}`);
         }
         const known = imports.get(name);
-        const id = document.find((part) => part.cell.defs.includes(name))?.id;
 
-        if (id === undefined) {
-          return refusal(`No cell imports ${name}`);
-        }
         imports.set(name, incoming);
         // Cells that use the value compile once its type is known, and again if it changes.
         if (known?.code !== incoming.code && (yield* planWithin())) {
@@ -614,11 +611,14 @@ const start = (context: Cells.Launch<Reader.Cell>) =>
           }),
         run,
         load,
-        interrupt: Effect.suspend(() => {
-          interrupts += 1;
+        stops: {
+          all: Effect.suspend(() => {
+            interrupts += 1;
 
-          return worker.interrupt ?? Effect.void;
-        }),
+            return worker.stops?.all ?? Effect.void;
+          }),
+          run: (token) => worker.stops?.run(token) ?? Effect.void,
+        },
         refine: (parts) =>
           Effect.promise(async () =>
             Program.readings(parts, await assemble(resolved(parts))),

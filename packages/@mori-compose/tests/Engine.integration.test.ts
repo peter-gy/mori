@@ -68,9 +68,14 @@ function parse(code: string): Cells.Cell {
   };
 }
 
+/** The numbers of a runtime, which clients can change when they are live. */
+interface Numbers extends Cells.Session<Cells.Cell> {
+  readonly assign: (commit: Cells.Commit<Cells.Cell>) => Effect.Effect<void>;
+}
+
 /** A runtime's namespace of numbers, which each execution reads and binds. */
 const launch = () =>
-  Effect.sync((): Cells.Live<Cells.Cell> => {
+  Effect.sync((): Numbers => {
     const values = new Map<string, number>();
     const bind = (name: string, value: number): Cells.Done => {
       values.set(name, value);
@@ -103,7 +108,8 @@ const launch = () =>
           },
           updated: [],
         }),
-      assign: (name, text) => Effect.sync(() => void values.set(name, Number(text))),
+      assign: ({ name, text }) =>
+        Effect.sync(() => void values.set(name, Number(text))),
       forget: (names) =>
         Effect.sync(() => names.forEach((name) => values.delete(name))),
       read: (name) =>
@@ -135,8 +141,8 @@ const sums: Engine.Engine = {
 const implementation = Cells.implement(sums, {
   formats: [CellFile.make("#")],
   parse,
-  launch,
-  assign: (session) => session.assign,
+  open: () => Effect.succeed({ launch }),
+  assign: (session: Numbers, commit) => session.assign(commit),
   forms: {
     accepts: (name) => /^[a-z]\w*$/.test(name),
     load: (name, handle) => `${name} = mori.load(${JSON.stringify(handle)})`,

@@ -27,8 +27,20 @@ import * as Session from "./internal/session.ts";
 /** The format of Hurl documents: `.hurl` files whose comment lines mark the cells. */
 const { encode, decode } = CellFile.make("#");
 
-/** What is particular to Hurl, with `settings`. */
-export const spec = (settings: Settings = {}): Cells.Spec<Analysis.Cell> => {
+/**
+ * What is particular to Hurl, with `settings`. `access` checks them and finds the
+ * binaries, once for each document unless a host has done so.
+ */
+export const spec = (
+  settings: Settings = {},
+  access: Effect.Effect<Session.Access, Backend.BackendError> = Session.accessOf(
+    settings,
+  ).pipe(
+    Effect.mapError(
+      ({ detail }) => new Backend.BackendError({ message: detail ?? "" }),
+    ),
+  ),
+): Cells.Spec<Analysis.Cell> => {
   const names = new Set([
     ...Object.keys(settings.variables ?? {}),
     ...Object.keys(settings.secrets ?? {}),
@@ -37,13 +49,7 @@ export const spec = (settings: Settings = {}): Cells.Spec<Analysis.Cell> => {
   return {
     formats: [{ encode, decode, extension: ".hurl" }],
     parse: Analysis.outline,
-    open: (place) =>
-      Session.accessOf(settings).pipe(
-        Effect.mapError(
-          ({ detail }) => new Backend.BackendError({ message: detail ?? "" }),
-        ),
-        Effect.flatMap((access) => Session.open(access, place)),
-      ),
+    open: (place) => Effect.flatMap(access, (found) => Session.open(found, place)),
     describe: Analysis.describe,
     provided: (name) => names.has(name),
     isPrivate: () => false,
@@ -70,7 +76,11 @@ export const make = (settings: Settings = {}): Engine.Implementation => {
     ...implementation,
     // Settings that are wrong keep the host from opening, before any document does.
     host: (options) =>
-      Layer.unwrap(Effect.as(Session.accessOf(settings), implementation.host(options))),
+      Layer.unwrap(
+        Effect.map(Session.accessOf(settings), (access) =>
+          Cells.implement(engine, spec(settings, Effect.succeed(access))).host(options),
+        ),
+      ),
   };
 };
 

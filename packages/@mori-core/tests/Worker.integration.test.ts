@@ -96,7 +96,7 @@ it.live("delivers the text of a worker it terminates, and nothing afterwards", (
 
     // The worker blocks at once, so only the host's own clock delivers the text.
     yield* Effect.promise(() => until(() => joined(told) === "stdout ab"));
-    yield* session.interrupt ?? Effect.void;
+    yield* session.stops?.all ?? Effect.void;
     yield* Effect.promise(() => until(() => told.includes("done")));
     yield* Effect.sleep(100);
     expect(joined(told)).toBe("stdout ab|reset|done");
@@ -112,7 +112,7 @@ it.live("ends a worker that ignores an interrupt however often it is asked", () 
     // Someone who sees nothing happen asks again, sooner than the worker's time is up.
     yield* Effect.forkChild(
       Effect.forever(
-        Effect.andThen(session.interrupt ?? Effect.void, Effect.sleep(200)),
+        Effect.andThen(session.stops?.all ?? Effect.void, Effect.sleep(200)),
       ),
     );
     yield* Effect.promise(() => until(() => told.includes("done")));
@@ -128,7 +128,7 @@ it.live("leaves a worker alone when another run is cancelled", () =>
     );
 
     yield* Effect.promise(() => until(() => told.length > 0));
-    yield* session.cancel?.(2) ?? Effect.void;
+    yield* session.stops?.run(2) ?? Effect.void;
     yield* Effect.promise(() => until(() => told.includes("done")));
     expect(joined(told)).toBe("stdout a|done");
   }).pipe(Effect.scoped),
@@ -230,8 +230,8 @@ it.live("continues from the whole copy that a worker saved", () =>
     const endless = yield* Effect.forkChild(session.run(execution()));
 
     yield* Effect.promise(() => until(() => told.length > 0));
-    yield* session.interrupt ?? Effect.void;
-    yield* session.assign("x", "kept", cell);
+    yield* session.stops?.all ?? Effect.void;
+    yield* session.assign({ name: "x", text: "kept", cell });
     expect(yield* Fiber.join(endless)).toMatchObject({
       result: { status: "cancelled" },
     });

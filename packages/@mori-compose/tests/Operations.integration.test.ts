@@ -14,7 +14,7 @@ const hosted = Engines.engines.flatMap(({ kind, load }) =>
 
 it.each(hosted)(
   "the $kind host offers what its implementation says",
-  async ({ kind, load }) => {
+  async ({ load }) => {
     const implementation = await load();
     const served = await Served.open(implementation, {});
     const catalog = new Session.HostSession(
@@ -23,12 +23,8 @@ it.each(hosted)(
 
     try {
       const { host } = await catalog.waitFor(({ phase }) => phase === "live");
-      // A Malloy host shows a long text only for a value another engine hands over.
-      const alone = implementation.operations.filter(
-        (operation) => kind !== "malloy" || operation !== "mori.output.read",
-      );
 
-      expect(host?.operations.toSorted()).toEqual(alone.toSorted());
+      expect(host?.operations.toSorted()).toEqual(implementation.operations.toSorted());
     } finally {
       catalog.close();
       await served.close();
