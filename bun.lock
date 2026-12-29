@@ -244,6 +244,7 @@
       "dependencies": {
         "@mori/core": "workspace:*",
         "@mori/protocol": "workspace:*",
+        "@mori/relations": "workspace:*",
         "effect": "4.2.1",
       },
     },
