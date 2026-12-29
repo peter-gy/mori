@@ -6,7 +6,7 @@ longer count over the whole program. A constant that folds and the last word of 
 program are uses like any other.
 
 diff --git a/src/front/cells.cpp b/src/front/cells.cpp
-index 95c66586d04dcdfbbe092e929cc0a8b9c731b6f5..688d1775bfcfe93def6f1521acfd394b92c13d5b 100644
+index 440012a16a70d8383dba20156fab38f05e0f380c..2c697210405910c7365033e10ab30e6596498e40 100644
 --- a/src/front/cells.cpp
 +++ b/src/front/cells.cpp
 @@ -150,15 +150,33 @@ String Parser::hidden_name(StringView base, int& counter) {
@@ -54,10 +54,10 @@ index 95c66586d04dcdfbbe092e929cc0a8b9c731b6f5..688d1775bfcfe93def6f1521acfd394b
      Notebook::definitions.push_back({cell, sym, what, loc.line, loc.col, kind == EntryKind::Var ? p : nullptr, String(), -1, -1});
  }
 diff --git a/src/front/parse_decls.cpp b/src/front/parse_decls.cpp
-index 0ba7509578cd420d08f55c1b24c55cc36f3d8e72..f0f31fe6b3ed5f64efd9d285f32b67af9aac5a4a 100644
+index 84a8d1af07ed4a7e04e908c1fadd52aa02c83ffd..5a54d70e3c095927bca93d562b6e8c7bf8603a16 100644
 --- a/src/front/parse_decls.cpp
 +++ b/src/front/parse_decls.cpp
-@@ -1526,7 +1526,8 @@ Type* Parser::struct_spec() {
+@@ -1576,7 +1576,8 @@ Type* Parser::struct_spec() {
          sd->ns = cur_ns_;
          sd->outer = nest ? nested_outer_ : nullptr;
          if (cxx() && fn_ && depth() > 0 && !anon) {
@@ -67,7 +67,7 @@ index 0ba7509578cd420d08f55c1b24c55cc36f3d8e72..f0f31fe6b3ed5f64efd9d285f32b67af
              if (u32 n = local_names_[{fn_, name}]++) local_disc_[sd] = n;
          }
          if (cxx() && fn_ && depth() > 0 && !sd->outer) {
-@@ -1539,6 +1540,7 @@ Type* Parser::struct_spec() {
+@@ -1589,6 +1590,7 @@ Type* Parser::struct_spec() {
          slot = arena().make<Type>();
          slot->kind = TypeKind::Struct;
          slot->sd = sd;
@@ -75,16 +75,16 @@ index 0ba7509578cd420d08f55c1b24c55cc36f3d8e72..f0f31fe6b3ed5f64efd9d285f32b67af
          sd->is_union = is_union;
          sd->shadows_lib = own_class
              || (cxx() && !anon && !in_runtime() && !cur_ns_ && !sd->outer && depth() == 0 && interner().name(name) == "string");
-@@ -1838,7 +1840,7 @@ Type* Parser::enum_spec(StructDef* owner) {
-             enum_ty = prior;
-         else {
+@@ -1952,7 +1954,7 @@ Type* Parser::enum_spec(StructDef* owner) {
+             }
+         } else {
              String k = scope_prefix() + String(interner().name(name));
 -            enum_ty = new_enum(enum_key_used_.contains(k) ? k + "#" + std::to_string(enum_count_) : k);
 +            enum_ty = new_enum(!enum_key_used_.contains(k) ? k : Notebook::on ? hidden_name(k + "#", hidden_counter_) : k + "#" + std::to_string(enum_count_));
          }
          if (EnumDef& d = enums_[enum_ty]; (scoped || fixed) && enum_ty->is_enum)
              d.scoped |= scoped, d.user_scoped |= scoped && !in_runtime(), d.fixed = true;
-@@ -1853,7 +1855,7 @@ Type* Parser::enum_spec(StructDef* owner) {
+@@ -1967,7 +1969,7 @@ Type* Parser::enum_spec(StructDef* owner) {
          }
      }
      if (cxx() && !name && !same_as_prev) {
@@ -93,7 +93,7 @@ index 0ba7509578cd420d08f55c1b24c55cc36f3d8e72..f0f31fe6b3ed5f64efd9d285f32b67af
          EnumDef& d = enums_[enum_ty];
          d.anon = true, d.scoped = scoped, d.fixed = scoped || fixed;
          if (anon_key) anon_enum_defs_.try_emplace(anon_key, enum_ty);
-@@ -6059,7 +6061,7 @@ void Parser::top_level() {
+@@ -6232,7 +6234,7 @@ void Parser::top_level() {
              pos_ = spec_from;
              sb_inner_ = true;
              top_level();
@@ -102,7 +102,7 @@ index 0ba7509578cd420d08f55c1b24c55cc36f3d8e72..f0f31fe6b3ed5f64efd9d285f32b67af
              if (!e || e->kind != EntryKind::Var) fatal(loc, "invalid structured binding declaration");
              Override sv(fn_, global_init_func());
              decl_internal_ = ds.is_static;
-@@ -6884,7 +6886,7 @@ Expr* Parser::register_static_dtor(Var* g, Expr* c, SrcLoc loc) {
+@@ -7115,7 +7117,7 @@ Expr* Parser::register_static_dtor(Var* g, Expr* c, SrcLoc loc) {
      if (!static_needs_dtor(g->ty)) return c;
      if (in_runtime() && et->is_class() && (derives_from_named(et, "ios_base") || derives_from_named(et, "basic_streambuf")))
          return c;
@@ -112,10 +112,10 @@ index 0ba7509578cd420d08f55c1b24c55cc36f3d8e72..f0f31fe6b3ed5f64efd9d285f32b67af
      c = comma(
          c,
 diff --git a/src/front/parse_stmts.cpp b/src/front/parse_stmts.cpp
-index 528ba86e55042c293a722c7a89e6408315456e58..fbae47aef409c3fc01be7603de2cee8339e07ec5 100644
+index 82a9a41d6637ca612a75d6b09701a16fea298af4..70b3f8baa53cb09630e7ad8469b13a29be0ee20f 100644
 --- a/src/front/parse_stmts.cpp
 +++ b/src/front/parse_stmts.cpp
-@@ -1433,7 +1433,7 @@ const Vec<u32>* Parser::static_binding(usize at) {
+@@ -1489,7 +1489,7 @@ const Vec<u32>* Parser::static_binding(usize at) {
          d.line = line, d.col = col;
          d.kind = k < n ? Tok::LParen : k == n ? Tok::Ident : Tok::RParen;
          d.ival = 0;
@@ -124,7 +124,7 @@ index 528ba86e55042c293a722c7a89e6408315456e58..fbae47aef409c3fc01be7603de2cee83
      }
      link_brackets(&toks_[at], end - at);
      return &(sb_rewritten_[u32(at)] = std::move(names));
-@@ -1722,7 +1722,7 @@ Stmt* Parser::local_decl() {
+@@ -1778,7 +1778,7 @@ Stmt* Parser::local_decl() {
              pos_ = spec_from;
              sb_inner_ = true;
              Stmt* s = local_decl();
@@ -134,10 +134,10 @@ index 528ba86e55042c293a722c7a89e6408315456e58..fbae47aef409c3fc01be7603de2cee83
              Stmt* group = block_of({s}, loc);
              Var* hv = static_cast<Var*>(e->p);
 diff --git a/src/front/parser_impl.h b/src/front/parser_impl.h
-index f6517540fd3f7bec7d036b5492c39c2495b8b37c..a6432f19c73308846638758b0285e6cddc4d72e9 100644
+index 5d186e3e5100f3b77fdd8755a2bf3b0ac6f22e3c..e0adc11955051b1dcd112d56babb783dfaf5d59a 100644
 --- a/src/front/parser_impl.h
 +++ b/src/front/parser_impl.h
-@@ -655,6 +655,14 @@ class Parser {
+@@ -781,6 +781,14 @@ class Parser : TokenCursor, ParseState, SoftState {
      bool only_prints(usize end) const;
      u32 main_of_cell_ = 0;
      void name_cell_use(u32 sym) const;
@@ -152,7 +152,7 @@ index f6517540fd3f7bec7d036b5492c39c2495b8b37c..a6432f19c73308846638758b0285e6cd
      void define_cell_drops();
      void guard_library_inits();
      int hidden_counter_ = 0;
-@@ -1076,7 +1084,7 @@ class Parser {
+@@ -1230,7 +1238,7 @@ class Parser : TokenCursor, ParseState, SoftState {
      String targ_key(const Vec<TArg>& args);
      StringView targ_key_view(const Vec<TArg>& args);
      String key_buf_;
@@ -162,10 +162,10 @@ index f6517540fd3f7bec7d036b5492c39c2495b8b37c..a6432f19c73308846638758b0285e6cd
      struct InstHit {
          const TemplateDef* td = nullptr;
 diff --git a/src/front/parser_state.cpp b/src/front/parser_state.cpp
-index 0e2e56fedb8f3851ef46e2f846b5018f5ec7e60f..903f6c545cb78987eeb1dcc811eb71f1cb10a99e 100644
+index f1fc91b59161165c8231353a50a99e5f2a5ef708..6233e4fa6c4e9466c200cdc571c292290d6b144b 100644
 --- a/src/front/parser_state.cpp
 +++ b/src/front/parser_state.cpp
-@@ -682,7 +682,8 @@ void Parser::ns_prefix_to(u32 n, String& s) const {
+@@ -693,7 +693,8 @@ void Parser::ns_prefix_to(u32 n, String& s) const {
              p += interner().name(nss_[n].sym);
          } else {
              p += "(anonymous";
@@ -176,10 +176,10 @@ index 0e2e56fedb8f3851ef46e2f846b5018f5ec7e60f..903f6c545cb78987eeb1dcc811eb71f1
          }
          p += "::";
 diff --git a/src/front/sema_classes.cpp b/src/front/sema_classes.cpp
-index 1d0b8043d95fb40c21d00f0a38a9f1e818e9722f..905e8eb9a72b952b56a3317513827ec20042268d 100644
+index 8780383c6bfb7748294ef5c773a88f35e662db13..71201d8b7522f7f29b12b44e55fa3cf21e69e1c3 100644
 --- a/src/front/sema_classes.cpp
 +++ b/src/front/sema_classes.cpp
-@@ -4427,7 +4427,7 @@ void Parser::finish_class(Type* st) {
+@@ -4597,7 +4597,7 @@ void Parser::finish_class(Type* st) {
                                Types::display(st));
                  }
          poly_classes_.push_back(st);
@@ -188,7 +188,7 @@ index 1d0b8043d95fb40c21d00f0a38a9f1e818e9722f..905e8eb9a72b952b56a3317513827ec2
          class_by_id_[sd->class_id] = st;
          assign_sub_ids(st);
      }
-@@ -4514,7 +4514,7 @@ void Parser::assign_sub_ids(Type* c) {
+@@ -4684,7 +4684,7 @@ void Parser::assign_sub_ids(Type* c) {
      if (words.empty()) return;
      sd->poly_repeat = true;
      for (u32 w : words) {
@@ -197,7 +197,7 @@ index 1d0b8043d95fb40c21d00f0a38a9f1e818e9722f..905e8eb9a72b952b56a3317513827ec2
          sub_ids_.push_back({c, w, -n - 2});
      }
  }
-@@ -8537,7 +8537,7 @@ Stmt* Parser::static_local(u32 name, Type* ty, SrcLoc loc, const DeclSpec& ds, u
+@@ -8742,7 +8742,7 @@ Stmt* Parser::static_local(u32 name, Type* ty, SrcLoc loc, const DeclSpec& ds, u
      note_section(g, ds.from, pos_);
      if (ds.is_constinit) constinit_vars_.insert(g);
      guard->lazy_guard = tls;
@@ -207,10 +207,10 @@ index 1d0b8043d95fb40c21d00f0a38a9f1e818e9722f..905e8eb9a72b952b56a3317513827ec2
      fn_statics_.push_back({fn_, name, g});
      usize tm = temps_.size();
 diff --git a/src/front/sema_exprs.cpp b/src/front/sema_exprs.cpp
-index 3bce4c7f6830d7d49c0ceecbc5d716e8f19c7373..9b2cd1f96ffd994145ae7a5e7b6024aa95dcfdf1 100644
+index a2d80d9d77665c2791d8ca41c1b8d2c99acd9c01..a55976eeb29c10d6e0ff8a7658e71e2ec64fd001 100644
 --- a/src/front/sema_exprs.cpp
 +++ b/src/front/sema_exprs.cpp
-@@ -57,6 +57,7 @@ Expr* Parser::vph_lit(i64 v, u8 vph, SrcLoc loc) {
+@@ -58,6 +58,7 @@ Expr* Parser::vph_lit(i64 v, u8 vph, SrcLoc loc) {
  }
  
  Expr* Parser::folded_const(Var* v, SrcLoc loc) {
@@ -218,7 +218,7 @@ index 3bce4c7f6830d7d49c0ceecbc5d716e8f19c7373..9b2cd1f96ffd994145ae7a5e7b6024aa
      Expr* e = int_lit(v->const_value, unref(v->ty), loc);
      e->var = v;
      return e;
-@@ -105,7 +106,7 @@ Expr* Parser::var_node(Var* v, Type* ty, SrcLoc loc) {
+@@ -106,7 +107,7 @@ Expr* Parser::var_node(Var* v, Type* ty, SrcLoc loc) {
  }
  
  Expr* Parser::var_ref(Var* v, SrcLoc loc) {
@@ -228,10 +228,10 @@ index 3bce4c7f6830d7d49c0ceecbc5d716e8f19c7373..9b2cd1f96ffd994145ae7a5e7b6024aa
          v = header_static_use(v, loc);
      v->referenced |= !unevaluated() && !in_requires_;
 diff --git a/src/front/sema_funcptr.cpp b/src/front/sema_funcptr.cpp
-index fb27309bd9e9c18b58f235bd686109c1d8093900..57fa8f51d25403b45897e3f87150ec80f22f508e 100644
+index d148fa673e51004f5adccb91c398dfadaa5fac05..94dc543db06e6758127a87239364a5018737cfff 100644
 --- a/src/front/sema_funcptr.cpp
 +++ b/src/front/sema_funcptr.cpp
-@@ -1224,7 +1224,7 @@ Expr* Parser::assign_function(Expr* obj, Expr* c, SrcLoc loc, Expr* made) {
+@@ -1197,7 +1197,7 @@ Expr* Parser::assign_function(Expr* obj, Expr* c, SrcLoc loc, Expr* made) {
          bool inline_bits = inline_callable(cls);
          i64& cid = callable_ids_[cls->sd];
          if (!cid) {
@@ -241,10 +241,10 @@ index fb27309bd9e9c18b58f235bd686109c1d8093900..57fa8f51d25403b45897e3f87150ec80
              callables_.push_back(cls);
          }
 diff --git a/src/front/sema_templates.cpp b/src/front/sema_templates.cpp
-index 73980480c6822077616084e6c4208ffcd208a05f..2d4fc176ac9ec5a2f59fa406b29f37adef61dab7 100644
+index b2f7ddb3f496c53ec1dc1886dd6868a43d198647..9ad49ede0af6c3b077dedc2b05bc10c69054c173 100644
 --- a/src/front/sema_templates.cpp
 +++ b/src/front/sema_templates.cpp
-@@ -2922,7 +2922,7 @@ void Parser::type_key_to(Type* t, String& k) {
+@@ -3090,7 +3090,7 @@ void Parser::type_key_to(Type* t, String& k) {
                  k += sd->key_text;
              }
              static const u32 anon_sym = interner().intern("__anon_struct");
@@ -253,7 +253,7 @@ index 73980480c6822077616084e6c4208ffcd208a05f..2d4fc176ac9ec5a2f59fa406b29f37ad
              return;
          case TypeKind::String: k += "string"; return;
          case TypeKind::Long:
-@@ -2969,7 +2969,7 @@ void Parser::type_key_to(Type* t, String& k) {
+@@ -3138,7 +3138,7 @@ void Parser::type_key_to(Type* t, String& k) {
          case TypeKind::Dep:
              if (t->tmpl && t->count != Type::ctad_count) {
                  k += "tt:", k += interner().name(t->tmpl->name);
@@ -262,7 +262,7 @@ index 73980480c6822077616084e6c4208ffcd208a05f..2d4fc176ac9ec5a2f59fa406b29f37ad
                  k += '<';
                  for (Type* e : t->params) {
                      if (e) type_key_to(e, k);
-@@ -2983,8 +2983,13 @@ void Parser::type_key_to(Type* t, String& k) {
+@@ -3152,8 +3152,13 @@ void Parser::type_key_to(Type* t, String& k) {
      }
  }
  
@@ -277,7 +277,7 @@ index 73980480c6822077616084e6c4208ffcd208a05f..2d4fc176ac9ec5a2f59fa406b29f37ad
      k += std::to_string(key_ids_.try_emplace(entity, u32(key_ids_.size())).first->second);
  }
  
-@@ -2993,7 +2998,7 @@ void Parser::targ_key_rare(const TArg& a, String& k) {
+@@ -3162,7 +3167,7 @@ void Parser::targ_key_rare(const TArg& a, String& k) {
          static const char* hex = "0123456789abcdef";
          if (a.ref) {
              k += "ref:", k += interner().name(o->name);
@@ -286,10 +286,10 @@ index 73980480c6822077616084e6c4208ffcd208a05f..2d4fc176ac9ec5a2f59fa406b29f37ad
              return;
          }
          type_key_to(o->ty, k);
-@@ -3003,8 +3008,10 @@ void Parser::targ_key_rare(const TArg& a, String& k) {
+@@ -3172,8 +3177,10 @@ void Parser::targ_key_rare(const TArg& a, String& k) {
              k += hex[c & 15];
          }
-         for (const Var::Reloc& r : o->relocs) {
+         for (const Var::Reloc& r : o->crelocs()) {
 -            k += ':', k += std::to_string(r.offset), k += ':', k += std::to_string(r.string_index);
 -            append_key_id(k, r.target);
 +            k += ':', k += std::to_string(r.offset), k += ':';
@@ -299,21 +299,21 @@ index 73980480c6822077616084e6c4208ffcd208a05f..2d4fc176ac9ec5a2f59fa406b29f37ad
              k += '+';
              k += std::to_string(r.addend);
          }
-@@ -3013,7 +3020,7 @@ void Parser::targ_key_rare(const TArg& a, String& k) {
+@@ -3182,7 +3189,7 @@ void Parser::targ_key_rare(const TArg& a, String& k) {
      }
-     if (TemplateDef* t = a.tt) {
+     if (TemplateDef* t = a.tt()) {
          k += "tt:", k += interner().name(t->name);
 -        append_key_id(k, t);
 +        append_key_id(k, t, Notebook::on ? spot(t->pos) : String());
          return;
      }
-     if (Func* f = a.fn) {
-@@ -3022,7 +3029,7 @@ void Parser::targ_key_rare(const TArg& a, String& k) {
+     if (Func* f = a.fn()) {
+@@ -3191,7 +3198,7 @@ void Parser::targ_key_rare(const TArg& a, String& k) {
          else k += interner().name(f->name);
          k += ':';
          type_key_to(f->ty, k);
--        if (f->tmpl_inst) append_key_id(k, f);
-+        if (f->tmpl_inst) append_key_id(k, f, interner().name(f->name));
+-        if (f->tmpl_inst || (f->attrs & FnAttr::Internal)) append_key_id(k, f);
++        if (f->tmpl_inst || (f->attrs & FnAttr::Internal)) append_key_id(k, f, interner().name(f->name));
          return;
      }
  }
@@ -394,7 +394,7 @@ index ea2d7fda9c7e6c7e66c361826576fe308b6626d6..1b8e3cc4e9283e407b871f9fc3670932
  String key(i32 cell, StringView name);
  // A number that tells apart what one owner declares under the same name, such as the lambdas of a function.
 diff --git a/src/rt/prelude/mori.hpp b/src/rt/prelude/mori.hpp
-index bf67efe1766d72f3e20e3cbbfc69d0b90e8b5151..e6e79489e970510ed12da2e0d34bc2dc86c3ecf7 100644
+index e0909c01d22c63affe62549c0ab5a872e6c124e4..85b3f075f7961c2204c8fce04d1d846e4ce3e9ce 100644
 --- a/src/rt/prelude/mori.hpp
 +++ b/src/rt/prelude/mori.hpp
 @@ -24,6 +24,8 @@ template <class T> constexpr char __mori_number() {

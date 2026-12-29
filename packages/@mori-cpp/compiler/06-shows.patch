@@ -1,7 +1,7 @@
 Shows: results, charts and text among a cell's output
 
 diff --git a/src/rt/os/wasi.c b/src/rt/os/wasi.c
-index febf20363236fa0642ecd1f9a2c1b9e3f746b0d0..50fdfd8186c27e0085f4fca232389361ec87c015 100644
+index b0a31c8457121c692ccad2559b55e17ddf43b82b..1943bcec3e9ce7d06619446c0981630d0f5cffa1 100644
 --- a/src/rt/os/wasi.c
 +++ b/src/rt/os/wasi.c
 @@ -54,7 +54,8 @@ __FTL_WASI(sched_yield) uint32_t __wasi_sched_yield(void);
@@ -25,7 +25,7 @@ index febf20363236fa0642ecd1f9a2c1b9e3f746b0d0..50fdfd8186c27e0085f4fca232389361
  long __mori_size(const char* name, long size) { return __mori_host_size((uint32_t)(uintptr_t)name, (uint32_t)size); }
  void __mori_fetch(char* into) { __mori_host_fetch((uint32_t)(uintptr_t)into); }
 diff --git a/src/rt/prelude/mori.hpp b/src/rt/prelude/mori.hpp
-index 8e08ee802ccf61cab95dd888fb976905e6034f9c..0f9fb30f03a4fda61aced62de50a0620801fb285 100644
+index 8e08ee802ccf61cab95dd888fb976905e6034f9c..64638883cae73081cc1417392078d03ce3bf13cc 100644
 --- a/src/rt/prelude/mori.hpp
 +++ b/src/rt/prelude/mori.hpp
 @@ -258,11 +258,77 @@ inline int __mori_read(void (*f)(), long limit) {

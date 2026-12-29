@@ -1,7 +1,7 @@
 Runtime: a heap that follows what a small program needs
 
 diff --git a/src/rt/os/wasi.c b/src/rt/os/wasi.c
-index b64ee68f02c6759c64ee6a82299ebcfde5e7f1a6..611bbbca2d16bdd284bfe89210e0feed721bd0d6 100644
+index 214c4d5062aeef509980b5ba94050fc1990dab21..9e5a28d0684ba84c693bb7a2edcec8916c825258 100644
 --- a/src/rt/os/wasi.c
 +++ b/src/rt/os/wasi.c
 @@ -681,7 +681,7 @@ static unsigned long __ftl_wasi_grow_pages(unsigned long pages) {
@@ -14,7 +14,7 @@ index b64ee68f02c6759c64ee6a82299ebcfde5e7f1a6..611bbbca2d16bdd284bfe89210e0feed
    if (at) pages = more;
    else if (!(at = __ftl_wasi_grow_pages(pages))) return 0;
 diff --git a/src/rt/runtime/core.c b/src/rt/runtime/core.c
-index 98cac4c7729859c584ad1546013c4b8de2c9c5b5..56fc70a5dadcf084b4d0bc8c82da5143226f5a5f 100644
+index 45087ec892bd9bfda2305b0c999f55022ce7532e..c89c5c757eabdeda77fe142ce3bae149dc5278d7 100644
 --- a/src/rt/runtime/core.c
 +++ b/src/rt/runtime/core.c
 @@ -190,7 +190,9 @@ typedef int memory_order;
@@ -28,10 +28,10 @@ index 98cac4c7729859c584ad1546013c4b8de2c9c5b5..56fc70a5dadcf084b4d0bc8c82da5143
    __builtin_unreachable();
  }
 diff --git a/src/rt/runtime/malloc.c b/src/rt/runtime/malloc.c
-index 79bfa8cf9414aff1f5110778d88d9208145085b0..26b1249847377f4aa5e422efac6bba116cfa3ba3 100644
+index 9be6df261267c9b0f3f72458a3dc175dbc62c488..43bf3a01af807a7f6c8b66190ba6d6fefd668a9f 100644
 --- a/src/rt/runtime/malloc.c
 +++ b/src/rt/runtime/malloc.c
-@@ -55,10 +55,19 @@ void __ftl_leave_chunk(void) {
+@@ -61,10 +61,19 @@ void __ftl_leave_chunk(void) {
    __ftl_dirty_end = 0;
  }
  #define __FTL_HL_MAX 64
@@ -53,7 +53,7 @@ index 79bfa8cf9414aff1f5110778d88d9208145085b0..26b1249847377f4aa5e422efac6bba11
  }
  __thread char* __ftl_run_next[__FTL_HL_MAX + 1];
  __thread char* __ftl_run_end[__FTL_HL_MAX + 1];
-@@ -320,6 +329,12 @@ char* __ftl_new_chunk(long* size) {
+@@ -326,6 +335,12 @@ char* __ftl_new_chunk(long* size) {
      }
    }
    char* a = 0;
@@ -66,7 +66,7 @@ index 79bfa8cf9414aff1f5110778d88d9208145085b0..26b1249847377f4aa5e422efac6bba11
    if (__ftl_chunks_taken++ >= 2 || __ftl_chunks_all >= 16) {
      *size = 33554432;
      a = __ftl_mmap_aligned(33554432, 4194304, 34);
-@@ -389,14 +404,14 @@ __attribute__((noinline)) char* __ftl_run_carve(long c, long sz) {
+@@ -395,14 +410,14 @@ __attribute__((noinline)) char* __ftl_run_carve(long c, long sz) {
    __ftl_heap = p + len;
    __ftl_heap_left -= skip + len;
    for (char* u = p; u < p + len;) {
@@ -86,7 +86,7 @@ index 79bfa8cf9414aff1f5110778d88d9208145085b0..26b1249847377f4aa5e422efac6bba11
      memset(*top + first, (int)c, n);
      u += n << 10;
    }
-@@ -440,7 +455,11 @@ __attribute__((noinline)) void* __ftl_malloc_slow(unsigned long n) {
+@@ -446,7 +461,11 @@ __attribute__((noinline)) void* __ftl_malloc_slow(unsigned long n) {
      long up = (len + 2097151) & ~2097151L;
      if (up - len <= len / 16) len = up;
      else if (len >= 2097152) len = (len + 65535) & ~65535L;

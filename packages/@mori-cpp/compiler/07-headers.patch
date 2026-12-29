@@ -1,10 +1,10 @@
 Headers: include what a notebook's words belong to
 
 diff --git a/src/driver/main.cpp b/src/driver/main.cpp
-index 96f6631010b422b92af1c909aa357abf0c593737..5c5605c2efe57e6760bbafe30296b17caa62e1bd 100644
+index 52dde2449c029e2c646c7e6f3720ce1a61b541a3..043c563e1fa31b9fa138becd9cd39d327c1bb7ef 100644
 --- a/src/driver/main.cpp
 +++ b/src/driver/main.cpp
-@@ -2956,6 +2956,18 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
+@@ -3080,6 +3080,18 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
      LexResult lx;
      PreludeSelection sel = prelude_selection(src, spliced_known ? &spliced : nullptr, cxx || mixed);
      sel.all |= every_header;
@@ -24,7 +24,7 @@ index 96f6631010b422b92af1c909aa357abf0c593737..5c5605c2efe57e6760bbafe30296b17c
      const char* lib_from = Ftl::debug_env().libimage ? "image (FTLC_LIBIMAGE)" : "image (embedded)";
      LibraryLoad load;
 diff --git a/src/front/diagnose.cpp b/src/front/diagnose.cpp
-index a0dbb1825a99afd62c6b0a76523de211c986d4b3..f4131a55112941cacc128e71ba33f7214f459e9a 100644
+index ebef093285e07420bc03d39ca6d7225afcdbd870..323cba2ee2f84d14ab5bf5de6943a3613e853cfe 100644
 --- a/src/front/diagnose.cpp
 +++ b/src/front/diagnose.cpp
 @@ -527,7 +527,7 @@ void Parser::elem_copy_error(Type* cls) {

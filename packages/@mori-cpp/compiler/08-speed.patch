@@ -20,22 +20,22 @@ index 3f592513c4e7989f82ae598b66bfa682f4f7950f..89f30ec0ef1c00e0f44850426d507eda
          Var* v = static_cast<Var*>(d.variable);
          if (!v || !v->global || v->ty->kind == TypeKind::Void) continue;
 diff --git a/src/ir/ir.h b/src/ir/ir.h
-index 93930e189b784e245d39a5dd2bd34e0fb2804751..6248845dd5d4915bc2d8ab3b392f88a2f9b38b26 100644
+index a16051ee686f02a8393a83c1d2c2342c61fee4e4..8e5a907ee9d63ecd33122e2963b3672ab373e1cb 100644
 --- a/src/ir/ir.h
 +++ b/src/ir/ir.h
-@@ -506,6 +506,7 @@ struct Function {
-     Vec<ArgPiece> arg_pieces;
-     Vec<Function*> fnptr_table;
+@@ -562,6 +562,7 @@ struct Function {
+     ThinVec<ArgPiece> arg_pieces;
+     ThinVec<Function*> fnptr_table;
      i32 cell = -1;
 +    bool once = false;  // runs once per cell, so a light pass is enough
      Vec<Vec<u8>> local_consts;
-     Vec<i32> local_const_globals;
-     Vec<u32> lines;
+     ThinVec<i32> local_const_globals;
+     ThinVec<u32> lines;
 diff --git a/src/ir/lower.cpp b/src/ir/lower.cpp
-index abf72292ed9f1cec21061a72fd842ac0e729c99c..118fef567cbdbdf0afc93c77a5f1c9a9911b63e5 100644
+index 04bb0a43a47650580b480a8c73233734318c92a3..892d89d303575a03f0c09fb93a8070f99825b025 100644
 --- a/src/ir/lower.cpp
 +++ b/src/ir/lower.cpp
-@@ -660,6 +660,7 @@ class Lowerer {
+@@ -680,6 +680,7 @@ class Lowerer {
      Function* make_ir_function(Func* f) {
          Function* irf = arena().make<Function>();
          irf->name = String(interner().name(f->name));
@@ -44,10 +44,10 @@ index abf72292ed9f1cec21061a72fd842ac0e729c99c..118fef567cbdbdf0afc93c77a5f1c9a9
          irf->ret_ty = f->ty->base->is_aggregate() ? Ty::None : abi_ty(f->ty->base);
          irf->ret_bool = f->ty->base->kind == TypeKind::Bool;
 diff --git a/src/ir/pipeline.cpp b/src/ir/pipeline.cpp
-index cf8a725d2352b5a56db9b1e5a863a984b7f15409..9c89d873817481211864d0061e427a80f697bbab 100644
+index 80c53b7435c5bab7231aa7ece2959f118c474e62..a28ed223e485a5171e8ec6df96f1ff5268525c3e 100644
 --- a/src/ir/pipeline.cpp
 +++ b/src/ir/pipeline.cpp
-@@ -540,6 +540,21 @@ static void optimize_function(const Module& m, Function& f, int level, Function*
+@@ -574,6 +574,21 @@ static void optimize_function(const Module& m, Function& f, int level, Function*
          if (drop_stores_of_loaded_values(f)) drop_dead(f), eliminate_dead_code(f);
          sink_single_uses(f);
      }
@@ -69,7 +69,7 @@ index cf8a725d2352b5a56db9b1e5a863a984b7f15409..9c89d873817481211864d0061e427a80
      realign_locals(f);
      if (!f.switches.empty()) lower_switches(f, target_has_jump_tables), canonicalize_constants(f);
      compute_rpo(f);
-@@ -1090,7 +1105,7 @@ void optimize(Module& m, int level, FunctionSink* sink) {
+@@ -1137,7 +1152,7 @@ void optimize(Module& m, int level, FunctionSink* sink) {
      Vec<i32> rep_of = sink && sink->copies && !Facts::on ? identical_functions(m) : Vec<i32>(m.funcs.size(), -1);
      bool verify = verify_memos();
      auto phase = [&](Function& f) {
@@ -111,7 +111,7 @@ index b3dab6dbab64edaf50134afc3d088095d7c476a5..c753c52db679514065f2b92975bff624
  void open(const char* state, const char* report);
  
 diff --git a/src/rt/os/wasi.c b/src/rt/os/wasi.c
-index 50fdfd8186c27e0085f4fca232389361ec87c015..8aa969f72acc8e73543b35626717cd94cd3ae3a5 100644
+index 1943bcec3e9ce7d06619446c0981630d0f5cffa1..0a8c6b82ec0b3205059afcc0f4132259dd3fc1eb 100644
 --- a/src/rt/os/wasi.c
 +++ b/src/rt/os/wasi.c
 @@ -911,11 +911,45 @@ long __ftl_syscall(long nr, long a, long b, long c, long d, long e, long f) {
@@ -162,7 +162,7 @@ index 50fdfd8186c27e0085f4fca232389361ec87c015..8aa969f72acc8e73543b35626717cd94
    __ftl_wasi_memory_init();
    __ftl_wasi_preopens();
 diff --git a/src/rt/prelude/mori.hpp b/src/rt/prelude/mori.hpp
-index 0f9fb30f03a4fda61aced62de50a0620801fb285..7f64af04bc333d7e0f8f97b907cd97dd43238347 100644
+index 64638883cae73081cc1417392078d03ce3bf13cc..5a6ee7d57b5245be4bf7f4548426d4a4482e885d 100644
 --- a/src/rt/prelude/mori.hpp
 +++ b/src/rt/prelude/mori.hpp
 @@ -228,13 +228,14 @@ inline int __mori_call(void (*f)()) {

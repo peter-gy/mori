@@ -16,25 +16,25 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFs from "node:fs/promises";
 import * as NodePath from "node:path";
 
-const release = "0.4.23";
-const commit = "7e83658721a3a8f8b9e15603f3093cfc84bf8e0a";
+const release = "0.5.4";
+const commit = "7773ef165f5602d729ad668c44235d5949c898c5";
 /** The SHA-256 of the source archive once it is unpacked from gzip. */
-const source = "30b3ce35a56f4e15a59993af6fed3689d46489ee13818f6afa451dc623600986";
+const source = "d89ea4286739445e9ed865c3c47a8148d0b1edd57fa0d63a427a076af9f5540b";
 /** The SHA-256 of the compiler that the patches make, on every machine. */
-const result = "a19c8c1c4cdb4403317220efb3b07bc43f2d800f6cf4ef24d2a6b391da4efe51";
+const result = "d485bbdb883c76648c445dbf03d289756be16956b6ed201cc0b1d20ec031e428";
 /** The release's compiler for each machine that can build, by its SHA-256. */
 const compilers = {
   "darwin-arm64": [
     "ftlc-a64-macos",
-    "88cfb2dabbf52027c4efb241ab5e1bbd5c8d5e209f6cbd8a6661e43d4f5239d2",
+    "ee36c951d62cc472308ed6158cea1b880e8efb65a2afa75a20376a24d7cf8af1",
   ],
   "linux-x64": [
     "ftlc-x64-linux",
-    "d96ce0133e300e34057f94f55175a9a70082a6b1c10c94e02341930501706ed0",
+    "34b5bee74a1f50a0aeea374d0bfaa38757973dea15dae98f3fb5132285d7d3f7",
   ],
   "linux-arm64": [
     "ftlc-a64-linux",
-    "eaae4cc88da279d7fe7de334fa319db9f7894cb66ed5baff9ef3321a84620832",
+    "1e63ac208841fcfb80c8973afe1ff97ba67f9b5726decf472aec80c090d60ac5",
   ],
 } as const;
 
