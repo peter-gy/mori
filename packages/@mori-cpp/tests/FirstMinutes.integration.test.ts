@@ -119,6 +119,10 @@ const cases = {
     "int y = nope + 1;",
     { error: [null, /undeclared identifier 'nope'/, 1] },
   ],
+  "a live value as JavaScript declares it": [
+    "auto g = mori::live(2.0);",
+    { error: [null, /undeclared identifier 'mori'.*slider\(label, min, max/, 1] },
+  ],
   "a change of another cell's variable": [
     "kept.push_back(4);",
     { error: [null, /Another cell defines kept/, 1] },
