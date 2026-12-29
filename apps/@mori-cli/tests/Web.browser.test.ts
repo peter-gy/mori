@@ -722,6 +722,7 @@ it("serves the icons', marks' and fonts' notices with the built app", async () =
     "Copyright (c) 2015 konpa",
     "redrawn from marimo's MarimoIcon",
     "Copyright 2026 Marimo. All rights reserved.",
+    "Copyright (c) 2025 Material Extensions",
     "Apache License",
     "Copyright (c) 2026 Lucide Icons and Contributors",
     "Copyright 2016 The Inter Project Authors",

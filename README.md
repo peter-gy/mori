@@ -13,7 +13,7 @@ mori is a local data workspace for people and coding agents who build and explor
 
 ## Getting started
 
-Install Git and [pixi](https://pixi.sh/latest/#installation), a cross-platform package manager. `pixi run` runs every command below with the tools that [pixi.toml](pixi.toml) pins and [pixi.lock](pixi.lock) resolves: [Bun](https://bun.sh/), the JavaScript runtime and workspace manager, Node.js for the [SQLite](https://sqlite.org/) embedded database worker, [uv](https://docs.astral.sh/uv/) to launch marimo, [Hurl](https://hurl.dev) for the HTTP documents, and [R](https://www.r-project.org/) with `ggplot2`, `dplyr`, and the other packages the R documents use. The first `pixi run` installs them into `.pixi` in the repository.
+Install Git and [pixi](https://pixi.sh/latest/#installation), a cross-platform package manager. `pixi run` runs every command below with the tools that [pixi.toml](pixi.toml) pins and [pixi.lock](pixi.lock) resolves: [Bun](https://bun.sh/), the JavaScript runtime and workspace manager, Node.js for the [SQLite](https://sqlite.org/) embedded database worker, [uv](https://docs.astral.sh/uv/) to launch marimo, [Hurl](https://hurl.dev) for the HTTP documents, and [R](https://www.r-project.org/) with `ggplot2`, `dplyr`, and the other packages the R documents use. Mojo documents also need [Mojo](https://www.modular.com/mojo) and a C compiler (`cc`). `pixi run -e all` runs a command with Mojo 1.3.0 added, on macOS arm64, Linux x64, and Linux arm64, and every other document runs without it. The first `pixi run` installs them into `.pixi` in the repository.
 
 Clone the repository, fetch the pinned marimo protocol packages, and build the web app:
 
@@ -45,6 +45,7 @@ mori demo
   compose http://127.0.0.1:<port>/api/marimo/v1
   python skipped, in its own host and in composite documents: pass --marimo <checkout> or set MARIMO_CHECKOUT
   github  https://api.github.com, anonymous at 60 requests an hour
+  mojo skipped, in its own host and in composite documents: Install Mojo 1.3.0 or newer (for example `uv pip install mojo` or `pixi run -e mojo ...`) and ensure `mojo` and a system C compiler (`cc`) are on PATH.
 
   web    http://127.0.0.1:<port>/#key=<launch-key>
 
@@ -65,7 +66,7 @@ The demo now also starts marimo's Python host and enables Python cells and links
 
 ## What you can do
 
-- **Mix engines in one dependency graph.** Serve [DuckDB](https://duckdb.org/) (an in-process analytical SQL database) and SQLite files, JavaScript workers, live C++23 programs that compile as you edit, [Lua](https://www.lua.org/) (an embedded scripting language) states, [Malloy](https://www.malloydata.dev/) (a semantic modeling and query language that compiles to SQL), HTTP requests written for [Hurl](https://hurl.dev) (a command line HTTP client with a plain text format), [R](https://www.r-project.org/) statistical sessions with `ggplot2` charts, and Python documents. In a composite `.mori` document, `%%sql`, `%%js`, `%%cpp`, `%%lua`, `%%malloy`, `%%hurl`, `%%r`, `%%python`, and `%%link` cells share one graph and pass scalars and Apache Arrow tables across runtimes. Requests that change a server, such as a POST, run only when someone runs them.
+- **Mix engines in one dependency graph.** Serve [DuckDB](https://duckdb.org/) (an in-process analytical SQL database) and SQLite files, JavaScript workers, live C++23 programs that compile as you edit, [Mojo](https://www.modular.com/mojo) (a compiled language with Python's syntax) documents that compile as you edit, [Lua](https://www.lua.org/) (an embedded scripting language) states, [Malloy](https://www.malloydata.dev/) (a semantic modeling and query language that compiles to SQL), HTTP requests written for [Hurl](https://hurl.dev) (a command line HTTP client with a plain text format), [R](https://www.r-project.org/) statistical sessions with `ggplot2` charts, and Python documents. In a composite `.mori` document, `%%sql`, `%%js`, `%%cpp`, `%%mojo`, `%%lua`, `%%malloy`, `%%hurl`, `%%r`, `%%python`, and `%%link` cells share one graph and pass scalars and Apache Arrow tables across runtimes. Requests that change a server, such as a POST, run only when someone runs them.
 - **Inspect one document in linked views.** The web app shows a document in up to three side-by-side panes (`Notebook`, `Inputs`, `Results`, `Canvas`, `Database`, `Graph`, `Runs`, and `Variables`). Every pane follows the same live event stream and cell selection.
 - **Arrange cells on a canvas and compose frames.** Lay cells out in dependency layers, by engine lane, in document order, or freely by dragging. Group chosen cell outputs into named frames saved with the document.
 - **Query tables and drive live bindings.** Page, filter, sort, profile, and export retained results as CSV, TSV, JSON, or Parquet, turn table filters into SQL cells, or drag source parameters and live bindings while dependent cells rerun.
@@ -138,6 +139,7 @@ In the table below, `mori` stands for `pixi run mori` at the repository root.
 | `mori serve sql <path>`        | DuckDB or SQLite databases, CSV, JSON, Parquet, or directories of sources  | [@mori/sql](packages/@mori-sql/README.md)         |
 | `mori serve js <dir>`          | Reactive JavaScript documents (`// @cell`) in a worker thread              | [@mori/js](packages/@mori-js/README.md)           |
 | `mori serve cpp <dir>`         | Live C++23 documents (`// @cell`), compiled as you edit                    | [@mori/cpp](packages/@mori-cpp/README.md)         |
+| `mori serve mojo <dir>`        | Mojo documents (`# @cell`), compiled as you edit, with live bindings       | [@mori/mojo](packages/@mori-mojo/README.md)       |
 | `mori serve lua <dir>`         | Reactive Lua 5.4 documents (`-- @cell`) with live bindings and drawings    | [@mori/lua](packages/@mori-lua/README.md)         |
 | `mori serve malloy <dir>`      | Malloy documents (`.malloynb`) and models (`.malloy`) queried on DuckDB    | [@mori/malloy](packages/@mori-malloy/README.md)   |
 | `mori serve hurl <dir>`        | Hurl files (`# @cell`) as reactive HTTP requests with captures and asserts | [@mori/hurl](packages/@mori-hurl/README.md)       |

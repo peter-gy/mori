@@ -81,6 +81,21 @@ export const cellFile =
       .map(([name, code]) => comment + " @cell " + name + "\n" + code + "\n")
       .join("\n");
 
+/**
+ * Whether the program an engine needs is installed. With `MORI_REQUIRE_<PROGRAM>=1`, as in
+ * CI, a missing program throws, so the tests that need it cannot be skipped unnoticed.
+ */
+export function installed({ requires }: Engine.Implementation): boolean {
+  if (requires === undefined || requires.find() !== undefined) {
+    return true;
+  }
+  if (process.env[`MORI_REQUIRE_${requires.program.toUpperCase()}`] === "1") {
+    throw new Error(requires.hint);
+  }
+
+  return false;
+}
+
 /** The records a notebook stream's snapshot holds. */
 export interface State {
   readonly cells: Array<Protocol.Cell>;

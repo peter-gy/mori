@@ -9,7 +9,9 @@ import * as NodeUrl from "node:url";
 import * as AgentTools from "@mori/agent/Tools";
 import * as WebMcp from "@mori/agent/WebMcp";
 import { Marimo } from "@mori/compose";
+import * as Served from "@mori/core/testing/Served";
 import * as GitHub from "@mori/hurl/testing/GitHub";
+import { implementation as Mojo } from "@mori/mojo/host";
 import { Effect, Exit, Schema, Scope } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 import * as WebBuild from "../src/WebBuild.ts";
@@ -403,6 +405,7 @@ describe("mori mcp", () => {
           "mori-js",
           "mori-lua",
           "mori-malloy",
+          ...(Served.installed(Mojo) ? ["mori-mojo"] : []),
           "mori-r",
           "mori-sql",
         ]),

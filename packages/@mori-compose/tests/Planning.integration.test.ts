@@ -17,6 +17,7 @@ import * as HurlHost from "@mori/hurl/host";
 import * as Js from "@mori/js/host";
 import * as Lua from "@mori/lua/host";
 import * as Malloy from "@mori/malloy/host";
+import * as Mojo from "@mori/mojo/host";
 import * as R from "@mori/r/host";
 import * as Sql from "@mori/sql/host";
 import { expect, it } from "vite-plus/test";
@@ -215,6 +216,21 @@ const languages = {
   "composite SQL": composite((id, slot) => "%%sql\n" + duckdb(id, slot)),
 } satisfies Readonly<Record<string, Language>>;
 
+/** Mojo, where it is installed. Every edit takes a compiler run of up to a second. */
+const compiled: Readonly<Record<string, Language>> = Served.installed(
+  Mojo.implementation,
+)
+  ? {
+      Mojo: file(
+        Mojo.implementation,
+        "sums.mojo",
+        "#",
+        (id, slot) =>
+          `${slot.broken ? 'if True:\n    raise Error("broken")\n' : ""}var ${id} = ${sum(slot)}`,
+      ),
+    }
+  : {};
+
 /** The languages with cells that change something, alone and in a composite document. */
 const changing = {
   Hurl: languages.Hurl,
@@ -231,10 +247,10 @@ type Step =
   | { readonly kind: "run"; readonly ids: ReadonlyArray<string> };
 
 /**
- * Steps on a document, and what a run of the whole document shows after the last. With
- * `changes`, some of its cells change something.
+ * Steps on a document with `turns` edits, and what a run of the whole document shows after
+ * the last. With `changes`, some of its cells change something.
  */
-function play(seed: number, changes = false) {
+function play(seed: number, { changes = false, turns = 12 } = {}) {
   const next = Programs.random(seed);
   const cells = new Map<string, Slot>();
   const steps: Array<Step> = [];
@@ -257,7 +273,7 @@ function play(seed: number, changes = false) {
   }
   steps.push({ kind: "run", ids });
 
-  for (let turn = 0; turn < 12; turn++) {
+  for (let turn = 0; turn < turns; turn++) {
     const id = ids[next(ids.length)] ?? "x1";
     const slot = cells.get(id);
 
@@ -438,7 +454,7 @@ async function agree(
   steps: ReadonlyArray<Step>,
   sums: Readonly<Record<string, number | null>>,
   mode: "autorun" | "lazy",
-  among: Readonly<Record<string, Language>> = languages,
+  among: Readonly<Record<string, Language>> = { ...languages, ...compiled },
 ) {
   const told = steps.map((step) => JSON.stringify(step)).join("\n");
   const played = await Promise.all(
@@ -596,22 +612,41 @@ const [first = 17, last = first] = (process.env["MORI_PLAN_SEEDS"] ?? "17-22")
   .map(Number);
 const seeds = Array.from({ length: last - first + 1 }, (_, at) => first + at);
 
+/** Plays a random document in `among`, and expects its cells to show their sums. */
+const random = async (
+  { steps, cells }: ReturnType<typeof play>,
+  mode: "autorun" | "lazy",
+  among: Readonly<Record<string, Language>>,
+) => {
+  const sums = Object.fromEntries(
+    [...cells.keys()].flatMap((id) =>
+      isIdle(cells, id) ? [] : [[id, total(cells, id)] as const],
+    ),
+  );
+
+  expect((await agree(steps, sums, mode, among)).length).toBeGreaterThan(1);
+};
+
 it.each(
   (["autorun", "lazy"] as const).flatMap((mode) =>
     seeds.map((seed) => [mode, seed] as const),
   ),
 )(
   "runs the same cells of a random document in every engine, %s, seed %i",
-  async (mode, seed) => {
-    const { steps, cells } = play(seed);
-    const sums = Object.fromEntries(
-      [...cells.keys()].flatMap((id) =>
-        isIdle(cells, id) ? [] : [[id, total(cells, id)] as const],
-      ),
-    );
+  (mode, seed) => random(play(seed), mode, languages),
+  60_000,
+);
 
-    expect((await agree(steps, sums, mode)).length).toBeGreaterThan(1);
-  },
+it.skipIf(Object.keys(compiled).length === 0).each([
+  ["autorun", first],
+  ["lazy", first],
+] as const)(
+  "runs the same cells of a short random document in Mojo, %s, seed %i",
+  (mode, seed) =>
+    random(play(seed, { turns: 3 }), mode, {
+      JavaScript: languages.JavaScript,
+      ...compiled,
+    }),
   60_000,
 );
 
@@ -622,7 +657,7 @@ it.each(
 )(
   "holds the same cells back that change something, %s, seed %i",
   async (mode, seed) => {
-    const { steps } = play(seed, true);
+    const { steps } = play(seed, { changes: true });
 
     expect((await agree(steps, {}, mode, changing)).length).toBeGreaterThan(1);
   },

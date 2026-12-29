@@ -1,6 +1,7 @@
 # The toolchain every mori command runs with. pixi.lock pins each package exactly.
 # `pixi run <task>` runs a task in the default environment, which has R. The `check`
-# environment leaves R out for the jobs that never start an R worker.
+# environment leaves R and Mojo out for jobs that never start either worker, `mojo` adds
+# Mojo 1.3.0, and `all` includes both R and Mojo for tests that run every engine.
 [workspace]
 name = "mori"
 channels = ["conda-forge"]
@@ -40,6 +41,7 @@ mojo = "==1.3.0"
 default = ["r"]
 check = []
 mojo = ["mojo"]
+all = ["r", "mojo"]
 
 [tasks]
 setup = "bun run setup"

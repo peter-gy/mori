@@ -54,6 +54,7 @@ Each host declares its source parameters, cell languages, and SQL spans in [`mor
 | SQL        | A parameter cell, such as `growth = 0.08`                   | None                  | None             |
 | JavaScript | Each literal of a cell that only assigns literals           | `mori.live` cells     | None             |
 | Composite  | Each cell as its engine reads it                            | Its engines' bindings | Python `input()` |
+| Mojo       | Each top-level `var` whose value is one literal             | `mori.live` cells     | None             |
 | Lua        | Each literal of a cell that only assigns literals           | `mori.live` cells     | None             |
 | R          | Each literal of a cell that only assigns literals           | `mori$live` cells     | None             |
 | Malloy     | Each `given:` whose default is one literal                  | None                  | None             |

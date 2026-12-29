@@ -43,6 +43,7 @@ export const Language = Schema.Literals([
   "lua",
   "malloy",
   "markdown",
+  "mojo",
   "python",
   "r",
   "sql",
@@ -66,6 +67,7 @@ export function languageOf(language: string): Language {
     case "lua":
     case "malloy":
     case "markdown":
+    case "mojo":
     case "python":
     case "r":
     case "sql":

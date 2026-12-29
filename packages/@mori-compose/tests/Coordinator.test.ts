@@ -137,7 +137,7 @@ describe("the coordinator's preparation", () => {
       const opening = yield* Deferred.make<void>();
       const engine = yield* Launched.embed(Engines.js);
 
-      if (engine === undefined) {
+      if (engine === undefined || "hint" in engine) {
         return yield* Effect.die(new Error("The JavaScript engine did not load"));
       }
       const document = Document.make({
@@ -186,7 +186,7 @@ const scripted = Effect.fnUntraced(function* (
   );
   const engine = yield* Launched.embed(Engines.js);
 
-  if (engine === undefined) {
+  if (engine === undefined || "hint" in engine) {
     return yield* Effect.die(new Error("The JavaScript engine did not load"));
   }
   const document = Document.make({

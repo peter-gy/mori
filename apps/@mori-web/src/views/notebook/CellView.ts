@@ -444,6 +444,17 @@ export const CellContent = NotebookViewDef.fragment(
     const conflict = draft !== undefined && DraftEdits.conflicts(draft, cell);
     const mistake = typing?.mistake ?? null;
     const dirty = draft !== undefined;
+    const broken =
+      cell.diagnostics.find(
+        ({ severity, range }) => severity === "error" && range !== null,
+      )?.range ?? null;
+    /** The offsets of what is wrong in the code that shows. */
+    const wrong =
+      mistake !== null
+        ? mistake.at
+        : broken === null || code !== cell.code
+          ? null
+          : (Syntax.span(code, broken) ?? null);
     // Code that runs while it is typed is broken most of the time, which is no news.
     const runsTyped = typing !== undefined && !conflict;
     const took =
@@ -896,15 +907,14 @@ export const CellContent = NotebookViewDef.fragment(
             .attr("data-draft", dirty && !runsTyped ? "" : undefined)
             .children(
               h.div.class("md-code-stack").children(
-                mistake !== null &&
-                  mistake.at !== null &&
+                wrong !== null &&
                   h.pre
                     .key("mistake")
                     .class("md-code-tokens nb-mistake-at")
                     .attr("aria-hidden", "true")
                     .children(
-                      code.slice(0, mistake.at.start),
-                      h.mark.children(code.slice(mistake.at.start, mistake.at.end)),
+                      code.slice(0, wrong.start),
+                      h.mark.children(code.slice(wrong.start, wrong.end)),
                     ),
                 CodeTokens(h, {
                   key: `${cell.id}:${language}`,

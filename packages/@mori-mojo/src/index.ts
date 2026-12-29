@@ -19,7 +19,7 @@ export const engine: Engine.Engine = {
   name: "Mojo",
   description: "Compiled Mojo documents with live bindings and tables",
   language: "mojo",
-  logos: [],
+  logos: ["mojo"],
   extensions: ["mojo"],
   guides: {
     host: {

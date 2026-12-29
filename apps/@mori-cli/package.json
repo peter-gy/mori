@@ -24,6 +24,7 @@
     "@mori/js": "workspace:*",
     "@mori/lua": "workspace:*",
     "@mori/malloy": "workspace:*",
+    "@mori/mojo": "workspace:*",
     "@mori/protocol": "workspace:*",
     "@mori/r": "workspace:*",
     "@mori/relations": "workspace:*",

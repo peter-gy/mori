@@ -14,6 +14,7 @@ import { implementation as Js } from "@mori/js/host";
 import { implementation as Cpp } from "@mori/cpp/host";
 import { implementation as Lua } from "@mori/lua/host";
 import { implementation as Malloy } from "@mori/malloy/host";
+import { implementation as Mojo } from "@mori/mojo/host";
 import { implementation as R } from "@mori/r/host";
 import { Workspace } from "@mori/sql/host";
 import { Effect, Schema, Stream } from "effect";
@@ -59,6 +60,13 @@ const cases: ReadonlyArray<Case> = [
     file: "book.cpp",
     lookalike: "study.0123456789abcdef.tmp",
     make: () => Host.build(Cpp.host({ root })),
+  },
+  {
+    name: "Mojo",
+    project: "mojo",
+    file: "book.mojo",
+    lookalike: "study.0123456789abcdef.tmp",
+    make: () => Host.build(Mojo.host({ root })),
   },
   {
     name: "Lua",

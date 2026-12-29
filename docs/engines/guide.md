@@ -231,6 +231,7 @@ export const engines: ReadonlyArray<Engine.Engine> = [
   python,
   js,
   cpp,
+  mojo,
   lua,
   malloy,
   hurl,
@@ -258,21 +259,21 @@ const doubled = total * 2;
 
 ## When the shared pieces do not fit
 
-`Cells.implement` serves engines whose documents are files and whose cells share one namespace per runtime, as those of JavaScript, C++, Lua, R, Malloy, and Hurl do. An engine that evaluates in a worker thread starts its session with `Worker.session` from `@mori/core/Worker`, which owns the thread and stops a busy cell, as JavaScript, C++, and Lua do. An engine of another shape implements `Engine.Implementation` itself and takes the pieces it can use. `Host.operationsOf` answers what a host offers from the commands that its backends have, such as `queryRelation`:
+`Cells.implement` serves engines whose documents are files and whose cells share one namespace per runtime, as those of JavaScript, C++, Mojo, Lua, R, Malloy, and Hurl do. An engine that evaluates in a worker thread starts its session with `Worker.session` from `@mori/core/Worker`, which owns the thread and stops a busy cell, as JavaScript, C++, and Lua do. An engine of another shape implements `Engine.Implementation` itself and takes the pieces it can use. `Host.operationsOf` answers what a host offers from the commands that its backends have, such as `queryRelation`:
 
-| Piece                           | Module                | Used by                                    |
-| ------------------------------- | --------------------- | ------------------------------------------ |
-| Run loop over a session         | `@mori/core/Cells`    | JavaScript, C++, Lua, R, Hurl, Malloy      |
-| Documents as files in a project | `@mori/core/FileHost` | JavaScript, C++, Lua, R, Hurl, Malloy      |
-| Cell file format                | `@mori/core/CellFile` | JavaScript, C++, Lua, R, Hurl              |
-| Name resolution and currency    | `@mori/core/Graph`    | JavaScript, C++, Lua, R, Hurl, Malloy      |
-| Cycles, order, and skips        | `@mori/core/Graph`    | JavaScript, C++, Lua, R, Hurl, Malloy, SQL |
-| Which cells a run evaluates     | `@mori/core/Graph`    | JavaScript, C++, Lua, R, Hurl, Malloy, SQL |
-| Which cells wait to be named    | `@mori/core/Graph`    | Hurl, composite documents                  |
-| One end for every run           | `@mori/core/Runner`   | JavaScript, C++, Lua, R, Hurl, Malloy, SQL |
-| Tables of displayed results     | `@mori/core/Retained` | JavaScript, C++, Lua, R, Hurl, Malloy      |
-| Console entries                 | `@mori/core/Console`  | JavaScript, C++, Lua, R, Hurl              |
-| Worker thread supervisor        | `@mori/core/Worker`   | JavaScript, C++, Lua                       |
+| Piece                           | Module                | Used by                                          |
+| ------------------------------- | --------------------- | ------------------------------------------------ |
+| Run loop over a session         | `@mori/core/Cells`    | JavaScript, C++, Mojo, Lua, R, Hurl, Malloy      |
+| Documents as files in a project | `@mori/core/FileHost` | JavaScript, C++, Mojo, Lua, R, Hurl, Malloy      |
+| Cell file format                | `@mori/core/CellFile` | JavaScript, C++, Mojo, Lua, R, Hurl              |
+| Name resolution and currency    | `@mori/core/Graph`    | JavaScript, C++, Mojo, Lua, R, Hurl, Malloy      |
+| Cycles, order, and skips        | `@mori/core/Graph`    | JavaScript, C++, Mojo, Lua, R, Hurl, Malloy, SQL |
+| Which cells a run evaluates     | `@mori/core/Graph`    | JavaScript, C++, Mojo, Lua, R, Hurl, Malloy, SQL |
+| Which cells wait to be named    | `@mori/core/Graph`    | Hurl, composite documents                        |
+| One end for every run           | `@mori/core/Runner`   | JavaScript, C++, Mojo, Lua, R, Hurl, Malloy, SQL |
+| Tables of displayed results     | `@mori/core/Retained` | JavaScript, C++, Mojo, Lua, R, Hurl, Malloy      |
+| Console entries                 | `@mori/core/Console`  | JavaScript, C++, Mojo, Lua, R, Hurl              |
+| Worker thread supervisor        | `@mori/core/Worker`   | JavaScript, C++, Lua                             |
 
 A run that never reports `RunDone` blocks every later run of its notebook, so an engine with a run loop of its own hands each run to `Runner.accept`, which reports the end once, however the work ends. `Graph.Results` holds what a runtime's executions bound and read, and `Graph.plan` and `Graph.skip` decide what a run evaluates from it, so the same document [behaves the same way](../principles.md#give-every-language-the-same-rules) in every language. `Graph.select` holds back the cells that wait to be named, for an engine that plans in a way of its own as the composite host does. Register `EngineContract.runs` from `@mori/core/testing/EngineContract` in the engine's tests, which stops runs at different moments and breaks them, and `EngineContract.suite` when its variables also change outside runs.
 

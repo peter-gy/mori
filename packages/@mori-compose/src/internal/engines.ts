@@ -90,6 +90,13 @@ export interface Engine {
   readonly guide: Guide.Guide;
 }
 
+/** An engine whose program is not installed. */
+export interface Missing {
+  readonly kind: string;
+  /** How to install the program. */
+  readonly hint: string;
+}
+
 /** A problem that names the engine whose code failed to `step`, with the cause. */
 const failed = (declaration: Declared.Engine, step: string, cause: unknown) =>
   new Protocol.Problems.InternalProblem({
@@ -100,12 +107,12 @@ const failed = (declaration: Declared.Engine, step: string, cause: unknown) =>
  * The engine `declaration` declares, through a private host of its own whose
  * projections are files in its folder. Imports and relative data paths resolve against
  * the composite project root. Answers undefined for an engine that has no host of its
- * own, or whose program is not installed, and fails with a problem that names the
- * engine when its implementation cannot load.
+ * own and {@link Missing} for one whose program is not installed, and fails with a
+ * problem that names the engine when its implementation cannot load.
  */
 export const embed = (
   declaration: Declared.Engine,
-): Effect.Effect<Engine | undefined, Protocol.Problems.InternalProblem> =>
+): Effect.Effect<Engine | Missing | undefined, Protocol.Problems.InternalProblem> =>
   Effect.gen(function* () {
     const load = declaration.load;
 
@@ -118,14 +125,14 @@ export const embed = (
         const engine = await load();
 
         return engine.requires !== undefined && engine.requires.find() === undefined
-          ? undefined
+          ? { kind: declaration.kind, hint: engine.requires.hint }
           : engine;
       },
       catch: (cause) => failed(declaration, "load", cause),
     });
 
-    if (implementation === undefined) {
-      return undefined;
+    if ("hint" in implementation) {
+      return implementation;
     }
 
     const create =
