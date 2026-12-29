@@ -272,6 +272,10 @@ function diagnostic(
   };
 }
 
+/** For a cell that declares a live value with `mori.live`, as JavaScript and Lua do. */
+const liveHint =
+  "Declare a live value with slider(label, min, max, start, step), toggle(label, start) or input(label, start)";
+
 /** Compiles `parts`, in any order, over the places in `state`. */
 export async function assemble(
   parts: ReadonlyArray<Part>,
@@ -409,16 +413,14 @@ export async function assemble(
         );
       });
       const list = wrong.get(part.id) ?? [];
+      const hint =
+        foreign !== undefined
+          ? `Another cell defines ${foreign}, so this one can only read it. Change it there, or change a copy`
+          : /undeclared identifier 'mori'/i.test(found.message)
+            ? liveHint
+            : null;
 
-      list.push(
-        diagnostic(
-          found,
-          part.code,
-          foreign === undefined
-            ? null
-            : `Another cell defines ${foreign}, so this one can only read it. Change it there, or change a copy`,
-        ),
-      );
+      list.push(diagnostic(found, part.code, hint));
       wrong.set(part.id, list);
     }
     const fresh = rest.filter((part) => !proven.has(unitOf(part).version));
