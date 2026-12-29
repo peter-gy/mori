@@ -402,11 +402,15 @@ export async function assemble(
       if (part === undefined || found.severity !== "error") {
         continue;
       }
+      // A type in quotes can be const in any error about a value of another cell.
+      const isWrite = /\bconst\b|read-only/.test(
+        found.message.replaceAll(/'(?!const')[^']*'/g, ""),
+      );
       const foreign = part.cell.reads.find((name) => {
         const from = owner.get(name);
 
         return (
-          /\bconst\b|read-only/.test(found.message) &&
+          isWrite &&
           from !== undefined &&
           from !== part.id &&
           new RegExp(`\\b${name}\\b`).test(part.code.split("\n")[found.line - 1] ?? "")

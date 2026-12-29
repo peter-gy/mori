@@ -127,6 +127,10 @@ const cases = {
     "kept.push_back(4);",
     { error: [null, /Another cell defines kept/, 1] },
   ],
+  "a wrong use of another cell's variable": [
+    "2.0 * word",
+    { error: [null, /^Invalid operands .* to binary 'operator\*'$/, 1] },
+  ],
   "a bracket that is not closed": [
     "int f() { return 1;",
     { error: [null, /\{ is not closed/, 1] },
@@ -143,7 +147,7 @@ Vitest.describe.concurrent("the first ten minutes", () => {
       all.map(([, [tried]], at) => [
         `${at}.cpp`,
         file({
-          base: "vector<int> kept = {1, 2, 3};",
+          base: 'vector<int> kept = {1, 2, 3};\nstring word = "abc";',
           tried,
           after: "kept.size()",
         }),
