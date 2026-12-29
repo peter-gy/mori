@@ -610,6 +610,33 @@ describe("composite runs", () => {
     }
   }, 60_000);
 
+  it("skips the reader of a name that two cells of another engine define", async () => {
+    const opened = await setup(
+      document({
+        a: "%%lua\nlocal shared = 1",
+        b: "%%lua\nlocal other = 2",
+        reader: "%%js\nconst read = shared;",
+      }),
+      [Engines.js, Engines.lua],
+    );
+    const session = await attached(opened);
+
+    try {
+      await ran(opened, "a", "b");
+      await opened.notebook.replace("b", "%%lua\nlocal shared = 2");
+      await ran(opened, "b", "reader");
+      expect(latest(opened.stream.state, "reader").outcome).toMatchObject({
+        kind: "skipped",
+        reason: "upstream-failed",
+      });
+      expect(await stale(session)).toEqual([]);
+    } finally {
+      session.close();
+      opened.stream.close();
+      await opened.s.close();
+    }
+  });
+
   it("refuses to hand over an object with a symbol key instead of dropping its field", async () => {
     const opened = await setup(
       document({
