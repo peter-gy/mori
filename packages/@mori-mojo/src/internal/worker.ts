@@ -67,6 +67,7 @@ export interface Worker {
   readonly pid: number;
   readonly initMs: number;
   readonly artifacts: Artifacts;
+  readonly isAlive: () => boolean;
   readonly loadObject: (
     unitKey: string,
     objPath: string,
@@ -345,7 +346,7 @@ export async function spawn(
       for (const op of ops) {
         if (op.kind === "run") {
           op.resolve(
-            interrupted
+            interrupted || stopping
               ? { status: "cancelled" }
               : { status: "failed", runMs: 0, message: reason },
           );
@@ -357,7 +358,7 @@ export async function spawn(
       }
       if (activeRun !== null && !ops.includes(activeRun)) {
         activeRun.resolve(
-          interrupted
+          interrupted || stopping
             ? { status: "cancelled" }
             : { status: "failed", runMs: 0, message: reason },
         );
@@ -474,6 +475,7 @@ export async function spawn(
           pid: reply.pid,
           initMs: reply.initMs,
           artifacts,
+          isAlive: () => alive,
           loadObject: (unitKey, objPath) =>
             new Promise((resolve, reject) => {
               if (!alive) {

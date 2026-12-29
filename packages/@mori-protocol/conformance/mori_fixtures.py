@@ -126,6 +126,24 @@ PROGRAMS: dict[str, dict[str, str | None]] = {
         "binding": "rate <- mori$live(0.5, min = 0, max = 1, step = 0.1)",
         "reader": "twice <- rate * 2",
     },
+    "mojo": {
+        "value": "var price = 17",
+        "table": (
+            "@fieldwise_init\nstruct Row(Copyable, Movable):\n    var a: Int\n    var b: String\n"
+            'var rows = [Row(1, String("x")), Row(2, String("y"))]\nrows'
+        ),
+        "sparse": (
+            "@fieldwise_init\nstruct Sparse(Copyable, Movable):\n    var a: Optional[Int]\n    var b: String\n"
+            'var sparse = [Sparse(Optional(2), String("Two")), Sparse(Optional[Int](None), String("None")), Sparse(Optional(10), String("Ten"))]\nsparse'
+        ),
+        "wide": (
+            "@fieldwise_init\nstruct Wide(Copyable, Movable):\n    var n: Int\n    var text: String\n"
+            'var wide = List[Wide]()\nfor n in range(6):\n    wide.append(Wide(n, String("x") * (1 << 20)))\nwide'
+        ),
+        "long": 'var text = String("x") * 20000\ntext',
+        "binding": "var rate = mori.live(0.5, min=0.0, max=1.0, step=0.1)",
+        "reader": "var twice = rate * 2.0",
+    },
 }
 for engine in ("sql", "malloy"):
     PROGRAMS[engine]["export"] = PROGRAMS[engine]["table"]

@@ -8,6 +8,10 @@
  * @module
  */
 import type * as Engine from "@mori/core/Engine";
+import type * as Host from "./host.ts";
+
+/** The module that runs the engine on a server, which browser bundles leave out. */
+const host = "@mori/mojo/host";
 
 /** The Mojo engine. */
 export const engine: Engine.Engine = {
@@ -30,4 +34,8 @@ Uncaught \`raises\` errors keep every other cell's values. A native crash, \`exi
     },
     cells: `\`%%mojo\` cells share one compiled Mojo worker per runtime. Top-level \`var\`, \`def\`, \`struct\`, \`trait\`, \`comptime\`, and \`import\` declarations are shared across cells, and names starting with \`_\` stay private. Variables are read-only outside their defining cell, \`mori.live\` declares a runtime binding, \`mori.load\` receives JSON values and Arrow tables from other engines, and a \`List\` of structs leaves as an Arrow table.`,
   },
+  load: () =>
+    import(/* @vite-ignore */ host).then(
+      (module: typeof Host) => module.implementation,
+    ),
 };

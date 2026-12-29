@@ -14,6 +14,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import threading
@@ -92,9 +93,30 @@ def serve_files(directory):
     return f"http://127.0.0.1:{server.server_port}"
 
 
+MOJO_SERVE = """
+import * as NodePath from "node:path";
+import { Effect } from "effect";
+import { implementation } from "./src/host.ts";
+import { untilSignal } from "../../apps/@mori-cli/src/Program.ts";
+import { serveHost } from "../../apps/@mori-cli/src/Serve.ts";
+
+const root = NodePath.resolve(process.argv[1]);
+const host = implementation.host({ root });
+await Effect.runPromise(
+  untilSignal(
+    "serve",
+    Effect.gen(function* () {
+      yield* serveHost({ host, port: 0, discovery: true, name: "mori-mojo" });
+      return yield* Effect.never;
+    }),
+  ),
+);
+""".strip()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("engine", choices=("sql", "compose", "js", "cpp", "lua", "malloy", "hurl", "r"))
+    parser.add_argument("engine", choices=("sql", "compose", "js", "cpp", "lua", "malloy", "hurl", "r", "mojo"))
     engine = parser.parse_args().engine
     checkout = Path(os.environ["MARIMO_CHECKOUT"]).resolve()
     protocol = checkout / "protocols" / "host"
@@ -102,8 +124,12 @@ def main():
     with tempfile.TemporaryDirectory(prefix="mori-conformance-") as directory:
         root = Path(directory)
         env = {**os.environ, "XDG_STATE_HOME": str(root / "state")}
-        subprocess.run([*cli, "examples", str(root)], check=True, env=env)
-        target = root / engine
+        if engine == "mojo":
+            target = root / "mojo"
+            shutil.copytree(Path(__file__).resolve().parent.parent / "packages/@mori-mojo/examples", target)
+        else:
+            subprocess.run([*cli, "examples", str(root)], check=True, env=env)
+            target = root / engine
         options = {"compose": ["--python", str(checkout)], "sql": ["--allow-import"]}.get(engine, [])
         processes = []
         try:
@@ -126,7 +152,11 @@ def main():
                     "--variable", "files=" + serve_files(str(root / "files")),
                     "--secret", "js_token",
                 ]
-            processes.append(subprocess.Popen([*cli, "serve", engine, str(target), "--port", "0", *options], env=env))
+            if engine == "mojo":
+                mojo_pkg = Path(__file__).resolve().parent.parent / "packages" / "@mori-mojo"
+                processes.append(subprocess.Popen(["bun", "-e", MOJO_SERVE, str(target)], cwd=str(mojo_pkg), env=env))
+            else:
+                processes.append(subprocess.Popen([*cli, "serve", engine, str(target), "--port", "0", *options], env=env))
             record, _ = wait_for_record(root, "mori-" + engine, processes[-1])
             suite = protocol / "conformance"
             mori = Path(__file__).resolve().parent.parent / "packages" / "@mori-protocol"
@@ -134,7 +164,7 @@ def main():
                 str(Path(__file__).resolve().parent), str(mori / "conformance"), env.get("PYTHONPATH"),
             )))
             profile = ["-p", "mori_fixtures", "--mori-engine", engine]
-            if engine in ("js", "cpp", "lua", "sql", "malloy", "hurl", "r"):
+            if engine in ("js", "cpp", "lua", "sql", "malloy", "hurl", "r", "mojo"):
                 profile += ["-p", engine + "_workloads", "--require-operation", "runtime.execute"]
             return subprocess.run([
                 "uv", "run", "--locked", "--project", str(suite), "--with", "pyarrow==22.0.0",
