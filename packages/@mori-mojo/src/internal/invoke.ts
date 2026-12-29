@@ -99,6 +99,9 @@ export async function compileUnit(options: {
       "--emit",
       "object",
       "-O3",
+      // Mojo leaves out `assert` and `debug_assert` otherwise, so a false one would pass.
+      "-D",
+      "ASSERT=all",
       "--diagnostic-format",
       "json",
       ...includeArgs,

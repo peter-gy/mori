@@ -140,6 +140,7 @@ const shown = {
   "a comment after the value": ["42  # the answer\n# more", { output: "42" }],
   "a blank line after the value": ["42\n\n", { output: "42" }],
   "two statements on one line": ["var one = 1; one + 1", { output: "2" }],
+  "an assert that holds": ['assert 2 > 1, "nope"', {}],
   "only a comment": ["# nothing yet", {}],
   "a function that raises, when it does not": ["risky(1)", { output: "1" }],
   "an error that is not caught": [
@@ -294,6 +295,17 @@ const endings = {
       error: [
         null,
         /^Line 2: index 10 is out of bounds, valid range is 0 to 2\nThe program ended, so the values of all cells are gone$/,
+        null,
+      ],
+    },
+  ],
+  "a false assert": [
+    'var checked = 1\nassert checked > 2, "nope"',
+    {
+      console: "Assert Error: nope\n",
+      error: [
+        null,
+        /^Line 2: nope\nThe program ended, so the values of all cells are gone$/,
         null,
       ],
     },
