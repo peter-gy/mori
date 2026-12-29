@@ -26,6 +26,12 @@ type Maker = (name: string, value: Use, next: Next) => Made;
 
 const uses = (text: string, constant = false): Use => ({ text, constant });
 
+/**
+ * A whole number as an `int`. The minus signs reject a cell that has since become a
+ * function, whose address would differ between two programs.
+ */
+const whole = (name: string) => `static_cast<int>(-(-${name}))`;
+
 /** Definitions whose value is a constant when what they are made of is one. */
 const constants: ReadonlyArray<Maker> = [
   (name, { text, constant }) => ({
@@ -38,7 +44,7 @@ const constants: ReadonlyArray<Maker> = [
   }),
   (name, { text, constant }) => ({
     code: `static const long ${name} = ${text};`,
-    use: uses(`(int)${name}`, constant),
+    use: uses(whole(name), constant),
   }),
   (name, { text, constant }) => ({
     code: `const bool ${name} = ${text} % 2 == 0;`,
@@ -74,7 +80,7 @@ const strict: ReadonlyArray<Maker> = [
   }),
   (name, { text }) => ({
     code: `enum { ${name} = ${text} };`,
-    use: uses(`(int)${name}`, true),
+    use: uses(whole(name), true),
   }),
   (name, { text }) => ({
     code: `enum class ${name} { first = ${text}, second };`,
@@ -161,7 +167,7 @@ const others: ReadonlyArray<Maker> = [
     use: uses(`${name}->f()`),
   }),
   (name, { text }) => ({
-    code: `struct Local { int ${name}_v = ${text}; };\nLocal ${name};`,
+    code: `struct ${name}_local { int ${name}_v = ${text}; };\n${name}_local ${name};`,
     use: uses(`${name}.${name}_v`),
   }),
   (name, { text }) => ({
