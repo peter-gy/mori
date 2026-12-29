@@ -8,6 +8,7 @@ Loaded objects stay resident for the lifetime of the worker so copied static
 strings and function pointers never dangle.
 """
 
+from std.benchmark import keep
 from std.ffi import OwnedDLHandle, RTLD, c_int, external_call
 from std.memory import Pointer
 from std.sys import CompilationTarget, argv
@@ -63,6 +64,7 @@ struct SlotEntry(Copyable, Movable):
 struct WorkerState(Movable):
     var slots: List[SlotEntry]
     var inputs: List[List[Byte]]
+    var input_set: List[Bool]
     var touched: List[Int]
     var last_error: String
     var has_error: Bool
@@ -72,6 +74,7 @@ struct WorkerState(Movable):
     def __init__(out self):
         self.slots = List[SlotEntry]()
         self.inputs = List[List[Byte]]()
+        self.input_set = List[Bool]()
         self.touched = List[Int]()
         self.last_error = String("")
         self.has_error = False
@@ -85,6 +88,7 @@ struct WorkerState(Movable):
     def ensure_input(mut self, slot_id: Int):
         while len(self.inputs) <= slot_id:
             self.inputs.append(List[Byte]())
+            self.input_set.append(False)
 
     def clear_slot(mut self, slot_id: Int):
         if slot_id < 0 or slot_id >= len(self.slots):
@@ -144,13 +148,16 @@ def _cb_set_slot(
         return
     var st = _state_of(ctx_addr)
     st[].ensure_slot(slot_id)
-    st[].clear_slot(slot_id)
-    st[].slots[slot_id].occupied = True
-    st[].slots[slot_id].ptr = ptr
-    st[].slots[slot_id].dtor_addr = dtor_addr
-    st[].slots[slot_id].type_hash = type_hash
-    st[].slots[slot_id].type_name = _copy_utf8(tname_ptr, tname_len)
-    st[].slots[slot_id].preview = _copy_utf8(prev_ptr, prev_len)
+    if st[].slots[slot_id].occupied and st[].slots[slot_id].ptr == ptr:
+        st[].slots[slot_id].preview = _copy_utf8(prev_ptr, prev_len)
+    else:
+        st[].clear_slot(slot_id)
+        st[].slots[slot_id].occupied = True
+        st[].slots[slot_id].ptr = ptr
+        st[].slots[slot_id].dtor_addr = dtor_addr
+        st[].slots[slot_id].type_hash = type_hash
+        st[].slots[slot_id].type_name = _copy_utf8(tname_ptr, tname_len)
+        st[].slots[slot_id].preview = _copy_utf8(prev_ptr, prev_len)
     var seen = False
     for i in range(len(st[].touched)):
         if st[].touched[i] == slot_id:
@@ -204,8 +211,8 @@ def _cb_get_input_ptr(ctx_addr: Int, slot_id: Int) abi(.c) -> Int:
 
 def _cb_get_input_len(ctx_addr: Int, slot_id: Int) abi(.c) -> Int:
     var st = _state_of(ctx_addr)
-    if slot_id < 0 or slot_id >= len(st[].inputs):
-        return 0
+    if slot_id < 0 or slot_id >= len(st[].inputs) or not st[].input_set[slot_id]:
+        return -1
     return len(st[].inputs[slot_id])
 
 
@@ -332,7 +339,7 @@ def _emit_mark(ref mark: String, tag: String):
     var line = mark + tag + String("\n")
     _ = _write_span(FD_STDOUT, line.as_bytes())
     _ = _write_span(FD_STDERR, line.as_bytes())
-    _ = line
+    keep(line)
 
 
 def main() raises:
@@ -460,7 +467,7 @@ def main() raises:
                     Pointer(to=membuf),
                     Pointer(to=em),
                 )
-                _ = path_c
+                keep(path_c)
                 if rc != 0:
                     ok = False
                     err_str = String("Failed to read object file: ") + obj_path
@@ -500,6 +507,7 @@ def main() raises:
             state.inputs[slot_id].reserve(dlen)
             for i in range(dlen):
                 state.inputs[slot_id].append(body[pos + i])
+            state.input_set[slot_id] = True
             var out = List[Byte](capacity=1)
             out.append(Byte(1))
             _send_frame(OP_SET_INPUT, out)
@@ -519,7 +527,7 @@ def main() raises:
             var lookup_err = lookup_sym(
                 jit, Pointer(to=fn_addr), sym_c.as_bytes().unsafe_ptr()
             )
-            _ = sym_c
+            keep(sym_c)
             var status: Byte = 0
             var run_ms: Float64 = 0.0
             if lookup_err != 0:
@@ -536,6 +544,10 @@ def main() raises:
                 run_ms = Float64(perf_counter_ns() - tc0) / 1e6
                 if rc != 0 or state.has_error:
                     status = 1
+                    # Roll back any early-stored slots written by a cell that subsequently failed.
+                    for i in range(len(state.touched)):
+                        state.clear_slot(state.touched[i])
+                    state.touched.clear()
             _emit_mark(mark, String("end:") + String(req_id))
             var out = List[Byte](capacity=128)
             out.append(status)
