@@ -33,6 +33,8 @@ export interface Statement {
   readonly name: string | null;
   readonly names: ReadonlyArray<string>;
   readonly startLine: number;
+  /** Where `code` begins in its first line, which is past 0 after a `;`. */
+  readonly startCol: number;
   readonly endLine: number;
   readonly code: string;
   readonly reads: ReadonlyArray<string>;
@@ -55,6 +57,10 @@ export interface Cell extends Cells.Cell {
   readonly form: Graph.Form | null;
   readonly lives: ReadonlyArray<Graph.Declared>;
 }
+
+/** The type that a `mori.load[T](...)` cell names, or undefined when its value decides. */
+export const loadTypeOf = ({ statements }: Cell): string | undefined =>
+  statements.find(({ kind }) => kind === "load")?.loadType;
 
 interface Token {
   readonly kind: "ident" | "num" | "str" | "op" | "nl" | "indent" | "dedent";
@@ -104,6 +110,16 @@ export function isName(name: string): boolean {
 const rangeOf = (t: Token): Graph.Range => ({
   start: { line: t.line, character: t.col },
   end: { line: t.endLine, character: t.endCol },
+});
+
+/** An error in a call of `mori.live` or `mori.load`, which the compiler does not know. */
+const misuse = (message: string, first: Token, last: Token): Graph.Diagnostic => ({
+  source: "mojo",
+  kind: "invalid-call",
+  severity: "error",
+  message,
+  range: { start: rangeOf(first).start, end: rangeOf(last).end },
+  related: [],
 });
 
 const syntaxError = (line: number, col: number, message: string): Graph.Diagnostic => ({
@@ -902,12 +918,18 @@ function liveControl(
     min > max ||
     (cont !== undefined && typeof cont !== "boolean")
   ) {
-    return "A numeric live value needs min, max, and step with min <= max and step > 0";
+    return "A numeric live value needs min=, max=, and step= with min ≤ max and step > 0";
   }
   return cont === true
     ? { kind: "number", min, max, step, continuous: true }
     : { kind: "number", min, max, step };
 }
+
+const wrong = (problem: string) => ({ kind: "wrong", problem }) as const;
+
+/** What to say of a call that a cell can only bind to a name of its own. */
+const whole = (method: string) =>
+  `mori.${method} has to be all that a var is set to, as in var x = mori.${method}(...)`;
 
 function parseMoriCall(
   code: string,
@@ -924,6 +946,7 @@ function parseMoriCall(
       readonly loadType: string | undefined;
     }
   | { readonly kind: "live"; readonly live: Graph.Live }
+  | { readonly kind: "wrong"; readonly problem: string }
   | null {
   const method =
     tokens[rhsStart]?.text === "mori" && tokens[rhsStart + 1]?.text === "."
@@ -945,7 +968,7 @@ function parseMoriCall(
     pos = closeBr + 1;
   }
   if (tokens[pos]?.text !== "(" || findClose(tokens, pos, rhsEnd) !== rhsEnd - 1) {
-    return null;
+    return wrong(whole(method));
   }
   const args = commas(tokens, pos + 1, rhsEnd - 1).map((seg) =>
     tokens[seg.start]?.kind === "ident" && tokens[seg.start + 1]?.text === "="
@@ -964,47 +987,49 @@ function parseMoriCall(
       }
       return { kind: "load", handle, loadType };
     }
-    return null;
+    return wrong('mori.load takes one name in quotes, as in mori.load("rows")');
   }
-  const bad = (problem: string) =>
-    ({ kind: "live", live: { kind: "live", name, problem } }) as const;
   const [first, ...rest] = args;
   const value =
     first && first.key === null
       ? parseLiteral(tokens, first.start, first.end)
       : undefined;
   if (value === undefined || value === null) {
-    return bad("mori.live takes a literal value as its first argument");
+    return wrong("mori.live takes a literal value as its first argument");
   }
   const opts = new Map<string, Schema.Json>();
   for (const arg of rest) {
     const decoded = parseLiteral(tokens, arg.start, arg.end);
     if (arg.key === null || decoded === undefined) {
-      return bad("The control of mori.live must use literal named arguments");
+      return wrong(
+        "What follows the value of mori.live has to be named and literal, as in min=0.5",
+      );
     }
     opts.set(arg.key, decoded);
   }
   const labelRaw = opts.get("label");
   if (labelRaw !== undefined && typeof labelRaw !== "string") {
-    return bad("The label of mori.live must be a string literal");
+    return wrong("The label of mori.live must be a string literal");
   }
   const label = typeof labelRaw === "string" && labelRaw !== "" ? labelRaw : undefined;
   opts.delete("label");
   const control = liveControl(value, opts);
   if (typeof control === "string") {
-    return bad(control);
+    return wrong(control);
   }
-  return {
-    kind: "live",
-    live: Bindings.accepts(control, value)
-      ? { kind: "live", name, ...(label && { label }), value, control, problem: null }
-      : {
+  return Bindings.accepts(control, value)
+    ? {
+        kind: "live",
+        live: {
           kind: "live",
           name,
           ...(label && { label }),
-          problem: `${JSON.stringify(value)} is outside the control of ${name}`,
+          value,
+          control,
+          problem: null,
         },
-  };
+      }
+    : wrong(`${JSON.stringify(value)} is outside the control of ${name}`);
 }
 
 /** Reads one Mojo cell into top-level statements, defs, reads, live values, and forms. */
@@ -1022,6 +1047,9 @@ export function read(code: string): Cell {
   const stmtReadsList: Array<Set<string>> = [];
   const liveByStmt: Array<Graph.Live | null> = [];
   const loadForms: Array<Extract<Graph.Form, { kind: "load" }>> = [];
+  /** The tokens at which a call of `mori` begins that was read, well formed or not. */
+  const readCalls = new Set<number>();
+  const misuses: Array<Graph.Diagnostic> = [];
   const movedVars = new Set<string>();
   let hasWildcardImport = false;
 
@@ -1217,7 +1245,16 @@ export function read(code: string): Cell {
         !isRef && names.length === 1 && name && eqPos >= 0
           ? parseMoriCall(code, tokens, name, eqPos + 1, le, stmtReads, [readScope])
           : null;
-      if (special) {
+      if (special !== null) {
+        readCalls.add(eqPos + 1);
+      }
+      if (special?.kind === "wrong") {
+        const [from, to] = [tokens[eqPos + 1], tokens[le - 1]];
+        if (from && to) {
+          misuses.push(misuse(special.problem, from, to));
+        }
+      }
+      if (special && special.kind !== "wrong") {
         if (colonPos >= 0) {
           collectReads(tokens, colonPos + 1, eqPos, [readScope], stmtReads);
         }
@@ -1278,6 +1315,7 @@ export function read(code: string): Cell {
       name,
       names,
       startLine,
+      startCol: afterSemi || endedAtSemi ? startTok.col : 0,
       endLine,
       code:
         afterSemi || endedAtSemi
@@ -1291,6 +1329,20 @@ export function read(code: string): Cell {
     afterSemi = endedAtSemi;
     i = endedAtSemi ? stmtEnd + 1 : stmtEnd;
   }
+
+  tokens.forEach((token, at) => {
+    const method = tokens[at + 2];
+    if (
+      token.kind === "ident" &&
+      token.text === "mori" &&
+      tokens[at - 1]?.text !== "." &&
+      tokens[at + 1]?.text === "." &&
+      (method?.text === "live" || method?.text === "load") &&
+      !readCalls.has(at)
+    ) {
+      misuses.push(misuse(whole(method.text), token, method));
+    }
+  });
 
   const allReads = new Set<string>();
   stmtReadsList.forEach((set, idx) => {
@@ -1329,7 +1381,7 @@ export function read(code: string): Cell {
     sites,
     statements,
     hasWildcardImport,
-    error,
+    error: error ?? misuses[0] ?? null,
     form,
     lives,
   };

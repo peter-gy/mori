@@ -62,13 +62,14 @@ interface BuildTask {
   readonly promise: Promise<Assembly>;
 }
 
-const cancelledAssembly = (): Assembly => ({
+/** What a build that was stopped answers. */
+export const cancelled: Assembly = {
   status: "cancelled",
   build: null,
   errors: new Map(),
   skipped: new Set(),
   discoveredReads: new Map(),
-});
+};
 
 /** Locates the first non-member occurrence of identifier `name` in `code` for diagnostic ranges. */
 function findIdentifierRange(code: string, name: string): Graph.Range | null {
@@ -109,6 +110,8 @@ export class DocumentCompiler {
 
   /** Declaration hashes as of the last committed `plan`, so multi-edit `refine` exports every dirty cell. */
   private readonly plannedHashes = new Map<string, string>();
+  /** Declaration hashes of cells that compiled with their exports, which have nothing left to report. */
+  private readonly checkedHashes = new Set<string>();
   private docGen = 0;
   private lastAssembly: {
     readonly gen: number;
@@ -117,7 +120,7 @@ export class DocumentCompiler {
     readonly assembly: Assembly;
   } | null = null;
   private inFlight: BuildTask | null = null;
-  /** Latest `refine` task; only a newer `refine` or `close()` may cancel it. */
+  /** Latest `refine` task, which only `close()` cancels. */
   private inFlightRefine: BuildTask | null = null;
   /** Every live compilation (including replaced pinned builds and scratch builds), awaited on `close()`. */
   private readonly activeBuilds = new Set<BuildTask>();
@@ -134,6 +137,25 @@ export class DocumentCompiler {
   /** Stable slot registry shared between `Compiler` and `Session`. */
   slots(): Map<string, number> {
     return this.slotRegistry;
+  }
+
+  /** Returns or allocates the stable integer slot id for `name`. */
+  slotOf(name: string): number {
+    const existing = this.slotRegistry.get(name);
+
+    if (existing !== undefined) {
+      return existing;
+    }
+    let next = 0;
+
+    for (const s of this.slotRegistry.values()) {
+      if (s >= next) {
+        next = s + 1;
+      }
+    }
+    this.slotRegistry.set(name, next);
+
+    return next;
   }
 
   private documentFingerprint(
@@ -187,14 +209,30 @@ export class DocumentCompiler {
     return dirty.size === 0 ? new Set(ordered.map((p) => p.id)) : dirty;
   }
 
+  /** Whether `assembly` of `parts` holds every error that compiling all of them would find. */
+  private reportsOn(
+    parts: ReadonlyArray<Codegen.Part>,
+    { build, errors, skipped }: Assembly,
+  ): boolean {
+    return parts.every(
+      ({ id }) =>
+        errors.has(id) ||
+        skipped.has(id) ||
+        (build !== null &&
+          (build.unit.cellSymbols.has(id) ||
+            this.checkedHashes.has(build.unit.declHashes.get(id) ?? ""))),
+    );
+  }
+
   /**
    * Compiles the document during `Opened.refine` or `Session.refine`.
    *
-   * Cancels any older unpinned `refine` compile immediately when a newer edit arrives.
+   * It never cancels another `refine`, since the analysis of an edit and the run of the
+   * revision before it can both be waiting for one.
    */
   refine(parts: ReadonlyArray<Codegen.Part>): Promise<Assembly> {
     if (this.closed) {
-      return Promise.resolve(cancelledAssembly());
+      return Promise.resolve(cancelled);
     }
     const ws = Workspace.fingerprintWorkspace(this.workspace, parts);
     const exportCells = this.dirtyExports(parts, ws);
@@ -203,7 +241,9 @@ export class DocumentCompiler {
 
     if (
       this.lastAssembly !== null &&
-      this.lastAssembly.fingerprint === fingerprint &&
+      (this.lastAssembly.fingerprint === fingerprint ||
+        (this.lastAssembly.docHash === docHash &&
+          this.reportsOn(parts, this.lastAssembly.assembly))) &&
       (this.lastAssembly.assembly.build === null ||
         this.cache.get(this.lastAssembly.assembly.build.unit.unitKey) !== undefined)
     ) {
@@ -217,10 +257,6 @@ export class DocumentCompiler {
     }
     if (this.inFlight !== null && this.inFlight.fingerprint === fingerprint) {
       return this.inFlight.promise;
-    }
-    // Only a newer `refine` cancels an older unpinned `refine`.
-    if (this.inFlightRefine !== null && this.inFlightRefine.pinnedCount === 0) {
-      this.inFlightRefine.controller.abort();
     }
 
     return this.startBuild(parts, ws, exportCells, docHash, fingerprint, false);
@@ -238,7 +274,7 @@ export class DocumentCompiler {
     signal?: AbortSignal,
   ): Promise<Assembly> {
     if (this.closed || signal?.aborted) {
-      return Promise.resolve(cancelledAssembly());
+      return Promise.resolve(cancelled);
     }
     const ws = Workspace.fingerprintWorkspace(this.workspace, parts);
     const targetSet = new Set(targetIds);
@@ -311,7 +347,7 @@ export class DocumentCompiler {
     signal?: AbortSignal,
   ): Promise<Assembly> {
     if (this.closed || signal?.aborted) {
-      return Promise.resolve(cancelledAssembly());
+      return Promise.resolve(cancelled);
     }
     const combined = [...liveParts, scratchPart];
     const ws = Workspace.fingerprintWorkspace(this.workspace, combined);
@@ -371,7 +407,7 @@ export class DocumentCompiler {
 
       release(false);
 
-      return callerAborted ? cancelledAssembly() : assembly;
+      return callerAborted ? cancelled : assembly;
     });
   }
 
@@ -396,6 +432,9 @@ export class DocumentCompiler {
           gen === this.docGen
         ) {
           this.lastAssembly = { gen, docHash, fingerprint, assembly };
+          for (const id of assembly.build?.unit.cellSymbols.keys() ?? []) {
+            this.checkedHashes.add(assembly.build?.unit.declHashes.get(id) ?? "");
+          }
         }
 
         return assembly;
@@ -440,7 +479,7 @@ export class DocumentCompiler {
     const artifacts = await Worker.prepareArtifacts(this.toolchain);
 
     if (signal?.aborted || this.closed) {
-      return cancelledAssembly();
+      return cancelled;
     }
 
     const errors = new Map<string, Array<Graph.Diagnostic>>();
@@ -496,6 +535,11 @@ export class DocumentCompiler {
     for (const part of parts) {
       if (part.cell.error !== null) {
         errors.set(part.id, [part.cell.error]);
+        continue;
+      }
+      // An import whose value has not arrived has no type yet, so its readers wait with it.
+      if (part.cell.form?.kind === "load") {
+        skipped.add(part.id);
         continue;
       }
       const topRef = part.cell.statements.find((s) => s.kind === "ref");
@@ -554,6 +598,31 @@ export class DocumentCompiler {
       active.push(part);
     }
 
+    // The document refuses a cycle and what reads from it, so neither needs to compile.
+    const ordered = new Set<string>();
+
+    for (let size = -1; size < ordered.size;) {
+      size = ordered.size;
+      for (const { id, cell } of parts) {
+        if (
+          cell.reads.every((name) => {
+            const from = owner.get(name);
+
+            return from === undefined || from === id || ordered.has(from);
+          })
+        ) {
+          ordered.add(id);
+        }
+      }
+    }
+    active = active.filter(({ id }) => {
+      if (!ordered.has(id)) {
+        skipped.add(id);
+      }
+
+      return ordered.has(id);
+    });
+
     const activeExports = new Set(exportCells);
     // Strictly terminating loop: each non-terminal round either removes at least one cell
     // from `active` or adds a new pair to `extraNeeds`.
@@ -561,7 +630,7 @@ export class DocumentCompiler {
 
     for (let pass = 0; pass < maxPasses; pass++) {
       if (signal?.aborted || this.closed) {
-        return cancelledAssembly();
+        return cancelled;
       }
       // Drop cells whose upstream owner failed or was skipped.
       let pruned = true;
@@ -632,7 +701,7 @@ export class DocumentCompiler {
       });
 
       if (outcome.aborted || this.closed) {
-        return cancelledAssembly();
+        return cancelled;
       }
       if (outcome.timedOut) {
         const msg = `Mojo compilation timed out after ${String(Math.round(this.timeoutMs / 1000))}s (check for an infinite comptime loop)`;
@@ -831,7 +900,14 @@ export function readings(
   const out = new Map<string, Reader.Cell>();
 
   for (const { id, cell } of parts) {
-    const cellErrors = assembly.errors.get(id);
+    // The compiler saw generated code in place of an import, so its places mean nothing there.
+    const cellErrors = assembly.errors
+      .get(id)
+      ?.map((found) =>
+        cell.form?.kind === "load"
+          ? { ...found, range: cell.sites.get(cell.form.name) ?? null }
+          : found,
+      );
     const extra = assembly.discoveredReads.get(id);
     const mergedReads =
       extra === undefined ? cell.reads : [...new Set([...cell.reads, ...extra])];

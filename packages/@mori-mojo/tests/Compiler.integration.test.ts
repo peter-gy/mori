@@ -843,7 +843,81 @@ def twice_copy[T: Copyable](x: T) -> T:
     }
   });
 
-  it("cancels an older refine only on a newer refine, never from a concurrent plan on another cell", async () => {
+  it("points an error at the name in the code, and lists warnings after it", async () => {
+    const compiler = new Compiler.DocumentCompiler(toolchain!);
+    // Two cells hold a `_twice`, so the program renames both.
+    const twice = "def _twice(x: Int) -> Int:\n    return x * 2\n";
+    const codes = {
+      first: "nowhere()",
+      text: 'var accents = "é🔥"; var bad = nowhere + 1',
+      other: `${twice}var four = _twice(2)`,
+      short: "var k = 3; def g() -> Int: return k * nowhere",
+      renamed: `${twice}var six = _twice(3) + nowhere`,
+      warned: "var count = 1\nvar moved = count^\nnowhere",
+    };
+    const parts = Object.entries(codes).map(([id, code]) => part(id, code));
+
+    try {
+      const readings = Compiler.readings(parts, await compiler.refine(parts));
+
+      for (const id of ["first", "text", "short", "renamed", "warned"] as const) {
+        const { error, findings } = readings.get(id)!;
+        const { start, end } = error!.range!;
+        const line = codes[id].split("\n")[start.line];
+
+        expect(error?.severity, id).toBe("error");
+        expect(line.slice(start.character, end.character), id).toBe("nowhere");
+        expect(findings?.map(({ severity }) => severity) ?? [], id).toEqual(
+          id === "warned" ? ["warning"] : [],
+        );
+      }
+    } finally {
+      await compiler.close();
+    }
+  });
+
+  it("compiles a checked document no further, though one of its cells is broken", async () => {
+    const compiler = new Compiler.DocumentCompiler(toolchain!);
+    const parts = [
+      part("rate", "var rate = 2.0"),
+      part("reader", "rate * 2"),
+      part("broken", "var bad = nowhere"),
+    ];
+
+    try {
+      await compiler.refine(parts);
+      await compiler.plan(parts, ["rate", "reader"]);
+      // A run reads the document again before it plans, as each step of a slider does.
+      const read = await compiler.refine(parts);
+      const planned = await compiler.plan(parts, ["reader"]);
+
+      expect(read.errors.get("broken")?.[0]?.message).toContain("nowhere");
+      expect(planned.build).toMatchObject({ fromCache: true });
+    } finally {
+      await compiler.close();
+    }
+  });
+
+  it("leaves a cycle and its readers to the document, and compiles the other cells", async () => {
+    const compiler = new Compiler.DocumentCompiler(toolchain!);
+
+    try {
+      const { errors, skipped, build } = await compiler.refine([
+        part("a", "var a = b + 1"),
+        part("b", "var b = a + 1"),
+        part("reader", "a * 2"),
+        part("apart", "var apart = 7"),
+      ]);
+
+      expect(errors.size).toBe(0);
+      expect([...skipped]).toEqual(["a", "b", "reader"]);
+      expect([...(build?.unit.cellSymbols.keys() ?? [])]).toEqual(["apart"]);
+    } finally {
+      await compiler.close();
+    }
+  });
+
+  it("never cancels a refine for a concurrent plan or for the refine of another revision", async () => {
     const tc = toolchain!;
     const compiler = new Compiler.DocumentCompiler(tc);
 
@@ -863,14 +937,13 @@ def twice_copy[T: Copyable](x: T) -> T:
       expect(planAsm.status).toBe("ready");
       expect(planAsm.build?.unit.cellSymbols.has("a")).toBe(true);
 
-      // A newer refine cancels the older unpinned refine and returns explicit cancelled status.
-      const f1 = compiler.refine([part("a", "var a = 10")]);
-      const f2 = compiler.refine([part("a", "var a = 11")]);
+      // The run of one revision and the analysis of the next can overlap.
+      const f1 = compiler.refine([part("a", "var a = nope1")]);
+      const f2 = compiler.refine([part("a", "var a = nope2")]);
       const [r1, r2] = await Promise.all([f1, f2]);
 
-      expect(r1.status).toBe("cancelled");
-      expect(Compiler.readings([part("a", "var a = 10")], r1).size).toBe(0);
-      expect(r2.status).toBe("ready");
+      expect(r1.errors.get("a")?.[0]?.message).toContain("nope1");
+      expect(r2.errors.get("a")?.[0]?.message).toContain("nope2");
     } finally {
       await compiler.close();
     }

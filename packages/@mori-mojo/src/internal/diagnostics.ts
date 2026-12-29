@@ -9,6 +9,7 @@ import type * as Graph from "@mori/core/Graph";
 import * as Protocol from "@mori/core/Protocol";
 import { Schema } from "effect";
 import type * as Codegen from "../Codegen.ts";
+import * as Mangle from "./mangle.ts";
 
 const RawLocationSchema = Schema.Struct({
   line: Schema.optional(Schema.Number),
@@ -47,20 +48,6 @@ export interface ParsedDiagnostic {
 
 const BORROWED_VIEW_REASON =
   "across cells because it holds a borrowed view or pointer. Copy it to an owning value (such as List(...) or String(...)) instead.";
-
-function unmangle(message: string): string {
-  return message
-    .replaceAll(/\b__mori_[pm]_\d+_/g, "")
-    .replaceAll(/\b__mori_v_/g, "")
-    .replaceAll(/\b__mori_u_[0-9a-f]+\./g, "");
-}
-
-/** Converts a 1-based UTF-8 byte column into a 0-based UTF-16 character index. */
-function utf16Column(lineText: string, byteColumn: number): number {
-  const bytes = Buffer.from(lineText).subarray(0, Math.max(0, byteColumn - 1));
-
-  return bytes.toString("utf8").length;
-}
 
 function isBoilerplateNote(message: string): boolean {
   const lower = message.toLowerCase();
@@ -123,7 +110,10 @@ export function parseDiagnostics(
       kind === "warning" ? "warning" : kind === "note" ? "note" : "error";
     const d = parsed.diagnostic;
     const rawLine = d?.location?.line ?? 0;
-    const rawCol = d?.location?.column ?? 0;
+    const text = d?.text ?? "";
+    // The compiler counts bytes, and generated names are longer than the ones people wrote.
+    const before = Buffer.from(text).subarray(0, d?.location?.column ?? 0);
+    const rawCol = Mangle.unmangle(before.toString()).length;
     const isOurFile = d?.file === undefined || d.file === srcPath;
     const origin = isOurFile ? unit.lineMap.get(rawLine) : undefined;
 
@@ -131,7 +121,7 @@ export function parseDiagnostics(
       severity,
       message,
       file: d?.file,
-      text: d?.text ?? "",
+      text,
       rawLine,
       rawCol,
       origin,
@@ -181,7 +171,7 @@ export function parseDiagnostics(
         cellId: slot?.cellId ?? head.origin?.cellId ?? null,
         severity: "error",
         line: head.origin?.cellLine ?? 0,
-        col: 1,
+        col: 0,
         message: borrowedNote.message.replace(/^constraint failed:\s*/i, ""),
         siteOverride: borrowedVar,
         notes: [],
@@ -205,7 +195,7 @@ export function parseDiagnostics(
         cellId: slot?.cellId ?? head.origin?.cellId ?? null,
         severity: "error",
         line: head.origin?.cellLine ?? 0,
-        col: 1,
+        col: 0,
         message: `Cannot store '${storeVar}' ${BORROWED_VIEW_REASON}`,
         siteOverride: storeVar,
         notes: [],
@@ -231,8 +221,8 @@ export function parseDiagnostics(
         severity: "error",
         line: frame.origin ? frame.origin.cellLine : Math.max(0, frame.rawLine - 1),
         col: frame.origin
-          ? Math.max(1, frame.rawCol - frame.origin.indentCols)
-          : Math.max(1, frame.rawCol),
+          ? Math.max(0, frame.rawCol - frame.origin.indentCols)
+          : frame.rawCol,
         message: isReturn
           ? "Cannot return a borrowed view or iterator of a cell variable from a function. Copy it to an owning value (such as String(...) or List(...)) instead."
           : "Cannot keep a borrowed view or iterator of a cell variable across cells. Copy it to an owning value (such as String(...) or List(...)) instead.",
@@ -287,12 +277,12 @@ export function parseDiagnostics(
       }
     }
 
-    const cleanedMessage = unmangle(message);
+    const cleanedMessage = Mangle.unmangle(message);
     const attachedNotes = notes
       .filter((n) => !isBoilerplateNote(n.message) && n.message !== message)
       .flatMap((n) =>
         n.origin !== undefined
-          ? [{ cellId: n.origin.cellId, message: unmangle(n.message) }]
+          ? [{ cellId: n.origin.cellId, message: Mangle.unmangle(n.message) }]
           : [],
       );
 
@@ -300,9 +290,7 @@ export function parseDiagnostics(
       cellId: bestOrigin?.cellId ?? null,
       severity: head.severity,
       line: bestOrigin ? bestOrigin.cellLine : Math.max(0, head.rawLine - 1),
-      col: bestOrigin
-        ? Math.max(1, bestCol - bestOrigin.indentCols)
-        : Math.max(1, head.rawCol),
+      col: bestOrigin ? Math.max(0, bestCol - bestOrigin.indentCols) : head.rawCol,
       message: cleanedMessage,
       notes: attachedNotes,
     });
@@ -311,7 +299,10 @@ export function parseDiagnostics(
   return results;
 }
 
-/** Converts parsed compiler diagnostics into deduplicated per-cell `Graph.Diagnostic` lists. */
+/**
+ * Converts parsed compiler diagnostics into deduplicated per-cell `Graph.Diagnostic` lists,
+ * whose errors come before their warnings.
+ */
 export function toGraphDiagnostics(
   parsed: ReadonlyArray<ParsedDiagnostic>,
   partsById: ReadonlyMap<string, Codegen.Part>,
@@ -334,7 +325,7 @@ export function toGraphDiagnostics(
       const sourceLine = part?.code.split("\n")[item.line];
 
       if (sourceLine !== undefined) {
-        const startChar = utf16Column(sourceLine, item.col);
+        const startChar = item.col;
         const token = /^(?:\w+|[^\w\s]+)/.exec(sourceLine.slice(startChar))?.[0];
 
         range = {
@@ -373,6 +364,11 @@ export function toGraphDiagnostics(
 
     list.push(diag);
     byCell.set(item.cellId, list);
+  }
+  for (const list of byCell.values()) {
+    list.sort(
+      (a, b) => Number(b.severity === "error") - Number(a.severity === "error"),
+    );
   }
 
   return byCell;

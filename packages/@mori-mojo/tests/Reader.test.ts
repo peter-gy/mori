@@ -339,7 +339,7 @@ describe("Mojo Reader.read", () => {
     expect(wild.statements[0]?.kind).toBe("import");
   });
 
-  it("parses mori.live controls, multi-statement live reads, and validation errors", () => {
+  it("parses mori.live controls and multi-statement live reads", () => {
     const num = Reader.read(
       'var rate = mori.live(0.5, min=0.2, max=1.0, step=0.05, label="Rate", continuous=True)',
     );
@@ -372,24 +372,6 @@ describe("Mojo Reader.read", () => {
       problem: null,
     });
 
-    const oob = Reader.read("var bad = mori.live(5.0, min=0.0, max=1.0, step=0.1)");
-    expect(oob.form).toMatchObject({ kind: "live", name: "bad" });
-    if (oob.form?.kind === "live") {
-      expect(oob.form.problem).toContain("outside the control of bad");
-    }
-
-    const badOpts = Reader.read("var x = mori.live(1, min=0, max=2, step=1, nope=3)");
-    if (badOpts.form?.kind === "live") {
-      expect(badOpts.form.problem).toContain("Unknown mori.live option 'nope'");
-    }
-
-    const nonNumBounds = Reader.read('var s = mori.live("a", min=0)');
-    if (nonNumBounds.form?.kind === "live") {
-      expect(nonNumBounds.form.problem).toContain(
-        "Only a numeric live value takes bounds",
-      );
-    }
-
     const multi = Reader.read(
       "var rate = mori.live(0.5, min=0.0, max=1.0, step=0.1)\nvar unused = mori.live(True)\nvar doubled = rate * 2.0",
     );
@@ -399,6 +381,35 @@ describe("Mojo Reader.read", () => {
       { name: "rate", read: true },
       { name: "unused", read: false },
     ]);
+  });
+
+  it("explains a call of mori.live or mori.load that it cannot take, at the call", () => {
+    const needs =
+      "A numeric live value needs min=, max=, and step= with min ≤ max and step > 0";
+
+    for (const [call, message] of [
+      ["mori.live(2.0)", needs],
+      ["mori.live(2.0, min=0.0, max=9.0)", needs],
+      ["mori.live(2.0, min=9.0, max=0.0, step=0.5)", needs],
+      ["mori.live(2.0, min=0.0, max=9.0, step=0)", needs],
+      ["mori.live(2.0, min=low, max=9.0, step=1.0)", "has to be named and literal"],
+      ["mori.live(1, min=0, max=2, step=1, nope=3)", "Unknown mori.live option 'nope'"],
+      ["mori.live(5.0, min=0.0, max=1.0, step=0.1)", "5 is outside the control of x"],
+      ['mori.live("a", min=0)', "Only a numeric live value takes bounds"],
+      ["mori.live(low)", "takes a literal value"],
+      ["mori.live(True) or False", "mori.live has to be all that a var is set to"],
+      ["mori.load()", "mori.load takes one name in quotes"],
+      ["mori.load(rows)", "mori.load takes one name in quotes"],
+      ['len(mori.load("rows"))', "mori.load has to be all that a var is set to"],
+    ] as const) {
+      const lead = "var one = 1\nvar x = ";
+      const { error, form } = Reader.read(lead + call);
+      const at = call.indexOf("mori") + "var x = ".length;
+
+      expect(error?.message, call).toContain(message);
+      expect(error?.range?.start, call).toEqual({ line: 1, character: at });
+      expect(form, call).toBeNull();
+    }
   });
 
   it("parses mori.load with optional handle and explicit generic type reads", () => {

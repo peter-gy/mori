@@ -14,9 +14,14 @@ import { Effect, Schema } from "effect";
 /** Lowest Mojo release supported by `@mori/mojo`. */
 export const minimumVersion = "1.3.0";
 
-/** Shown when Mojo or the system C compiler required by `mojo build` is missing. */
+/** Shown when Mojo is missing. */
 export const installHint =
-  "Install Mojo 1.3.0 or newer (for example `uv pip install mojo` or `pixi run -e mojo ...`) and ensure `mojo` and a system C compiler (`cc`) are on PATH.";
+  "Install Mojo 1.3.0 or newer (for example with `uv pip install mojo`) and ensure `mojo` and a system C compiler (`cc`) are on PATH.";
+
+const ccHint =
+  process.platform === "darwin"
+    ? "Install Xcode Command Line Tools (`xcode-select --install`) so `cc` is on PATH."
+    : "Install `gcc` or `clang` so `cc` is on PATH.";
 
 /** Resolved paths, version, and cache directory of one installed Mojo toolchain. */
 export interface Toolchain {
@@ -80,11 +85,18 @@ export function find(env: NodeJS.ProcessEnv = process.env): string | undefined {
   return mojo && findCc(env) ? mojo : undefined;
 }
 
-/** Requirement declaration for `Cells.Spec.requires`. */
+/** Whether only the C compiler is missing. */
+const lacksCc = () => findLauncher(process.env) !== undefined && !findCc(process.env);
+
+/** Requirement declaration for `Cells.Spec.requires`, which names the program that is missing. */
 export const requirement: Engine.Requirement = {
-  program: "mojo",
+  get program() {
+    return lacksCc() ? "cc" : "mojo";
+  },
   find: () => find(),
-  hint: installHint,
+  get hint() {
+    return lacksCc() ? ccHint : installHint;
+  },
 };
 
 /** Builds the environment for invoking `mojo` and running the Mojo worker. */
@@ -147,12 +159,8 @@ export const resolve = Effect.fn("MojoToolchain.resolve")(function* (
     });
   }
   if (!findCc(env)) {
-    const ccHelp =
-      process.platform === "darwin"
-        ? "Install Xcode Command Line Tools (`xcode-select --install`) so `cc` is on PATH."
-        : "Install `gcc` or `clang` so `cc` is on PATH.";
     return yield* new ToolchainError({
-      message: `Found Mojo at ${launcher}, but no C compiler (\`cc\`) was found on PATH for linking. ${ccHelp}`,
+      message: `Found Mojo at ${launcher}, but no C compiler (\`cc\`) was found on PATH for linking. ${ccHint}`,
     });
   }
 

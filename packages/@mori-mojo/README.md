@@ -38,6 +38,34 @@ The `default` and `check` environments omit Mojo so checks and hosts that target
 - Multi-line string interiors are recorded in each statement's `rawLines` set so code generation leaves string contents unindented.
 - Single-statement `var x = mori.live(...)` and `var rows = mori.load(...)` cells populate `form`, and `mori.live(...)` calls alongside other statements populate `lives` with whether later statements in the same cell read that binding.
 - `from ... import *` sets `hasWildcardImport` so the host can link unresolved reads.
+- A `mori.live` or `mori.load` call with arguments it cannot take produces an `invalid-call` diagnostic on `cell.error`, placed on the call.
 - Unclosed strings, backticks, or brackets produce a `syntax-error` diagnostic on `cell.error` while recovering column-0 declarations that follow.
 
 `Reader.describe` returns `mori.syntax` metadata with language `mojo` and extracts top-level scalar literal `var` assignments as editable source parameters.
+
+## Values
+
+`var rows = mori.load("<handle>")` declares `rows` with a type that holds the staged value, and the cells that read it compile against that type. A list of records becomes a `List` of structs with one field per key:
+
+| Value            | Mojo type                                                  |
+| ---------------- | ---------------------------------------------------------- |
+| number           | `Float64`                                                  |
+| text, `true`     | `String`, `Bool`                                           |
+| `null` or no key | `Optional[T]` for the values that share its place          |
+| list             | `List[T]`                                                  |
+| object           | a struct, whose keys become names such as `row.unit_price` |
+
+A cell can name the type instead, as in `mori.load[List[Trade]]("<handle>")`. `Trade` can be any struct made of numbers, `Bool`, `String`, `Optional[T]`, `List[T]`, `Dict[String, T]`, and other such structs, also one imported from a workspace module. It needs no constructor, and an import fails with the path of the first value that does not fit, such as `trades[1].qty is 1.5, which Int cannot hold`.
+
+A client reads a `List` of structs as an Arrow table and other values as JSON. `Int64` and `UInt64` columns keep every digit in Arrow. A JSON read of an integer that a JSON number cannot hold exactly is refused.
+
+In a [composite document](../@mori-compose/README.md) a `%%mojo` cell reads what other engines define under its name, with the types in the table:
+
+```text
+%%mojo
+var total = 0.0
+for sale in sales:
+    total += terms.price * sale.units.or_else(0)
+```
+
+Here `sales` is a `%%sql` table whose `units` column has missing values, and `terms` is a `%%js` object. When a value arrives with another type, the cells that read it compile again. A table without rows arrives as an empty `List[Float64]`, so a cell can take its length, and a cell that reads one of its columns does not compile until rows arrive.

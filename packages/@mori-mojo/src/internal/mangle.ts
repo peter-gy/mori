@@ -44,6 +44,14 @@ export function mojoRef(name: string): string {
   return `\`${name}\``;
 }
 
+/** Text from the compiler or the worker, with the names that people wrote. */
+export function unmangle(text: string): string {
+  return text
+    .replaceAll(/\b__mori_[pm]_\d+_/g, "")
+    .replaceAll(/\b__mori_v_/g, "")
+    .replaceAll(/\b__mori_u_[0-9a-f]+\./g, "");
+}
+
 /** Whether `name` is a cell-private `_`-prefixed name (excluding `_` and `__dunders__`). */
 export function isCellPrivateName(name: string): boolean {
   return (
@@ -409,6 +417,8 @@ export function injectRefsIntoDef(
   }> = [];
   const headerLine = rawLines[headerEnd] ?? "";
   const afterColon = colonCol >= 0 ? headerLine.slice(colonCol + 1).trim() : "";
+  /** How many columns further right line `i` of the statement goes than in the cell. */
+  const indentOf = (i: number) => baseIndent.length - (i === 0 ? stmt.startCol : 0);
 
   // One-line def (`def f(x: Int) -> Int: return x + k`): split into indented suite before injecting refs.
   if (colonCol >= 0 && afterColon !== "" && !afterColon.startsWith("#")) {
@@ -416,13 +426,13 @@ export function injectRefsIntoDef(
       out.push({
         text: baseIndent + rawLines[i],
         cellLine: stmt.startLine + i,
-        indentCols: baseIndent.length,
+        indentCols: indentOf(i),
       });
     }
     out.push({
       text: baseIndent + headerLine.slice(0, colonCol + 1),
       cellLine: stmt.startLine + headerEnd,
-      indentCols: baseIndent.length,
+      indentCols: indentOf(headerEnd),
     });
     for (const rl of refLines) {
       out.push({ text: baseIndent + "    " + rl, cellLine: null, indentCols: 0 });
@@ -430,7 +440,7 @@ export function injectRefsIntoDef(
     out.push({
       text: baseIndent + "    " + afterColon,
       cellLine: stmt.startLine + headerEnd,
-      indentCols: baseIndent.length + 4,
+      indentCols: indentOf(headerEnd) + 4 - headerLine.indexOf(afterColon, colonCol),
     });
     for (let i = headerEnd + 1; i < rawLines.length; i++) {
       const cellLine = stmt.startLine + i;
@@ -463,7 +473,7 @@ export function injectRefsIntoDef(
     out.push({
       text: baseIndent + rawLines[i],
       cellLine: stmt.startLine + i,
-      indentCols: baseIndent.length,
+      indentCols: indentOf(i),
     });
   }
   for (const rl of refLines) {

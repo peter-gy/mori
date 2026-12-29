@@ -16,7 +16,7 @@
  * @covers packages/@mori-core/src/internal/executions.ts#removeCell 310e840386d3f38d
  * @covers packages/@mori-core/src/internal/executions.ts#bind cfc7f1e0c38493eb
  * @covers packages/@mori-core/src/internal/executions.ts##settle 3481a05b5b428432
- * @covers packages/@mori-core/src/internal/cells.ts#runCells f107a748b843a533
+ * @covers packages/@mori-core/src/internal/cells.ts#runCells 34a91f53564e6130
  * @covers packages/@mori-core/src/internal/cells.ts#prune ff0d082ff331e7f8
  * @covers packages/@mori-core/src/Graph.ts#Results 79740f5ce6b097e4
  * @covers packages/@mori-core/src/Graph.ts#currency c923c465c49cab56
@@ -26,6 +26,7 @@
  * @omits failed and skipped cells and `lazy` runs, which release results the same way, and the result a rerun replaces, which stays only until the rerun completes
  * @omits a run that takes over a trial, whose names `CellTrial` follows
  * @omits ancestors that an engine keeps out of a run through `joins`, and manual cells that no run names, whose results stay as they were
+ * @omits how a run reads its document again after an import, which can change what its cells read but neither the cells it planned nor the results it released
  * @mutation forgetsDeletions noResultOutlivesItsCell plan() retains a result for a cell deleted since the run was accepted
  * @mutation sameCellAgain engineReusesOnlyWhatTheStreamShows an undo brings a cell back with the `created` it had
  * @mutation prunesByAnalysis undeletedCellKeepsItsResult a run does not say which revision it came with, so an older analysis prunes what it bound

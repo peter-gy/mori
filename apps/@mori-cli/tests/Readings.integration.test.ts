@@ -16,6 +16,8 @@ import * as NodeTimers from "node:timers/promises";
 import * as NodeUrl from "node:url";
 import { Format } from "@mori/compose";
 import { Schemas } from "@mori/core/Protocol";
+import * as Served from "@mori/core/testing/Served";
+import { implementation as Mojo } from "@mori/mojo/host";
 import * as Text from "@mori/relations/Text";
 import * as Gateway from "@mori/view/Gateway";
 import * as Table from "@mori/view/Table";
@@ -59,6 +61,7 @@ const selected = [
   "repeat('x', 300) AS long",
 ];
 const names = ["price", "sum", "cost", "tiny", "year"] as const;
+const mojo = Served.installed(Mojo);
 
 /** Each engine's cell, which binds and shows `<engine>_row`, and the names it has. */
 const engines = {
@@ -82,6 +85,28 @@ const engines = {
     code: '%%r\nr_row <- data.frame(price = 1234.5678, sum = 0.1 + 0.2, cost = 1999.99, tiny = 0.00001, year = 2024L, day = as.Date("2026-01-02"), instant = as.POSIXct("2026-01-02 03:04:05.678", tz = "UTC"), bytes = as.raw(97), none = NA_character_, long = strrep("x", 300))\nr_row',
     has: [...names, "day", "instant", "bytes", "none", "long"],
   },
+  ...(mojo && {
+    mojo: {
+      code: [
+        "%%mojo",
+        "@fieldwise_init",
+        "struct Row(Copyable, Movable):",
+        "    var price: Float64",
+        "    var sum: Float64",
+        "    var cost: Float64",
+        "    var tiny: Float64",
+        "    var year: Int",
+        "    var id: Int64",
+        "    var none: Optional[String]",
+        "    var long: String",
+        // Runtime operands, since the compiler adds two literals exactly.
+        "var tenth: Float64 = 0.1",
+        'var mojo_row = [Row(1234.5678, tenth + 0.2, 1999.99, 0.00001, 2024, 9007199254740993, None, "x" * 300)]',
+        "mojo_row",
+      ].join("\n"),
+      has: [...names, "id", "none", "long"],
+    },
+  }),
 } satisfies Record<
   string,
   { readonly code: string; readonly has: ReadonlyArray<string> }
@@ -109,6 +134,19 @@ const clocks = {
     "%%r\nclock_r <- data.frame(n = as.numeric(as.POSIXct(night$ts)))\nstopifnot(format(as.POSIXct(night$ts[3]), '%H') == '02')\nclock_r",
   clock_malloy:
     "%%malloy\nquery: clock_malloy is night -> { select: n is seconds(@1970-01-01 00:00:00 to ts); order_by: n }",
+  // Mojo reads a clock time as text and has no calendar, so these cells count the hours.
+  ...(mojo && {
+    clock_mojo: [
+      "%%mojo",
+      "@fieldwise_init",
+      "struct Moment(Copyable, Movable):",
+      "    var n: Int",
+      "var clock_mojo = List[Moment]()",
+      "for row in night:",
+      `    clock_mojo.append(Moment(${night[0]} + 3600 * Int(row.ts[byte=11:13])))`,
+      "clock_mojo",
+    ].join("\n"),
+  }),
 };
 
 /** Cells that read the two large doubles of the SQL table `far`. */
@@ -117,6 +155,9 @@ const far = {
   far_lua:
     '%%lua\nassert(math.type(far[1].b) == "float")\nfar_lua = { { a = far[1].a, b = far[1].b } }\nreturn far_lua',
   far_r: "%%r\nfar_r <- data.frame(a = far$a, b = far$b)\nfar_r",
+  ...(mojo && {
+    far_mojo: "%%mojo\nvar far_mojo = far.copy()\nfar_mojo",
+  }),
   // Through a scalar of each engine, back into a column of SQL.
   far_sql: `%%sql\nfar_sql = mo.sql(f"""SELECT {js_far} AS a, {r_far} AS b""")`,
 };

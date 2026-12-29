@@ -320,24 +320,33 @@ export function decodeReply(opcode: number, payload: Buffer): WorkerReply {
 
 /** Incremental parser that reassembles framed binary replies across arbitrary stream chunks. */
 export class FrameDecoder {
-  private buf: Buffer = Buffer.alloc(0);
+  /** Chunks of the frame that is arriving, which join once it is whole. */
+  private chunks: Array<Buffer> = [];
+  private length = 0;
+  /** How many bytes the next step needs, a header or a whole frame. */
+  private needed = 5;
 
   push(chunk: Buffer): Array<WorkerReply> {
-    this.buf = this.buf.byteLength === 0 ? chunk : Buffer.concat([this.buf, chunk]);
     const replies: Array<WorkerReply> = [];
 
-    while (this.buf.byteLength >= 5) {
-      const payloadLen = this.buf.readUInt32LE(0);
-      const total = 5 + payloadLen;
+    this.chunks.push(chunk);
+    this.length += chunk.byteLength;
+    while (this.length >= this.needed) {
+      const [first] = this.chunks;
+      const bytes =
+        first !== undefined && this.chunks.length === 1
+          ? first
+          : Buffer.concat(this.chunks, this.length);
+      const total = 5 + bytes.readUInt32LE(0);
+      const whole = bytes.byteLength >= total;
+      const rest = whole ? bytes.subarray(total) : bytes;
 
-      if (this.buf.byteLength < total) {
-        break;
+      if (whole) {
+        replies.push(decodeReply(bytes.readUInt8(4), bytes.subarray(5, total)));
       }
-      const opcode = this.buf.readUInt8(4);
-      const payload = this.buf.subarray(5, total);
-
-      this.buf = this.buf.subarray(total);
-      replies.push(decodeReply(opcode, payload));
+      this.chunks = [rest];
+      this.length = rest.byteLength;
+      this.needed = whole ? 5 : total;
     }
 
     return replies;

@@ -10,14 +10,17 @@ import type * as Cells from "@mori/core/Cells";
 import type * as Graph from "@mori/core/Graph";
 import type * as Protocol from "@mori/core/Protocol";
 import * as Table from "@mori/core/Table";
+import * as Transfer from "@mori/core/Transfer";
 import type { ReadResult } from "@mori/core/Value";
 import * as Rows from "@mori/relations";
 import * as Html from "@mori/relations/Html";
-import { Effect, Predicate } from "effect";
+import { Effect, Predicate, Result } from "effect";
 import * as Codegen from "../Codegen.ts";
 import * as Compiler from "../Compiler.ts";
-import type * as Reader from "../Reader.ts";
+import * as Reader from "../Reader.ts";
 import * as Toolchain from "../Toolchain.ts";
+import * as Mangle from "./mangle.ts";
+import * as Values from "./values.ts";
 import * as Worker from "./worker.ts";
 
 /** One Mojo runtime session, whose live bindings clients commit in place. */
@@ -25,155 +28,141 @@ export interface Session extends Cells.Session<Reader.Cell> {
   readonly assign: (commit: Cells.Commit<Reader.Cell>) => Effect.Effect<void>;
 }
 
-const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
 
 const cancelled: Cells.Done = { updated: [], result: { status: "cancelled" } };
 
-/** Synthetic cell id used when compiling ephemeral scratch snippets. */
+/** The id scratch code goes by in a program, which no cell has. */
 const scratchId = "__mori_scratch__";
 
-type LiveKind = "int" | "float" | "bool" | "string";
+type Build = NonNullable<Compiler.Assembly["build"]>;
+type LiveKind = NonNullable<Codegen.SlotSpec["liveKind"]>;
+type Outcome = Awaited<ReturnType<Worker.Worker["runCell"]>>;
+type Succeeded = Extract<Outcome, { readonly status: "succeeded" }>;
 
-interface LiveAssignTarget {
-  readonly symbol: string;
-  readonly slot: number;
-  readonly kind: LiveKind;
-}
+/** The bytes staged for a slot before a cell runs. */
+type Input = readonly [slot: number, bytes: Uint8Array];
 
-interface DecodedOutput {
-  readonly output: Protocol.Media | null;
-  readonly rows?: Rows.Snapshot | undefined;
+/** What a name of the namespace holds. */
+interface Bound {
+  readonly executionId: string;
+  readonly update: number;
+  /** The symbol that writes the value as JSON, or null for a declaration such as a function. */
+  readonly read: string | null;
+  readonly type: string;
+  /** How a client's value replaces a live one. */
+  readonly live: {
+    readonly symbol: string;
+    readonly slot: number;
+    readonly kind: LiveKind;
+  } | null;
 }
 
 const errorMessage = (cause: unknown): string =>
   cause instanceof Error ? cause.message : String(cause);
 
-const failedDone = (
+const failed = (
   name: string,
   message: string,
   range: Graph.Range | null = null,
 ): Cells.Done => ({
   updated: [],
-  result: {
-    status: "failed",
-    name,
-    message,
-    traceback: message,
-    range,
-  },
+  result: { status: "failed", name, message, traceback: message, range },
 });
 
 const isRecordRows = (value: unknown): value is ReadonlyArray<Rows.RecordRow> =>
   Table.isRecords(value) && value.every(Predicate.isObject);
 
-/** Encodes a committed live binding value into the byte layout `mori_live_*` reads. */
-function encodeLiveInput(kind: LiveKind, value: unknown): Uint8Array {
-  if (kind === "int") {
-    const buf = Buffer.allocUnsafe(8);
+/** Encodes a live value as `mori_live_*` reads it. */
+function encodeLive(kind: LiveKind, value: unknown): Uint8Array {
+  const number = Buffer.allocUnsafe(8);
 
-    buf.writeBigInt64LE(BigInt(Math.trunc(Number(value))), 0);
+  switch (kind) {
+    case "int":
+      number.writeBigInt64LE(BigInt(Math.trunc(Number(value))));
 
-    return buf;
+      return number;
+    case "float":
+      number.writeDoubleLE(Number(value));
+
+      return number;
+    case "bool":
+      return new Uint8Array([value ? 1 : 0]);
+    case "string":
+      return Buffer.from(String(value));
   }
-  if (kind === "float") {
-    const buf = Buffer.allocUnsafe(8);
-
-    buf.writeDoubleLE(Number(value), 0);
-
-    return buf;
-  }
-  if (kind === "bool") {
-    return new Uint8Array([value ? 1 : 0]);
-  }
-
-  return textEncoder.encode(String(value));
 }
 
-/** Turns a worker result payload into protocol media and an optional relation snapshot. */
-function decodeOutput(resultKind: number, resultBytes: Uint8Array): DecodedOutput {
-  if (resultKind === 1) {
-    return {
-      output: {
-        mimetype: "text/plain",
-        data: textDecoder.decode(resultBytes),
-      },
-    };
+/** The inputs of the live bindings that a cell declares, from their JSON. */
+const liveInputs =
+  (values: ReadonlyMap<string, string>) =>
+  ({ unit }: Build): ReadonlyArray<Input> =>
+    [...values].flatMap(([name, json]) => {
+      const spec = unit.slots.get(name);
+
+      return spec === undefined || spec.liveKind === null
+        ? []
+        : [[spec.slot, encodeLive(spec.liveKind, JSON.parse(json))] as const];
+    });
+
+/** What a cell shows. */
+type Shown = Pick<Extract<Cells.Result, { status: "succeeded" }>, "output" | "rows">;
+
+/** Nothing, text, or the JSON of a list, which is a table when it holds records. */
+function decodeOutput({ resultKind, resultBytes }: Succeeded): Shown {
+  if (resultKind === 0) {
+    return { output: null };
   }
-  if (resultKind === 3) {
-    const text = textDecoder.decode(resultBytes);
+  const text = textDecoder.decode(resultBytes);
+  const value: unknown = resultKind === 3 ? JSON.parse(text, Transfer.integers) : null;
 
-    try {
-      const parsed: unknown = JSON.parse(text);
+  if (!isRecordRows(value)) {
+    return { output: { mimetype: "text/plain", data: Mangle.unmangle(text) } };
+  }
+  const output: Protocol.Media = {
+    mimetype: "text/html",
+    data: Html.renderTable(value),
+  };
 
-      if (isRecordRows(parsed)) {
-        const output: Protocol.Media = {
-          mimetype: "text/html",
-          data: Html.renderTable(parsed),
-        };
+  try {
+    const rows = Rows.fromRecords(value);
 
-        try {
-          const rows = Rows.fromRecords(parsed);
+    return rows.columns.length > 0 ? { output, rows } : { output };
+  } catch (error) {
+    return { output: Html.unviewed(output, error) };
+  }
+}
 
-          return rows.columns.length > 0 ? { output, rows } : { output };
-        } catch (error) {
-          return { output: Html.unviewed(output, error) };
-        }
-      }
-    } catch {
-      // Fall through to plain text when JSON decoding fails.
+/** What a client calls a name that holds no value, such as `struct`. */
+function declarationKind(cell: Reader.Cell, name: string): string {
+  const kind = cell.statements.find(({ names }) => names.includes(name))?.kind;
+
+  return kind === "def" ? "function" : (kind ?? "declaration");
+}
+
+/**
+ * The document with the code of its imports in place, as far as their types are known: from
+ * the cell, or from the value that `imports` last held.
+ */
+const withImports = (
+  compiler: Compiler.DocumentCompiler,
+  parts: ReadonlyArray<Codegen.Part>,
+  imports: ReadonlyMap<string, Values.Declaration> = new Map(),
+): ReadonlyArray<Codegen.Part> =>
+  parts.map((part) => {
+    const { form } = part.cell;
+
+    if (form?.kind !== "load") {
+      return part;
     }
+    const type = Reader.loadTypeOf(part.cell);
+    const code =
+      type === undefined
+        ? imports.get(form.name)?.code
+        : Values.loader(form.name, type, compiler.slotOf(form.name));
 
-    return { output: { mimetype: "text/plain", data: text } };
-  }
-
-  return { output: null };
-}
-
-/** Display label for a non-value declaration (function, struct, trait, comptime, import). */
-function declKindLabel(cell: Reader.Cell, name: string): string {
-  const stmt = cell.statements.find(
-    (entry) => entry.name === name || entry.names.includes(name),
-  );
-
-  if (stmt === undefined) {
-    return "declaration";
-  }
-
-  return stmt.kind === "def" ? "function" : stmt.kind;
-}
-
-type BuiltUnit = NonNullable<Compiler.Assembly["build"]>;
-type WorkerRunOutcome = Awaited<ReturnType<Worker.Worker["runCell"]>>;
-type SucceededOutcome = Extract<WorkerRunOutcome, { readonly status: "succeeded" }>;
-
-function resolveCompiled(
-  assembly: Compiler.Assembly | null,
-  id: string,
-  missingMessage: string,
-):
-  | { readonly ok: true; readonly build: BuiltUnit; readonly symbol: string }
-  | { readonly ok: false; readonly done: Cells.Done } {
-  if (assembly === null || assembly.status === "cancelled") {
-    return { ok: false, done: cancelled };
-  }
-  const diag = assembly.errors.get(id)?.[0];
-
-  if (diag !== undefined) {
-    return {
-      ok: false,
-      done: failedDone("CompileError", diag.message, diag.range),
-    };
-  }
-  const build = assembly.build;
-  const symbol = build?.unit.cellSymbols.get(id);
-
-  if (build === null || symbol === undefined) {
-    return { ok: false, done: failedDone("CompileError", missingMessage) };
-  }
-
-  return { ok: true, build, symbol };
-}
+    return code === undefined ? part : { id: part.id, code, cell: Reader.read(code) };
+  });
 
 /** Starts one persistent Mojo worker session using the document's shared compiler cache. */
 const launch = (
@@ -198,19 +187,24 @@ const launch = (
     (worker) => Effect.promise(() => worker.stop()),
   ).pipe(
     Effect.map((worker): Session => {
+      /** The document of the current run, and the cells the run evaluates. */
       let document: ReadonlyArray<Codegen.Part> = [];
+      let cells: ReadonlyArray<string> = [];
+      /** The program of the current run, or null once an import brought another type. */
       let planned: Compiler.Assembly | null = null;
-      const liveParts = new Map<string, Codegen.Part>();
+      /** The type and code that the last value of each import gave it, by name. */
+      const imports = new Map<string, Values.Declaration>();
+      /** The code of each cell whose names live, for scratch code to compile with. */
+      const live = new Map<string, Codegen.Part>();
       const loadedUnits = new Set<string>();
-      const revisions = new Map<string, { executionId: string; update: number }>();
-      const readSymbols = new Map<string, string>();
-      const assignTargets = new Map<string, LiveAssignTarget>();
-      const declKinds = new Map<string, string>();
+      const bound = new Map<string, Bound>();
       const cancelledRuns = new Set<number>();
-
-      let activePlanAbort: AbortController | null = null;
-      let activeToken: number | null = null;
-      let inWorkerRun = false;
+      let compiling: {
+        readonly token: number | null;
+        readonly controller: AbortController;
+      } | null = null;
+      /** The token of the cell that the worker runs. */
+      let running: number | null = null;
 
       // Serialize worker control operations so value reads and live commits never overlap
       // a cell execution on the single worker command channel.
@@ -226,449 +220,388 @@ const launch = (
         return next;
       };
 
-      const ensureLoaded = async (build: BuiltUnit): Promise<void> => {
-        if (loadedUnits.has(build.unit.unitKey)) {
-          return;
+      /** Asks the worker for something that means nothing once the worker ended. */
+      const whileAlive = async <A>(work: () => Promise<A>): Promise<void> => {
+        try {
+          await (worker.isAlive() ? work() : undefined);
+        } catch (error) {
+          if (worker.isAlive()) {
+            throw error;
+          }
         }
-        await worker.loadObject(build.unit.unitKey, build.objPath);
-        loadedUnits.add(build.unit.unitKey);
       };
 
-      /** Loads `build` into the worker, runs `symbol`, and converts non-success outcomes. */
-      const executeSymbol = (
-        build: BuiltUnit,
-        request: {
-          readonly token: number;
-          readonly executionId: Protocol.ExecutionId;
-          readonly symbol: string;
-          readonly retireSlots: ReadonlyArray<number>;
-          readonly beforeRun?: () => Promise<void>;
-          readonly afterRun?: () => Promise<void>;
-        },
-        onSuccess: (outcome: SucceededOutcome) => Cells.Done,
-      ): Promise<Cells.Done> =>
-        serialize(async () => {
-          if (cancelledRuns.has(request.token)) {
-            return cancelled;
-          }
-          try {
-            await ensureLoaded(build);
-          } catch (error) {
-            return failedDone("LoadError", errorMessage(error));
-          }
-          if (request.beforeRun !== undefined) {
-            await request.beforeRun();
-          }
+      /** Compiles for the run of `token`, or for a run about to begin, until it is stopped. */
+      const compile = async (
+        token: number | null,
+        work: (signal: AbortSignal) => Promise<Compiler.Assembly>,
+      ): Promise<Compiler.Assembly> => {
+        const own = { token, controller: new AbortController() };
 
-          activeToken = request.token;
-          inWorkerRun = true;
-          let outcome: WorkerRunOutcome;
+        compiling = own;
+        try {
+          const assembly = await work(own.controller.signal);
 
-          try {
-            outcome = await worker.runCell({
-              executionId: request.executionId,
-              symbol: request.symbol,
-              retireSlots: request.retireSlots,
-            });
-          } finally {
-            inWorkerRun = false;
-            if (activeToken === request.token) {
-              activeToken = null;
-            }
+          return own.controller.signal.aborted ? Compiler.cancelled : assembly;
+        } finally {
+          if (compiling === own) {
+            compiling = null;
           }
-
-          if (request.afterRun !== undefined) {
-            await request.afterRun();
-          }
-          if (outcome.status === "cancelled") {
-            return cancelled;
-          }
-          if (outcome.status === "failed") {
-            return failedDone("MojoError", outcome.message);
-          }
-
-          return onSuccess(outcome);
-        });
-
-      const runDocumentCell = async (
-        id: string,
-        executionId: Protocol.ExecutionId,
-        token: number,
-        cell: Reader.Cell,
-        outputs: ReadonlyArray<string>,
-        liveValues: ReadonlyMap<string, string>,
-      ): Promise<Cells.Done> => {
-        if (cancelledRuns.has(token)) {
-          return cancelled;
         }
-        const resolved = resolveCompiled(
-          planned,
-          id,
-          "The cell is not part of the compiled Mojo program",
+      };
+      const plan = (token: number | null) =>
+        compile(token, (signal) =>
+          compiler.plan(withImports(compiler, document, imports), cells, signal),
         );
 
-        if (!resolved.ok) {
-          return resolved.done;
-        }
-        const { build, symbol } = resolved;
-        const ownSlots = build.unit.cellSlots.get(id) ?? [];
-
-        // Decode live binding values before talking to the worker so invalid JSON fails loudly.
-        const encodedLive: Array<readonly [number, Uint8Array]> = [];
-
-        for (const [liveName, liveJson] of liveValues) {
-          const spec = build.unit.slots.get(liveName);
-
-          if (spec?.liveKind !== null && spec?.liveKind !== undefined) {
-            const decoded: unknown = JSON.parse(liveJson);
-
-            encodedLive.push([spec.slot, encodeLiveInput(spec.liveKind, decoded)]);
+      /** Runs the cell `id` of a compiled program in the worker. */
+      const execute = (
+        { status, errors, build }: Compiler.Assembly,
+        {
+          id,
+          token,
+          executionId,
+        }: {
+          readonly id: string;
+          readonly token: number;
+          readonly executionId: Protocol.ExecutionId;
+        },
+        steps: {
+          readonly inputs?: (build: Build) => ReadonlyArray<Input>;
+          readonly retire?: (build: Build) => ReadonlyArray<number>;
+          /** Runs however the cell ended. */
+          readonly after?: (build: Build) => Promise<void>;
+          readonly succeed: (outcome: Succeeded, build: Build) => Cells.Done;
+        },
+      ): Promise<Cells.Done> =>
+        serialize(async () => {
+          if (status === "cancelled" || cancelledRuns.has(token)) {
+            return cancelled;
           }
-        }
+          const [error] = errors.get(id) ?? [];
+          const symbol = build?.unit.cellSymbols.get(id);
 
-        return executeSymbol(
-          build,
-          {
-            token,
-            executionId,
-            symbol,
-            retireSlots: ownSlots.map((spec) => spec.slot),
-            beforeRun: async () => {
-              for (const [slot, bytes] of encodedLive) {
-                await worker.setInput(slot, bytes);
-              }
-            },
-          },
-          (outcome) => {
-            const boundSlots = new Map(outcome.slots.map((meta) => [meta.slot, meta]));
+          if (error !== undefined || build === null || symbol === undefined) {
+            return failed(
+              "CompileError",
+              error?.message ?? "The cell is not part of the compiled Mojo program",
+              error?.range,
+            );
+          }
+          const { unitKey } = build.unit;
+          const inputs = steps.inputs?.(build) ?? [];
+
+          try {
+            if (!loadedUnits.has(unitKey)) {
+              await worker.loadObject(unitKey, build.objPath);
+              loadedUnits.add(unitKey);
+            }
+            for (const [slot, bytes] of inputs) {
+              await worker.setInput(slot, bytes);
+            }
+          } catch (error_) {
+            return failed("LoadError", errorMessage(error_));
+          }
+          running = token;
+          const outcome = await worker
+            .runCell({ executionId, symbol, retireSlots: steps.retire?.(build) ?? [] })
+            .finally(() => {
+              running = null;
+            });
+
+          await whileAlive(async () => steps.after?.(build));
+          switch (outcome.status) {
+            case "cancelled":
+              return cancelled;
+            case "failed":
+              return failed("MojoError", outcome.message);
+            case "succeeded":
+              return steps.succeed(outcome, build);
+          }
+        });
+
+      /** Evaluates a cell of the document and binds the names it defines. */
+      const evaluate = async (
+        execution: Pick<
+          Cells.Execution<Reader.Cell>,
+          "executionId" | "token" | "cell" | "outputs"
+        > & { readonly id: string },
+        program: Compiler.Assembly | null,
+        steps: Pick<Parameters<typeof execute>[2], "inputs" | "after">,
+      ): Promise<Cells.Done> => {
+        const { id, executionId, cell, outputs } = execution;
+        const slotsOf = ({ unit }: Build) => unit.cellSlots.get(id) ?? [];
+
+        const compiled = program ?? (planned ??= await plan(execution.token));
+
+        return execute(compiled, execution, {
+          ...steps,
+          retire: (build) => slotsOf(build).map(({ slot }) => slot),
+          succeed: (outcome, build) => {
+            const { unit } = build;
+            const values = new Map(outcome.slots.map((meta) => [meta.slot, meta]));
             const variables: Array<Cells.Variable> = [];
-            const seenNames = new Set<string>();
 
-            for (const spec of ownSlots) {
-              const meta = boundSlots.get(spec.slot);
+            for (const { name, slot, liveKind } of slotsOf(build)) {
+              const value = values.get(slot);
+              const symbol = unit.liveAssignSymbols.get(name);
 
-              if (meta === undefined) {
+              if (value === undefined) {
                 continue;
               }
-              seenNames.add(spec.name);
-              revisions.set(spec.name, { executionId, update: 0 });
-              declKinds.delete(spec.name);
-              const readSym = build.unit.readSymbols.get(spec.name);
+              const type = Codegen.formatPrettyType(value.typeName);
 
-              if (readSym !== undefined) {
-                readSymbols.set(spec.name, readSym);
-              }
-              const assignSym = build.unit.liveAssignSymbols.get(spec.name);
-
-              if (assignSym !== undefined && spec.liveKind !== null) {
-                assignTargets.set(spec.name, {
-                  symbol: assignSym,
-                  slot: spec.slot,
-                  kind: spec.liveKind,
-                });
-              } else {
-                assignTargets.delete(spec.name);
-              }
-              variables.push({
-                name: spec.name,
-                type: Codegen.formatPrettyType(meta.typeName),
-                preview: meta.preview,
+              bound.set(name, {
+                executionId,
+                update: 0,
+                read: unit.readSymbols.get(name) ?? null,
+                type,
+                live:
+                  symbol === undefined || liveKind === null
+                    ? null
+                    : { symbol, slot, kind: liveKind },
               });
+              variables.push({ name, type, preview: Mangle.unmangle(value.preview) });
             }
-
-            // Bind non-value declarations so the host graph treats the cell as current.
+            // A declaration is bound too, so that the cell counts as current.
             for (const name of outputs) {
-              if (seenNames.has(name)) {
-                continue;
+              if (!variables.some((variable) => variable.name === name)) {
+                const type = declarationKind(cell, name);
+
+                bound.set(name, {
+                  executionId,
+                  update: 0,
+                  read: null,
+                  type,
+                  live: null,
+                });
+                variables.push({ name, type, preview: "" });
               }
-              const kind = declKindLabel(cell, name);
-
-              revisions.set(name, { executionId, update: 0 });
-              readSymbols.delete(name);
-              assignTargets.delete(name);
-              declKinds.set(name, kind);
-              variables.push({ name, type: kind, preview: "" });
             }
-
-            const part = document.find((entry) => entry.id === id);
+            const part = withImports(compiler, document, imports).find(
+              (entry) => entry.id === id,
+            );
 
             if (part !== undefined) {
-              liveParts.set(id, part);
+              live.set(id, part);
             }
 
             return {
               updated: [],
-              result: {
-                status: "succeeded",
-                ...decodeOutput(outcome.resultKind, outcome.resultBytes),
-                variables,
-              },
+              result: { status: "succeeded", ...decodeOutput(outcome), variables },
             };
           },
-        );
+        });
       };
 
       const runScratch = async (
         execution: Cells.Execution<Reader.Cell>,
       ): Promise<Cells.Done> => {
-        if (cancelledRuns.has(execution.token)) {
-          return cancelled;
-        }
-        const controller = new AbortController();
-
-        activeToken = execution.token;
-        activePlanAbort = controller;
-        let assembly: Compiler.Assembly;
-
-        try {
-          assembly = await compiler.compileScratch(
-            [...liveParts.values()],
+        const program = await compile(execution.token, (signal) =>
+          compiler.compileScratch(
+            [...live.values()],
             { id: scratchId, code: execution.code, cell: execution.cell },
-            controller.signal,
-          );
-        } finally {
-          if (activePlanAbort === controller) {
-            activePlanAbort = null;
-          }
-          if (activeToken === execution.token) {
-            activeToken = null;
-          }
-        }
-
-        if (controller.signal.aborted || cancelledRuns.has(execution.token)) {
-          return cancelled;
-        }
-        const resolved = resolveCompiled(
-          assembly,
-          scratchId,
-          "Scratch code did not compile",
+            signal,
+          ),
         );
 
-        if (!resolved.ok) {
-          return resolved.done;
-        }
-        const { build, symbol } = resolved;
-        const scratchSlots = (build.unit.cellSlots.get(scratchId) ?? []).map(
-          (spec) => spec.slot,
-        );
-
-        return executeSymbol(
-          build,
+        return execute(
+          program,
+          { ...execution, id: scratchId },
           {
-            token: execution.token,
-            executionId: execution.executionId,
-            symbol,
-            retireSlots: [],
-            afterRun: async () => {
-              if (scratchSlots.length === 0 || !worker.isAlive()) {
-                return;
-              }
-              try {
-                await worker.forgetSlots(scratchSlots);
-              } catch (error) {
-                if (worker.isAlive()) {
-                  throw error;
-                }
-              }
-            },
+            after: ({ unit }) =>
+              worker.forgetSlots(
+                (unit.cellSlots.get(scratchId) ?? []).map(({ slot }) => slot),
+              ),
+            succeed: (outcome) => ({
+              updated: [],
+              result: { status: "succeeded", ...decodeOutput(outcome), variables: [] },
+            }),
           },
-          (outcome) => ({
-            updated: [],
-            result: {
-              status: "succeeded",
-              ...decodeOutput(outcome.resultKind, outcome.resultBytes),
-              variables: [],
-            },
-          }),
         );
+      };
+
+      /** Gives an import the type of its value, unless the cell names one, and fills it. */
+      const load = async (request: Cells.Load<Reader.Cell>): Promise<Cells.Done> => {
+        const { id, name, cell, token } = request;
+        const refused = (message: string) =>
+          failed("TransferError", message, cell.sites.get(name) ?? null);
+        const value = Transfer.decode(request.text);
+
+        if (Result.isFailure(value)) {
+          return refused(value.failure);
+        }
+        const slot = compiler.slotOf(name);
+        const known = imports.get(name);
+
+        // An earlier value of the name says nothing about this one.
+        imports.delete(name);
+        if (Reader.loadTypeOf(cell) === undefined) {
+          const declared = Values.declare(name, value.success, slot, Reader.isName);
+
+          if (Result.isFailure(declared)) {
+            return refused(`${name} cannot become a Mojo value. ${declared.failure}`);
+          }
+          imports.set(name, declared.success);
+          // The cells that read it compile once its type is known, and again if it changes.
+          if (known?.code !== declared.success.code) {
+            planned = null;
+          }
+        }
+        const parts = withImports(compiler, document, imports);
+        // While other imports of the run have no type yet, only the cells above this one
+        // compile. The rest follows once, with the last import.
+        const early =
+          planned === null &&
+          parts.some(
+            (part) => cells.includes(part.id) && part.cell.form?.kind === "load",
+          );
+        const program = early
+          ? await compile(token, (signal) =>
+              compiler.plan(Codegen.orderCells(parts, undefined, [id]), [id], signal),
+            )
+          : null;
+        const done = await evaluate({ ...request, outputs: [name] }, program, {
+          inputs: () => [
+            [slot, Values.encode(value.success, imports.get(name)?.fields)],
+          ],
+          after: () => worker.setInput(slot, new Uint8Array()),
+        });
+
+        return done.result.status === "failed" ? refused(done.result.message) : done;
       };
 
       return {
         version: toolchain.version.raw,
         refine: (parts) =>
+          Effect.promise(async () =>
+            Compiler.readings(
+              parts,
+              await compiler.refine(withImports(compiler, parts, imports)),
+            ),
+          ),
+        plan: (parts, planning) =>
           Effect.promise(async () => {
             document = parts;
-
-            return Compiler.readings(parts, await compiler.refine(parts));
-          }),
-        plan: (parts, cells) =>
-          Effect.promise(async () => {
-            document = parts;
-            const controller = new AbortController();
-
-            activePlanAbort = controller;
-            try {
-              planned = await compiler.plan(parts, cells, controller.signal);
-            } finally {
-              if (activePlanAbort === controller) {
-                activePlanAbort = null;
-              }
-            }
+            cells = planning;
+            planned = await plan(null);
           }),
         run: (execution) =>
-          Effect.promise(() =>
-            execution.id === null
-              ? runScratch(execution)
-              : runDocumentCell(
-                  execution.id,
-                  execution.executionId,
-                  execution.token,
-                  execution.cell,
-                  execution.outputs,
-                  execution.live,
-                ),
-          ),
-        load: (request) =>
           Effect.promise(() => {
-            if (request.cell.form?.kind === "live") {
-              return runDocumentCell(
-                request.id,
-                request.executionId,
-                request.token,
-                request.cell,
-                [request.name],
-                new Map([[request.name, request.text]]),
-              );
-            }
+            const { id } = execution;
 
-            return Promise.resolve(
-              failedDone(
-                "TransferError",
-                `mori.load is not yet supported for ${request.name}`,
-              ),
-            );
+            return id === null
+              ? runScratch(execution)
+              : evaluate({ ...execution, id }, null, {
+                  inputs: liveInputs(execution.live),
+                });
           }),
+        load: (request) =>
+          Effect.promise(() =>
+            request.cell.form?.kind === "live"
+              ? evaluate({ ...request, outputs: [request.name] }, null, {
+                  inputs: liveInputs(new Map([[request.name, request.text]])),
+                })
+              : load(request),
+          ),
         assign: ({ name, text }) =>
           Effect.promise(() => {
-            // Decode outside worker error handling so malformed JSON fails loudly.
-            const decoded: unknown = JSON.parse(text);
+            const value: unknown = JSON.parse(text);
 
-            return serialize(async () => {
-              const target = assignTargets.get(name);
+            return serialize(() =>
+              whileAlive(async () => {
+                const held = bound.get(name);
 
-              if (target === undefined || !worker.isAlive()) {
-                return;
-              }
-              const bytes = encodeLiveInput(target.kind, decoded);
+                if (held === undefined || held.live === null) {
+                  return;
+                }
+                const { slot, kind, symbol } = held.live;
 
-              try {
-                await worker.setInput(target.slot, bytes);
+                await worker.setInput(slot, encodeLive(kind, value));
                 const outcome = await worker.runCell({
                   executionId: "__assign__",
-                  symbol: target.symbol,
+                  symbol,
                   retireSlots: [],
                 });
 
                 if (outcome.status === "failed") {
                   throw new Error(outcome.message);
                 }
-                const currentRev = revisions.get(name);
-
-                if (currentRev !== undefined) {
-                  revisions.set(name, {
-                    executionId: currentRev.executionId,
-                    update: currentRev.update + 1,
-                  });
-                }
-              } catch (error) {
-                if (worker.isAlive()) {
-                  throw error;
-                }
-              }
-            });
+                bound.set(name, { ...held, update: held.update + 1 });
+              }),
+            );
           }),
         forget: (names) =>
           Effect.promise(() =>
             serialize(async () => {
-              const slotsToForget: Array<number> = [];
-              const nameSet = new Set(names);
-              const registry = compiler.slots();
-
               for (const name of names) {
-                revisions.delete(name);
-                readSymbols.delete(name);
-                assignTargets.delete(name);
-                declKinds.delete(name);
-                const slot = registry.get(name);
+                bound.delete(name);
+              }
+              for (const [id, { cell }] of live) {
+                if (cell.defs.some((name) => names.includes(name))) {
+                  live.delete(id);
+                }
+              }
+              const slots = names.flatMap((name) => compiler.slots().get(name) ?? []);
 
-                if (slot !== undefined) {
-                  slotsToForget.push(slot);
-                }
-              }
-              for (const [id, part] of liveParts) {
-                if (part.cell.defs.some((def) => nameSet.has(def))) {
-                  liveParts.delete(id);
-                }
-              }
-              if (slotsToForget.length === 0 || !worker.isAlive()) {
-                return;
-              }
-              try {
-                await worker.forgetSlots(slotsToForget);
-              } catch (error) {
-                if (worker.isAlive()) {
-                  throw error;
-                }
-              }
+              await whileAlive(() => worker.forgetSlots(slots));
             }),
           ),
         read: (name, revision, accept) =>
           Effect.tryPromise({
             try: (): Promise<ReadResult | null> =>
               serialize(async () => {
-                const currentRev = revisions.get(name);
+                const held = bound.get(name);
 
                 if (
-                  currentRev === undefined ||
-                  currentRev.executionId !== revision.execution_id ||
-                  currentRev.update !== revision.update
+                  held?.executionId !== revision.execution_id ||
+                  held.update !== revision.update
                 ) {
                   return null;
                 }
-                const readSym = readSymbols.get(name);
-
-                if (readSym === undefined) {
-                  const kind = declKinds.get(name) ?? "value";
-
+                if (held.read === null) {
                   return {
-                    refused: `'${name}' is a Mojo ${kind} and has no JSON or Arrow representation`,
+                    refused: `'${name}' is a Mojo ${held.type} and has no JSON or Arrow representation`,
                   };
                 }
                 const outcome = await worker.runCell({
                   executionId: "__read__",
-                  symbol: readSym,
+                  symbol: held.read,
                   retireSlots: [],
                 });
 
-                if (outcome.status === "cancelled") {
-                  return null;
+                if (outcome.status !== "succeeded") {
+                  return outcome.status === "failed"
+                    ? { refused: outcome.message }
+                    : null;
                 }
-                if (outcome.status === "failed") {
-                  return { refused: outcome.message };
-                }
-                const parsed: unknown = JSON.parse(
+                const value: unknown = JSON.parse(
                   textDecoder.decode(outcome.resultBytes),
+                  Transfer.integers,
                 );
 
-                return Table.sample(parsed, accept);
+                return Table.sample(
+                  isRecordRows(value) ? Table.widened(value) : value,
+                  accept,
+                );
               }),
             catch: (cause) =>
               new Backend.BackendError({ message: errorMessage(cause) }),
           }),
         stops: {
           all: Effect.sync(() => {
-            activePlanAbort?.abort();
-            if (inWorkerRun) {
+            compiling?.controller.abort();
+            if (running !== null) {
               worker.interrupt();
             }
           }),
           run: (token) =>
             Effect.sync(() => {
               cancelledRuns.add(token);
-              if (activeToken === null || activeToken === token) {
-                activePlanAbort?.abort();
+              if (compiling?.token === null || compiling?.token === token) {
+                compiling.controller.abort();
               }
-              if (inWorkerRun && activeToken === token) {
+              if (running === token) {
                 worker.interrupt();
               }
             }),
@@ -699,7 +632,7 @@ export const open = (place: Cells.Place) =>
     return {
       refine: (parts: ReadonlyArray<Codegen.Part>) =>
         Effect.promise(async () =>
-          Compiler.readings(parts, await compiler.refine(parts)),
+          Compiler.readings(parts, await compiler.refine(withImports(compiler, parts))),
         ),
       launch: (context: Cells.Launch<Reader.Cell>) =>
         launch(toolchain, compiler, context),

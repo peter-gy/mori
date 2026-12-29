@@ -45,7 +45,7 @@ mori demo
   compose http://127.0.0.1:<port>/api/marimo/v1
   python skipped, in its own host and in composite documents: pass --marimo <checkout> or set MARIMO_CHECKOUT
   github  https://api.github.com, anonymous at 60 requests an hour
-  mojo skipped, in its own host and in composite documents: Install Mojo 1.3.0 or newer (for example `uv pip install mojo` or `pixi run -e mojo ...`) and ensure `mojo` and a system C compiler (`cc`) are on PATH.
+  mojo skipped, in its own host and in composite documents: Install Mojo 1.3.0 or newer (for example with `uv pip install mojo`) and ensure `mojo` and a system C compiler (`cc`) are on PATH.
 
   web    http://127.0.0.1:<port>/#key=<launch-key>
 

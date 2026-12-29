@@ -425,6 +425,12 @@ def main() raises:
     mori_set_global_ctx(ctx_addr)
     var loaded_units = Dict[String, Bool]()
 
+    # LLVM prints a stack dump of its own libraries when a cell crashes. A cell that raises
+    # one of these signals ends the worker as it would end any other program.
+    comptime SIGBUS = 10 if CompilationTarget.is_macos() else 7
+    for sig in [4, 5, 6, 8, SIGBUS, 11]:  # SIGILL, SIGTRAP, SIGABRT, SIGFPE, SIGSEGV
+        _ = external_call["signal", Int](c_int(sig), Int(0))
+
     var init_ms = Float64(perf_counter_ns() - t0) / 1e6
     var pid = external_call["getpid", Int32]()
     var ready_payload = List[Byte](capacity=16)
@@ -503,10 +509,7 @@ def main() raises:
             var slot_id = _read_u32(body, pos)
             var dlen = _read_u32(body, pos)
             state.ensure_input(slot_id)
-            state.inputs[slot_id].clear()
-            state.inputs[slot_id].reserve(dlen)
-            for i in range(dlen):
-                state.inputs[slot_id].append(body[pos + i])
+            state.inputs[slot_id] = List[Byte](Span(body)[pos : pos + dlen])
             state.input_set[slot_id] = True
             var out = List[Byte](capacity=1)
             out.append(Byte(1))

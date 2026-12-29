@@ -265,7 +265,10 @@ export interface Session<C extends Cell> {
   readonly version?: string | undefined;
   /**
    * Reads all cells of a document together, as {@link Opened.refine} does, with what only
-   * the runtime knows.
+   * the runtime knows, such as the types of the values it imported.
+   *
+   * A run asks before its first cell, and again before the first cell that follows an
+   * import, so an error that came from an earlier value of the import goes with it.
    */
   readonly refine?:
     | ((document: ReadonlyArray<Part<C>>) => Effect.Effect<ReadonlyMap<string, C>>)
