@@ -114,6 +114,7 @@
   "packages/@mori-compose/tests/Lua.integration.test.ts": 3.3,
   "packages/@mori-compose/tests/Malloy.integration.test.ts": 3.7,
   "packages/@mori-compose/tests/Mojo.integration.test.ts": 14,
+  "packages/@mori-compose/tests/MojoEdits.integration.test.ts": 25,
   "packages/@mori-compose/tests/Plan.test.ts": 0.9,
   "packages/@mori-compose/tests/Planning.integration.test.ts": 50,
   "packages/@mori-compose/tests/Python.integration.test.ts": 80.1,
