@@ -1,6 +1,6 @@
 import { HtmlLocator } from "effect/ui/html/testing";
 import { Locator } from "effect/ui/testing";
-import { ToastProvider } from "effect/ui/kit";
+import { Menu, MenuEvents, ToastProvider } from "effect/ui/kit";
 import { TipButton, TipButtonEvents } from "@mori/design";
 import * as EditPlan from "@mori/clients/Edit";
 import * as Notebook from "@mori/view/Notebook";
@@ -36,6 +36,19 @@ const binding = (id: string): Snapshot.Binding => ({
   revision: 0,
   control: { kind: "boolean" },
   value: true,
+});
+
+/** What an engine found in a cell when it read it. */
+const finding = (
+  severity: "error" | "warning",
+  message: string,
+): Snapshot.Cell["diagnostics"][number] => ({
+  source: "cpp",
+  kind: "compile-error",
+  severity,
+  message,
+  range: null,
+  related: [],
 });
 
 /** The changes of an edit the view sent. */
@@ -544,6 +557,53 @@ describe("NotebookView", () => {
         .expectMount(Reveal({ id: "summary" }))
         .expect(code("summary"))
         .toHaveValue("summary = max(forecast)");
+    }),
+  );
+
+  it.effect("shows each message of a broken cell once", () =>
+    Effect.gen(function* () {
+      const base = forecast(["failed", "unexecuted", "unexecuted"]);
+      const diagnostics = [
+        finding("error", "Use of undeclared identifier 'rate'"),
+        finding("error", "Expected ';'"),
+        finding("error", "Expected ';'"),
+        finding("warning", "Unused variable 'years'"),
+      ];
+      const { scene } = yield* openNotebook(props);
+
+      scene
+        .loaded("notebook", {
+          ...base,
+          cells: base.cells.map((cell) =>
+            cell.id === "growth"
+              ? {
+                  ...cell,
+                  diagnostics,
+                  error: { name: null, message: "Use of undeclared identifier 'rate'" },
+                }
+              : cell.id === "forecast"
+                ? { ...cell, diagnostics: [finding("error", "Expected ')'")] }
+                : cell,
+          ),
+        })
+        .expectMount(sorting);
+
+      for (const message of [
+        "Use of undeclared identifier 'rate'",
+        "Expected ';'",
+        "Unused variable 'years'",
+        // This cell has not run, so only its analysis tells.
+        "Expected ')'",
+      ]) {
+        scene.expect(Locator.text(message)).toHaveCount(1);
+      }
+
+      scene
+        .childEmit(Menu, "menu-growth", MenuEvents.Picked({ value: "fold" }))
+        .expect(Locator.className("nb-error"))
+        .toBeAbsent()
+        .expect(Locator.text("Use of undeclared identifier 'rate'"))
+        .toHaveCount(1);
     }),
   );
 

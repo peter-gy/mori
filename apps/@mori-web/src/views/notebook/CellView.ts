@@ -346,6 +346,20 @@ const hasOutput = (cell: Snapshot.Cell) =>
   cell.console.length > 0 ||
   cell.inputs.length > 0;
 
+/**
+ * The messages to list under a cell, each once.
+ *
+ * A cell that its analysis keeps from running fails with the message of its first
+ * diagnostic, so the list leaves out what the output shows, unless it is `folded`.
+ */
+const findingsOf = (cell: Snapshot.Cell, folded: boolean) => {
+  const shown = new Set(folded || cell.error === null ? [] : [cell.error.message]);
+
+  return cell.diagnostics.filter(
+    ({ message }) => !shown.has(message) && shown.add(message),
+  );
+};
+
 /** Names a cell reads from a cell of another engine. */
 interface Transfer {
   readonly cell: string;
@@ -457,6 +471,7 @@ export const CellContent = NotebookViewDef.fragment(
       ...cell.inputs.map((input) => ({ seq: input.seq, entry: null, input })),
     ].sort((a, b) => a.seq - b.seq);
     const output = cell.output !== null || io.length > 0 || cell.error !== null;
+    const findings = findingsOf(cell, props.folded);
     const { held, shown: showsCode } = codeOf(props);
     const groups = cellActions(facts);
     const nameShortcut = (key: Parameters<typeof shortcut>[0]) => {
@@ -1048,12 +1063,12 @@ export const CellContent = NotebookViewDef.fragment(
             .key("skipped")
             .class("nb-reason")
             .children(Icon(h, "freshness", 13), skippedText(cell)),
-        cell.diagnostics.length > 0 &&
+        findings.length > 0 &&
           h.ul
             .key("diagnostics")
             .class("nb-diagnostics")
             .children(
-              cell.diagnostics.map((diagnostic, index) =>
+              findings.map((diagnostic, index) =>
                 h.li
                   .key(String(index))
                   .attr("title", diagnostic.source + " / " + diagnostic.kind)
