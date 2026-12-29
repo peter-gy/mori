@@ -64,6 +64,8 @@ export type Record =
   | { readonly _tag: "VariableRemoved"; readonly id: Protocol.ItemId }
   /** A live value left the child's runtime, or the runtime that declared it ended. */
   | { readonly _tag: "BindingRemoved"; readonly id: string }
+  /** The child read its cells, with what its runtime knows while it has one. */
+  | { readonly _tag: "Analysis"; readonly analysis: Protocol.Analysis }
   /** The child applied every record it held, so nothing more follows for now. */
   | { readonly _tag: "Idle" }
   /** A record that does not decode, which breaks the protocol. */
@@ -252,15 +254,11 @@ export interface Entry {
   readonly data: unknown;
 }
 
-type Decoded =
-  | Record
-  | { readonly _tag: "Analysis"; readonly analysis: Protocol.Analysis };
-
 const unwrap = <A>(
   event: string,
   decoded: Result.Result<A, Schema.SchemaError>,
-  build: (value: A) => Decoded,
-): Decoded =>
+  build: (value: A) => Record,
+): Record =>
   Result.isSuccess(decoded)
     ? build(decoded.success)
     : {
@@ -269,7 +267,7 @@ const unwrap = <A>(
       };
 
 /** The record an entry carries, with a record that does not decode as invalid. */
-export function decodeSafely(entry: Entry): Decoded | undefined {
+export function decodeSafely(entry: Entry): Record | undefined {
   const { event, data } = entry;
 
   switch (event) {
@@ -428,7 +426,9 @@ export const inbox = Effect.fnUntraced(function* (options: Options) {
             waiters.delete(waiter);
           }
         }
-      } else if (decoded !== undefined) {
+      }
+
+      if (decoded !== undefined) {
         yield* options.observe(decoded);
       }
 

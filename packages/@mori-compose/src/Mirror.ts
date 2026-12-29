@@ -38,7 +38,15 @@ type Related = Protocol.CellAnalysis["diagnostics"][number]["related"];
 /** The records a mirror translates: a child's executions and their items. */
 type Translated = Exclude<
   Child.Record,
-  { readonly _tag: "Runtime" | "Run" | "BindingRemoved" | "Invalid" | "Lost" }
+  {
+    readonly _tag:
+      | "Runtime"
+      | "Run"
+      | "BindingRemoved"
+      | "Analysis"
+      | "Invalid"
+      | "Lost";
+  }
 >;
 
 /** What a mirror translates between: a runtime's children and the public results. */

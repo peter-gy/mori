@@ -93,6 +93,8 @@ interface Runtime<C extends Cells.Cell, S extends Cells.Session<C>> {
   readonly working: Map<number, Fiber.Fiber<unknown>>;
   launching: Fiber.Fiber<void> | null;
   trial: Trial | null;
+  /** Whether it holds a value that the reading of a document can depend on. */
+  informed: boolean;
 }
 
 /** The functions of a spec that not every engine has. */
@@ -284,22 +286,32 @@ export const make = <
 
         return read === undefined ? Effect.succeed(undefined) : read(partsOf(document));
       });
+    /** The version `refined` is of, and whether a runtime's values are part of it. */
+    let landed = { version: -1, informed: false };
     /** Reads the cells of a revision together, also for every later look at them. */
     const refine = (document: Document.State) =>
-      Effect.tap(readTogether(document), (readings) =>
-        Effect.sync(() => {
-          // A reading that took long gives way to the one of a later revision.
-          if (readings !== undefined && document.version >= committed.version) {
-            refined = new Map(
-              [...document.cells.values()].flatMap(({ id, code }) => {
-                const cell = readings.get(id);
+      Effect.suspend(() => {
+        const reader = current;
 
-                return cell === undefined ? [] : [[id, { code, cell }] as const];
-              }),
-            );
-          }
-        }),
-      );
+        return Effect.tap(readTogether(document), (readings) =>
+          Effect.sync(() => {
+            // A reading that took long gives way to the one of a later revision.
+            if (readings !== undefined && document.version >= committed.version) {
+              landed = {
+                version: document.version,
+                informed: reader?.informed === true,
+              };
+              refined = new Map(
+                [...document.cells.values()].flatMap(({ id, code }) => {
+                  const cell = readings.get(id);
+
+                  return cell === undefined ? [] : [[id, { code, cell }] as const];
+                }),
+              );
+            }
+          }),
+        );
+      });
 
     /** Takes back what a trial did, or stops one that still runs. */
     const giveUp = (runtime: Runtime<C, S>, trial: Trial): Effect.Effect<void> =>
@@ -883,6 +895,33 @@ export const make = <
       return trial;
     });
 
+    /**
+     * Reads the document of a run, or answers null once the run is stopped. Clients see a
+     * reading that depends on what the runtime holds, since only a run can make it.
+     */
+    const read = (document: Document.State, work: Work<C, S>) =>
+      Effect.map(
+        stoppable(work, () => refine(document)),
+        (readings) => {
+          if (readings === null) {
+            return null;
+          }
+          const graph = analyze(document, readings);
+
+          if (work.runtime.informed) {
+            report(
+              Backend.Event.Analyzed({
+                runtimeId: work.runtime.id,
+                documentEtag: document.etag,
+                cells: graph.cells,
+              }),
+            );
+          }
+
+          return graph;
+        },
+      );
+
     const runCells = Effect.fnUntraced(function* (
       run: Backend.CellRun,
       work: Work<C, S>,
@@ -891,12 +930,12 @@ export const make = <
       const { results } = runtime;
 
       seen(run.document);
-      const readings = yield* stoppable(work, () => refine(run.document));
+      const first = yield* read(run.document, work);
 
-      if (readings === null) {
+      if (first === null) {
         return "cancelled" as const;
       }
-      let graph = analyze(run.document, readings);
+      let graph = first;
       /** Whether a value arrived that `graph` does not know yet. */
       let imported = false;
       const trial = yield* takeOver(runtime, run, graph);
@@ -960,12 +999,12 @@ export const make = <
         // The value of an import can change what the engine knows of its readers, such as
         // whether they fit its type.
         if (imported && graph.sources.get(cell.id)?.form === null) {
-          const reread = yield* stoppable(work, () => refine(run.document));
+          const reread = yield* read(run.document, work);
 
           if (reread === null) {
             return "cancelled" as const;
           }
-          graph = analyze(run.document, reread);
+          graph = reread;
           imported = false;
         }
 
@@ -1031,8 +1070,11 @@ export const make = <
           outcome = "failed";
           ended.set(cell.id, { reason: "upstream-failed", cause: cell.id });
         }
-        imported ||=
-          parsed.form?.kind === "load" && runtime.session?.refine !== undefined;
+
+        if (parsed.form?.kind === "load" && runtime.session?.refine !== undefined) {
+          imported = true;
+          runtime.informed = true;
+        }
       }
 
       return outcome;
@@ -1589,6 +1631,7 @@ export const make = <
             working: new Map(),
             launching: null,
             trial: null,
+            informed: false,
           };
           const graph = analyze(ctx.currentDocument?.() ?? committed);
 
@@ -1711,8 +1754,13 @@ export const make = <
       analyze: (document) =>
         Effect.suspend(() => {
           seen(document);
+          // The end of a runtime asks for the reading that was made without its values.
+          const isRead =
+            landed.version === document.version &&
+            !landed.informed &&
+            current?.informed !== true;
 
-          return refine(document).pipe(
+          return (isRead ? Effect.void : refine(document)).pipe(
             Effect.andThen(
               Effect.suspend(() => {
                 const graph = analyze(document);

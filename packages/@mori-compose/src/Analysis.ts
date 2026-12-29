@@ -19,7 +19,7 @@
  * @module
  */
 import type * as Document from "@mori/core/Document";
-import { cycles } from "@mori/core/Graph";
+import { cycles, sameRevision } from "@mori/core/Graph";
 import * as Protocol from "@mori/core/Protocol";
 import { Deferred, Effect, Exit, Schema, Scope, Semaphore } from "effect";
 import type * as Child from "./Child.ts";
@@ -51,7 +51,7 @@ export interface Cell {
 
 /** The composite analysis of one revision. */
 export interface Result {
-  readonly etag: string;
+  readonly etag: Protocol.Etag;
   /** Each cell's merged analysis, as core publishes it. */
   readonly cells: Readonly<Record<string, Protocol.CellAnalysis>>;
   readonly info: ReadonlyMap<string, Cell>;
@@ -148,6 +148,47 @@ function classify(
     blocked: null,
   };
 }
+
+/** The public cell a private cell of an engine stands for, a bridge being its definer. */
+const publicOf = (
+  projection: Projection.Projection,
+  definers: Result["definers"],
+  privateId: string,
+) => {
+  const owner = projection.owner(privateId);
+
+  return owner?.kind === "cell"
+    ? owner.id
+    : owner?.kind === "bridge"
+      ? definers.get(owner.name)
+      : undefined;
+};
+
+/** What an engine found in the private cell of `parsed`, in terms of the composite's cells. */
+const translate = (
+  projection: Projection.Projection,
+  { info, definers }: Pick<Result, "info" | "definers">,
+  parsed: Grammar.Parsed,
+  diagnostics: ReadonlyArray<Diagnostic>,
+) =>
+  diagnostics.map((item) => ({
+    ...item,
+    range: Grammar.shift(item.range, parsed),
+    related: item.related.flatMap((related) => {
+      const id = publicOf(projection, definers, related.cell_id);
+      const owner = id === undefined ? undefined : info.get(id);
+
+      return id === undefined || owner === undefined
+        ? []
+        : [
+            {
+              ...related,
+              cell_id: Protocol.Schemas.CellId.make(id),
+              range: Grammar.shift(related.range, owner.parsed),
+            },
+          ];
+    }),
+  }));
 
 /** Makes an analyzer over the engines' projections. Its work runs in the current scope. */
 export const make = Effect.fnUntraced(function* (
@@ -324,16 +365,6 @@ export const make = Effect.fnUntraced(function* (
       { concurrency: "unbounded" },
     );
 
-    const publicOf = (projection: Projection.Projection, privateId: string) => {
-      const owner = projection.owner(privateId);
-
-      return owner?.kind === "cell"
-        ? owner.id
-        : owner?.kind === "bridge"
-          ? unique.get(owner.name)
-          : undefined;
-    };
-
     const cells: Record<string, Protocol.CellAnalysis> = {};
 
     for (const cell of document.cells.values()) {
@@ -360,7 +391,7 @@ export const make = Effect.fnUntraced(function* (
 
         const parents = new Set(
           (reported.parents ?? []).flatMap(
-            (parent) => publicOf(projection, parent) ?? [],
+            (parent) => publicOf(projection, unique, parent) ?? [],
           ),
         );
 
@@ -369,24 +400,12 @@ export const make = Effect.fnUntraced(function* (
           defs: reported.defs,
           refs: reported.refs,
           parents: [...parents].map((parent) => Protocol.Schemas.CellId.make(parent)),
-          diagnostics: reported.diagnostics.map((item) => ({
-            ...item,
-            range: Grammar.shift(item.range, parsed),
-            related: item.related.flatMap((related) => {
-              const id = publicOf(projection, related.cell_id);
-              const owner = id === undefined ? undefined : info.get(id);
-
-              return id === undefined || owner === undefined
-                ? []
-                : [
-                    {
-                      ...related,
-                      cell_id: Protocol.Schemas.CellId.make(id),
-                      range: Grammar.shift(related.range, owner.parsed),
-                    },
-                  ];
-            }),
-          })),
+          diagnostics: translate(
+            projection,
+            { info, definers: unique },
+            parsed,
+            reported.diagnostics,
+          ),
         };
       }
     }
@@ -547,3 +566,86 @@ export const make = Effect.fnUntraced(function* (
  */
 export const blocking = (analysis: Protocol.CellAnalysis | undefined) =>
   analysis?.diagnostics.find((item) => item.severity === "error");
+
+/** What the runtime of an engine found in its private cells. */
+export interface Reading {
+  readonly projection: Projection.Projection;
+  readonly analysis: Protocol.Analysis;
+  /** The values of other engines it held, by name. */
+  readonly loaded: ReadonlyMap<string, { readonly revision: Protocol.Revision }>;
+}
+
+/**
+ * The cells of a composite analysis with what the engines' runtimes found in them.
+ *
+ * An analysis reads a cell without the values that other engines hand over, so only a
+ * runtime can tell that a cell does not fit the type of one. Its reading of a cell holds
+ * while the runtime has the present values of all foreign names that the cell and the
+ * cells of its engine above it read, and no error in the analysis keeps one of them from
+ * running. `readings` has the engines whose cells are still the
+ * ones their runtime read, and `bound` answers what a name is bound to now.
+ */
+export const informed = (
+  result: Result,
+  readings: ReadonlyMap<string, Reading>,
+  bound: (
+    name: string,
+  ) => { readonly cell: string; readonly revision: Protocol.Revision } | undefined,
+): Result["cells"] => {
+  const { cells, info, definers } = result;
+  const engineOf = (id: string) => info.get(id)?.engine;
+
+  const holds = (cell: Cell, loaded: Reading["loaded"]) => {
+    const read = new Set([cell.id]);
+
+    for (const id of read) {
+      for (const parent of cells[id]?.parents ?? []) {
+        if (engineOf(parent) === cell.engine) {
+          read.add(parent);
+        }
+      }
+    }
+
+    const isPresent = (name: string) => {
+      const definer = definers.get(name);
+      const held = loaded.get(name);
+
+      if (definer === undefined) {
+        return held === undefined;
+      }
+      const now = bound(name);
+
+      return (
+        engineOf(definer) === cell.engine ||
+        (held !== undefined &&
+          now?.cell === definer &&
+          sameRevision(held.revision, now.revision))
+      );
+    };
+
+    return [...read].every(
+      (id) => blocking(cells[id]) === undefined && cells[id]?.refs.every(isPresent),
+    );
+  };
+
+  return Object.fromEntries(
+    Object.entries(cells).map(([id, analysis]) => {
+      const cell = info.get(id);
+      const reading = readings.get(cell?.engine ?? "");
+      const found = reading?.analysis.cells[reading.projection.cell(id)]?.diagnostics;
+
+      return cell === undefined ||
+        reading === undefined ||
+        found === undefined ||
+        !holds(cell, reading.loaded)
+        ? [id, analysis]
+        : [
+            id,
+            {
+              ...analysis,
+              diagnostics: translate(reading.projection, result, cell.parsed, found),
+            },
+          ];
+    }),
+  );
+};

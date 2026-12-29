@@ -398,6 +398,70 @@ group("a cell that reads an import", () => {
       expect(yield* outcomes).toEqual(["failed", "skipped"]);
     }).pipe(Effect.scoped),
   );
+
+  /** A reader that does not fit the value of the import, with the errors clients see. */
+  const misfit = Effect.fnUntraced(function* (load: Effect.Effect<string>) {
+    const s = yield* setup(
+      { a: "load z", b: "y <- z", c: "x <-" },
+      {
+        spool: { load: () => load },
+        checking: (code, namespace) =>
+          code === "y <- z" && namespace.get("z") === "word" ? "z is a word" : null,
+      },
+    );
+    const errors = Effect.gen(function* () {
+      const analysis = yield* s.notebook.analysis;
+
+      expect(analysis?.document_etag).toBe((yield* s.notebook.document).etag);
+
+      return Object.entries(analysis?.cells ?? {}).flatMap(([id, { diagnostics }]) =>
+        diagnostics.map(({ message }) => `${id}: ${message}`),
+      );
+    });
+
+    return { ...s, errors };
+  });
+
+  it.live(
+    "shows its error in the analysis from the run on until the runtime ends",
+    () =>
+      Effect.gen(function* () {
+        const s = yield* misfit(Effect.succeed("word"));
+
+        yield* quiet;
+        expect(yield* s.errors).toEqual([]);
+        yield* s.finish("a");
+        expect(yield* s.errors).toEqual(["b: z is a word"]);
+        yield* s.edit([{ kind: "create_cell", cell: cell("d", "w <-") }]);
+        yield* quiet;
+        expect(yield* s.errors).toEqual(["b: z is a word"]);
+
+        yield* s.host.restart({ key: null, notebookId: n1, body: {} });
+        yield* quiet;
+        expect(yield* s.errors).toEqual([]);
+      }).pipe(Effect.scoped),
+  );
+
+  it.live("shows its error in the document that an edit during the run left", () =>
+    Effect.gen(function* () {
+      for (const [id, code, errors] of [
+        ["b", "y <-", []],
+        ["c", "w <-", ["b: z is a word"]],
+      ] as const) {
+        const held = gate();
+        const s = yield* misfit(Effect.as(held.pass, "word"));
+        const run = yield* s.run("a");
+
+        yield* held.entered;
+        yield* s.edit([{ kind: "replace_cell", base_etag: "*", cell: cell(id, code) }]);
+        yield* quiet;
+        yield* held.open;
+        yield* s.notebook.awaitRun(run.id);
+        yield* quiet;
+        expect(yield* s.errors).toEqual(errors);
+      }
+    }).pipe(Effect.scoped),
+  );
 });
 
 group("a runtime that ends on its own", () => {

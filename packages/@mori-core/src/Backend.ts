@@ -128,6 +128,20 @@ export type Event = Data.TaggedEnum<{
    */
   Reset: { readonly runtimeId: Protocol.RuntimeId; readonly reason: string };
   /**
+   * The runtime read a revision of the document with what only it knows, such as the type
+   * of a value it imported, and answers every cell as {@link Backend.analyze} does.
+   *
+   * Report it before the executions whose outcome it explains. The notebook publishes it
+   * in place of any analysis that began earlier. When the document changed since, or once
+   * the runtime ended, it asks for a new analysis instead. A report for a runtime that is
+   * no longer live is dropped.
+   */
+  Analyzed: {
+    readonly runtimeId: Protocol.RuntimeId;
+    readonly documentEtag: Protocol.Etag;
+    readonly cells: Readonly<Record<string, Protocol.CellAnalysis>>;
+  };
+  /**
    * The runtime started a run of its own, as when a value it watches changed. A run a
    * runtime that is no longer live scheduled is dropped.
    */
@@ -607,7 +621,7 @@ export interface Backend<Prepared = void> {
    * Analyzes every cell of one revision, including cells that do not parse.
    *
    * Calls are serialized per notebook. The notebook publishes the result only while
-   * the analyzed revision is still current.
+   * the analyzed revision is still current, and no {@link Event.Analyzed} came meanwhile.
    */
   readonly analyze?:
     | ((
