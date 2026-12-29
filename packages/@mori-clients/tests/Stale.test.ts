@@ -54,6 +54,14 @@ describe("a cell that failed", () => {
     ).toEqual(["a", "b", "c"]);
   });
 
+  it("runs below a cell that fails once the error it shows no longer applies", () => {
+    const reader = failed("b", { started: false, parents: ["a"] });
+
+    expect(stale(failed("a"), reader)).toEqual(["b"]);
+    expect(stale(failed("a"), { ...reader, blocked: true })).toEqual([]);
+    expect(stale(failed("a"), skipped("b", "upstream-failed", "a"))).toEqual([]);
+  });
+
   it("runs with a cell above it that needs a run", () => {
     expect(
       stale(
