@@ -70,6 +70,26 @@ const failed = (
   result: { status: "failed", name, message, traceback: message, range },
 });
 
+/** The line of the cell `id` that a line of its unit came from, from its first word on. */
+function lineOf(
+  { lineMap }: Codegen.GeneratedUnit,
+  code: string,
+  id: string,
+  line: number | null,
+): Graph.Range | null {
+  const origin = line === null ? undefined : lineMap.get(line);
+
+  if (origin === undefined || origin.cellId !== id || origin.synthetic === true) {
+    return null;
+  }
+  const text = code.split("\n")[origin.cellLine] ?? "";
+
+  return {
+    start: { line: origin.cellLine, character: text.length - text.trimStart().length },
+    end: { line: origin.cellLine, character: text.trimEnd().length },
+  };
+}
+
 const isRecordRows = (value: unknown): value is ReadonlyArray<Rows.RecordRow> =>
   Table.isRecords(value) && value.every(Predicate.isObject);
 
@@ -261,10 +281,13 @@ const launch = (
           id,
           token,
           executionId,
+          code,
         }: {
           readonly id: string;
           readonly token: number;
           readonly executionId: Protocol.ExecutionId;
+          /** What the cell says, whose lines a failure names. */
+          readonly code: string;
         },
         steps: {
           readonly inputs?: (build: Build) => ReadonlyArray<Input>;
@@ -304,7 +327,16 @@ const launch = (
           }
           running = token;
           const outcome = await worker
-            .runCell({ executionId, symbol, retireSlots: steps.retire?.(build) ?? [] })
+            .runCell({
+              executionId,
+              symbol,
+              retireSlots: steps.retire?.(build) ?? [],
+              lineOf: (line) => {
+                const range = lineOf(build.unit, code, id, line);
+
+                return range === null ? null : range.start.line + 1;
+              },
+            })
             .finally(() => {
               running = null;
             });
@@ -313,8 +345,15 @@ const launch = (
           switch (outcome.status) {
             case "cancelled":
               return cancelled;
-            case "failed":
-              return failed("MojoError", outcome.message);
+            case "failed": {
+              const { name, message, line } = outcome.failure;
+
+              return failed(
+                name,
+                Mangle.unmangle(message),
+                lineOf(build.unit, code, id, line),
+              );
+            }
             case "succeeded":
               return steps.succeed(outcome, build);
           }
@@ -334,7 +373,10 @@ const launch = (
 
         const compiled = program ?? (planned ??= await plan(execution.token));
 
-        return execute(compiled, execution, {
+        const code = document.find((part) => part.id === id)?.code ?? "";
+        const coded = { ...execution, code };
+
+        return execute(compiled, coded, {
           ...steps,
           retire: (build) => slotsOf(build).map(({ slot }) => slot),
           succeed: (outcome, build) => {
@@ -525,7 +567,7 @@ const launch = (
                 });
 
                 if (outcome.status === "failed") {
-                  throw new Error(outcome.message);
+                  throw new Error(outcome.failure.message);
                 }
                 bound.set(name, { ...held, update: held.update + 1 });
               }),
@@ -572,7 +614,7 @@ const launch = (
 
                 if (outcome.status !== "succeeded") {
                   return outcome.status === "failed"
-                    ? { refused: outcome.message }
+                    ? { refused: outcome.failure.message }
                     : null;
                 }
                 const value: unknown = JSON.parse(

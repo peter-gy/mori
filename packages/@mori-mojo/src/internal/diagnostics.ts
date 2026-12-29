@@ -40,6 +40,8 @@ export interface ParsedDiagnostic {
   readonly col: number;
   readonly message: string;
   readonly siteOverride?: string | undefined;
+  /** Placed on a line that code generation wrote, which has no place in the cell. */
+  readonly isSynthetic?: boolean | undefined;
   readonly notes: ReadonlyArray<{
     readonly cellId: string | null;
     readonly message: string;
@@ -61,6 +63,129 @@ function isBoilerplateNote(message: string): boolean {
   );
 }
 
+/** Why the last line of a cell cannot be shown, from what the compiler says it is. */
+function withoutValue(notes: ReadonlyArray<string>): string {
+  const what =
+    notes
+      .map((note) => /cannot be converted from (.+) to '[^']*'$/.exec(note)?.[1])
+      .find((found) => found !== undefined) ?? "";
+  const type = /^'AnyStruct\[(.+)\]'$/.exec(what)?.[1];
+  const literal = /^(list|dictionary|set) literal$/.exec(what)?.[1];
+
+  if (type !== undefined) {
+    return `${type} is a type, which has no value to show`;
+  }
+  if (literal !== undefined) {
+    return `Mojo finds no type that fits all of this ${literal}. Its items must have one type, and an empty one needs a declared type, such as ${literal === "dictionary" ? "Dict[String, Int]()" : "List[Int]()"}`;
+  }
+
+  return what === "unknown overload"
+    ? "This function is not called, so there is no value to show. Add ()"
+    : "This expression has no value to show";
+}
+
+/** What the compiler says of a change to a value that the code can only read. */
+const immutable =
+  /must be mutable|mutating method on rvalue|cannot be converted from .+ to 'MutSpan\[/;
+
+/** One line of a cell as the compiler saw it, and the column it points at. */
+interface Place {
+  readonly text: string;
+  readonly column: number;
+  readonly origin: Codegen.LineOrigin;
+}
+
+/**
+ * Why the code at `place` cannot change a value, or null when only the compiler knows. The
+ * compiler points at the variable, at the bracket or the dot after it, as in `words[0] = 1`,
+ * or at a call that no overload fits, as in `sort(words)`.
+ */
+function unchangeable(
+  { text, column, origin }: Place,
+  { slots }: Codegen.GeneratedUnit,
+  part: Codegen.Part | undefined,
+): string | null {
+  const rest = text.slice(column);
+  const lines = part?.code.split("\n").slice(0, origin.cellLine) ?? [];
+  const lineStart = lines.reduce((sum, line) => sum + line.length + 1, 0);
+  const owner = /([A-Za-z_]\w*)((?:\.\w+|\[[^\]]*\])*)$/.exec(text.slice(0, column));
+  const call = /^\w+\(\s*(?=[A-Za-z_])/.exec(rest);
+
+  for (const at of [
+    ...(owner === null ? [] : [owner.index]),
+    column,
+    ...(call === null ? [] : [column + call[0].length]),
+  ]) {
+    const name = /^[A-Za-z_]\w*/.exec(text.slice(at))?.[0] ?? "";
+    const use = part?.cell.uses.get(lineStart + at - origin.indentCols);
+    const slot = slots.get(name);
+
+    if (use === "outside" && slot !== undefined && slot.cellId !== origin.cellId) {
+      return `Another cell defines ${name}, so this one can only read it. Change it there, or change a copy, such as ${name}.copy()`;
+    }
+    // An item can also be read-only because of the type of the argument, such as a `Span`.
+    if (text.slice(at, column + 1).includes("[")) {
+      continue;
+    }
+    if (name === "self") {
+      return "This method can only read self. Write mut self to change it";
+    }
+    if (use === "argument") {
+      return `This function can only read its argument ${name}. Write mut ${name} to change the caller's value, or var ${name} to give the function a value of its own`;
+    }
+  }
+
+  return null;
+}
+
+/** How to declare a list that can grow, for a method that an `Array` lacks. */
+function fixedLength(message: string, { text, column }: Place): string | null {
+  const [, item, method] =
+    /^'Array\[(.+), [^,]+\]' value has no attribute '(append|clear|extend|insert|pop|remove|reserve|resize|shrink)'$/.exec(
+      message,
+    ) ?? [];
+
+  if (item === undefined || method === undefined) {
+    return null;
+  }
+  const name =
+    /(?:^|[^\w.])([A-Za-z_]\w*)$/.exec(text.slice(0, column))?.[1] ?? "items";
+
+  return `A list literal makes an Array, whose length is fixed, so it has no ${method}. Declare a List, as in var ${name}: List[${item}] = [...]`;
+}
+
+/** Whether the compiler stopped at the `f` or at the quote of an f-string. */
+const isFString = (text: string, column: number): boolean =>
+  /(?:^|\W)[fF]$/.test(text.slice(0, column))
+    ? /^["']/.test(text.slice(column))
+    : /^[fF]["']/.test(text.slice(column));
+
+/**
+ * What is wrong where the compiler expected a closing parenthesis, or null when one of the
+ * cell is missing. The last expression of a cell is compiled inside parentheses.
+ */
+function unexpected(
+  text: string,
+  column: number,
+  line: number,
+  { lineMap, source }: Codegen.GeneratedUnit,
+): string | null {
+  let first = line;
+
+  while (lineMap.has(first - 1) && lineMap.get(first - 1)?.synthetic !== true) {
+    first -= 1;
+  }
+  const lines = source.split("\n");
+  const before = [...lines.slice(first - 1, line - 1), text.slice(0, column)].join(
+    "\n",
+  );
+  const isShown = lines[first - 2]?.includes("mori_show(") === true;
+
+  return isShown && before.split("(").length === before.split(")").length
+    ? "Expected the end of the expression here"
+    : null;
+}
+
 /**
  * Parses Mojo JSON diagnostics, resolving instantiation note chains and translating
  * anchor-origin store rejections and private/moved-away name references.
@@ -69,6 +194,7 @@ export function parseDiagnostics(
   stderr: string,
   srcPath: string,
   unit: Codegen.GeneratedUnit,
+  partsById: ReadonlyMap<string, Codegen.Part>,
 ): Array<ParsedDiagnostic> {
   interface RawEntry {
     readonly severity: "error" | "warning" | "note";
@@ -86,6 +212,20 @@ export function parseDiagnostics(
     const trimmed = line.trim();
 
     if (!trimmed.startsWith("{")) {
+      // The compiler writes notes about code of its standard library as plain text.
+      const note = /^\S.*?:\d+:\d+: note: (.+)$/.exec(trimmed)?.[1];
+
+      if (note !== undefined) {
+        entries.push({
+          severity: "note",
+          message: note,
+          file: undefined,
+          text: "",
+          rawLine: 0,
+          rawCol: 0,
+          origin: undefined,
+        });
+      }
       continue;
     }
     let parsed: typeof RawDiagnosticLineSchema.Type;
@@ -231,6 +371,22 @@ export function parseDiagnostics(
       continue;
     }
 
+    // `mori_show` takes any value, so what it refuses has none that the cell could show.
+    if (head.message === "no matching function in call to 'mori_show'") {
+      const next = unit.lineMap.get(head.rawLine + 1);
+      const indent = head.text.length - head.text.trimStart().length + 1;
+
+      results.push({
+        cellId: head.origin?.cellId ?? null,
+        severity: "error",
+        line: head.origin?.cellLine ?? 0,
+        col: Math.max(0, indent - (next?.indentCols ?? indent)),
+        message: Mangle.unmangle(withoutValue(notes.map((note) => note.message))),
+        notes: [],
+      });
+      continue;
+    }
+
     // Determine owning cell and best source line: if head is synthetic or outside our file
     // (for example `mori_rt/__init__.mojo`), walk the note chain for the deepest user frame.
     let bestOrigin = head.origin;
@@ -277,8 +433,26 @@ export function parseDiagnostics(
       }
     }
 
+    const text = Mangle.unmangle(head.text);
+    let explained: string | null = null;
+
+    if (head.origin !== undefined) {
+      const place = { text, column: head.rawCol, origin: head.origin };
+
+      if ([head, ...notes].some((entry) => immutable.test(entry.message))) {
+        explained = unchangeable(place, unit, partsById.get(head.origin.cellId));
+      } else if (isFString(text, head.rawCol)) {
+        explained = 'Mojo has no f-strings. Write t"…" to put values into a text';
+      } else if (message.startsWith("expected ')' in ")) {
+        explained = unexpected(text, head.rawCol, head.rawLine, unit);
+      } else {
+        explained = fixedLength(Mangle.unmangle(message), place);
+      }
+    }
+    message = explained ?? message;
+
     const cleanedMessage = Mangle.unmangle(message);
-    const attachedNotes = notes
+    const attachedNotes = (explained === null ? notes : [])
       .filter((n) => !isBoilerplateNote(n.message) && n.message !== message)
       .flatMap((n) =>
         n.origin !== undefined
@@ -292,11 +466,22 @@ export function parseDiagnostics(
       line: bestOrigin ? bestOrigin.cellLine : Math.max(0, head.rawLine - 1),
       col: bestOrigin ? Math.max(0, bestCol - bestOrigin.indentCols) : head.rawCol,
       message: cleanedMessage,
+      isSynthetic: bestOrigin?.synthetic,
       notes: attachedNotes,
     });
   }
 
-  return results;
+  const placed = new Set<string | null>();
+
+  for (const { cellId, severity, isSynthetic } of results) {
+    if (severity === "error" && isSynthetic !== true) {
+      placed.add(cellId);
+    }
+  }
+  // An error in the code around a cell follows from one in the cell, when it has any.
+  return results.filter(
+    ({ cellId, isSynthetic }) => isSynthetic !== true || !placed.has(cellId),
+  );
 }
 
 /**

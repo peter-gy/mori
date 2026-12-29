@@ -322,6 +322,41 @@ describe("Mojo Reader.read", () => {
     expect(userReads(cell.reads)).toEqual(["ext_x"]);
   });
 
+  it("tells names from outside of the cell from arguments and locals at each place", () => {
+    const code = [
+      "total += 1",
+      "def bump(total: Int):",
+      "    total += 2",
+      "    for i in total: i += 3",
+      "    def inner():",
+      "        var total = 1",
+      "        total += 4",
+      "for total in items:",
+      "    total += 5",
+      "box.total += 6",
+      "print([total for total in items], total)",
+    ].join("\n");
+    const { uses } = Reader.read(code);
+    const used = [...code.matchAll(/\btotal\b/g)].map(
+      ({ index }) => uses.get(index) ?? "local",
+    );
+
+    expect(used).toEqual([
+      "outside",
+      "local",
+      "argument",
+      "argument",
+      "local",
+      "local",
+      "local",
+      "local",
+      "local",
+      "local",
+      "local",
+      "outside",
+    ]);
+  });
+
   it("classifies top-level ref bindings and wildcard imports", () => {
     const refCell = Reader.read(
       "ref [origin] first = data[0]\nvar doubled = first * 2",

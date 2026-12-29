@@ -56,6 +56,11 @@ export interface Cell extends Cells.Cell {
   readonly error: Graph.Diagnostic | null;
   readonly form: Graph.Form | null;
   readonly lives: ReadonlyArray<Graph.Declared>;
+  /**
+   * What the names in the code refer to, by their offset, where that is something outside
+   * of the cell or an argument of the function around them.
+   */
+  readonly uses: ReadonlyMap<number, "outside" | "argument">;
 }
 
 /** The type that a `mori.load[T](...)` cell names, or undefined when its value decides. */
@@ -74,6 +79,16 @@ interface Token {
 }
 
 type Scopes = ReadonlyArray<ReadonlySet<string>>;
+
+/** The names that code reads from outside of it, and the places where it does. */
+class Reads extends Set<string> {
+  /** The names read from outside, by their offset. */
+  readonly outer = new Map<number, string>();
+  /** The offsets of the arguments of functions, wherever their code uses them. */
+  readonly parameters = new Set<number>();
+  /** The scopes that hold the arguments of a function. */
+  readonly signatures = new Set<ReadonlySet<string>>();
+}
 type Tokens = ReadonlyArray<Token>;
 
 const words = (s: string) => new Set(s.split(" "));
@@ -514,7 +529,7 @@ function parseParams(
   start: number,
   end: number,
   local: Set<string>,
-  reads: Set<string>,
+  reads: Reads,
   scopes: Scopes,
 ) {
   for (const part of commas(tokens, start + 1, end)) {
@@ -560,7 +575,7 @@ function collectReads(
   start: number,
   end: number,
   scopes: Scopes,
-  reads: Set<string>,
+  reads: Reads,
 ) {
   for (let i = start; i < end; i++) {
     const tok = tokens[i];
@@ -642,10 +657,16 @@ function collectReads(
       tok.kind === "ident" &&
       !KEYWORDS.has(tok.text) &&
       tok.text !== "_" &&
-      tokens[i - 1]?.text !== "." &&
-      !scopes.some((s) => s.has(tok.text))
+      tokens[i - 1]?.text !== "."
     ) {
-      reads.add(tok.text);
+      const scope = scopes.findLast((names) => names.has(tok.text));
+
+      if (scope === undefined) {
+        reads.add(tok.text);
+        reads.outer.set(tok.start, tok.text);
+      } else if (reads.signatures.has(scope)) {
+        reads.parameters.add(tok.start);
+      }
     }
   }
 }
@@ -655,7 +676,7 @@ function walkBlock(
   start: number,
   end: number,
   scopes: Scopes,
-  reads: Set<string>,
+  reads: Reads,
   inStruct = false,
 ) {
   const local = new Set<string>();
@@ -712,7 +733,9 @@ function walkBlock(
         local.add(nm);
       }
       const inner = new Set<string>();
+      const signature = new Set<string>();
       let k = i + 2;
+      reads.signatures.add(signature);
       if (k < le && tokens[k]?.text === "[") {
         const c = findClose(tokens, k, le);
         parseParams(tokens, k, c, inner, reads, all);
@@ -720,7 +743,7 @@ function walkBlock(
       }
       if (!isType && k < le && tokens[k]?.text === "(") {
         const c = findClose(tokens, k, le);
-        parseParams(tokens, k, c, inner, reads, [...all, inner]);
+        parseParams(tokens, k, c, signature, reads, [...all, inner]);
         k = c + 1;
       }
       const colon = find0(tokens, k, le, "op", ":");
@@ -728,10 +751,10 @@ function walkBlock(
         tokens,
         k,
         colon >= 0 ? colon : le,
-        [...all, inner, HEADER_KWS],
+        [...all, inner, signature, HEADER_KWS],
         reads,
       );
-      i = suite(k, le, [...all, inner], isType);
+      i = suite(k, le, [...all, inner, signature], isType);
     } else if (
       tok.kind === "ident" &&
       (tok.text === "comptime" || tok.text === "alias")
@@ -937,7 +960,7 @@ function parseMoriCall(
   name: string,
   rhsStart: number,
   rhsEnd: number,
-  typeReads: Set<string>,
+  typeReads: Reads,
   scopes: Scopes,
 ):
   | {
@@ -1045,6 +1068,7 @@ export function read(code: string): Cell {
   const declStmt = new Map<string, number>();
   const sites = new Map<string, Graph.Range>();
   const stmtReadsList: Array<Set<string>> = [];
+  const uses = new Map<number, "outside" | "argument">();
   const liveByStmt: Array<Graph.Live | null> = [];
   const loadForms: Array<Extract<Graph.Form, { kind: "load" }>> = [];
   /** The tokens at which a call of `mori` begins that was read, well formed or not. */
@@ -1114,7 +1138,7 @@ export function read(code: string): Cell {
     }
     const stmtStart = i;
     const startLine = startTok.line;
-    const stmtReads = new Set<string>();
+    const stmtReads = new Reads();
     const stmtIdx = statements.length;
     while (tokens[i]?.kind === "op" && tokens[i]?.text === "@") {
       const le = lineEnd(tokens, i + 1);
@@ -1309,6 +1333,14 @@ export function read(code: string): Cell {
         extReads.add(r);
       }
     }
+    for (const [offset, r] of stmtReads.outer) {
+      if (extReads.has(r)) {
+        uses.set(offset, "outside");
+      }
+    }
+    for (const offset of stmtReads.parameters) {
+      uses.set(offset, "argument");
+    }
     stmtReadsList.push(extReads);
     statements.push({
       kind,
@@ -1384,6 +1416,7 @@ export function read(code: string): Cell {
     error: error ?? misuses[0] ?? null,
     form,
     lives,
+    uses,
   };
 }
 

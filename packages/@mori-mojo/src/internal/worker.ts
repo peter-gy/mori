@@ -23,23 +23,11 @@ import * as NodeUrl from "node:url";
 import * as Console from "@mori/core/Console";
 import { Predicate } from "effect";
 import * as Toolchain from "../Toolchain.ts";
+import * as Failure from "./failure.ts";
 import * as Protocol from "./protocol.ts";
 
 /** Grace period after `SIGINT` before `SIGKILL` and runtime reset, in milliseconds. */
 const defaultGraceMs = 300;
-
-/**
- * What a program that ended wrote last: the message of `abort` or of a failed assertion,
- * which Mojo prints after a place in the generated code, or else its last line.
- */
-function lastWords(written: string): string {
-  const [message] = written
-    .split(/^(?:ABORT|At): .*?:\d+:\d+: /m)
-    .slice(1)
-    .slice(-1);
-
-  return (message ?? written.trimEnd().split("\n").at(-1) ?? "").trim();
-}
 
 /** How long trailing stderr has to drain after an unexpected exit, in milliseconds. */
 const drainageMs = 150;
@@ -75,7 +63,7 @@ type RunOutcome =
   | {
       readonly status: "failed";
       readonly runMs: number;
-      readonly message: string;
+      readonly failure: Failure.Failure;
     }
   | { readonly status: "cancelled" };
 
@@ -93,6 +81,8 @@ export interface Worker {
     readonly executionId: string;
     readonly symbol: string;
     readonly retireSlots: ReadonlyArray<number>;
+    /** The line of the cell, from 1, that a line of its unit came from. */
+    readonly lineOf?: ((line: number) => number | null) | undefined;
   }) => Promise<RunOutcome>;
   readonly forgetSlots: (slots: ReadonlyArray<number>) => Promise<void>;
   readonly setInput: (slot: number, data: Uint8Array) => Promise<void>;
@@ -233,6 +223,7 @@ type PendingOp =
       readonly reqId: number;
       readonly executionId: string;
       readonly budget: Console.Budget;
+      readonly lineOf: ((line: number) => number | null) | undefined;
       readonly resolve: (value: RunOutcome) => void;
       readonly reject: (error: Error) => void;
     }
@@ -349,6 +340,8 @@ export async function spawn(
     };
 
     const settlePending = (asReset: boolean, reason: string) => {
+      const failure = { name: "Runtime error", message: reason, line: null };
+
       clearGrace();
       if (!alive) {
         return;
@@ -366,7 +359,7 @@ export async function spawn(
           op.resolve(
             interrupted || stopping
               ? { status: "cancelled" }
-              : { status: "failed", runMs: 0, message: reason },
+              : { status: "failed", runMs: 0, failure },
           );
         } else if (op.kind === "quit") {
           op.resolve();
@@ -378,7 +371,7 @@ export async function spawn(
         activeRun.resolve(
           interrupted || stopping
             ? { status: "cancelled" }
-            : { status: "failed", runMs: 0, message: reason },
+            : { status: "failed", runMs: 0, failure },
         );
       }
 
@@ -428,7 +421,7 @@ export async function spawn(
         op.resolve({
           status: "failed",
           runMs: reply.runMs,
-          message: reply.error || "Mojo cell raised an error",
+          failure: Failure.raised(reply.error || "The cell raised an error"),
         });
       }
     };
@@ -446,7 +439,7 @@ export async function spawn(
             entries.write(
               { executionId: currentRun.executionId, budget: currentRun.budget },
               stream,
-              text,
+              Failure.withoutPlaces(text),
             );
           } else {
             handlers.retireOutput?.(stream, text);
@@ -501,7 +494,7 @@ export async function spawn(
               pending.push({ kind: "load", resolve, reject });
               sendFrame(Protocol.encodeLoadObj(unitKey, objPath));
             }),
-          runCell: ({ executionId, symbol, retireSlots }) =>
+          runCell: ({ executionId, symbol, retireSlots, lineOf }) =>
             new Promise((resolve, reject) => {
               if (!alive) {
                 resolve({ status: "cancelled" });
@@ -513,6 +506,7 @@ export async function spawn(
                 reqId,
                 executionId,
                 budget: new Console.Budget(),
+                lineOf,
                 resolve,
                 reject,
               };
@@ -565,7 +559,7 @@ export async function spawn(
               killGroup("SIGKILL");
               settlePending(
                 true,
-                "The cell did not stop after being interrupted, so its Mojo worker was terminated and all live values are gone",
+                "The cell did not stop after it was interrupted, so the program was ended and the values of all cells are gone",
               );
             }, graceMs);
           },
@@ -680,12 +674,13 @@ export async function spawn(
           return;
         }
         const cause = sig ?? `exit code ${String(code ?? 1)}`;
-        const last = lastWords(written);
-        const reason = interrupted
-          ? "The Mojo worker stopped after an interrupt, so all live values are gone"
-          : `The Mojo worker ended (${cause})${last === "" ? "" : ` after writing: ${last}`}\nAll live values are gone`;
 
-        settlePending(ready && !stopping, reason);
+        settlePending(
+          ready && !stopping,
+          interrupted
+            ? "The interrupt ended the program, so the values of all cells are gone"
+            : Failure.crashed(written, cause, currentRun?.lineOf),
+        );
       };
       const drainTimer = setTimeout(finalize, drainageMs);
 
