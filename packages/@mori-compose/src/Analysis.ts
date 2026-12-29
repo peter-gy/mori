@@ -395,6 +395,17 @@ export const make = Effect.fnUntraced(function* (
           ),
         );
 
+        // No bridge stands for a name that several cells define, so its engine cannot say
+        // where the name comes from. The reader waits for them as in a single engine.
+        for (const name of reported.refs) {
+          const ids = definers.get(name) ?? [];
+
+          if (ids.length > 1 && !ids.includes(cell.id)) {
+            for (const id of ids) {
+              parents.add(id);
+            }
+          }
+        }
         parents.delete(cell.id);
         cells[cell.id] = {
           defs: reported.defs,
