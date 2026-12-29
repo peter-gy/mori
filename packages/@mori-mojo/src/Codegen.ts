@@ -85,36 +85,36 @@ function hash63(text: string): bigint {
   return value === 0n ? 1n : value;
 }
 
-/** Strips `, std.hash.hasher.DefaultHashBuilder[...]` using bracket-depth matching. */
-function stripDefaultHasher(text: string): string {
-  const marker = ", std.hash.hasher.DefaultHashBuilder[";
-  let result = text;
+/** Replaces each match of `head`, with the parameters in brackets that follow it. */
+function replaceType(text: string, head: RegExp, by: string): string {
+  let result = "";
+  let rest = text;
 
-  for (let idx = result.indexOf(marker); idx >= 0; idx = result.indexOf(marker)) {
-    let i = idx + marker.length - 1;
-    let depth = 0;
+  for (let found = head.exec(rest); found !== null; found = head.exec(rest)) {
+    let end = found.index + found[0].length;
 
-    while (i < result.length) {
-      if (result[i] === "[") {
-        depth += 1;
-      } else if (result[i] === "]") {
-        depth -= 1;
-        if (depth === 0) {
-          i += 1;
-          break;
-        }
-      }
-      i += 1;
+    if (rest[end] === "[") {
+      let depth = 0;
+
+      do {
+        depth += rest[end] === "[" ? 1 : rest[end] === "]" ? -1 : 0;
+        end += 1;
+      } while (depth > 0 && end < rest.length);
     }
-    result = result.slice(0, idx) + result.slice(i);
+    result += rest.slice(0, found.index) + by;
+    rest = rest.slice(end);
   }
 
-  return result;
+  return result + rest;
 }
 
 /** Formats Mojo's `reflect[T].name()` into the type spelling a person writes. */
 export function formatPrettyType(raw: string): string {
-  let s = stripDefaultHasher(raw.trim());
+  let s = replaceType(raw.trim(), /, std\.hash\.hasher\.DefaultHashBuilder/, "");
+
+  s = replaceType(s, /\bstd\.(?:\w+\.)*_\w+Range\b/, "range");
+  // Other private types of the library, such as what `enumerate` returns.
+  s = replaceType(s, /\bstd\.(?:\w+\.)*_\w+/, "object");
 
   s = s.replaceAll("SIMD[DType.int, 1]", "Int");
   s = s.replaceAll("SIMD[DType.int64, 1]", "Int64");
@@ -130,10 +130,10 @@ export function formatPrettyType(raw: string): string {
   s = s.replaceAll("SIMD[DType.float32, 1]", "Float32");
   s = s.replaceAll("SIMD[DType.float16, 1]", "Float16");
   s = s.replaceAll(/\b(\d+)\s*:\s*Int\b/g, "$1");
-  s = s.replaceAll(
-    /\bstd\.(?:collections\.(?:list|dict|array|optional|set|span|string)|python\.python_object|memory\.\w+|builtin\.\w+|utils\.\w+)\./g,
-    "",
-  );
+  s = s.replaceAll(/\bstd\.(?:[a-z_]\w*\.)*(?=[A-Za-z])/g, "");
+
+  // The types in a pack that the compiler does not name, such as those of a `Variant`.
+  s = s.replaceAll(/\[<unprintable>(?:, \{\})?\]/g, "");
 
   return Mangle.unmangle(s);
 }

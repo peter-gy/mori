@@ -1,11 +1,14 @@
 """Runtime helpers shared between the Mojo ORC worker and compiled cells."""
 
 from std.benchmark import keep
+from std.builtin._enum import __TupleLike
 from std.builtin.rebind import downcast
+from std.builtin.variadics import TypeList
 from std.ffi import _Global, external_call
 from std.math import floor
 from std.memory import MaybeUninit, OwnedPointer, Pointer
 from std.os import abort
+from std.python import PythonObject
 from std.reflection import reflect
 
 comptime SetSlotFn = def(Int, Int, Int, Int, Int, Int, Int, Int, Int) thin abi(
@@ -133,6 +136,18 @@ def _is_opaque_stdlib[T: AnyType]() -> Bool:
         )
 
 
+def _is_function[T: AnyType]() -> Bool:
+    """Whether T has no fields to reflect on, as the type of a function."""
+    comptime if not reflect[T].is_struct():
+        return True
+    else:
+        return reflect[T].base_name() == "__MLIRType"
+
+
+def _is_std[T: AnyType]() -> Bool:
+    return String(reflect[T].name()).startswith("std.")
+
+
 comptime _Element[T: AnyType] = downcast[T, Iterable].IteratorType[
     origin_of()
 ].Element
@@ -144,6 +159,55 @@ comptime _DictValue[T: AnyType] = reflect[
         Iterator,
     ].Element
 ].Field["value"].T
+
+# T itself, unless it hashes its keys with a hasher of its own.
+comptime _DefaultDict[T: AnyType] = Dict[
+    downcast[_Element[T], KeyElement & Copyable],
+    downcast[_DictValue[T], Copyable],
+]
+
+comptime _TupleTypes[T: AnyType] = TypeList[
+    Trait=AnyType, downcast[T, __TupleLike].__element_types
+]()
+
+
+def _type_name[T: AnyType]() -> String:
+    """Names T with the types in its tuples, which `reflect` prints as `<unprintable>`."""
+    comptime if not reflect[T].is_struct():
+        return String("function")
+    else:
+        comptime base = reflect[T].base_name()
+        comptime full = reflect[T].name()
+        comptime if base == "__MLIRType":
+            return String("function")
+        elif base == "Tuple":
+            var out = String("Tuple[")
+            comptime for i in range(_TupleTypes[T].length):
+                comptime if i > 0:
+                    out += ", "
+                out += _type_name[_TupleTypes[T][i]]()
+            return out + "]"
+        elif String(full).find("<unprintable>") == None:
+            return String(full)
+        elif base == "Dict":
+            return (
+                "Dict["
+                + _type_name[_Element[T]]()
+                + ", "
+                + _type_name[_DictValue[T]]()
+                + "]"
+            )
+        elif (
+            base == "List"
+            or base == "Array"
+            or base == "Set"
+            or base == "Optional"
+        ) and conforms_to(T, Iterable):
+            return String(full).replace(
+                String(reflect[_Element[T]].name()), _type_name[_Element[T]]()
+            )
+        else:
+            return String(full)
 
 
 def _is_json_type[T: AnyType]() -> Bool:
@@ -191,8 +255,8 @@ def _is_json_type[T: AnyType]() -> Bool:
 
 def mori_preview[T: AnyType](ctx_addr: Int, ref val: T) -> String:
     """Formats a short preview for any Mojo value without failing instantiation on opaque fields."""
-    comptime if not reflect[T].is_struct():
-        return String("<value>")
+    comptime if _is_function[T]():
+        return String("<function>")
     else:
         var ctx = Pointer[MoriHostCtx, ImmUnsafeUntrackedOrigin](
             unsafe_from_address=ctx_addr
@@ -211,26 +275,58 @@ def mori_preview[T: AnyType](ctx_addr: Int, ref val: T) -> String:
             return String(
                 unsafe_from_utf8=Span[Byte](unsafe_ptr=buf.unsafe_ptr(), length=n)
             )
-        elif tname == "SIMD[DType.float32, 1]":
-            var buf = Array[Byte, 48](fill=0)
-            var n = ctx[].fmt_f64(
-                Float64(rebind[Float32](val)), Int(buf.unsafe_ptr()), 48
-            )
-            return String(
-                unsafe_from_utf8=Span[Byte](unsafe_ptr=buf.unsafe_ptr(), length=n)
-            )
         elif tname == "Bool":
             return String("True") if rebind[Bool](val) else String("False")
         elif tname == "String":
             return _truncate_utf8(rebind[String](val), 200)
+        elif base == "Tuple" and not conforms_to(T, Writable):
+            ref items = rebind[downcast[T, __TupleLike]](val)
+            var out = String("(")
+            comptime for i in range(_TupleTypes[T].length):
+                comptime if i > 0:
+                    out += ", "
+                out += mori_preview(ctx_addr, items[i])
+            return _truncate_utf8(out + ")", 200)
         elif (
-            (base == "List" or base == "Array")
+            base == "Optional"
+            and not conforms_to(T, Writable)
+            and conforms_to(T, Copyable)
+        ):
+            ref held = rebind[Optional[downcast[_Element[T], Copyable]]](val)
+            return mori_preview(ctx_addr, held.value()) if held else String("None")
+        elif (
+            base == "Dict"
+            and not conforms_to(T, Writable)
+            and conforms_to(T, Copyable)
+            and T == _DefaultDict[T]
+        ):
+            var out = String("{")
+            var n = 0
+            for entry in rebind[_DefaultDict[T]](val).items():
+                if n > 0:
+                    out += ", "
+                if n >= 8:
+                    out += "..."
+                    break
+                out += mori_preview(ctx_addr, entry.key)
+                out += ": "
+                out += mori_preview(ctx_addr, entry.value)
+                n += 1
+            return _truncate_utf8(out + "}", 200)
+        elif (
+            (
+                base == "List"
+                or base == "Array"
+                or (_is_std[T]() and not conforms_to(T, Writable))
+            )
             and conforms_to(T, Copyable)
             and conforms_to(T, Iterable)
         ):
-            # A list can write itself, but writes all of its items.
+            # A list can write itself, but writes all of its items. A range or the keys of a
+            # dictionary cannot, and their fields say nothing to a reader.
             ref items = rebind[downcast[T, Iterable]](val)
-            var out = String("[")
+            comptime is_set = base == "Set"
+            var out = String("{" if is_set else "[")
             var n = 0
             for item in items:
                 comptime Elem = downcast[type_of(item), Movable & Deinitable]
@@ -242,13 +338,23 @@ def mori_preview[T: AnyType](ctx_addr: Int, ref val: T) -> String:
                     break
                 out += mori_preview(ctx_addr, owned_item)
                 n += 1
-            out += "]"
+            out += "}" if is_set else "]"
             return _truncate_utf8(out, 200)
         elif conforms_to(T, Writable):
             var s = String(rebind[downcast[T, Writable]](val))
             return _truncate_utf8(s, 200)
         elif base == "List" or base == "Array" or _is_opaque_stdlib[T]():
             return String("<") + String(base) + ">"
+        elif base == "SwissTableEntry":
+            comptime key = reflect[T].field_index["key"]()
+            comptime value = reflect[T].field_index["value"]()
+            return (
+                mori_preview(ctx_addr, reflect[T].field_ref[key](val))
+                + ": "
+                + mori_preview(ctx_addr, reflect[T].field_ref[value](val))
+            )
+        elif _is_std[T]():
+            return String("<object>")
         else:
             var out = String(base) + "("
             comptime names = reflect[T].field_names()
@@ -278,10 +384,7 @@ def _store_raw[
     if type_override.byte_length() > 0:
         tname = type_override.copy()
     else:
-        comptime if reflect[T].is_struct():
-            tname = String(reflect[T].name())
-        else:
-            tname = String("value")
+        tname = _type_name[T]()
     var prev = mori_preview(ctx_addr, val)
     var p = OwnedPointer(val^)
     var addr = Int(p^.unsafe_take_allocation().unsafe_leak())
@@ -311,19 +414,16 @@ def _has_non_static_origin[T: AnyType]() -> Bool:
     """Returns True when T's type parameters carry any origin (printed as `{}` by `reflect`).
 
     `StaticString` (`ImmStaticOrigin`) is handled by its own `mori_store` overload before
-    this check runs, so any remaining `{}` outside `Tuple`/`Variant`'s variadic pack marker
-    indicates a borrowed view, iterator, or origin-parameterized struct (including views
+    this check runs, so any remaining `{}` outside the marker of a variadic pack that has no
+    name indicates a borrowed view, iterator, or origin-parameterized struct (including views
     widened to `ImmAnyOrigin` across function boundaries).
     """
     comptime if not reflect[T].is_struct():
         return False
     else:
-        comptime base = reflect[T].base_name()
-        comptime full = reflect[T].name()
-        comptime if base == "Tuple" or base == "Variant":
-            return String(full).replace("<unprintable>, {}", "").find("{}") != None
-        else:
-            return String(full).find("{}") != None
+        return (
+            _type_name[T]().replace("<unprintable>, {}", "").find("{}") != None
+        )
 
 
 # StaticString carries ImmStaticOrigin and stays valid forever because loaded code never unloads.
@@ -497,10 +597,15 @@ def mori_show(ctx_addr: Int, val: NoneType):
     pass
 
 
+def mori_show(ctx_addr: Int, val: __mlir_type.`!kgen.none`):
+    """Shows nothing for `None` and for a call without a result, which have this type."""
+    pass
+
+
 def mori_show[T: AnyType](ctx_addr: Int, val: T):
     """Publishes a cell's trailing expression as text output or table rows (kind 3)."""
-    comptime if not reflect[T].is_struct():
-        var fallback = String("<value>")
+    comptime if _is_function[T]():
+        var fallback = String("<function>")
         var fb = fallback.as_bytes()
         mori_result(ctx_addr, 1, Int(fb.unsafe_ptr()), len(fb))
         keep(fallback)
@@ -508,6 +613,10 @@ def mori_show[T: AnyType](ctx_addr: Int, val: T):
     else:
         comptime tname = reflect[T].name()
         comptime base = reflect[T].base_name()
+        comptime if base == "PythonObject":
+            # Python shows nothing for `None`, such as what `append` returns.
+            if rebind[PythonObject](val) is PythonObject(None):
+                return
         comptime if (base == "List" or base == "Array") and _is_json_type[T]():
             var json_rows = String()
             try:

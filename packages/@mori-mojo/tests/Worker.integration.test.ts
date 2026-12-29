@@ -257,7 +257,7 @@ def u1_read_wrong_hash(ctx: Int) abi(.c) -> Int:
 
       expect(rMiss).toMatchObject({
         status: "failed",
-        message: expect.stringContaining("'missing_var' has no value"),
+        failure: { message: expect.stringContaining("'missing_var' has no value") },
       });
 
       const rHash = await worker.runCell({
@@ -268,7 +268,7 @@ def u1_read_wrong_hash(ctx: Int) abi(.c) -> Int:
 
       expect(rHash).toMatchObject({
         status: "failed",
-        message: expect.stringContaining("'ans' lost its value"),
+        failure: { message: expect.stringContaining("'ans' lost its value") },
       });
 
       expect(resets).toEqual([]);
@@ -551,7 +551,7 @@ def c_make_bomb(ctx: Int) abi(.c) -> Int:
 
       expect(rSpin.status).toBe("cancelled");
       expect(resets.length).toBe(1);
-      expect(resets[0]).toContain("values are gone");
+      expect(resets[0]).toContain("values of all cells are gone");
       await worker.stop();
 
       // Part 2: Crashing destructor during forgetSlots rejects pending request instead of hanging.
@@ -570,7 +570,7 @@ def c_make_bomb(ctx: Int) abi(.c) -> Int:
       });
 
       expect(rBomb.status).toBe("succeeded");
-      await expect(w2.forgetSlots([3])).rejects.toThrow(/values are gone/);
+      await expect(w2.forgetSlots([3])).rejects.toThrow(/values of all cells are gone/);
       expect(bombResets.length).toBe(1);
       await w2.stop();
     } finally {

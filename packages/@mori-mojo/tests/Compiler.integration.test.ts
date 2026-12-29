@@ -135,7 +135,7 @@ describe.skipIf(toolchain === null)("Mojo refine compiler and object cache", () 
 
       expect(staleRun).toMatchObject({
         status: "failed",
-        message: expect.stringContaining("'p' lost its value"),
+        failure: { message: expect.stringContaining("'p' lost its value") },
       });
 
       stdout.length = 0;
@@ -568,7 +568,7 @@ raise Error("abort_after_early")`,
         }),
       ).toMatchObject({
         status: "failed",
-        message: expect.stringContaining("'k' has no value"),
+        failure: { message: expect.stringContaining("'k' has no value") },
       });
 
       // Parameterized `raises` def catches missing `k` in Mojo `try/except`.
@@ -628,7 +628,7 @@ raise Error("abort_after_early")`,
           symbol: build.unit.cellSymbols.get("c_early_fail")!,
           retireSlots: [],
         }),
-      ).toMatchObject({ status: "failed", message: "abort_after_early" });
+      ).toMatchObject({ status: "failed", failure: { message: "abort_after_early" } });
       expect(
         await worker.runCell({
           executionId: "run_early_read",
@@ -637,7 +637,7 @@ raise Error("abort_after_early")`,
         }),
       ).toMatchObject({
         status: "failed",
-        message: expect.stringContaining("'m_fail' has no value"),
+        failure: { message: expect.stringContaining("'m_fail' has no value") },
       });
     } finally {
       await worker.stop();

@@ -751,6 +751,7 @@ export class DocumentCompiler {
         outcome.stderr,
         outcome.srcPath,
         unit,
+        partsById,
       );
 
       if (outcome.code === 0) {
