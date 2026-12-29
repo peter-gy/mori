@@ -45,6 +45,8 @@ The Malloy mark is the four-stripe logo from the [Malloy VS Code extension](http
 
 The Hurl mark is the two-arrow icon from [Hurl](https://github.com/Orange-OpenSource/hurl) (`art/logo-icon.svg`), with its paths and color unchanged in a square box. Orange releases it with Hurl under the Apache License 2.0 kept in [`logos/LICENSE-hurl`](src/logos/LICENSE-hurl).
 
+The Mojo icon is the flame icon from [Material Icon Theme](https://github.com/material-extensions/vscode-material-icon-theme) (`icons/mojo.svg`), with its path and color unchanged in its square box. Material Extensions releases it under the MIT license kept in [`logos/LICENSE-material-icon-theme`](src/logos/LICENSE-material-icon-theme).
+
 The names and marks belong to their projects and identify what runs each engine. The web build ships the marks’ and fonts’ license texts in `THIRD-PARTY-NOTICES.txt`.
 
 ## Result states

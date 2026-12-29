@@ -23,7 +23,7 @@ const analyzer = Effect.fnUntraced(function* (
 ) {
   const engine = yield* Launched.embed(Engines.js);
 
-  if (engine === undefined) {
+  if (engine === undefined || "hint" in engine) {
     return yield* Effect.die(new Error("The JavaScript engine did not load"));
   }
   let asked = 0;

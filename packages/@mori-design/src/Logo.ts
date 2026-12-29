@@ -15,6 +15,7 @@ import javascript from "./logos/javascript.svg";
 import lua from "./logos/lua.svg";
 import malloy from "./logos/malloy.svg";
 import marimo from "./logos/marimo.svg";
+import mojo from "./logos/mojo.svg";
 import python from "./logos/python.svg";
 import r from "./logos/r.svg";
 import sqlite from "./logos/sqlite.svg";
@@ -28,6 +29,7 @@ export type LogoName =
   | "lua"
   | "malloy"
   | "marimo"
+  | "mojo"
   | "python"
   | "r"
   | "sqlite";
@@ -40,6 +42,7 @@ const sources: Record<LogoName, string> = {
   lua,
   malloy,
   marimo,
+  mojo,
   python,
   r,
   sqlite,
@@ -53,6 +56,7 @@ const labels: Record<LogoName, string> = {
   lua: "Lua",
   malloy: "Malloy",
   marimo: "marimo",
+  mojo: "Mojo",
   python: "Python",
   r: "R",
   sqlite: "SQLite",

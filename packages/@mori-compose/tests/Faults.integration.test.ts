@@ -519,7 +519,7 @@ describe("a child record the composite cannot apply", () => {
         const spool = yield* Spool.make({ directory: NodePath.join(root, "spool") });
         const engine = yield* embed(Engines.js);
 
-        if (engine === undefined) {
+        if (engine === undefined || "hint" in engine) {
           throw new Error("JavaScript has no implementation");
         }
         const connection = yield* engine.launch({

@@ -98,6 +98,8 @@ export interface Options {
   readonly linkTimeout?: Duration.Input | undefined;
   /** Declared markers and languages, including engines missing a local program. */
   readonly languages: ReadonlyMap<string, string>;
+  /** How to install the program of each declared engine that lacks one. */
+  readonly missing?: ReadonlyMap<string, string> | undefined;
   readonly engines: ReadonlyArray<{
     readonly engine: Engines.Engine;
     readonly connection: Engines.Connection;
@@ -683,7 +685,11 @@ export const make =
         );
       }
 
-      const analyzer = yield* Analysis.make(projections, options.languages);
+      const analyzer = yield* Analysis.make(
+        projections,
+        options.languages,
+        options.missing,
+      );
 
       /**
        * Deletes the live values whose cells left the document from the children that hold

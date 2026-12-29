@@ -43,7 +43,8 @@ examples use. Run every command through `pixi run`, either a task that mirrors a
 [package.json](package.json) script, such as `pixi run test-pure`, or any command, such
 as `pixi run bunx vp lint --fix <path>`. pixi.toml is the one place a tool's version
 lives, so change the version there and run `pixi lock`. The `check` environment leaves
-out R for jobs that never start an R worker.
+out R for jobs that never start an R worker, and the `all` environment adds Mojo, whose
+tests are skipped without it: `pixi run -e all test-integration`.
 
 Setup fetches the GitHub revision in the `marimo` field in [package.json](package.json),
 builds marimo's host protocol and client packages with the pnpm version that checkout

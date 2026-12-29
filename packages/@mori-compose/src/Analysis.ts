@@ -94,6 +94,7 @@ function classify(
   cell: Document.Cell,
   projections: ReadonlyMap<string, Projection.Projection>,
   languages: ReadonlyMap<string, string>,
+  missing: ReadonlyMap<string, string>,
 ): Classified {
   const parsed = Grammar.parse(cell.code);
   const blocked = (kind: string, message: string): Classified => ({
@@ -127,7 +128,9 @@ function classify(
           "engine-unavailable",
           parsed.marker === null
             ? "A cell without a marker is Python, and this host has no Python engine"
-            : `This host has no ${parsed.kind} engine`,
+            : [`This host has no ${parsed.kind} engine`, missing.get(parsed.kind)]
+                .filter((part) => part !== undefined)
+                .join(". "),
         );
   }
 
@@ -150,6 +153,7 @@ function classify(
 export const make = Effect.fnUntraced(function* (
   projections: ReadonlyMap<string, Projection.Projection>,
   languages: ReadonlyMap<string, string>,
+  missing: ReadonlyMap<string, string> = new Map(),
 ) {
   const scope = yield* Scope.Scope;
   const serial = yield* Semaphore.make(1);
@@ -211,7 +215,7 @@ export const make = Effect.fnUntraced(function* (
     const blocked = new Map<string, Diagnostic>();
 
     for (const cell of document.cells.values()) {
-      const classified = classify(cell, projections, languages);
+      const classified = classify(cell, projections, languages, missing);
 
       info.set(cell.id, classified.cell);
 

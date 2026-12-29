@@ -49,6 +49,7 @@ const noticesPlugin: Vite.Plugin = {
       ["Lua logo", "./src/logos/NOTICE-lua"],
       ["Malloy mark", "./src/logos/LICENSE-malloy"],
       ["Hurl mark", "./src/logos/LICENSE-hurl"],
+      ["Mojo icon by Material Icon Theme", "./src/logos/LICENSE-material-icon-theme"],
       ["Lucide icons", "lucide/LICENSE"],
       ["Malloy syntax grammar", "@malloydata/syntax-highlight/LICENSE"],
       ["Inter", "@fontsource-variable/inter/LICENSE"],

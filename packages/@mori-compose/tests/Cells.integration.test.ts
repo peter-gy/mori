@@ -5,15 +5,19 @@
 import * as NodeTimers from "node:timers/promises";
 import * as Freshness from "@mori/clients/Freshness";
 import * as Session from "@mori/clients/Session";
+import * as Served from "@mori/core/testing/Served";
+import * as Mojo from "@mori/mojo/host";
 import { Effect } from "effect";
 import { expect, it } from "vite-plus/test";
 import { Engines } from "../src/index.ts";
 import { data, document, open } from "./host.ts";
 
+const mojo = Served.installed(Mojo.implementation);
 const engines = [
   Engines.sql,
   Engines.js,
   Engines.cpp,
+  ...(mojo ? [Engines.mojo] : []),
   Engines.lua,
   Engines.r,
   Engines.malloy,
@@ -48,6 +52,23 @@ it.each([
       literal: { kind: "number", value: 3, integer: true },
     },
   },
+  ...(mojo
+    ? [
+        {
+          engine: "Mojo",
+          cell: "%%mojo\nvar rate = 3",
+          language: "mojo",
+          parameter: {
+            name: "rate",
+            range: {
+              start: { line: 1, character: 11 },
+              end: { line: 1, character: 12 },
+            },
+            literal: { kind: "number", value: 3, integer: true },
+          },
+        },
+      ]
+    : []),
   {
     engine: "Malloy",
     cell: "%%malloy\n##! experimental.givens\ngiven: floor_units :: number is 50",
@@ -96,6 +117,15 @@ it.each([
     gravity: "%%r\ngravity <- mori$live(9.8, min = 0, max = 20, step = 0.1)",
     fall: "%%r\nfall <- gravity * 2",
   },
+  ...(mojo
+    ? [
+        {
+          engine: "Mojo",
+          gravity: "%%mojo\nvar gravity = mori.live(9.8, min=0.0, max=20.0, step=0.1)",
+          fall: "%%mojo\nvar fall = gravity * 2",
+        },
+      ]
+    : []),
 ])(
   "forwards a $engine live value and reruns its readers across engines on commit",
   async ({ gravity, fall }) => {

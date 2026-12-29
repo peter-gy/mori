@@ -12,7 +12,9 @@ import * as Os from "node:os";
 import * as Path from "node:path";
 import * as Session from "@mori/clients/Session";
 import * as Relations from "@mori/protocol/Relations";
+import * as Served from "@mori/core/testing/Served";
 import * as GitHub from "@mori/hurl/testing/GitHub";
+import { implementation as Mojo } from "@mori/mojo/host";
 import * as Playwright from "playwright";
 import { afterAll, beforeAll, expect, inject, it } from "vite-plus/test";
 
@@ -30,6 +32,7 @@ const files = {
   sql: (name) => name.endsWith(".duckdb") || name.endsWith(".sqlite"),
   js: (name) => name.endsWith(".js"),
   cpp: (name) => name.endsWith(".cpp"),
+  mojo: (name) => name.endsWith(".mojo"),
   lua: (name) => name.endsWith(".lua"),
   malloy: (name) => name.endsWith(".malloy") || name.endsWith(".malloynb"),
   python: (name) => name.endsWith(".py"),
@@ -415,7 +418,7 @@ async function again(page: Playwright.Page, host: string) {
 }
 
 for (const [host, matches] of Object.entries(files)) {
-  it.skipIf(!checkout)(
+  it.skipIf(!checkout || (host === "mojo" && !Served.installed(Mojo)))(
     `runs every ${host} example twice without a failing cell`,
     async () => {
       const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });

@@ -380,9 +380,10 @@ it("distinguishes a missing engine program from an unregistered marker", async (
           current.analysis !== null &&
           Session.isComposite(current),
       );
-      expect(state.analysis?.cells.price?.diagnostics[0]?.kind).toBe(
-        "engine-unavailable",
-      );
+      expect(state.analysis?.cells.price?.diagnostics[0]).toMatchObject({
+        kind: "engine-unavailable",
+        message: "This host has no sums engine. Install sums.",
+      });
       expect(state.analysis?.cells.query?.diagnostics[0]?.kind).toBe("unknown-engine");
       expect(Session.engines(state)).toEqual(["sums"]);
     } finally {

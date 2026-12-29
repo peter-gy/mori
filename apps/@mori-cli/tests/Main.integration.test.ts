@@ -1,4 +1,5 @@
 import * as NodeChild from "node:child_process";
+import { existsSync } from "node:fs";
 import * as NodeFs from "node:fs/promises";
 import * as NodeHttp from "node:http";
 import * as NodeOs from "node:os";
@@ -11,8 +12,10 @@ import * as Session from "@mori/clients/Session";
 import { examples as composeExamples, Format, Marimo } from "@mori/compose";
 import * as GitHub from "@mori/hurl/testing/GitHub";
 import * as FileHost from "@mori/core/FileHost";
+import * as Served from "@mori/core/testing/Served";
 import { implementation as Lua } from "@mori/lua/host";
 import { implementation as Malloy } from "@mori/malloy/host";
+import { implementation as Mojo } from "@mori/mojo/host";
 import { implementation as R } from "@mori/r/host";
 import { Schemas } from "@mori/protocol/Schemas";
 import { discoverHosts } from "@marimo-team/client/node";
@@ -21,6 +24,7 @@ import { afterEach, describe, expect, it } from "vite-plus/test";
 
 const main = NodeUrl.fileURLToPath(new URL("../src/main.ts", import.meta.url));
 const checkout = process.env.MARIMO_CHECKOUT;
+const mojo = Served.installed(Mojo);
 const running = new Set<NodeChild.ChildProcess>();
 const directories = new Set<string>();
 const decodeSession = Schema.decodeUnknownSync(Schema.Struct({ token: Schema.String }));
@@ -444,6 +448,105 @@ describe("mori serve", () => {
       catalog.close();
     }
   }, 30_000);
+
+  it.skipIf(!mojo)(
+    "serves a directory of Mojo notebooks whose live binding reruns its readers",
+    async () => {
+      const directory = await FileHost.examples(
+        await temporary("mori-mojo-serve-"),
+        Mojo.examples,
+      );
+      const token = "mojo-serve-test";
+      const tokenFile = await credential("mojo-serve", token);
+      const served = await launch(
+        [
+          "serve",
+          "mojo",
+          directory,
+          "--port",
+          "0",
+          "--no-discovery",
+          "--token-file",
+          tokenFile,
+        ],
+        /api +(http:\S+)/,
+      );
+      const client = Session.connect({ url: served.match[1] ?? "", token });
+      const catalog = new Session.HostSession(client);
+
+      try {
+        const notebook = await notebookAt(catalog, "basics.mojo");
+
+        try {
+          await notebook.ready;
+          const runtime = await notebook.client.start();
+
+          if (!runtime.ok) {
+            throw new Error(runtime.problem.title);
+          }
+          expect((await runCell(notebook, "summary")).state).toMatchObject({
+            outcome: { kind: "succeeded" },
+          });
+          expect(
+            await notebook.client.commitBinding("rate", {
+              runtime_id: runtime.data.id,
+              revision: 0,
+              value: 5,
+            }),
+          ).toMatchObject({ ok: true, data: { value: 5, revision: 1 } });
+          await notebook.waitFor((state) =>
+            [...state.outputs.values()].some((output) =>
+              output.media?.data.includes("50.0"),
+            ),
+          );
+        } finally {
+          notebook.close();
+        }
+      } finally {
+        catalog.close();
+      }
+    },
+    60_000,
+  );
+
+  it.each([
+    { missing: "Mojo", tools: ["bun", "node", "cc"] },
+    { missing: "a C compiler", tools: ["bun", "node", "mojo"] },
+  ])(
+    "says what to install without $missing, and shows the other examples",
+    async ({ tools }) => {
+      const bin = await temporary("mori-no-mojo-");
+      for (const tool of tools) {
+        const path = (process.env.PATH ?? "")
+          .split(NodePath.delimiter)
+          .map((entry) => NodePath.join(entry, tool))
+          .find((candidate) => existsSync(candidate));
+
+        // Neither command starts Mojo, so any program of that name stands in for it.
+        await NodeFs.symlink(path ?? "/bin/sh", NodePath.join(bin, tool));
+      }
+      const env = { PATH: bin, MOJO_BIN: "", MODULAR_MOJO_MAX_DRIVER_PATH: "" };
+      const hint = "Install Mojo 1.3.0 or newer";
+      const served = await spawn(["serve", "mojo", bin, "--port", "0"], env);
+
+      expect(await served.exited).toBe(1);
+      expect(served.stderr()).toContain(hint);
+
+      const demo = await launch(
+        ["demo", "--port", "0", "--no-discovery", "--web", await webBuild()],
+        /Ctrl-C to stop/,
+        env,
+      );
+
+      expect(demo.output()).toMatch(new RegExp(`mojo skipped.*${hint}`));
+      expect(await records(demo.stateDir)).toEqual(
+        expect.arrayContaining(["mori-compose", "mori-js"]),
+      );
+      demo.child.kill("SIGTERM");
+      expect(await demo.exited).toBe(0);
+    },
+    60_000,
+  );
 
   it("serves a directory of R notebooks whose live input reruns its ggplot2 charts", async () => {
     const directory = await FileHost.examples(
@@ -1921,6 +2024,7 @@ describe("mori demo", () => {
       "mori-js",
       "mori-lua",
       "mori-malloy",
+      ...(mojo ? ["mori-mojo"] : []),
       "mori-r",
       "mori-sql",
     ]);
@@ -1937,6 +2041,7 @@ describe("mori demo", () => {
       { id: "sql", engine: "sql", source: "managed" },
       { id: "js", engine: "js", source: "managed" },
       { id: "cpp", engine: "cpp", source: "managed" },
+      ...(mojo ? [{ id: "mojo", engine: "mojo", source: "managed" }] : []),
       { id: "lua", engine: "lua", source: "managed" },
       { id: "malloy", engine: "malloy", source: "managed" },
       { id: "hurl", engine: "hurl", source: "managed" },
@@ -1947,6 +2052,9 @@ describe("mori demo", () => {
     expect(files.toSorted()).toEqual(["automata.js", "orbits.js", "pricing.js"]);
     const cpp = await NodeFs.readdir(NodePath.join(run.cwd, "examples", "cpp"));
     expect(cpp.toSorted()).toEqual(["julia.cpp", "savings.cpp"]);
+    expect(await NodeFs.readdir(NodePath.join(run.cwd, "examples", "mojo"))).toEqual([
+      "basics.mojo",
+    ]);
     const lua = await NodeFs.readdir(NodePath.join(run.cwd, "examples", "lua"));
     expect(lua.toSorted()).toEqual(["automata.lua", "physics.lua"]);
     const hurl = await NodeFs.readdir(NodePath.join(run.cwd, "examples", "hurl"));

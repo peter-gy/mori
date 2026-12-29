@@ -10,6 +10,7 @@ import {
   languageOf,
   lineKeys,
 } from "../src/Code.ts";
+import { isLogo, logoLabel } from "../src/Logo.ts";
 import { carry } from "../src/coloring.ts";
 import type { Lines } from "../src/highlighter.ts";
 
@@ -96,6 +97,26 @@ describe("CodeTokens", () => {
       yield* play.expect(Locator.attr("class", "md-tok-marker")).toHaveText("%%r");
       yield* play.expect(keywords).toHaveCount(3);
     }).pipe(Effect.scoped, Effect.provide(TestHost.layer())),
+  );
+
+  it.effect(
+    "colors Mojo code and its composite marker, and exposes the Mojo logo",
+    () =>
+      Effect.gen(function* () {
+        assert.strictEqual(languageOf("mojo"), "mojo");
+        assert.strictEqual(isLogo("mojo"), true);
+        assert.strictEqual(logoLabel("mojo"), "Mojo");
+        yield* Effect.promise(async () =>
+          (await import("../src/highlighter.ts")).load("mojo"),
+        );
+        const play = yield* HtmlPlay.make(CodeTokens, {
+          code: "%%mojo\ncomptime N = 4\ndef scale(x: Int) -> Int:\n    var y = x * N\n    return y",
+          language: "mojo",
+        });
+
+        yield* play.expect(Locator.attr("class", "md-tok-marker")).toHaveText("%%mojo");
+        yield* play.expect(keywords).toHaveCount(4);
+      }).pipe(Effect.scoped, Effect.provide(TestHost.layer())),
   );
 });
 

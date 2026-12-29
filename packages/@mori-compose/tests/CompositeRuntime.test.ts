@@ -220,7 +220,7 @@ describe("a composite runtime", () => {
         );
         const js = yield* Launched.embed(Engines.js);
 
-        if (js === undefined) {
+        if (js === undefined || "hint" in js) {
           return yield* Effect.die(new Error("The JavaScript engine did not load"));
         }
         const driven = engine();

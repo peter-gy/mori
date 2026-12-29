@@ -385,10 +385,10 @@ const demoCommand = Command.make(
   (config) => demos((module) => module.demo(config)),
 ).pipe(
   Command.withShortDescription(
-    "Serve example SQL, JavaScript, Lua, Malloy, Hurl, R, composite, and Python hosts in the browser",
+    "Serve example SQL, JavaScript, C++, Mojo, Lua, Malloy, Hurl, R, composite, and Python hosts in the browser",
   ),
   Command.withDescription(
-    "Serve example SQL, JavaScript, Lua, Malloy, Hurl, R, composite, and Python hosts in the browser. --no-discovery stops the gateway from scanning for hosts. Demo hosts still publish records.",
+    "Serve example SQL, JavaScript, C++, Mojo, Lua, Malloy, Hurl, R, composite, and Python hosts in the browser. --no-discovery stops the gateway from scanning for hosts. Demo hosts still publish records.",
   ),
 );
 

@@ -204,7 +204,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
   const languages = new Map(
     options.engines.map(({ kind, language }) => [kind, language]),
   );
-  const running = (yield* Effect.forEach(options.engines, (declaration) =>
+  const declared = yield* Effect.forEach(options.engines, (declaration) =>
     declaration.load === undefined
       ? Effect.succeed(
           declaration.kind === "python" && python !== undefined
@@ -212,7 +212,15 @@ export const make = Effect.fnUntraced(function* (options: Options) {
             : undefined,
         )
       : Engines.embed(declaration),
-  )).filter((engine) => engine !== undefined);
+  );
+  const running = declared.flatMap((engine) =>
+    engine === undefined || "hint" in engine ? [] : [engine],
+  );
+  const missing = new Map(
+    declared.flatMap((engine) =>
+      engine !== undefined && "hint" in engine ? [[engine.kind, engine.hint]] : [],
+    ),
+  );
   const engines = yield* Effect.forEach(running, (engine) =>
     Effect.map(
       engine.launch({
@@ -266,6 +274,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     backend: (ctx, save) =>
       Coordinator.make({
         languages,
+        missing,
         // The coordinator publishes engine markers before asking the private Python
         // host to analyze them, so browsing the catalog needs no Python process.
         engines: engines.map(({ engine, connection }) =>
