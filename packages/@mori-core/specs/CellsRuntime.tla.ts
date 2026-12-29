@@ -14,7 +14,7 @@
  * @covers packages/@mori-core/src/internal/cells.ts#handlers 9cb0066e8c9ddb37
  * @covers packages/@mori-core/src/internal/cells.ts#launch 047c63443bc25ff9
  * @covers packages/@mori-core/src/internal/cells.ts#accept 9bb19ed06038b150
- * @covers packages/@mori-core/src/internal/cells.ts#runCells 34a91f53564e6130
+ * @covers packages/@mori-core/src/internal/cells.ts#runCells b7a2997d4a29316a
  * @bounds two runtimes, one restart, one run of an import, which fetches its value before it loads it, and one more cell
  * @omits a reset, which the engine handles as an exit and the notebook as a restart, and the notebook's own states, which `RunDispatch` and `Preparation` check
  * @omits how a run reads its document again after an import, which only makes the wait before the next cell longer, since the run asks whether it was ended after that wait

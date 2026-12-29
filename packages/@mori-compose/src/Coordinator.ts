@@ -142,6 +142,8 @@ interface Runtime {
    * the cells that read it current.
    */
   readonly loaded: Map<string, Map<string, Staged>>;
+  /** What each engine's child holds of the document and, once it came, how it read that. */
+  readonly written: Map<string, Written>;
   /**
    * The child that declared each binding the runtime forwards, with its runtime. An entry
    * leaves with the child's binding, and none joins later.
@@ -159,6 +161,23 @@ interface Runtime {
    */
   phase: "live" | "stopping" | "ended";
 }
+
+/** The cells a run wrote into a child, and the child's analysis of them. */
+interface Written {
+  /** The etag of the child's document. */
+  readonly etag: string;
+  /** The cells of its engine, as {@link sourceOf} writes them. */
+  readonly source: string;
+  readonly analysis: Protocol.Analysis | null;
+}
+
+/** The cells of an engine as far as they decide how it reads them. */
+const sourceOf = ({ info }: Analysis.Result, engine: string) =>
+  JSON.stringify(
+    [...info.values()].flatMap((cell) =>
+      cell.engine === engine ? [[cell.id, cell.parsed.body]] : [],
+    ),
+  );
 
 /** Refuses a binding commit the runtime cannot forward to an engine. */
 const refuse = (detail: string) =>
@@ -303,6 +322,8 @@ export const make =
 
       let statusDocument = ctx.document;
       let graph: Analysis.Result | undefined;
+      /** The cells of `graph` as last reported with what the runtime found in them. */
+      let told = "";
       /** The record last published, which a link source's followers wake on. */
       let published = "";
       const publishState: Effect.Effect<void> = Effect.suspend(() => {
@@ -429,6 +450,7 @@ export const make =
 
           // What a cancelled run left ends cancelled with it.
           return (run.fenced ? Effect.void : settle(run, true)).pipe(
+            Effect.andThen(tell),
             Effect.andThen(
               report(Backend.Event.RunDone({ runId: run.id, outcome, message })),
             ),
@@ -642,6 +664,17 @@ export const make =
 
           if (record._tag === "BindingRemoved") {
             return yield* withdraw(current, kind, record.id);
+          }
+
+          if (record._tag === "Analysis") {
+            const written = current.written.get(kind);
+
+            if (written?.etag !== record.analysis.document_etag) {
+              return;
+            }
+            current.written.set(kind, { ...written, analysis: record.analysis });
+
+            return yield* tell;
           }
 
           if (record._tag !== "Run") {
@@ -1218,7 +1251,15 @@ export const make =
           return;
         }
 
-        const etags = written.success.etags;
+        const { etags, document: etag } = written.success;
+
+        if (analysis !== null && runtime?.written.get(kind)?.etag !== etag) {
+          runtime?.written.set(kind, {
+            etag,
+            source: sourceOf(analysis, kind),
+            analysis: null,
+          });
+        }
         const request = [
           ...bridged.flatMap((name) => (loads(name) ? [projection.bridge(name)] : [])),
           ...cells.flatMap((cell) =>
@@ -1705,6 +1746,65 @@ export const make =
             : [];
         });
       };
+      /** The analysis of the latest document with what the runtime found in its cells. */
+      const informed = (result: Analysis.Result) => {
+        const current = live();
+        const readings = [...(current?.written ?? [])].flatMap(
+          ([kind, { source, analysis }]) => {
+            const projection = projections.get(kind);
+
+            return projection === undefined ||
+              analysis === null ||
+              source !== sourceOf(result, kind)
+              ? []
+              : [
+                  [
+                    kind,
+                    {
+                      projection,
+                      analysis,
+                      loaded: current?.loaded.get(kind) ?? new Map<string, Staged>(),
+                    },
+                  ] as const,
+                ];
+          },
+        );
+
+        return readings.length === 0
+          ? result.cells
+          : Analysis.informed(result, new Map(readings), results.binding);
+      };
+      /**
+       * Reports what the runtime found in the cells of the document. While an analysis of
+       * the document is under way, that one takes the finding in.
+       */
+      const tell: Effect.Effect<void> = Effect.suspend(() => {
+        const current = live();
+
+        if (
+          current === null ||
+          current.written.size === 0 ||
+          graph === undefined ||
+          graph.etag !== (ctx.currentDocument?.() ?? statusDocument).etag
+        ) {
+          return Effect.void;
+        }
+        const cells = informed(graph);
+        const next = JSON.stringify(cells);
+
+        if (next === told) {
+          return Effect.void;
+        }
+        told = next;
+
+        return report(
+          Backend.Event.Analyzed({
+            runtimeId: current.id,
+            documentEtag: graph.etag,
+            cells,
+          }),
+        );
+      });
       /**
        * Tries a cell in the child that runs it, which alone knows the types of the values
        * that other engines handed over. The composite checks what no engine can see, such
@@ -2132,6 +2232,7 @@ export const make =
                 publishSegment,
               }),
               loaded: new Map(),
+              written: new Map(),
               bindings: forwarded,
               changed: new Set(),
               requests: new Set(),
@@ -2304,7 +2405,8 @@ export const make =
             Effect.tap(() => rerun),
             Effect.map((result) => {
               graph = result;
-              return result.cells;
+              told = "";
+              return informed(result);
             }),
             Effect.mapError(
               (error) => new Backend.BackendError({ message: error.message }),

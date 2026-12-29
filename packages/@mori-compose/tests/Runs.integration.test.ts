@@ -134,6 +134,46 @@ describe("composite runs", () => {
     }
   });
 
+  it("shows a mistake that needs a value of another engine while the runtime has it", async () => {
+    const opened = await setup(
+      document({
+        size: '%%js\nconst size = "wide";',
+        area: "%%cpp\nauto area = 2.0 * size;",
+        other: "%%js\nconst other = 1;",
+      }),
+      [Engines.js, Engines.cpp],
+    );
+    const { notebook, stream } = opened;
+    const session = await attached(opened);
+
+    try {
+      await until(() => stream.state.analysis !== null);
+      expect(diagnostics(stream, "area")).toEqual([]);
+      await ran(opened, "size", "area", "other");
+      expect(diagnostics(stream, "area")).toEqual(["cpp:compile-error"]);
+      expect(await stale(session)).toEqual([]);
+
+      const edited = await notebook.replace("other", "%%js\nconst other = 2;");
+      await until(() => stream.state.analysis?.document_etag === edited.document.etag);
+      expect(diagnostics(stream, "area")).toEqual(["cpp:compile-error"]);
+
+      await notebook.restart();
+      await until(() => diagnostics(stream, "area").length === 0);
+      expect(await stale(session)).toEqual(["size", "area", "other"]);
+
+      await ran(opened, "area");
+      expect(diagnostics(stream, "area")).toEqual(["cpp:compile-error"]);
+      await notebook.replace("size", "%%js\nconst size = 3;");
+      await ran(opened, "size");
+      expect(diagnostics(stream, "area")).toEqual([]);
+      expect(latest(stream.state, "area").outcome).toEqual({ kind: "succeeded" });
+    } finally {
+      session.close();
+      stream.close();
+      await opened.s.close();
+    }
+  });
+
   it("fails the cells of a cycle at once, beside a cell that takes long", async () => {
     const opened = await setup(
       document({

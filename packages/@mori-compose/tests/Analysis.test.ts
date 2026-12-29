@@ -4,6 +4,7 @@ import { describe, expect, it } from "@effect/vitest";
 import { Effect, Exit, Scope } from "effect";
 import * as Analysis from "../src/Analysis.ts";
 import * as Child from "../src/Child.ts";
+import * as Grammar from "../src/Grammar.ts";
 import { Engines } from "../src/index.ts";
 import * as Launched from "../src/internal/engines.ts";
 import * as Projection from "../src/Projection.ts";
@@ -110,5 +111,113 @@ describe("the composite analysis of a revision", () => {
       expect(s.asked()).toBe(2);
       expect((yield* s.analyzer.latest(document)).etag).toBe(document.etag);
     }).pipe(Effect.scoped),
+  );
+});
+
+const revision = (execution: string) => ({
+  execution_id: Protocol.Schemas.ExecutionId.make(execution),
+  update: 0,
+});
+const found = (message: string) => ({
+  source: "cpp",
+  kind: "compile-error",
+  severity: "error" as const,
+  message,
+  range: null,
+  related: [],
+});
+const node = (
+  refs: ReadonlyArray<string>,
+  parents: ReadonlyArray<string>,
+  ...errors: ReadonlyArray<string>
+): Protocol.CellAnalysis => ({
+  defs: [],
+  refs,
+  parents: parents.map((id) => Protocol.Schemas.CellId.make(id)),
+  diagnostics: errors.map(found),
+});
+const written = (id: string, engine: string): readonly [string, Analysis.Cell] => [
+  id,
+  { id, engine, manual: false, parsed: Grammar.parse(`%%${engine}\n${id}`) },
+];
+
+describe("what the runtime of an engine found in its cells", () => {
+  // `below` reads `x` of `reader`, which reads `size` of the JavaScript cell.
+  const result: Analysis.Result = {
+    etag: document.etag,
+    cells: {
+      size: node([], []),
+      reader: node(["size"], ["size"]),
+      below: node(["x"], ["reader"]),
+    },
+    info: new Map([
+      written("size", "js"),
+      written("reader", "cpp"),
+      written("below", "cpp"),
+    ]),
+    definers: new Map([
+      ["size", "size"],
+      ["x", "reader"],
+    ]),
+  };
+  /** The errors clients see with what the runtime of C++ found while `size` was at `e1`. */
+  const seen = Effect.fnUntraced(function* (
+    of: Analysis.Result,
+    bound: Parameters<typeof Analysis.informed>[2],
+  ) {
+    const engine = yield* Launched.embed(Engines.cpp);
+
+    if (engine === undefined || "hint" in engine) {
+      return yield* Effect.die(new Error("The C++ engine did not load"));
+    }
+    const projection = yield* Projection.make({
+      notebookId: document.notebookId,
+      engine,
+      connection: { operations: [], open: () => Effect.die(new Error("No child")) },
+      observe: () => Effect.void,
+      locked: (effect) => effect,
+    });
+    const analysis = {
+      notebook_id: document.notebookId,
+      document_etag: document.etag,
+      cells: {
+        [projection.cell("reader")]: node([], [], "size does not fit"),
+        [projection.cell("below")]: node([], [], "x does not fit"),
+      },
+    };
+    const loaded = new Map([["size", { revision: revision("e1") }]]);
+    const cells = Analysis.informed(
+      of,
+      new Map([["cpp", { projection, analysis, loaded }]]),
+      bound,
+    );
+
+    return ["reader", "below"].map((id) =>
+      cells[id]?.diagnostics.map((e) => e.message),
+    );
+  }, Effect.scoped);
+  const now = { cell: "size", revision: revision("e1") };
+
+  it.effect("shows while the values it was made with are the present ones", () =>
+    Effect.gen(function* () {
+      const shown = [["size does not fit"], ["x does not fit"]];
+
+      expect(yield* seen(result, () => now)).toEqual(shown);
+      for (const other of [
+        undefined,
+        { ...now, revision: revision("e2") },
+        { ...now, cell: "another" },
+      ]) {
+        expect(yield* seen(result, () => other)).toEqual([[], []]);
+      }
+    }),
+  );
+
+  it.effect("says nothing of a cell below one that cannot run", () =>
+    Effect.gen(function* () {
+      const cells = { ...result.cells, reader: node(["size"], ["size"], "no type") };
+
+      expect(yield* seen({ ...result, cells }, () => now)).toEqual([["no type"], []]);
+    }),
   );
 });

@@ -626,6 +626,12 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     readonly at: number;
   }>();
   const analyses = yield* Queue.sliding<string | null>(1);
+  /** Counts what outdates an analysis under way: a runtime's own, and a runtime's end. */
+  let superseding = 0;
+  /** Asks for an analysis, unless one that an edit asked for waits already. */
+  const reanalyze = Effect.flatMap(Queue.size(analyses), (waiting) =>
+    waiting > 0 ? Effect.void : Queue.offer(analyses, null),
+  );
   const used = Deferred.makeUnsafe<void>();
   const markUsed = Deferred.succeed(used, undefined).pipe(Effect.asVoid);
 
@@ -1153,6 +1159,10 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     executions.forgetBindings();
     const next = yield* advance(step(at));
 
+    // An analysis can say what the engine only knew from the runtime's values.
+    superseding += 1;
+    yield* reanalyze;
+
     if (next._tag === "Starting") {
       yield* launch(next);
     }
@@ -1241,6 +1251,39 @@ export const make = Effect.fnUntraced(function* (options: Options) {
         ? executions.requestOf(cause.runId)
         : cause.requestId;
 
+  /** Publishes what the document as it is reads as, under the lock. */
+  const publishAnalysis = (
+    cells: Readonly<Record<string, Protocol.CellAnalysis>>,
+    requestId: string | null,
+  ) => {
+    const analyzed = Ref.getUnsafe(document);
+
+    for (const cell of analyzed.cells.values()) {
+      const refs = cells[cell.id]?.refs;
+
+      if (refs === undefined) {
+        continue;
+      }
+      sources.delete(cell.code_fingerprint);
+      sources.set(cell.code_fingerprint, refs);
+    }
+
+    for (const fingerprint of sources.keys()) {
+      if (sources.size <= rememberedSources) {
+        break;
+      }
+      sources.delete(fingerprint);
+    }
+
+    const analysis = { notebook_id: notebookId, document_etag: analyzed.etag, cells };
+
+    if (
+      JSON.stringify(analysis) !== JSON.stringify(records.get("analysis", notebookId))
+    ) {
+      records.put("analysis", analysis, requestId);
+    }
+  };
+
   const observe = Effect.fnUntraced(function* (event: Backend.Event) {
     if (state._tag === "Closed") {
       return;
@@ -1270,6 +1313,19 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       case "Exited":
       case "Reset":
         return yield* observeRuntime(event);
+      case "Analyzed": {
+        if (liveAs(event.runtimeId) === null) {
+          return;
+        }
+
+        // The engine reads the later document with what the run found out as well.
+        if (event.documentEtag !== Ref.getUnsafe(document).etag) {
+          return yield* reanalyze;
+        }
+        superseding += 1;
+
+        return publishAnalysis(event.cells, null);
+      }
       case "Scheduled": {
         const live = liveAs(event.runtimeId);
 
@@ -1739,6 +1795,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     yield* Effect.gen(function* () {
       const requestId = yield* Queue.take(analyses);
       const analyzed = yield* Ref.get(document);
+      const before = superseding;
 
       // The engine logged an analysis that failed. The record of the last one stays, whose
       // `document_etag` tells readers that it describes an earlier document.
@@ -1750,38 +1807,12 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       yield* locked(
         Effect.sync(() => {
           if (
-            state._tag === "Closed" ||
-            Ref.getUnsafe(document).etag !== analyzed.etag
+            state._tag !== "Closed" &&
+            superseding === before &&
+            Ref.getUnsafe(document).etag === analyzed.etag
           ) {
-            return;
+            publishAnalysis(cells.value, requestId);
           }
-
-          for (const cell of analyzed.cells.values()) {
-            const refs = cells.value[cell.id]?.refs;
-
-            if (refs === undefined) {
-              continue;
-            }
-            sources.delete(cell.code_fingerprint);
-            sources.set(cell.code_fingerprint, refs);
-          }
-
-          for (const fingerprint of sources.keys()) {
-            if (sources.size <= rememberedSources) {
-              break;
-            }
-            sources.delete(fingerprint);
-          }
-
-          records.put(
-            "analysis",
-            {
-              notebook_id: notebookId,
-              document_etag: analyzed.etag,
-              cells: cells.value,
-            },
-            requestId,
-          );
         }),
       );
     }).pipe(Effect.forever, Effect.forkScoped);

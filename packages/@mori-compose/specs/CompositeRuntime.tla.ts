@@ -20,11 +20,12 @@
  * @covers packages/@mori-compose/src/Coordinator.ts#make.correlate ca813778f714ca28
  * @covers packages/@mori-compose/src/Coordinator.ts#make.ensureRuntime 51204c2c96367224
  * @covers packages/@mori-compose/src/Coordinator.ts#make.segment cd8114607c33f500
- * @covers packages/@mori-compose/src/Coordinator.ts#make.backend 0f666e9fb3e1680e
+ * @covers packages/@mori-compose/src/Coordinator.ts#make.backend 10daeea9c8e77ccc
  * @bounds one engine a run starts, two runtimes, two runs per runtime, faults of this engine and of another at any time
  * @omits what a second engine's child does, because each engine's start registers and settles on its own and a fault of one reaches the others as `otherEngineFaults`
  * @omits the preparation that starts an engine before the runtime is public, which Preparation.tla.ts in @mori/core covers and whose release halts a child as a run does
  * @omits a cell that is tried in a child, which runs nothing of the composite
+ * @omits what the runtime found in the cells, which goes with the runtime, and which `Readings` in @mori/core follows to clients
  * @mutation startRunsToItsEnd cancelledRunEnds a fence interrupts the start a run waits for
  * @mutation stopKeepsRun stopEnds a stop fences its runs
  * @mutation stopFencesOnce stopEnds a stop fences again under the lock, for a run that began meanwhile

@@ -269,6 +269,7 @@ export interface Session<C extends Cell> {
    *
    * A run asks before its first cell, and again before the first cell that follows an
    * import, so an error that came from an earlier value of the import goes with it.
+   * Clients see what it answers in the analysis until the runtime ends.
    */
   readonly refine?:
     | ((document: ReadonlyArray<Part<C>>) => Effect.Effect<ReadonlyMap<string, C>>)
