@@ -238,6 +238,7 @@
   "packages/@mori-malloy/tests/Freshness.integration.test.ts": 3.4,
   "packages/@mori-mojo/tests/Codegen.test.ts": 0,
   "packages/@mori-mojo/tests/Compiler.integration.test.ts": 25,
+  "packages/@mori-mojo/tests/Killed.integration.test.ts": 10,
   "packages/@mori-mojo/tests/Protocol.test.ts": 0,
   "packages/@mori-mojo/tests/Reader.test.ts": 0.1,
   "packages/@mori-mojo/tests/Runtime.integration.test.ts": 55,

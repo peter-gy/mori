@@ -4,6 +4,9 @@ Protocol on fd 3 (commands in) and fd 4 (replies out):
   frame := [u32_le payload_len][u8 opcode][payload]
   str   := [u32_le byte_len][utf8_bytes]
 
+The host writes nothing to fd 4, so a read from it ends when the host does. A thread
+waits for that and ends the worker, since a busy cell keeps `main` from reading fd 3.
+
 Loaded objects stay resident for the lifetime of the worker so copied static
 strings and function pointers never dangle.
 """
@@ -42,6 +45,46 @@ def _noop_sigint_addr() -> Int:
 
 def _set_sigint(handler_addr: Int) -> Int:
     return external_call["signal", Int](c_int(2), handler_addr)
+
+
+def _end_with_host(arg: Int) abi(.c) -> Int:
+    """Kills the worker and the commands of its cells once the host is gone."""
+    var byte: Byte = 0
+    # Linux reports ECONNRESET when the host died with replies left to read.
+    while (
+        external_call["read", Int](FD_REPLY_OUT, Pointer(to=byte), 1) < 0
+        and _is_eintr()
+    ):
+        pass
+    # The worker leads a process group, which the commands that its cells start join.
+    var pid = external_call["getpid", Int32]()
+    comptime SIGKILL = 9
+    _ = external_call["kill", c_int](-pid, c_int(SIGKILL))
+    _ = external_call["kill", c_int](pid, c_int(SIGKILL))
+    return 0
+
+
+def _watch_host():
+    """Starts the thread of `_end_with_host`, with all signals blocked in it.
+
+    An interrupt has to reach the thread that runs the cell, whose system calls it ends.
+    """
+    comptime SIG_SETMASK = 3 if CompilationTarget.is_macos() else 2
+    # `sigset_t` has 4 bytes on macOS and 128 on Linux.
+    var blocked = Array[UInt64, 16](fill=0)
+    var before = Array[UInt64, 16](fill=0)
+    _ = external_call["sigfillset", c_int](Pointer(to=blocked))
+    _ = external_call["pthread_sigmask", c_int](
+        c_int(SIG_SETMASK), Pointer(to=blocked), Pointer(to=before)
+    )
+    var body: def(Int) thin abi(.c) -> Int = _end_with_host
+    var thread: Int = 0
+    _ = external_call["pthread_create", c_int](
+        Pointer(to=thread), Int(0), body, Int(0)
+    )
+    _ = external_call["pthread_sigmask", c_int](
+        c_int(SIG_SETMASK), Pointer(to=before), Pointer(to=blocked)
+    )
 
 
 struct SlotEntry(Copyable, Movable):
@@ -348,6 +391,9 @@ def main() raises:
     if len(args) < 4:
         print("usage: worker <compiler_rt_lib> <runtime_globals_lib> <llvm_lib> [stream_mark]")
         return
+
+    # Before anything that takes time, for a host that dies while the worker starts.
+    _watch_host()
 
     var compiler_rt_lib = String(args[1])
     var runtime_globals_lib = String(args[2])

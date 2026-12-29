@@ -7,6 +7,10 @@
  * worker, so reverted edits hit already-loaded symbols and copied static strings or
  * function pointers never dangle.
  *
+ * When this process is killed, the system closes descriptor 4. A thread of the worker
+ * waits for that and kills the process group, also while a cell runs, so nothing may be
+ * written to that descriptor here.
+ *
  * @module
  */
 import * as NodeChildProcess from "node:child_process";
