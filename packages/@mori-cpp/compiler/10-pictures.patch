@@ -1,7 +1,7 @@
 Pictures: pixels from a function
 
 diff --git a/src/rt/prelude/mori.hpp b/src/rt/prelude/mori.hpp
-index 7f64af04bc333d7e0f8f97b907cd97dd43238347..34922b0dfc8a7f557b8149091fa9801e9a4cf31d 100644
+index 5a6ee7d57b5245be4bf7f4548426d4a4482e885d..0eebe950af614172182e19225270716382326966 100644
 --- a/src/rt/prelude/mori.hpp
 +++ b/src/rt/prelude/mori.hpp
 @@ -35,6 +35,8 @@ template <class T> constexpr bool __mori_is_function = false;
@@ -23,7 +23,7 @@ index 7f64af04bc333d7e0f8f97b907cd97dd43238347..34922b0dfc8a7f557b8149091fa9801e
    else if constexpr (__mori_is_span<T>) o.tag('d'), o.raw(chrono::duration<double>(v).count());
    else if constexpr (__mori_is_function<T> || is_function_v<T> || is_member_pointer_v<T>) o.refuse("function", "A function exists only in C++");
    else if constexpr (is_pointer_v<T>) {
-@@ -287,6 +290,32 @@ template <class T> void stat(string_view label, const T& value) {
+@@ -289,6 +292,32 @@ template <class T> void stat(string_view label, const T& value) {
  inline void md(string_view text) { __mori_display("md", text); }
  inline void html(string_view text) { __mori_display("html", text); }
  inline void svg(string_view text) { __mori_display("svg", text); }

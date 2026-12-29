@@ -87,7 +87,7 @@ index fe604e034cd2be38002177983a03a9e918a03cf2..b3dab6dbab64edaf50134afc3d088095
  
  struct Range {
 diff --git a/src/rt/os/wasi.c b/src/rt/os/wasi.c
-index 9669e498425829d023c7c63d4fafbfbf5990539b..febf20363236fa0642ecd1f9a2c1b9e3f746b0d0 100644
+index 94615d2607d9e72dc1db9bb2901735675be1b303..b0a31c8457121c692ccad2559b55e17ddf43b82b 100644
 --- a/src/rt/os/wasi.c
 +++ b/src/rt/os/wasi.c
 @@ -56,6 +56,8 @@ __FTL_WASI(sched_yield) uint32_t __wasi_sched_yield(void);

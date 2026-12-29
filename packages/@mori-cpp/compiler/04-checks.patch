@@ -1,7 +1,7 @@
 Checks: report a null pointer, a bad index and a lost exception
 
 diff --git a/src/front/parser.cpp b/src/front/parser.cpp
-index 56d6d385b5fa8987e0b4fb5a3dd731ba0b721946..48af0f4962e393d723c1c7cea3e6198981336486 100644
+index d42b9478e9978a999070cde47bdf4edb3a2816f0..47bff275a57cb825827e42faa36bfe38cca099d5 100644
 --- a/src/front/parser.cpp
 +++ b/src/front/parser.cpp
 @@ -6,6 +6,8 @@
@@ -13,7 +13,7 @@ index 56d6d385b5fa8987e0b4fb5a3dd731ba0b721946..48af0f4962e393d723c1c7cea3e61989
      if (has_exc_) init_exceptions();
      install_diag_context();
      while (peek().kind != Tok::Eof) {
-@@ -110,6 +112,8 @@ Program Parser::run() {
+@@ -125,6 +127,8 @@ Program Parser::run() {
      lint_end();
      if (!pad_classes_.empty()) check_padding();
      if (!nx_classes_.empty()) check_noexcept_moves();
@@ -22,7 +22,7 @@ index 56d6d385b5fa8987e0b4fb5a3dd731ba0b721946..48af0f4962e393d723c1c7cea3e61989
      if (exc_active_) {
          if (const Entry* e = hook_entry(HookId::rt_uncaught); e && e->kind == EntryKind::Func) {
              prog_.uncaught = static_cast<Func*>(e->p);
-@@ -132,7 +136,7 @@ Program Parser::run() {
+@@ -147,7 +151,7 @@ Program Parser::run() {
          if (!ls.var->referenced) ls.fn->body->list()[ls.index] = mk_stmt(StmtKind::Empty, ls.var->loc);
      for (auto [g, c] : constinit_later_)
          if (g->referenced) constinit_dynamic(g, c, g->loc);
@@ -32,10 +32,10 @@ index 56d6d385b5fa8987e0b4fb5a3dd731ba0b721946..48af0f4962e393d723c1c7cea3e61989
      if (Func* f = runtime_func(HookId::rt_tls_init); f && !f->body)
          f->body = mk_stmt(StmtKind::Block, {});
 diff --git a/src/front/parser_impl.h b/src/front/parser_impl.h
-index 54b8945a59a7bf7e637ddfd4c3a6c35399c57127..bda5e74927a2c47b00ba65f5ea605e0a0d436f59 100644
+index 90fda33bf489a4dadac54ed3129d1a5831940eb4..5d331877189ecad4e6a15bbd7b9c246795dd724c 100644
 --- a/src/front/parser_impl.h
 +++ b/src/front/parser_impl.h
-@@ -644,6 +644,7 @@ class Parser {
+@@ -770,6 +770,7 @@ class Parser : TokenCursor, ParseState, SoftState {
      Func* library_init_ = nullptr;
      String hidden_name(StringView base, int& counter);
      i32 current_cell() const;
@@ -44,10 +44,10 @@ index 54b8945a59a7bf7e637ddfd4c3a6c35399c57127..bda5e74927a2c47b00ba65f5ea605e0a
      void note_cell_definition(u32 sym, EntryKind kind, void* p, SrcLoc loc);
      Vec<i32> cell_of_name_;
 diff --git a/src/front/sema_exprs.cpp b/src/front/sema_exprs.cpp
-index 9f36552b0145029aff70b25aa8a079f551d0ca4d..3bce4c7f6830d7d49c0ceecbc5d716e8f19c7373 100644
+index dd7477b4391e29e0cce22f81d0dd6861fb36db4f..a2d80d9d77665c2791d8ca41c1b8d2c99acd9c01 100644
 --- a/src/front/sema_exprs.cpp
 +++ b/src/front/sema_exprs.cpp
-@@ -2787,6 +2787,27 @@ bool Parser::iter_member(const Func* f) {
+@@ -3091,6 +3091,27 @@ bool Parser::iter_member(const Func* f) {
      return n == "begin" || n == "end" || n == "cbegin" || n == "cend" || n == "rbegin" || n == "rend";
  }
  
@@ -73,9 +73,9 @@ index 9f36552b0145029aff70b25aa8a079f551d0ca4d..3bce4c7f6830d7d49c0ceecbc5d716e8
 +}
 +
  Expr* Parser::index(Expr* base, Expr* idx, SrcLoc loc) {
-     if (is_gnu_vector(base->ty)
-         || (is_vector_like(base->ty) && !base->ty->sd->fields.empty() && base->ty->sd->fields[0].ty->kind == TypeKind::Array))
-@@ -2833,6 +2854,8 @@ Expr* Parser::index(Expr* base, Expr* idx, SrcLoc loc) {
+     if (in_pattern_ && (reads_dependent(base) || unref(base->ty)->kind == TypeKind::Dep || unref(base->ty)->kind == TypeKind::TParam))
+         return dependent_value_ref(loc);
+@@ -3139,6 +3160,8 @@ Expr* Parser::index(Expr* base, Expr* idx, SrcLoc loc) {
          b->lv_comma = true;
          return index(b, var_ref(t, loc), loc);
      }
@@ -85,10 +85,10 @@ index 9f36552b0145029aff70b25aa8a079f551d0ca4d..3bce4c7f6830d7d49c0ceecbc5d716e8
      if (base->ty->is_string()) {
          Expr* pre;
 diff --git a/src/ir/lower.cpp b/src/ir/lower.cpp
-index 4327362c38227d539229fe1485e1ae5825783669..abf72292ed9f1cec21061a72fd842ac0e729c99c 100644
+index db06a2735372f067c7e20bd7ef63141038c3c6b0..04bb0a43a47650580b480a8c73233734318c92a3 100644
 --- a/src/ir/lower.cpp
 +++ b/src/ir/lower.cpp
-@@ -660,7 +660,7 @@ class Lowerer {
+@@ -680,7 +680,7 @@ class Lowerer {
      Function* make_ir_function(Func* f) {
          Function* irf = arena().make<Function>();
          irf->name = String(interner().name(f->name));
@@ -98,7 +98,7 @@ index 4327362c38227d539229fe1485e1ae5825783669..abf72292ed9f1cec21061a72fd842ac0
          irf->ret_bool = f->ty->base->kind == TypeKind::Bool;
          for (Type* p : f->ty->params) irf->params.push_back(abi_ty(p));
 diff --git a/src/rt/os/wasi.c b/src/rt/os/wasi.c
-index 6995e25888f6e8313ff64b54336d750b46607675..9669e498425829d023c7c63d4fafbfbf5990539b 100644
+index 2f6a7f0f0676cc618a03ad367f5600af3973f4a6..94615d2607d9e72dc1db9bb2901735675be1b303 100644
 --- a/src/rt/os/wasi.c
 +++ b/src/rt/os/wasi.c
 @@ -56,12 +56,14 @@ __FTL_WASI(sched_yield) uint32_t __wasi_sched_yield(void);
@@ -117,10 +117,10 @@ index 6995e25888f6e8313ff64b54336d750b46607675..9669e498425829d023c7c63d4fafbfbf
    __mori_host_no_function((uint32_t)number);
    __builtin_trap();
 diff --git a/src/rt/runtime/cstring.c b/src/rt/runtime/cstring.c
-index 2187a5340de1714694dce5468b1df1887c81ba4b..2627b22d6326399956e46bfc9efd39bb7c78e797 100644
+index 13972fa340d80c2c0db12af29bde085b57661cb6..4dcc3920acfb395e4f9b9b563cbd00d27fc34426 100644
 --- a/src/rt/runtime/cstring.c
 +++ b/src/rt/runtime/cstring.c
-@@ -1612,6 +1612,9 @@ static void __ftl_ubsan_ty(char** o, const char* pre, const char* ty) {
+@@ -1640,6 +1640,9 @@ static void __ftl_ubsan_ty(char** o, const char* pre, const char* ty) {
    __ftl_ubsan_str(o, ty);
    *(*o)++ = '\'';
  }
@@ -130,7 +130,7 @@ index 2187a5340de1714694dce5468b1df1887c81ba4b..2627b22d6326399956e46bfc9efd39bb
  __attribute__((cold, noinline)) void __ftl_ubsan(long how, const char* site, long a, long b) {
    static const char* __ftl_ubsan_seen[1024];
    int kind = (int)(how & 0xff), u = (how & 0x200) != 0, bits = (int)(how >> 16);
-@@ -1747,6 +1750,9 @@ __attribute__((cold, noinline)) void __ftl_ubsan(long how, const char* site, lon
+@@ -1775,6 +1778,9 @@ __attribute__((cold, noinline)) void __ftl_ubsan(long how, const char* site, lon
      }
      default: break;
    }

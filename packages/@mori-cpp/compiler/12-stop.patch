@@ -1,7 +1,7 @@
 Stop: loops ask whether to go on
 
 diff --git a/src/arch/wasm/codegen.cpp b/src/arch/wasm/codegen.cpp
-index c050ea230a1fbaafe2b4145d673ec73555a13af6..f2acab12cecc23b9d572e262355a8063c54452d0 100644
+index 934eaf2a7fe4f56637fdcc67842f4a9d5a06e7fe..aba6f856324669f04fd2d23ad7830a6d574b92aa 100644
 --- a/src/arch/wasm/codegen.cpp
 +++ b/src/arch/wasm/codegen.cpp
 @@ -1,6 +1,7 @@
@@ -12,7 +12,7 @@ index c050ea230a1fbaafe2b4145d673ec73555a13af6..f2acab12cecc23b9d572e262355a8063
  #include "arch/wasm/wasm.h"
  #include "arch/wasm/eh.h"
  #include "arch/wasm/structure.h"
-@@ -589,6 +590,23 @@ class FuncGen {
+@@ -591,6 +592,23 @@ class FuncGen {
      }
  
      void prologue() {
@@ -36,7 +36,7 @@ index c050ea230a1fbaafe2b4145d673ec73555a13af6..f2acab12cecc23b9d572e262355a8063
          if (!frame_) return;
          gget(global_stack_pointer);
          ltee(saved_sp_);
-@@ -626,6 +644,37 @@ class FuncGen {
+@@ -628,6 +646,37 @@ class FuncGen {
          for (usize j = dst.size(); j-- > 0;) lset(dst[j]);
      }
  
@@ -74,7 +74,7 @@ index c050ea230a1fbaafe2b4145d673ec73555a13af6..f2acab12cecc23b9d572e262355a8063
      void event(const Ftl::Wasm::Structured& s, usize at) {
          using Ftl::Wasm::Ev;
          const Ftl::Wasm::Event& e = s.events[at];
-@@ -637,6 +686,7 @@ class FuncGen {
+@@ -639,6 +688,7 @@ class FuncGen {
              case Ev::Loop:
                  op(e.ev == Ev::Block ? Opc::Block : Opc::Loop);
                  op(Opc::EmptyType);
@@ -96,7 +96,7 @@ index 700e71d096158495632ac3b6960a0ffd05175318..b3d21219eff57d92c0caed05ec384956
  
  Sig sig_of(const IR::Function& f);
 diff --git a/src/front/cells.cpp b/src/front/cells.cpp
-index 8e1bd9737a6ae68bd50f0ac3e88ac81f01018279..0a7baa03c6dc90da7ccfa118c679ea76caa3cdc9 100644
+index 6a008f856a1c0417d92c565c059d30de2ba66e3e..65453107a4346049681abaec9a55eac8d4cc20a2 100644
 --- a/src/front/cells.cpp
 +++ b/src/front/cells.cpp
 @@ -242,7 +242,7 @@ void Parser::define_cell_drops() {
@@ -169,18 +169,18 @@ index 8106dd3c9672c75b782ffc3488fc28c56248b82f..4d7175f4494e90fc35e124ad87bc4f14
      struct Pass { const Function* from; const Function* to; u32 arg; Root root; };
      Vec<Pass> passes;
 diff --git a/src/ir/ir.h b/src/ir/ir.h
-index 6248845dd5d4915bc2d8ab3b392f88a2f9b38b26..83fb79517458f52f098b063aefcc8762b6c16092 100644
+index 8e5a907ee9d63ecd33122e2963b3672ab373e1cb..7976de2e53abce5b879811d91f14532274ec47ce 100644
 --- a/src/ir/ir.h
 +++ b/src/ir/ir.h
-@@ -507,6 +507,7 @@ struct Function {
-     Vec<Function*> fnptr_table;
+@@ -563,6 +563,7 @@ struct Function {
+     ThinVec<Function*> fnptr_table;
      i32 cell = -1;
      bool once = false;  // runs once per cell, so a light pass is enough
 +    bool recursive = false;  // can call itself, directly or through others
      Vec<Vec<u8>> local_consts;
-     Vec<i32> local_const_globals;
-     Vec<u32> lines;
-@@ -792,6 +793,7 @@ struct Module {
+     ThinVec<i32> local_const_globals;
+     ThinVec<u32> lines;
+@@ -888,6 +889,7 @@ struct Module {
      bool coroutines = false;
      bool gnu_vectors = false;
      bool reactor = false;
@@ -189,10 +189,10 @@ index 6248845dd5d4915bc2d8ab3b392f88a2f9b38b26..83fb79517458f52f098b063aefcc8762
      UnorderedMap<const Function*, Pair<String, String>> host_imports;
      Vec<Pair<Function*, String>> host_exports;
 diff --git a/src/ir/lower.h b/src/ir/lower.h
-index cea03a6ca0ae17d45fa83de59fa5b97a50bcf9d8..41a73d4ab7a7b976e4731c8295cc0e9fd5a037a6 100644
+index aafd6428f36d6ec6ce0c783ae057f74ffbff5013..57f7938729f5067ca107053d297983bf05cd2749 100644
 --- a/src/ir/lower.h
 +++ b/src/ir/lower.h
-@@ -30,7 +30,7 @@ struct LowerOptions {
+@@ -31,7 +31,7 @@ struct LowerOptions {
  [[nodiscard]] Module lower(Program& prog, const LowerOptions& opts);
  
  // Notes which cells change a variable of another cell through the functions they call, before calls are inlined.
@@ -221,7 +221,7 @@ index b6e711d1679c9db1de92b4010177cf92bbee6e10..3a685f2206ea6990ff1a5e5254c7e3ca
      sec.clear();
      put_uleb(sec, 1 + !Notebook::on + m.host_exports.size());
 diff --git a/src/rt/os/wasi.c b/src/rt/os/wasi.c
-index efbf4e0c79998efe46c017feab07b459938f3c67..4fc7256acaa080d9130a7ca2a3685c776418d200 100644
+index 11047dfa3ef368e0278d44b1da0824cb8cd37b9b..7e3afbbebb8e37889000f38e4dfab505788faa1f 100644
 --- a/src/rt/os/wasi.c
 +++ b/src/rt/os/wasi.c
 @@ -57,6 +57,7 @@ __MORI(failed) void __mori_host_failed(uint32_t type, uint32_t type_size, uint32
@@ -241,7 +241,7 @@ index efbf4e0c79998efe46c017feab07b459938f3c67..4fc7256acaa080d9130a7ca2a3685c77
  void __mori_fault(const char* text, long size) { __mori_host_fault((uint32_t)(uintptr_t)text, (uint32_t)size); }
  __attribute__((cold, noinline)) void __mori_no_function(long number) {
 diff --git a/src/rt/prelude/mori.hpp b/src/rt/prelude/mori.hpp
-index 34922b0dfc8a7f557b8149091fa9801e9a4cf31d..9246dd6205cdae80dd0cd4cf23910ecf420d3804 100644
+index 0eebe950af614172182e19225270716382326966..feb80b591b79451f092dc2d2ff408c240dcdfade 100644
 --- a/src/rt/prelude/mori.hpp
 +++ b/src/rt/prelude/mori.hpp
 @@ -246,6 +246,8 @@ inline int __mori_call(void (*f)()) {

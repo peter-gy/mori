@@ -5,7 +5,7 @@ the variables or a deep nesting gets wrong is reported at the cell that asked fo
 it, and #line stays inside a cell. A function that prints shows no value.
 
 diff --git a/src/front/cells.cpp b/src/front/cells.cpp
-index 0a7baa03c6dc90da7ccfa118c679ea76caa3cdc9..95c66586d04dcdfbbe092e929cc0a8b9c731b6f5 100644
+index 65453107a4346049681abaec9a55eac8d4cc20a2..440012a16a70d8383dba20156fab38f05e0f380c 100644
 --- a/src/front/cells.cpp
 +++ b/src/front/cells.cpp
 @@ -33,17 +33,23 @@ bool Parser::cell_marker() {
@@ -117,10 +117,10 @@ index 0a7baa03c6dc90da7ccfa118c679ea76caa3cdc9..95c66586d04dcdfbbe092e929cc0a8b9
          swap(name, ("__mori_" + String(name)).c_str(), false);
      for (Notebook::Definition& d : Notebook::definitions) {
 diff --git a/src/front/parser_impl.h b/src/front/parser_impl.h
-index bda5e74927a2c47b00ba65f5ea605e0a0d436f59..f6517540fd3f7bec7d036b5492c39c2495b8b37c 100644
+index 5d331877189ecad4e6a15bbd7b9c246795dd724c..5d186e3e5100f3b77fdd8755a2bf3b0ac6f22e3c 100644
 --- a/src/front/parser_impl.h
 +++ b/src/front/parser_impl.h
-@@ -650,6 +650,10 @@ class Parser {
+@@ -776,6 +776,10 @@ class Parser : TokenCursor, ParseState, SoftState {
      Vec<i32> cell_of_name_;
      mutable UnorderedSet<u64> used_names_;
      bool cell_statement();
@@ -131,7 +131,7 @@ index bda5e74927a2c47b00ba65f5ea605e0a0d436f59..f6517540fd3f7bec7d036b5492c39c24
      void name_cell_use(u32 sym) const;
      void define_cell_drops();
      void guard_library_inits();
-@@ -4922,7 +4926,11 @@ class Parser {
+@@ -5137,7 +5141,11 @@ class Parser : TokenCursor, ParseState, SoftState {
      UnorderedMap<usize, Pair<Func*, Vec<Expr*>>> trial_memo_;
      Pair<usize, usize> trial_span_{SIZE_MAX, 0};
  
@@ -145,7 +145,7 @@ index bda5e74927a2c47b00ba65f5ea605e0a0d436f59..f6517540fd3f7bec7d036b5492c39c24
      Expr* unary_operand();
      bool member_ptr_declarator_ahead(usize k);
 diff --git a/src/front/preprocess.cpp b/src/front/preprocess.cpp
-index 06116516cfdb9ef305f63490becde50b0148ba42..87737e22708a3cbb717e9a1b760f2245ca777ed7 100644
+index 81e9110e600cf8e982921460945e23c670e1bf18..cb1854f740e6322aae20621d555334c00aeff3fa 100644
 --- a/src/front/preprocess.cpp
 +++ b/src/front/preprocess.cpp
 @@ -7,6 +7,7 @@
@@ -156,7 +156,7 @@ index 06116516cfdb9ef305f63490becde50b0148ba42..87737e22708a3cbb717e9a1b760f2245
  
  namespace Ftl {
  inline int binary_precedence(Tok k, ExprKind& op) {
-@@ -2579,6 +2580,10 @@ struct Preprocessor {
+@@ -2887,6 +2888,10 @@ struct Preprocessor {
              String file(map_file(loc.line));
              LineState* st = line_state(file);
              if (!st) st = &line_states.emplace_back(LineState{file});
@@ -168,10 +168,10 @@ index 06116516cfdb9ef305f63490becde50b0148ba42..87737e22708a3cbb717e9a1b760f2245
              if (ex.size() >= 2 && ex[1].kind == Tok::StrLit) st->name = lx.strings[ex[1].str];
              lx.line_marks.push_back({loc.line, st->delta, st->name});
 diff --git a/src/ir/lower.cpp b/src/ir/lower.cpp
-index 118fef567cbdbdf0afc93c77a5f1c9a9911b63e5..4270c21d3c2c184f1f77f001934f0684e10ba09a 100644
+index 892d89d303575a03f0c09fb93a8070f99825b025..3cc060bbb497364fb97a9b1a668b28c698dbe252 100644
 --- a/src/ir/lower.cpp
 +++ b/src/ir/lower.cpp
-@@ -544,15 +544,31 @@ class Lowerer {
+@@ -564,15 +564,31 @@ class Lowerer {
          }
          diag_finish();
      }
@@ -206,7 +206,7 @@ index 118fef567cbdbdf0afc93c77a5f1c9a9911b63e5..4270c21d3c2c184f1f77f001934f0684
          Func* best = nullptr;
          auto dist = [&](const Func* f) {
              return std::abs(long(f->ty->params.size()) - long(g->ty->params.size()));
-@@ -1125,7 +1141,8 @@ class Lowerer {
+@@ -1154,7 +1170,8 @@ class Lowerer {
                  missing->second, "internal: label '{}' used but not defined",
                  String(interner().name(u32(missing->first))));
          if (!terminated()) {
@@ -269,7 +269,7 @@ index 3a685f2206ea6990ff1a5e5254c7e3cab95ee1c6..6975d52c919d95000a5ffa2cd82c1827
          const Global& g = m.globals[i];
          if (!glob_live[i]) continue;
 diff --git a/src/rt/prelude/mori.hpp b/src/rt/prelude/mori.hpp
-index 9246dd6205cdae80dd0cd4cf23910ecf420d3804..bf67efe1766d72f3e20e3cbbfc69d0b90e8b5151 100644
+index feb80b591b79451f092dc2d2ff408c240dcdfade..e0909c01d22c63affe62549c0ab5a872e6c124e4 100644
 --- a/src/rt/prelude/mori.hpp
 +++ b/src/rt/prelude/mori.hpp
 @@ -153,7 +153,12 @@ template <class T> void __mori_give(__mori_out& o, const T& v) {
@@ -304,10 +304,10 @@ index 9246dd6205cdae80dd0cd4cf23910ecf420d3804..bf67efe1766d72f3e20e3cbbfc69d0b9
  inline void __mori_poll() { __mori_ask(); }
  // Sends what the program printed and still holds back, also after a crash.
 diff --git a/src/rt/prelude/threads.hpp b/src/rt/prelude/threads.hpp
-index 6956a447a5142a2c88dab5936fc2b120489e3fcc..fa1b6b4c8114380a306cb17fbb7d493c309d5536 100644
+index 4be467b6bace1719a7ae49e61db1ef5e5c463886..2a649e43885cdce9753053699cfe3bb9e6aa94e2 100644
 --- a/src/rt/prelude/threads.hpp
 +++ b/src/rt/prelude/threads.hpp
-@@ -1139,6 +1139,9 @@ inline void* __ftl_thread_start_body(__ftl_thread_body* b) {
+@@ -1153,6 +1153,9 @@ inline void* __ftl_thread_start_body(__ftl_thread_body* b) {
    void* h = __ftl_thread_create(&__ftl_thread_entry, b, 0, 0);
    if (!h) {
      delete b;
@@ -318,10 +318,10 @@ index 6956a447a5142a2c88dab5936fc2b120489e3fcc..fa1b6b4c8114380a306cb17fbb7d493c
    }
    return h;
 diff --git a/src/rt/runtime/cstring.c b/src/rt/runtime/cstring.c
-index 2627b22d6326399956e46bfc9efd39bb7c78e797..b61f3a07f2c0fd68854b35064cd30c229c174306 100644
+index 4dcc3920acfb395e4f9b9b563cbd00d27fc34426..06fda9dc7737d276c3be3e571d778895686ba018 100644
 --- a/src/rt/runtime/cstring.c
 +++ b/src/rt/runtime/cstring.c
-@@ -1576,6 +1576,16 @@ char** __ftl_main_argv_n(long* argc) {
+@@ -1604,6 +1604,16 @@ char** __ftl_main_argv_n(long* argc) {
    return *argc = 0, (char**)0;
  #endif
  }

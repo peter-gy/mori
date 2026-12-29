@@ -1,7 +1,7 @@
 Math: the host's functions
 
 diff --git a/src/front/cells.cpp b/src/front/cells.cpp
-index 1692f80beb56acf9543972b40cf34b1bde5c5ab2..8e1bd9737a6ae68bd50f0ac3e88ac81f01018279 100644
+index b99e089206d6b37c16a151cf74d555fb38ac15d8..6a008f856a1c0417d92c565c059d30de2ba66e3e 100644
 --- a/src/front/cells.cpp
 +++ b/src/front/cells.cpp
 @@ -209,14 +209,18 @@ void Parser::define_cell_drops() {
@@ -27,12 +27,12 @@ index 1692f80beb56acf9543972b40cf34b1bde5c5ab2..8e1bd9737a6ae68bd50f0ac3e88ac81f
 +        swap(name, ("__mori_" + String(name)).c_str(), false);
      for (Notebook::Definition& d : Notebook::definitions) {
          Var* v = static_cast<Var*>(d.variable);
-         if (!v || !(v->global || v->bf) || v->ty->kind == TypeKind::Void) continue;
+         if (!v || !(v->global || v->bf()) || v->ty->kind == TypeKind::Void) continue;
 diff --git a/src/front/parser.cpp b/src/front/parser.cpp
-index 48af0f4962e393d723c1c7cea3e6198981336486..3454b925942f29a59db2538da446805dff9ee57d 100644
+index 47bff275a57cb825827e42faa36bfe38cca099d5..c48bd5c9cdec09bb79b073eda11d1d1a1a7c8804 100644
 --- a/src/front/parser.cpp
 +++ b/src/front/parser.cpp
-@@ -103,7 +103,7 @@ Program Parser::run() {
+@@ -118,7 +118,7 @@ Program Parser::run() {
          drain_lazy();
      }
      if (auto s = runtime_.find("sin"), c = runtime_.find("cos");
@@ -42,7 +42,7 @@ index 48af0f4962e393d723c1c7cea3e6198981336486..3454b925942f29a59db2538da446805d
          drain_lazy();
      }
 diff --git a/src/rt/os/wasi.c b/src/rt/os/wasi.c
-index 8aa969f72acc8e73543b35626717cd94cd3ae3a5..efbf4e0c79998efe46c017feab07b459938f3c67 100644
+index 0a8c6b82ec0b3205059afcc0f4132259dd3fc1eb..11047dfa3ef368e0278d44b1da0824cb8cd37b9b 100644
 --- a/src/rt/os/wasi.c
 +++ b/src/rt/os/wasi.c
 @@ -61,6 +61,46 @@ __MORI(size) uint32_t __mori_host_size(uint32_t name, uint32_t size);
