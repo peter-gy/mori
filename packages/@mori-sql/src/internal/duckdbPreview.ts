@@ -3,11 +3,11 @@ import { StatementType } from "@duckdb/node-api";
 import type { DuckDBConnection, DuckDBInstance } from "@duckdb/node-api";
 import * as Protocol from "@mori/core/Protocol";
 import { Effect, Option, Schema, Semaphore } from "effect";
+import type { Calls } from "../DuckDbCalls.ts";
 import * as Render from "../Render.ts";
 import { interpolate, parseSqlCell } from "../SqlCell.ts";
 import type { Literal } from "../SqlCell.ts";
 import * as Relations from "./duckdbRelations.ts";
-import { settled } from "./driver.ts";
 import type { Driver } from "./driver.ts";
 
 const Classification = Schema.fromJsonString(
@@ -100,6 +100,7 @@ async function evaluate(
 /** Allows one preview per database and waits for native cleanup on interruption. */
 export function preview(
   instance: DuckDBInstance,
+  settled: Calls["settled"],
 ): NonNullable<Driver["previewSqlDraft"]> {
   const slot = Semaphore.makeUnsafe(1);
   return (code, parameters) =>

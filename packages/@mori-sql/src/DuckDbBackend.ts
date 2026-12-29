@@ -10,6 +10,7 @@ import type { DuckDBConnection, DuckDBResult } from "@duckdb/node-api";
 import { Effect, Predicate, Schema } from "effect";
 import * as Memo from "@mori/core/Memo";
 import type { Query } from "@mori/protocol/Relations";
+import * as Calls from "./DuckDbCalls.ts";
 import * as Results from "./DuckDbResults.ts";
 import type { CatalogRelation, Column, Result } from "./Render.ts";
 import {
@@ -22,7 +23,7 @@ import type { Statement } from "./SqlAnalysis.ts";
 import { keyword, qualified, quote } from "@mori/sql-language/Lexer";
 import { attachmentPath } from "./internal/attachment.ts";
 import type { Attachment } from "./internal/attachment.ts";
-import { attempt, settled } from "./internal/driver.ts";
+import { attempt } from "./internal/driver.ts";
 import type { Driver, Issue, SessionEvent } from "./internal/driver.ts";
 import type * as RelationFiles from "./internal/relationFiles.ts";
 import * as Relations from "./internal/duckdbRelations.ts";
@@ -200,6 +201,11 @@ export const open = Effect.fnUntraced(function* (
   retain?: RelationFiles.Retention,
 ) {
   const names = attachments.map(({ alias }) => alias);
+  const results = yield* Results.open(retain);
+  const calls = Calls.make();
+  const { settled } = calls;
+  /** The connections that stay open between calls. */
+  const connections = new Set<DuckDBConnection>();
   const instance = yield* Effect.acquireRelease(
     attempt(() =>
       DuckDBInstance.create(path, {
@@ -210,13 +216,22 @@ export const open = Effect.fnUntraced(function* (
         ...(attachments.length === 0 && { enable_external_access: "false" }),
       }),
     ),
-    (i) => Effect.sync(() => i.closeSync()),
+    (opened) =>
+      calls.close(() => {
+        for (const connection of connections) {
+          connection.closeSync();
+        }
+        opened.closeSync();
+      }),
   );
+  const connect = async () => {
+    const connection = await instance.connect();
+    connections.add(connection);
 
-  const analysis = yield* Effect.acquireRelease(
-    attempt(() => instance.connect()),
-    (c) => Effect.sync(() => c.closeSync()),
-  );
+    return connection;
+  };
+
+  const analysis = yield* settled(connect);
   // Every session starts in UTC, whatever the server's zone. A cell may set another.
   yield* settled(() => analysis.run("SET GLOBAL TimeZone = 'UTC'"));
 
@@ -237,13 +252,8 @@ export const open = Effect.fnUntraced(function* (
     });
   }
 
-  let execution: DuckDBConnection = yield* Effect.acquireRelease(
-    attempt(() => instance.connect()),
-    () => Effect.sync(() => execution.closeSync()),
-  );
-  // A host that stops while it starts closes the instance only after its last query.
+  let execution = yield* settled(connect);
   const meta = yield* settled(() => inspect(analysis));
-  const results = yield* Results.open(retain);
 
   const stream = async (sql: string, signal: AbortSignal, starts?: () => void) => {
     signal.throwIfAborted();
@@ -584,7 +594,7 @@ export const open = Effect.fnUntraced(function* (
           : "A transaction is open, and stopping a long read would roll it back. Until it ends, this pane shows the rows of temporary tables, without sorting, searching, filtering, or profiles. Run COMMIT or ROLLBACK to end it.",
       reading: () => guests > 0,
     },
-    previewSqlDraft: Preview.preview(instance),
+    previewSqlDraft: Preview.preview(instance, settled),
     queryRelation: (relation, request) =>
       settled((signal) => results.query(relation, request, signal)),
     exportRelation: (relation, selection, destination) =>
@@ -619,12 +629,13 @@ export const open = Effect.fnUntraced(function* (
       }),
     discard: (name) => session((signal) => discard(name, signal)),
     interrupt: Effect.sync(() => {
-      if (!settling) {
+      if (!settling && !calls.closing()) {
         execution.interrupt();
       }
     }),
     reset: settled(async () => {
-      const next = await instance.connect();
+      const next = await connect();
+      connections.delete(execution);
       execution.closeSync();
       execution = next;
       state = "none";

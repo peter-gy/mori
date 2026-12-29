@@ -215,7 +215,6 @@ async function fileKind(path: string, scratchOnly = false) {
 
 /** Builds a SQL catalog and owns its notebooks until the enclosing scope closes. */
 export const make = Effect.fnUntraced(function* (options: Options = {}) {
-  const owner = yield* Scope.Scope;
   const { directory } = options;
   const root = directory ? yield* attempt(() => Fs.realpath(directory)) : null;
   const importRoot = options.allowImport === true ? root : null;
@@ -387,7 +386,7 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
         { alias: "source_1", ...left.file },
         { alias: "source_2", ...right.file },
       ];
-      const lifetime = yield* Scope.fork(owner);
+      const lifetime = yield* Scope.make();
       return yield* Effect.gen(function* () {
         const driver = yield* open(engine, ":memory:", true, attachments);
         const { relations } = yield* driver.inspect;
@@ -545,7 +544,9 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
       };
     },
   ) {
-    const lifetime = yield* Scope.fork(owner);
+    // The notebook closes its database after the runtime that uses it. As a child of the
+    // workspace's scope, this one would close before the host does.
+    const lifetime = yield* Scope.make();
 
     return yield* Effect.gen(function* () {
       let actual = path;
