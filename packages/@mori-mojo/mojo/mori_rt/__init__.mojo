@@ -3,7 +3,8 @@
 from std.benchmark import keep
 from std.builtin.rebind import downcast
 from std.ffi import _Global, external_call
-from std.memory import OwnedPointer, Pointer
+from std.math import floor
+from std.memory import MaybeUninit, OwnedPointer, Pointer
 from std.os import abort
 from std.reflection import reflect
 
@@ -132,47 +133,17 @@ def _is_opaque_stdlib[T: AnyType]() -> Bool:
         )
 
 
-def _is_supported_optional[T: AnyType]() -> Bool:
-    comptime if not reflect[T].is_struct():
-        return False
-    else:
-        comptime tname = reflect[T].name()
-        return (
-            tname == "std.collections.optional.Optional[SIMD[DType.int, 1]]"
-            or tname == "std.collections.optional.Optional[SIMD[DType.int8, 1]]"
-            or tname == "std.collections.optional.Optional[SIMD[DType.int16, 1]]"
-            or tname == "std.collections.optional.Optional[SIMD[DType.int32, 1]]"
-            or tname == "std.collections.optional.Optional[SIMD[DType.int64, 1]]"
-            or tname == "std.collections.optional.Optional[SIMD[DType.uint, 1]]"
-            or tname == "std.collections.optional.Optional[SIMD[DType.uint8, 1]]"
-            or tname == "std.collections.optional.Optional[SIMD[DType.uint16, 1]]"
-            or tname == "std.collections.optional.Optional[SIMD[DType.uint32, 1]]"
-            or tname == "std.collections.optional.Optional[SIMD[DType.uint64, 1]]"
-            or tname == "std.collections.optional.Optional[SIMD[DType.float16, 1]]"
-            or tname == "std.collections.optional.Optional[SIMD[DType.float32, 1]]"
-            or tname == "std.collections.optional.Optional[SIMD[DType.float64, 1]]"
-            or tname == "std.collections.optional.Optional[Bool]"
-            or tname == "std.collections.optional.Optional[String]"
-        )
+comptime _Element[T: AnyType] = downcast[T, Iterable].IteratorType[
+    origin_of()
+].Element
 
-
-def _is_supported_dict[T: AnyType]() -> Bool:
-    comptime if not reflect[T].is_struct():
-        return False
-    else:
-        comptime tname = reflect[T].name()
-        return (
-            String(tname).startswith(
-                "std.collections.dict.Dict[String, SIMD[DType.int, 1],"
-            )
-            or String(tname).startswith(
-                "std.collections.dict.Dict[String, SIMD[DType.float64, 1],"
-            )
-            or String(tname).startswith("std.collections.dict.Dict[String, Bool,")
-            or String(tname).startswith(
-                "std.collections.dict.Dict[String, String,"
-            )
-        )
+# `Dict` iterates its keys, and only the iterator that owns it names the type of its values.
+comptime _DictValue[T: AnyType] = reflect[
+    downcast[
+        reflect[downcast[T, IterableOwned].IteratorOwnedType].Field["_inner"].T,
+        Iterator,
+    ].Element
+].Field["value"].T
 
 
 def _is_json_type[T: AnyType]() -> Bool:
@@ -192,9 +163,12 @@ def _is_json_type[T: AnyType]() -> Bool:
         ):
             return True
         elif base == "Optional":
-            return _is_supported_optional[T]()
+            return _is_json_type[_Element[T]]()
         elif base == "Dict":
-            return _is_supported_dict[T]()
+            comptime if _Element[T] == String:
+                return _is_json_type[_DictValue[T]]()
+            else:
+                return False
         elif base == "List" or base == "Array":
             comptime if conforms_to(T, Copyable) and conforms_to(T, Iterable):
                 comptime IT = downcast[T, Iterable]
@@ -249,29 +223,31 @@ def mori_preview[T: AnyType](ctx_addr: Int, ref val: T) -> String:
             return String("True") if rebind[Bool](val) else String("False")
         elif tname == "String":
             return _truncate_utf8(rebind[String](val), 200)
+        elif (
+            (base == "List" or base == "Array")
+            and conforms_to(T, Copyable)
+            and conforms_to(T, Iterable)
+        ):
+            # A list can write itself, but writes all of its items.
+            ref items = rebind[downcast[T, Iterable]](val)
+            var out = String("[")
+            var n = 0
+            for item in items:
+                comptime Elem = downcast[type_of(item), Movable & Deinitable]
+                var owned_item = rebind_var[Elem](item^)
+                if n > 0:
+                    out += ", "
+                if n >= 8:
+                    out += "..."
+                    break
+                out += mori_preview(ctx_addr, owned_item)
+                n += 1
+            out += "]"
+            return _truncate_utf8(out, 200)
         elif conforms_to(T, Writable):
             var s = String(rebind[downcast[T, Writable]](val))
             return _truncate_utf8(s, 200)
-        elif base == "List" or base == "Array":
-            comptime if conforms_to(T, Copyable) and conforms_to(T, Iterable):
-                ref items = rebind[downcast[T, Iterable]](val)
-                var out = String("[")
-                var n = 0
-                for item in items:
-                    comptime Elem = downcast[type_of(item), Movable & Deinitable]
-                    var owned_item = rebind_var[Elem](item^)
-                    if n > 0:
-                        out += ", "
-                    if n >= 8:
-                        out += "..."
-                        break
-                    out += mori_preview(ctx_addr, owned_item)
-                    n += 1
-                out += "]"
-                return _truncate_utf8(out, 200)
-            else:
-                return String("<") + String(base) + ">"
-        elif _is_opaque_stdlib[T]():
+        elif base == "List" or base == "Array" or _is_opaque_stdlib[T]():
             return String("<") + String(base) + ">"
         else:
             var out = String(base) + "("
@@ -413,7 +389,10 @@ def _init_zero_ctx() -> Int:
 
 
 def mori_set_global_ctx(ctx_addr: Int) raises:
-    """Publishes the worker's host context address into CompilerRT's process-wide global table."""
+    """Publishes the worker's host context address into CompilerRT's process-wide global table.
+    """
+    # Building the worker with a toolchain whose `Dict` has another shape fails here.
+    comptime assert _DictValue[Dict[String, Bool]] == Bool
     _Global["mori_host_ctx", _init_zero_ctx].get_or_create_ptr()[] = ctx_addr
 
 
@@ -580,7 +559,7 @@ def _json_escape(s: String, mut out: String):
             elif b == ord("\t"):
                 out += "\\t"
             else:
-                out += " "
+                out += "\\u00" + ("0" if b < 16 else "") + hex(b, prefix="")
             run_start = i + 1
     if run_start < n:
         out += String(
@@ -590,30 +569,6 @@ def _json_escape(s: String, mut out: String):
             )
         )
     out += '"'
-
-
-def _write_optional_json[
-    E: Copyable
-](ctx_addr: Int, ref opt: Optional[E], mut out: String) raises:
-    if opt:
-        mori_write_json(ctx_addr, opt.value(), out)
-    else:
-        out += "null"
-
-
-def _write_dict_json[
-    V: Copyable
-](ctx_addr: Int, ref d: Dict[String, V], mut out: String) raises:
-    out += "{"
-    var first = True
-    for entry in d.items():
-        if not first:
-            out += ","
-        first = False
-        _json_escape(entry.key, out)
-        out += ":"
-        mori_write_json(ctx_addr, entry.value, out)
-    out += "}"
 
 
 def mori_write_json[
@@ -650,49 +605,22 @@ def mori_write_json[
         elif base == "StringLiteral":
             _json_escape(String(rebind[downcast[T, Writable]](val)), out)
         elif base == "Optional":
-            comptime if tname == "std.collections.optional.Optional[SIMD[DType.int, 1]]":
-                _write_optional_json(ctx_addr, rebind[Optional[Int]](val), out)
-            elif tname == "std.collections.optional.Optional[SIMD[DType.int8, 1]]":
-                _write_optional_json(ctx_addr, rebind[Optional[Int8]](val), out)
-            elif tname == "std.collections.optional.Optional[SIMD[DType.int16, 1]]":
-                _write_optional_json(ctx_addr, rebind[Optional[Int16]](val), out)
-            elif tname == "std.collections.optional.Optional[SIMD[DType.int32, 1]]":
-                _write_optional_json(ctx_addr, rebind[Optional[Int32]](val), out)
-            elif tname == "std.collections.optional.Optional[SIMD[DType.int64, 1]]":
-                _write_optional_json(ctx_addr, rebind[Optional[Int64]](val), out)
-            elif tname == "std.collections.optional.Optional[SIMD[DType.uint, 1]]":
-                _write_optional_json(ctx_addr, rebind[Optional[UInt]](val), out)
-            elif tname == "std.collections.optional.Optional[SIMD[DType.uint8, 1]]":
-                _write_optional_json(ctx_addr, rebind[Optional[UInt8]](val), out)
-            elif tname == "std.collections.optional.Optional[SIMD[DType.uint16, 1]]":
-                _write_optional_json(ctx_addr, rebind[Optional[UInt16]](val), out)
-            elif tname == "std.collections.optional.Optional[SIMD[DType.uint32, 1]]":
-                _write_optional_json(ctx_addr, rebind[Optional[UInt32]](val), out)
-            elif tname == "std.collections.optional.Optional[SIMD[DType.uint64, 1]]":
-                _write_optional_json(ctx_addr, rebind[Optional[UInt64]](val), out)
-            elif tname == "std.collections.optional.Optional[SIMD[DType.float16, 1]]":
-                _write_optional_json(ctx_addr, rebind[Optional[Float16]](val), out)
-            elif tname == "std.collections.optional.Optional[SIMD[DType.float32, 1]]":
-                _write_optional_json(ctx_addr, rebind[Optional[Float32]](val), out)
-            elif tname == "std.collections.optional.Optional[SIMD[DType.float64, 1]]":
-                _write_optional_json(ctx_addr, rebind[Optional[Float64]](val), out)
-            elif tname == "std.collections.optional.Optional[Bool]":
-                _write_optional_json(ctx_addr, rebind[Optional[Bool]](val), out)
-            elif tname == "std.collections.optional.Optional[String]":
-                _write_optional_json(ctx_addr, rebind[Optional[String]](val), out)
+            comptime E = downcast[_Element[T], Copyable]
+            ref opt = rebind[Optional[E]](val)
+            if opt:
+                mori_write_json(ctx_addr, opt.value(), out)
+            else:
+                out += "null"
         elif base == "Dict":
-            comptime if String(tname).startswith(
-                "std.collections.dict.Dict[String, SIMD[DType.int, 1],"
-            ):
-                _write_dict_json(ctx_addr, rebind[Dict[String, Int]](val), out)
-            elif String(tname).startswith(
-                "std.collections.dict.Dict[String, SIMD[DType.float64, 1],"
-            ):
-                _write_dict_json(ctx_addr, rebind[Dict[String, Float64]](val), out)
-            elif String(tname).startswith("std.collections.dict.Dict[String, Bool,"):
-                _write_dict_json(ctx_addr, rebind[Dict[String, Bool]](val), out)
-            elif String(tname).startswith("std.collections.dict.Dict[String, String,"):
-                _write_dict_json(ctx_addr, rebind[Dict[String, String]](val), out)
+            comptime V = downcast[_DictValue[T], Copyable]
+            var separator = "{"
+            for entry in rebind[Dict[String, V]](val).items():
+                out += separator
+                separator = ","
+                _json_escape(entry.key, out)
+                out += ":"
+                mori_write_json(ctx_addr, entry.value, out)
+            out += "{}" if separator == "{" else "}"
         elif base == "List" or base == "Array":
             comptime assert conforms_to(T, Iterable)
             ref items = rebind[downcast[T, Iterable]](val)
@@ -796,3 +724,222 @@ def mori_live_str(ctx_addr: Int, slot: Int, default_val: String) -> String:
             )
         )
     return default_val
+
+
+struct _Payload(Movable):
+    """The bytes of an imported value, in which `values.ts` tags each value with its kind.
+    """
+
+    var at: Pointer[Byte, ImmUnsafeUntrackedOrigin]
+
+    def __init__(out self, slot: Int):
+        var ctx = Pointer[MoriHostCtx, ImmUnsafeUntrackedOrigin](
+            unsafe_from_address=mori_ctx()
+        )
+        self.at = Pointer[Byte, ImmUnsafeUntrackedOrigin](
+            unsafe_from_address=ctx[].get_input_ptr(mori_ctx(), slot)
+        )
+
+    def tag(mut self) -> Int:
+        var tag = self.at[]
+        self.at = self.at.unsafe_offset(1)
+        return Int(tag)
+
+    def size(mut self) -> Int:
+        var size = self.at.unsafe_bitcast[UInt32]().unsafe_load[alignment=1]()
+        self.at = self.at.unsafe_offset(4)
+        return Int(size)
+
+    def number(mut self) -> Float64:
+        var number = self.at.unsafe_bitcast[Float64]().unsafe_load[
+            alignment=1
+        ]()
+        self.at = self.at.unsafe_offset(8)
+        return number
+
+    def text(mut self) -> String:
+        var size = self.size()
+        var bytes = Span[Byte](unsafe_ptr=self.at, length=size)
+        self.at = self.at.unsafe_offset(size)
+        return String(unsafe_from_utf8=bytes)
+
+    def skip(mut self):
+        var tag = self.tag()
+        if tag == ord("d"):
+            _ = self.number()
+        elif tag == ord("s"):
+            _ = self.text()
+        elif tag == ord("["):
+            for _ in range(self.size()):
+                self.skip()
+        elif tag == ord("{"):
+            for _ in range(self.size()):
+                _ = self.text()
+                self.skip()
+
+    def expect(mut self, wanted: Int) raises:
+        var tag = self.tag()
+        if tag != wanted:
+            raise Error(" is ", _kind(tag), ", not ", _kind(wanted))
+
+
+def _kind(tag: Int) -> StaticString:
+    if tag == ord("d"):
+        return "a number"
+    if tag == ord("s"):
+        return "a string"
+    if tag == ord("["):
+        return "a list"
+    if tag == ord("{"):
+        return "an object"
+    return "null" if tag == ord("0") else "a boolean"
+
+
+comptime _NUMBERS = [
+    (DType.int, StaticString("Int")),
+    (DType.int8, StaticString("Int8")),
+    (DType.int16, StaticString("Int16")),
+    (DType.int32, StaticString("Int32")),
+    (DType.int64, StaticString("Int64")),
+    (DType.uint, StaticString("UInt")),
+    (DType.uint8, StaticString("UInt8")),
+    (DType.uint16, StaticString("UInt16")),
+    (DType.uint32, StaticString("UInt32")),
+    (DType.uint64, StaticString("UInt64")),
+    (DType.float16, StaticString("Float16")),
+    (DType.float32, StaticString("Float32")),
+    (DType.float64, StaticString("Float64")),
+]
+
+
+def _load_number[
+    dtype: DType
+](mut payload: _Payload, name: StaticString) raises -> Scalar[dtype]:
+    payload.expect(ord("d"))
+    var number = payload.number()
+    comptime if not dtype.is_floating_point():
+        # As a Float64 the largest 64-bit integers round up to a power of two, which is out
+        # of range, so the end of the range is the number after the largest.
+        if (
+            number != floor(number)
+            or number < Float64(Scalar[dtype].min)
+            or number >= Float64(Scalar[dtype].max) + 1
+        ):
+            var shown = String(Int(number)) if number == floor(number) and abs(
+                number
+            ) < 1e15 else String(number)
+            raise Error(" is ", shown, ", which ", name, " cannot hold")
+    return number.cast[dtype]()
+
+
+def _load_struct[T: Movable & Deinitable](mut payload: _Payload) raises -> T:
+    """Fills the fields of a struct by name, without calling its constructor."""
+    comptime names = reflect[T].field_names()
+    comptime count = reflect[T].field_count()
+    payload.expect(ord("{"))
+    var found = List[Bool](length=count, fill=False)
+    var out = MaybeUninit[T]()
+    try:
+        for _ in range(payload.size()):
+            var key = payload.text()
+            var known = False
+            comptime for i in range(count):
+                comptime F = downcast[
+                    reflect[T].FieldAt[i].T, Movable & Deinitable
+                ]
+                if not known and key == materialize[names[i]]():
+                    known = True
+                    found[i] = True
+                    try:
+                        var field = _load[F](payload)
+                        Pointer(
+                            to=reflect[T].field_ref[i](out.unsafe_ptr()[])
+                        ).unsafe_bitcast[F]().unsafe_write(field^)
+                    except e:
+                        raise Error(".", key, e)
+            if not known:
+                payload.skip()
+        comptime for i in range(count):
+            comptime F = downcast[reflect[T].FieldAt[i].T, Movable & Deinitable]
+            if not found[i]:
+                comptime if reflect[F].base_name() == "Optional":
+                    comptime E = downcast[_Element[F], Movable & Deinitable]
+                    Pointer(
+                        to=reflect[T].field_ref[i](out.unsafe_ptr()[])
+                    ).unsafe_bitcast[Optional[E]]().unsafe_write(None)
+                else:
+                    raise Error(".", materialize[names[i]](), " is missing")
+    except e:
+        # Only some fields hold values, so nothing can destroy the struct. Loading stops here,
+        # and the fields of this one record stay allocated.
+        out^.unsafe_forget()
+        raise e^
+    return out^.unsafe_assume_init()
+
+
+def _load[T: Movable & Deinitable](mut payload: _Payload) raises -> T:
+    comptime base = reflect[T].base_name()
+    comptime if _is_scalar_num[T]():
+        comptime for i in range(len(_NUMBERS)):
+            comptime number = _NUMBERS[i]
+            comptime if T == Scalar[number[0]]:
+                return rebind_var[T](
+                    _load_number[number[0]](payload, number[1])
+                )
+        abort("unknown number type")
+    elif T == Bool:
+        var tag = payload.tag()
+        if tag != ord("t") and tag != ord("f"):
+            raise Error(" is ", _kind(tag), ", not a boolean")
+        return rebind_var[T](tag == ord("t"))
+    elif T == String:
+        payload.expect(ord("s"))
+        return rebind_var[T](payload.text())
+    elif base == "Optional":
+        comptime E = downcast[_Element[T], Movable & Deinitable]
+        if Int(payload.at[]) == ord("0"):
+            payload.skip()
+            return rebind_var[T](Optional[E](None))
+        return rebind_var[T](Optional[E](_load[E](payload)))
+    elif base == "List":
+        comptime E = downcast[_Element[T], Movable & Deinitable]
+        payload.expect(ord("["))
+        var size = payload.size()
+        var out = List[E](capacity=size)
+        for i in range(size):
+            try:
+                out.append(_load[E](payload))
+            except e:
+                raise Error("[", i, "]", e)
+        return rebind_var[T](out^)
+    elif base == "Dict" and _Element[T] == String:
+        comptime V = downcast[_DictValue[T], Movable & Deinitable]
+        payload.expect(ord("{"))
+        var out = Dict[String, V]()
+        for _ in range(payload.size()):
+            var key = payload.text()
+            try:
+                out[key.copy()] = _load[V](payload)
+            except e:
+                raise Error("[", repr(key), "]", e)
+        return rebind_var[T](out^)
+    else:
+        comptime assert not _is_opaque_stdlib[T](), (
+            "A value cannot be imported as "
+            + base
+            + ". Use numbers, Bool, String, Optional[T], List[T],"
+            + " Dict[String, T], or a struct of these."
+        )
+        return _load_struct[T](payload)
+
+
+def mori_load[
+    T: Movable & Deinitable
+](slot: Int, name: StaticString) raises -> T:
+    """Makes the value of a `mori.load` cell from the payload staged for its slot.
+    """
+    var payload = _Payload(slot)
+    try:
+        return _load[T](payload)
+    except e:
+        raise Error(name, e)

@@ -23,7 +23,7 @@ import * as Mangle from "./internal/mangle.ts";
 export type Part = Cells.Part<Reader.Cell>;
 
 /** One live variable slot assigned during code generation. */
-interface SlotSpec {
+export interface SlotSpec {
   readonly slot: number;
   readonly cellId: string;
   readonly name: string;
@@ -36,7 +36,7 @@ export interface LineOrigin {
   readonly cellId: string;
   /** 0-based line index inside the cell. */
   readonly cellLine: number;
-  /** Number of leading spaces prepended by nesting. */
+  /** How many columns further right the code is than in the cell. */
   readonly indentCols: number;
   /** True for generated scaffolding lines (warnings filtered, errors still attributed). */
   readonly synthetic?: boolean | undefined;
@@ -134,16 +134,19 @@ export function formatPrettyType(raw: string): string {
     /\bstd\.(?:collections\.(?:list|dict|array|optional|set|span|string)|python\.python_object|memory\.\w+|builtin\.\w+|utils\.\w+)\./g,
     "",
   );
-  s = s.replaceAll(/\b__mori_u_[0-9a-f]+\./g, "");
-  s = s.replaceAll(/\b__mori_[pm]_\d+_/g, "");
 
-  return s;
+  return Mangle.unmangle(s);
 }
 
-/** Orders cells topologically by dependencies, keeping document order on ties. */
+/**
+ * Orders cells topologically by dependencies, keeping document order on ties.
+ *
+ * With `roots`, the order holds those cells and what they need.
+ */
 export function orderCells(
   parts: ReadonlyArray<Part>,
   extraNeeds?: ReadonlyMap<string, ReadonlySet<string>>,
+  roots: ReadonlyArray<string> = parts.map(({ id }) => id),
 ): Array<Part> {
   const owner = new Map<string, string>();
   const wildcardOwners: Array<string> = [];
@@ -201,9 +204,7 @@ export function orderCells(
     ordered.push(part);
   };
 
-  for (const part of parts) {
-    visit(part.id);
-  }
+  roots.forEach(visit);
 
   return ordered;
 }
@@ -628,9 +629,17 @@ function analyzeClosures(
     }
   }
 
-  // Only rename module-level private declarations (`struct`, `trait`, `comptime`, and
-  // non-closure `def`). Private `var`s and nested closure `def`s keep their original names.
+  // Module-level private declarations (`struct`, `trait`, `comptime`, and non-closure `def`)
+  // get a name of their own when another cell uses the same one. Private `var`s and nested
+  // closure `def`s live in the scope of their cell and keep their names.
   const cellModuleRenames = new Map<string, Map<string, string>>();
+  const holders = new Map<string, number>();
+
+  for (const { cell } of ordered) {
+    for (const name of new Set(cell.statements.flatMap(({ names }) => names))) {
+      holders.set(name, (holders.get(name) ?? 0) + 1);
+    }
+  }
 
   for (let idx = 0; idx < ordered.length; idx++) {
     const part = ordered[idx];
@@ -651,7 +660,7 @@ function analyzeClosures(
         continue;
       }
       for (const n of stmt.names) {
-        if (Mangle.isCellPrivateName(n)) {
+        if (Mangle.isCellPrivateName(n) && (holders.get(n) ?? 0) > 1) {
           renames.set(n, `__mori_p_${String(idx)}_${n}`);
         }
       }
@@ -696,7 +705,7 @@ class LineEmitter {
       this.line(isRaw ? stmtLines[k] : indent + stmtLines[k], {
         cellId,
         cellLine,
-        indentCols: isRaw ? 0 : indent.length,
+        indentCols: (isRaw ? 0 : indent.length) - (k === 0 ? stmt.startCol : 0),
       });
     }
   }
@@ -1105,7 +1114,7 @@ export function generate(
     out.line(`# mori-workspace: ${wsDigest}`);
   }
   out.line(
-    "from mori_rt import MoriAnchor, mori_drop_anchor, mori_store, mori_refresh, mori_get, mori_get_mut, mori_get_checked, mori_require, mori_ctx, mori_error, mori_show, mori_read_json, mori_live_i64, mori_live_f64, mori_live_bool, mori_live_str",
+    "from mori_rt import MoriAnchor, mori_drop_anchor, mori_store, mori_refresh, mori_get, mori_get_mut, mori_get_checked, mori_require, mori_ctx, mori_error, mori_show, mori_read_json, mori_live_i64, mori_live_f64, mori_live_bool, mori_live_str, mori_load",
   );
 
   // Pass 1: Module-level imports (deduplicated).

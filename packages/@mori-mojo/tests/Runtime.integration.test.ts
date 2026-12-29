@@ -181,7 +181,10 @@ describe.skipIf(toolchain === null)("Mojo document host and runtime", () => {
         expect(crashed.state).toMatchObject({
           outcome: {
             kind: "failed",
-            message: expect.stringContaining("values are gone"),
+            // Nothing of the compiler's own libraries or files.
+            message: expect.stringMatching(
+              /^The Mojo worker ended \(SIG[A-Z]+\) after writing: native boom\nAll live values are gone$/,
+            ),
           },
         });
         await until(async () => {

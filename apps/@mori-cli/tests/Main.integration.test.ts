@@ -510,11 +510,19 @@ describe("mori serve", () => {
   );
 
   it.each([
-    { missing: "Mojo", tools: ["bun", "node", "cc"] },
-    { missing: "a C compiler", tools: ["bun", "node", "mojo"] },
+    {
+      missing: "Mojo",
+      tools: ["bun", "node", "cc"],
+      hint: "Install Mojo 1.3.0 or newer",
+    },
+    {
+      missing: "a C compiler",
+      tools: ["bun", "node", "mojo"],
+      hint: "so `cc` is on PATH",
+    },
   ])(
     "says what to install without $missing, and shows the other examples",
-    async ({ tools }) => {
+    async ({ tools, hint }) => {
       const bin = await temporary("mori-no-mojo-");
       for (const tool of tools) {
         const path = (process.env.PATH ?? "")
@@ -526,7 +534,6 @@ describe("mori serve", () => {
         await NodeFs.symlink(path ?? "/bin/sh", NodePath.join(bin, tool));
       }
       const env = { PATH: bin, MOJO_BIN: "", MODULAR_MOJO_MAX_DRIVER_PATH: "" };
-      const hint = "Install Mojo 1.3.0 or newer";
       const served = await spawn(["serve", "mojo", bin, "--port", "0"], env);
 
       expect(await served.exited).toBe(1);
@@ -2052,9 +2059,8 @@ describe("mori demo", () => {
     expect(files.toSorted()).toEqual(["automata.js", "orbits.js", "pricing.js"]);
     const cpp = await NodeFs.readdir(NodePath.join(run.cwd, "examples", "cpp"));
     expect(cpp.toSorted()).toEqual(["julia.cpp", "savings.cpp"]);
-    expect(await NodeFs.readdir(NodePath.join(run.cwd, "examples", "mojo"))).toEqual([
-      "basics.mojo",
-    ]);
+    const written = await NodeFs.readdir(NodePath.join(run.cwd, "examples", "mojo"));
+    expect(written.toSorted()).toEqual(["basics.mojo", "tables.mojo"]);
     const lua = await NodeFs.readdir(NodePath.join(run.cwd, "examples", "lua"));
     expect(lua.toSorted()).toEqual(["automata.lua", "physics.lua"]);
     const hurl = await NodeFs.readdir(NodePath.join(run.cwd, "examples", "hurl"));

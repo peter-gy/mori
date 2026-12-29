@@ -1,7 +1,7 @@
 import * as NodeFs from "node:fs";
 import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
-import { describe, expect, it } from "@effect/vitest";
+import { describe, expect, it, vi } from "@effect/vitest";
 import { Effect } from "effect";
 import * as Toolchain from "../src/Toolchain.ts";
 
@@ -137,6 +137,30 @@ describe("Mojo Toolchain", () => {
         expect(wheelTc.runtimeGlobalsLib).toBeNull();
         expect(wheelTc.version.raw).toBe("1.4.0");
       }),
+    ),
+  );
+
+  it.effect("names the program that is missing, Mojo or the C compiler", () =>
+    withTempDir((dir) =>
+      Effect.sync(() => {
+        const sdk = NodePath.join(dir, "sdk");
+
+        makeSdk(sdk);
+        vi.stubEnv("MODULAR_MOJO_MAX_DRIVER_PATH", undefined);
+        vi.stubEnv("MODULAR_MOJO_MAX_LINKER_DRIVER", undefined);
+        vi.stubEnv("MOJO_BIN", undefined);
+        vi.stubEnv("PATH", "");
+        const { requirement } = Toolchain;
+
+        expect(requirement.find()).toBeUndefined();
+        expect(requirement.program).toBe("mojo");
+        expect(requirement.hint).toContain("Install Mojo");
+
+        vi.stubEnv("PATH", NodePath.join(sdk, "bin"));
+        expect(requirement.find()).toBeUndefined();
+        expect(requirement.program).toBe("cc");
+        expect(requirement.hint).not.toContain("Mojo");
+      }).pipe(Effect.ensuring(Effect.sync(() => vi.unstubAllEnvs()))),
     ),
   );
 

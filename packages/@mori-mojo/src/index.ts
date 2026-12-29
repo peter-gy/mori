@@ -32,7 +32,7 @@ A top-level literal declaration such as \`var alpha = 0.05\` is a source paramet
 
 Uncaught \`raises\` errors keep every other cell's values. A native crash, \`exit()\`, or forced interrupt ends the worker and starts a fresh one while keeping cached cell builds, so running cells again restores values without recompiling unchanged code. Python interop via \`from std.python import Python\` shares the Python environment beside \`mojo\`, and in-place mutations on a shared \`PythonObject\` do not trigger reactive reruns.`,
     },
-    cells: `\`%%mojo\` cells share one compiled Mojo worker per runtime. Top-level \`var\`, \`def\`, \`struct\`, \`trait\`, \`comptime\`, and \`import\` declarations are shared across cells, and names starting with \`_\` stay private. Variables are read-only outside their defining cell, \`mori.live\` declares a runtime binding, \`mori.load\` receives JSON values and Arrow tables from other engines, and a \`List\` of structs leaves as an Arrow table.`,
+    cells: `\`%%mojo\` cells share one compiled Mojo worker per runtime. Top-level \`var\`, \`def\`, \`struct\`, \`trait\`, \`comptime\`, and \`import\` declarations are shared across cells, and names starting with \`_\` stay private. Variables are read-only outside their defining cell, \`mori.live\` declares a runtime binding, \`mori.load\` receives JSON values and Arrow tables from other engines, with a table as a \`List\` of structs that have a field per column and numbers as \`Float64\`, and a \`List\` of structs leaves as an Arrow table.`,
   },
   load: () =>
     import(/* @vite-ignore */ host).then(

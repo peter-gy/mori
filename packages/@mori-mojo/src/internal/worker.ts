@@ -24,6 +24,19 @@ import * as Protocol from "./protocol.ts";
 /** Grace period after `SIGINT` before `SIGKILL` and runtime reset, in milliseconds. */
 const defaultGraceMs = 300;
 
+/**
+ * What a program that ended wrote last: the message of `abort` or of a failed assertion,
+ * which Mojo prints after a place in the generated code, or else its last line.
+ */
+function lastWords(written: string): string {
+  const [message] = written
+    .split(/^(?:ABORT|At): .*?:\d+:\d+: /m)
+    .slice(1)
+    .slice(-1);
+
+  return (message ?? written.trimEnd().split("\n").at(-1) ?? "").trim();
+}
+
 /** How long trailing stderr has to drain after an unexpected exit, in milliseconds. */
 const drainageMs = 150;
 
@@ -313,7 +326,8 @@ export async function spawn(
     let nextReqId = 1;
     let interrupted = false;
     let graceTimer: ReturnType<typeof setTimeout> | null = null;
-    let stderrTail = "";
+    /** The end of what the current cell wrote, or the worker before its first cell. */
+    let written = "";
 
     const decoder = new Protocol.FrameDecoder();
     const entries = Console.merge(handlers.console);
@@ -419,9 +433,7 @@ export async function spawn(
       const split = Protocol.splitter(
         mark,
         (text) => {
-          if (stream === "stderr") {
-            stderrTail = (stderrTail + text).slice(-2000);
-          }
+          written = (written + text).slice(-2000);
           if (
             currentRun !== null &&
             streamStarted[stream] >= currentRun.reqId &&
@@ -502,6 +514,7 @@ export async function spawn(
               };
 
               interrupted = false;
+              written = "";
               currentRun = op;
               pendingRunReply = null;
               pending.push(op);
@@ -662,13 +675,11 @@ export async function spawn(
         if (!alive) {
           return;
         }
-        const detail = stderrTail.trim();
-        const cause = sig !== null ? sig : `exit code ${String(code ?? 1)}`;
+        const cause = sig ?? `exit code ${String(code ?? 1)}`;
+        const last = lastWords(written);
         const reason = interrupted
           ? "The Mojo worker stopped after an interrupt, so all live values are gone"
-          : detail === ""
-            ? `The Mojo worker exited unexpectedly (${cause}), so all live values are gone`
-            : `The Mojo worker exited unexpectedly (${cause}): ${detail}. All live values are gone`;
+          : `The Mojo worker ended (${cause})${last === "" ? "" : ` after writing: ${last}`}\nAll live values are gone`;
 
         settlePending(ready && !stopping, reason);
       };

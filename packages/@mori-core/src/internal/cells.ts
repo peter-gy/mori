@@ -896,7 +896,9 @@ export const make = <
       if (readings === null) {
         return "cancelled" as const;
       }
-      const graph = analyze(run.document, readings);
+      let graph = analyze(run.document, readings);
+      /** Whether a value arrived that `graph` does not know yet. */
+      let imported = false;
       const trial = yield* takeOver(runtime, run, graph);
 
       const cause = { runId: run.runId };
@@ -953,6 +955,18 @@ export const make = <
 
         if (executionId === undefined) {
           continue;
+        }
+
+        // The value of an import can change what the engine knows of its readers, such as
+        // whether they fit its type.
+        if (imported && graph.sources.get(cell.id)?.form === null) {
+          const reread = yield* stoppable(work, () => refine(run.document));
+
+          if (reread === null) {
+            return "cancelled" as const;
+          }
+          graph = analyze(run.document, reread);
+          imported = false;
         }
 
         // From this check to the report of the cell's skip or start nothing yields, so
@@ -1017,6 +1031,8 @@ export const make = <
           outcome = "failed";
           ended.set(cell.id, { reason: "upstream-failed", cause: cell.id });
         }
+        imported ||=
+          parsed.form?.kind === "load" && runtime.session?.refine !== undefined;
       }
 
       return outcome;

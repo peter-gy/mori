@@ -90,6 +90,11 @@ interface Script {
   /** Waits before the session has closed. */
   readonly closing?: (session: number) => Effect.Effect<void>;
   readonly spool?: Transfer.Spool;
+  /** Why code cannot run, given what a session's namespace holds. */
+  readonly checking?: (
+    code: string,
+    namespace: ReadonlyMap<string, string>,
+  ) => string | null;
   readonly onCellChange?: "autorun" | "lazy";
 }
 
@@ -127,8 +132,37 @@ const setup = Effect.fnUntraced(function* (
       });
 
       yield* Effect.addFinalizer(() => script.closing?.(session) ?? Effect.void);
+      const { checking } = script;
 
       return {
+        ...(checking && {
+          refine: (document) =>
+            Effect.sync(
+              () =>
+                new Map(
+                  document.map(({ id, code, cell: read }) => {
+                    const message = checking(code, namespace);
+
+                    return [
+                      id,
+                      message === null
+                        ? read
+                        : {
+                            ...read,
+                            error: {
+                              source: engine.kind,
+                              kind: "compile-error",
+                              severity: "error" as const,
+                              message,
+                              range: null,
+                              related: [],
+                            },
+                          },
+                    ];
+                  }),
+                ),
+            ),
+        }),
         run: ({ label, inputs, outputs }) =>
           Effect.gen(function* () {
             const read = inputs.map((name) => `${name}=${namespace.get(name) ?? "?"}`);
@@ -183,7 +217,11 @@ const setup = Effect.fnUntraced(function* (
     {
       formats: [CellFile.make("#")],
       parse,
-      open: () => Effect.succeed({ launch }),
+      open: () =>
+        Effect.succeed({
+          launch,
+          ...(script.checking && { refine: () => Effect.succeed(new Map()) }),
+        }),
       assign: (held: Session, commit) => held.assign(commit),
       trials: script.trying && ((held: Session) => held.trials),
       forms: { accepts: () => false, load: () => "" },
@@ -327,6 +365,37 @@ group("a cell deleted during a run", () => {
 
       expect(x).toBeDefined();
       expect(read?.state).toMatchObject({ depends_on: { x: x?.revision } });
+    }).pipe(Effect.scoped),
+  );
+});
+
+group("a cell that reads an import", () => {
+  it.live("is judged by the value that arrived, whatever the last one was", () =>
+    Effect.gen(function* () {
+      const values = ["number", "word", "number", "word"];
+      const s = yield* setup(
+        { a: "load z", b: "y <- z", c: "x <- y" },
+        {
+          spool: { load: () => Effect.sync(() => values.shift() ?? "") },
+          checking: (code, namespace) =>
+            code === "y <- z" && namespace.get("z") === "word" ? "z is a word" : null,
+        },
+      );
+      const outcomes = Effect.gen(function* () {
+        yield* s.finish("a");
+        const executions = records<Protocol.Execution>(yield* s.snapshot, "execution");
+
+        return ["b", "c"].map((id) => {
+          const { state } = executions.findLast((item) => item.cell_id === id) ?? {};
+
+          return state?.status === "completed" ? state.outcome.kind : state?.status;
+        });
+      });
+
+      expect(yield* outcomes).toEqual(["succeeded", "succeeded"]);
+      expect(yield* outcomes).toEqual(["failed", "skipped"]);
+      expect(yield* outcomes).toEqual(["succeeded", "succeeded"]);
+      expect(yield* outcomes).toEqual(["failed", "skipped"]);
     }).pipe(Effect.scoped),
   );
 });
