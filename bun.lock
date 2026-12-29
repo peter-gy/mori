@@ -239,6 +239,14 @@
         "effect": "4.2.1",
       },
     },
+    "packages/@mori-mojo": {
+      "name": "@mori/mojo",
+      "dependencies": {
+        "@mori/core": "workspace:*",
+        "@mori/protocol": "workspace:*",
+        "effect": "4.2.1",
+      },
+    },
     "packages/@mori-protocol": {
       "name": "@mori/protocol",
       "dependencies": {
@@ -513,6 +521,8 @@
     "@mori/lua": ["@mori/lua@workspace:packages/@mori-lua"],
 
     "@mori/malloy": ["@mori/malloy@workspace:packages/@mori-malloy"],
+
+    "@mori/mojo": ["@mori/mojo@workspace:packages/@mori-mojo"],
 
     "@mori/protocol": ["@mori/protocol@workspace:packages/@mori-protocol"],
 

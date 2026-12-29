@@ -26,9 +26,20 @@ r-broom = ">=1.0"
 r-scales = ">=1.4"
 r-codetools = ">=0.2"
 
+# The Mojo host and %%mojo cells run Mojo 1.3.0. Mojo publishes no osx-64 package, so
+# this feature targets osx-arm64, linux-64, and linux-aarch64 while default and check
+# keep all four workspace platforms.
+[feature.mojo]
+channels = ["https://conda.modular.com/max", "conda-forge"]
+platforms = ["osx-arm64", "linux-64", "linux-aarch64"]
+
+[feature.mojo.dependencies]
+mojo = "==1.3.0"
+
 [environments]
 default = ["r"]
 check = []
+mojo = ["mojo"]
 
 [tasks]
 setup = "bun run setup"
