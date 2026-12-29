@@ -12,11 +12,11 @@
  * @covers packages/@mori-malloy/src/internal/session.ts#refine 2dcb72b785b59694
  * @covers packages/@mori-malloy/src/internal/session.ts#launch.capture a8f7a339b83c4609
  * @covers packages/@mori-malloy/src/internal/session.ts#launch.evaluate 8b38d4aca560f97d
- * @covers packages/@mori-malloy/src/internal/session.ts#launch.working 088097e71ec0140b
+ * @covers packages/@mori-malloy/src/internal/session.ts#launch.working d8621c0a96b33719
  * @covers packages/@mori-malloy/src/internal/session.ts#stream 9ae5bc85880c40c5
  * @covers packages/@mori-core/src/internal/cells.ts#runCells 34a91f53564e6130
  * @covers packages/@mori-core/src/internal/cells.ts#stoppable c13fc26d711dcd40
- * @covers packages/@mori-sql/src/DuckDbResults.ts#open 9c10559116cbf54e
+ * @covers packages/@mori-sql/src/DuckDbResults.ts#open b53c817f769a1467
  * @bounds one cell that imports two files, two versions of its code, one cancellation
  * @omits the order of cells, which `@mori/core/Graph` plans, and the text of the files,
  *   which a model keeps with its documents and so changes as the code does

@@ -31,6 +31,7 @@ import * as Workspace from "./Workspace.ts";
 export * as Workspace from "./Workspace.ts";
 export * as Features from "./Features.ts";
 export * as Render from "./Render.ts";
+export * as DuckDbCalls from "./DuckDbCalls.ts";
 export * as DuckDbResults from "./DuckDbResults.ts";
 export { checkSqliteNode } from "./SqliteBackend.ts";
 export {

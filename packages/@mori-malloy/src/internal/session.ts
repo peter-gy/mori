@@ -27,7 +27,7 @@ import type * as Retained from "@mori/core/Retained";
 import * as Transfer from "@mori/core/Transfer";
 import * as Value from "@mori/core/Value";
 import type * as Relations from "@mori/protocol/Relations";
-import { DuckDbResults, Render } from "@mori/sql/host";
+import { DuckDbCalls, DuckDbResults, Render } from "@mori/sql/host";
 import { Effect, Option, Result, Schema } from "effect";
 import malloyPackage from "@malloydata/malloy/package.json" with { type: "json" };
 import * as Analysis from "../Analysis.ts";
@@ -362,27 +362,29 @@ const launch = Effect.fnUntraced(function* (
   results: DuckDbResults.Store,
   context: Cells.Launch<Analysis.Cell>,
 ) {
-  /** Aborts once the runtime ended, which stops the reads in progress. */
-  const ended = new AbortController();
-  const instance = yield* Effect.acquireRelease(
-    attempt(() =>
-      DuckDBInstance.create(":memory:", {
+  const calls = DuckDbCalls.make();
+  /** The runtime's database, with the connection of the runs, which nothing else queries. */
+  const { instance, connection } = yield* Effect.acquireRelease(
+    attempt(async () => {
+      const instance = await DuckDBInstance.create(":memory:", {
         allow_persistent_secrets: "false",
         autoinstall_known_extensions: "false",
-      }),
-    ),
-    (opened) => Effect.sync(() => opened.closeSync()),
-  );
-  /** The connection of the runs, which nothing else queries. */
-  const connection = yield* Effect.acquireRelease(
-    attempt(() => connect(instance, files.root)),
+      });
+
+      try {
+        return { instance, connection: await connect(instance, files.root) };
+      } catch (error) {
+        instance.closeSync();
+        throw error;
+      }
+    }),
     (opened) =>
-      Effect.sync(() => {
-        ended.abort();
-        opened.closeSync();
+      calls.close(() => {
+        opened.connection.closeSync();
+        opened.instance.closeSync();
       }),
   );
-  const version = yield* attempt(async () =>
+  const version = yield* calls.settled(async () =>
     String(
       (await connection.runAndReadAll("SELECT version() AS v")).getRowsJson()[0]?.[0],
     ),
@@ -411,11 +413,17 @@ const launch = Effect.fnUntraced(function* (
   /** Evaluates in the runtime's database. An interruption ends the query and waits for it. */
   const working = (work: (signal: AbortSignal) => Promise<Cells.Result>) =>
     Effect.callback<Cells.Done>((resume, signal) => {
-      signal.addEventListener("abort", interrupt, { once: true });
-      const running = work(signal)
+      const running = calls
+        .run(async (stop) => {
+          stop.addEventListener("abort", interrupt, { once: true });
+          try {
+            return await work(stop);
+          } finally {
+            stop.removeEventListener("abort", interrupt);
+          }
+        }, signal)
         .catch(failed)
         .then((result) => {
-          signal.removeEventListener("abort", interrupt);
           resume(Effect.succeed({ result, updated: [] }));
         });
 
@@ -430,23 +438,23 @@ const launch = Effect.fnUntraced(function* (
    * and the stream then looks complete. A read on the runs' connection would cut a run
    * short, and reads would cut each other short.
    */
-  const reading = async <A>(
+  const reading = <A>(
     signal: AbortSignal,
     read: (own: DuckDBConnection, signal: AbortSignal) => Promise<A>,
-  ) => {
-    const own = await connect(instance, files.root);
-    const stop = AbortSignal.any([signal, ended.signal]);
-    const stopReading = () => own.interrupt();
+  ) =>
+    calls.run(async (stop) => {
+      const own = await connect(instance, files.root);
+      const stopReading = () => own.interrupt();
 
-    stop.addEventListener("abort", stopReading, { once: true });
-    try {
-      stop.throwIfAborted();
-      return await read(own, stop);
-    } finally {
-      stop.removeEventListener("abort", stopReading);
-      own.closeSync();
-    }
-  };
+      stop.addEventListener("abort", stopReading, { once: true });
+      try {
+        stop.throwIfAborted();
+        return await read(own, stop);
+      } finally {
+        stop.removeEventListener("abort", stopReading);
+        own.closeSync();
+      }
+    }, signal);
 
   const dropImport = async (name: string) => {
     const table = imports.get(name)?.table === true;
@@ -749,27 +757,29 @@ const launch = Effect.fnUntraced(function* (
     version: "Malloy " + malloyPackage.version + " · DuckDB " + version,
     // Dropping a table uses the connection, which stays open until that is done.
     plan: (next, cells, parents) =>
-      settled(async () => {
-        document = next;
-        graph = parents;
-        const parts = new Map(next.map(({ id, cell }) => [id, cell]));
-        const loads = new Set(
-          next.flatMap(({ cell }) =>
-            cell.form?.kind === "load" ? [cell.form.name] : [],
-          ),
-        );
+      calls
+        .settled(async () => {
+          document = next;
+          graph = parents;
+          const parts = new Map(next.map(({ id, cell }) => [id, cell]));
+          const loads = new Set(
+            next.flatMap(({ cell }) =>
+              cell.form?.kind === "load" ? [cell.form.name] : [],
+            ),
+          );
 
-        for (const id of models.keys()) {
-          if (!parts.has(id) || cells.includes(id)) {
-            models.delete(id);
+          for (const id of models.keys()) {
+            if (!parts.has(id) || cells.includes(id)) {
+              models.delete(id);
+            }
           }
-        }
-        for (const name of imports.keys()) {
-          if (!loads.has(name)) {
-            await dropImport(name);
+          for (const name of imports.keys()) {
+            if (!loads.has(name)) {
+              await dropImport(name);
+            }
           }
-        }
-      }).pipe(Effect.orDie),
+        })
+        .pipe(Effect.orDie),
     run: (execution) =>
       working((signal) =>
         execution.id === null
@@ -825,7 +835,7 @@ const launch = Effect.fnUntraced(function* (
         return reading(signal, (own, stop) => capture(name, own, stop)).catch(
           (error: unknown) => {
             // The value left with its runtime.
-            if (ended.signal.aborted) {
+            if (calls.closing()) {
               return null;
             }
             return { refused: error instanceof Error ? error.message : String(error) };

@@ -31,6 +31,7 @@ import * as Table from "@mori/core/Table";
 import type * as Value from "@mori/core/Value";
 import type * as Relations from "@mori/protocol/Relations";
 import { Effect, Predicate } from "effect";
+import * as Calls from "./DuckDbCalls.ts";
 import type { Result } from "./Render.ts";
 import * as Retained from "./internal/duckdbRelations.ts";
 import * as Parquet from "./internal/parquet.ts";
@@ -77,26 +78,23 @@ export const open = Effect.fnUntraced(function* (
   retain: RelationFiles.Retention = RelationFiles.retention,
 ) {
   const files = yield* RelationFiles.open();
+  const calls = Calls.make();
   let opened: Promise<Retained.Store> | undefined;
+  let held: Retained.Store | undefined;
   /** Opens the database once a first result needs it, and again after it could not open. */
   const database = () => {
-    opened ??= Retained.openStore(files).catch((error: unknown) => {
-      opened = undefined;
-      throw error;
-    });
+    opened ??= Retained.openStore(files).then(
+      (store) => (held = store),
+      (error: unknown) => {
+        opened = undefined;
+        throw error;
+      },
+    );
 
     return opened;
   };
 
-  yield* Effect.addFinalizer(() =>
-    Effect.promise(async () => {
-      const closing = opened;
-      // The results go with the files, so a release that comes later has nothing to do.
-      opened = undefined;
-      const store = await closing?.catch(() => undefined);
-      store?.close();
-    }),
-  );
+  yield* Effect.addFinalizer(() => calls.close(() => held?.close()));
   const reads = new Map<string, Set<Promise<unknown>>>();
   const reading = async <A>(revision: string, work: Promise<A>) => {
     const open = reads.get(revision) ?? new Set();
@@ -111,35 +109,50 @@ export const open = Effect.fnUntraced(function* (
     }
   };
   const store: Store = {
-    async capture(revision, result, signal) {
-      const store = await database().catch(() => undefined);
-      if (store === undefined) {
-        return Retained.consume(result, signal);
-      }
-      try {
-        return await Retained.capture(store, revision, result, signal, retain);
-      } catch (error) {
-        await Retained.drop(store, revision);
-        throw error;
-      }
-    },
+    capture: (revision, result, signal) =>
+      calls.run(async (stop) => {
+        const store = await database().catch(() => undefined);
+        if (store === undefined) {
+          return Retained.consume(result, stop);
+        }
+        try {
+          return await Retained.capture(store, revision, result, stop, retain);
+        } catch (error) {
+          await Retained.drop(store, revision);
+          throw error;
+        }
+      }, signal),
     query: (relation, request, signal) =>
-      reading(
-        relation.revision,
-        database().then((store) => Retained.read(store, relation, request, signal)),
+      calls.run(
+        (stop) =>
+          reading(
+            relation.revision,
+            database().then((store) => Retained.read(store, relation, request, stop)),
+          ),
+        signal,
       ),
     export: (relation, selection, destination, signal) =>
-      reading(
-        relation.revision,
-        database().then((store) =>
-          Parquet.exportDuckDb(store, relation, selection, destination, signal),
-        ),
+      calls.run(
+        (stop) =>
+          reading(
+            relation.revision,
+            database().then((store) =>
+              Parquet.exportDuckDb(store, relation, selection, destination, stop),
+            ),
+          ),
+        signal,
       ),
     async release(revision) {
-      await Promise.allSettled(reads.get(revision) ?? []);
-      if (opened !== undefined) {
-        await Retained.drop(await opened, revision);
+      // The results go with the files, so a release that comes later has nothing to do.
+      if (calls.closing()) {
+        return;
       }
+      await calls.run(async () => {
+        await Promise.allSettled(reads.get(revision) ?? []);
+        if (opened !== undefined) {
+          await Retained.drop(await opened, revision);
+        }
+      });
     },
   };
 
