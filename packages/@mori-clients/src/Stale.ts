@@ -6,7 +6,8 @@
  * kept it from running, or because it failed, needs one as well once that can change:
  *
  * - It failed without starting, and the analysis finds no error in it now, as when another
- *   cell let go of the name both defined.
+ *   cell let go of the name both defined. Below a cell that failed, a run skips it and
+ *   takes back the error that no longer applies.
  * - It was skipped, and every cell above it can succeed now.
  * - A cell above it needs a run itself.
  *
@@ -104,16 +105,19 @@ export function read(cells: Iterable<Cell>): Needs {
       cell.freshness.status === "current" &&
       (cell.freshness.outcome === "failed" || cell.freshness.outcome === "skipped"));
 
-  /** Whether a run can give a result to a cell that ended without one. */
+  /** Whether a run changes what a cell that ended without a result shows. */
   const canRecover = (cell: Cell): boolean => {
+    if (cell.parents === null || cell.blocked) {
+      return false;
+    }
     const parents = above(cell);
+    const wasBlocked = cell.skipped === null && !cell.started;
 
     return (
-      cell.parents !== null &&
-      !cell.blocked &&
-      !parents.some(blocks) &&
-      ((cell.skipped === null ? !cell.started : passing.has(cell.skipped)) ||
-        parents.some(isNeeded))
+      wasBlocked ||
+      (!parents.some(blocks) &&
+        ((cell.skipped !== null && passing.has(cell.skipped)) ||
+          parents.some(isNeeded)))
     );
   };
 
