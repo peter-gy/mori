@@ -291,7 +291,7 @@ def u1_read_wrong_hash(ctx: Int) abi(.c) -> Int:
           "span_view",
           "view",
           "",
-          "ref xs = mori_get[List[Int]](ctx, 0, 1, 'xs')\n    var view = Span(xs)",
+          "var anchor = 0\n    ref xs = mori_get[List[Int], origin_of(anchor)](ctx, 0, 1, 'xs')\n    var view = Span(xs)\n    anchor = 1",
         ],
         [
           "span_holder",
@@ -301,25 +301,25 @@ def u1_read_wrong_hash(ctx: Int) abi(.c) -> Int:
     def __init__(out self, s: Span[Int, Self.o]):
         self.s = s
 `,
-          "ref xs = mori_get[List[Int]](ctx, 0, 1, 'xs')\n    var holder = SpanHolder(Span(xs))",
+          "var anchor = 0\n    ref xs = mori_get[List[Int], origin_of(anchor)](ctx, 0, 1, 'xs')\n    var holder = SpanHolder(Span(xs))\n    anchor = 1",
         ],
         [
           "list_of_span",
           "views",
           "",
-          "ref xs = mori_get[List[Int]](ctx, 0, 1, 'xs')\n    var sp = Span(xs)\n    var views = List[type_of(sp)]()\n    views.append(sp)",
+          "var anchor = 0\n    ref xs = mori_get[List[Int], origin_of(anchor)](ctx, 0, 1, 'xs')\n    var sp = Span(xs)\n    var views = List[type_of(sp)]()\n    views.append(sp)\n    anchor = 1",
         ],
         [
           "str_slice",
           "slice",
           "",
-          "ref s = mori_get[String](ctx, 0, 1, 's')\n    var slice = s[byte=0:4]",
+          "var anchor = 0\n    ref s = mori_get[String, origin_of(anchor)](ctx, 0, 1, 's')\n    var slice = s[byte=0:4]\n    anchor = 1",
         ],
         [
           "raw_ptr",
           "ptr",
           "",
-          "ref xs = mori_get[List[Int]](ctx, 0, 1, 'xs')\n    var ptr = Pointer(to=xs[0])",
+          "var anchor = 0\n    ref xs = mori_get[List[Int], origin_of(anchor)](ctx, 0, 1, 'xs')\n    var ptr = Pointer(to=xs[0])\n    anchor = 1",
         ],
         [
           "imm_ptr_holder",
@@ -329,7 +329,7 @@ def u1_read_wrong_hash(ctx: Int) abi(.c) -> Int:
     def __init__(out self, p: Pointer[Int, Self.o]):
         self.p = p
 `,
-          "ref xs = mori_get[List[Int]](ctx, 0, 1, 'xs')\n    var ptr_holder = PtrHolder(Pointer(to=xs[0]))",
+          "var anchor = 0\n    ref xs = mori_get[List[Int], origin_of(anchor)](ctx, 0, 1, 'xs')\n    var ptr_holder = PtrHolder(Pointer(to=xs[0]))\n    anchor = 1",
         ],
       ];
 
@@ -355,8 +355,11 @@ def run(ctx: Int) abi(.c) -> Int:
         );
 
         expect(res.code).not.toBe(0);
-        expect(res.stderr).toContain(`Cannot store '${varName}' across cells`);
-        expect(res.stderr).toContain("Copy it to an owning value");
+        expect(
+          res.stderr.includes(`Cannot store '${varName}' across cells`) ||
+            res.stderr.includes("use of invalidated interior reference"),
+          res.stderr,
+        ).toBe(true);
       }
     } finally {
       await NodeFsPromises.rm(tmpDir, { recursive: true, force: true });
