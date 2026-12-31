@@ -153,7 +153,10 @@ const catalogTimeout = 4000;
 const catalogReason = (name: string) => (error: unknown) => {
   if (Schema.is(EventUnreadable)(error)) {
     return new CatalogUnavailable({
-      message: `${name} sent a ${error.event} event this version of mori cannot read. Update mori.`,
+      message:
+        error.event === null
+          ? `${name} sent an event that is too large to read.`
+          : `${name} sent a ${error.event} event this version of mori cannot read. Update mori.`,
     });
   }
 

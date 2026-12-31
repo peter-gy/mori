@@ -84,6 +84,16 @@ export class Disconnected extends Schema.TaggedError<Disconnected>()(
 /** The problem a host answers for a notebook it does not have. */
 const notFound = "urn:marimo:problem:not-found";
 
+/** Says what the host sent that the page cannot read, if that stopped the stream. */
+const unread = (error: unknown) => {
+  if (!Schema.is(EventUnreadable)(error)) {
+    return undefined;
+  }
+  return error.event === null
+    ? "The host sent an event that is too large to read, so the page stopped following the document."
+    : `The host sent a "${error.event}" event that this version of Mori cannot read, so the page stopped following the document. Update Mori, then reload.`;
+};
+
 /** Says why a session's stream stopped. */
 const disconnected = (error: unknown) => {
   if (Schema.is(NotebookRemoved)(error)) {
@@ -100,9 +110,7 @@ const disconnected = (error: unknown) => {
   }
   return new Disconnected({
     reason: "failed",
-    message: Schema.is(EventUnreadable)(error)
-      ? `The host sent a "${error.event}" event that this version of Mori cannot read, so the page stopped following the document. Update Mori, then reload.`
-      : "The document's stream stopped.",
+    message: unread(error) ?? "The document's stream stopped.",
   });
 };
 

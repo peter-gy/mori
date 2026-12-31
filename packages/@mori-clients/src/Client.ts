@@ -152,7 +152,8 @@ const decodeRefusal = Schema.decodeUnknownOption(
 );
 
 /**
- * The host sent an event this version knows by name but cannot read.
+ * The host sent an event this version knows by name but cannot read, or one that has
+ * more than 64 Mi characters.
  *
  * It ends the stream, since reconnecting would bring the same event again and skipping
  * it would leave the records behind it wrong.
@@ -160,8 +161,8 @@ const decodeRefusal = Schema.decodeUnknownOption(
 export class EventUnreadable extends Schema.TaggedError<EventUnreadable>()(
   "@mori/clients/EventUnreadable",
   {
-    /** The event's name, such as `run`. */
-    event: Schema.String,
+    /** The event's name, such as `run`, or null for an event that is too large to read. */
+    event: Schema.NullOr(Schema.String),
     message: Schema.String,
   },
 ) {}
@@ -209,6 +210,12 @@ const steady = 10_000;
  * host writes a ping when it has had nothing to say for 15 seconds.
  */
 const silence = 45_000;
+
+/**
+ * How many characters one event may have. An event carries a whole output, whose image is
+ * a third larger there than its file.
+ */
+const largest = 64 * 1024 * 1024;
 
 /**
  * How long a host may take to begin its answer to a request for a notebook's stream, in
@@ -371,7 +378,7 @@ function follow<A, E>(
       const end = yield* response.stream.pipe(
         Stream.timeout(silence),
         Stream.decodeText(),
-        Stream.pipeThroughChannel(Sse.decode()),
+        Stream.pipeThroughChannel(Sse.decode({ maxEventSize: largest })),
         Stream.runForEach((frame) =>
           Effect.suspend(() => {
             const received = receive(frame, onEvent);
@@ -386,9 +393,14 @@ function follow<A, E>(
         Effect.as(new Dropped()),
         Effect.catch((error) =>
           Effect.succeed(
-            Schema.is(EventUnreadable)(error) || Sse.Retry.is(error)
-              ? error
-              : new Dropped(),
+            error._tag === "SseError"
+              ? new EventUnreadable({
+                  event: null,
+                  message: `The host sent an event of more than ${largest} characters`,
+                })
+              : Schema.is(EventUnreadable)(error) || Sse.Retry.is(error)
+                ? error
+                : new Dropped(),
           ),
         ),
       );
