@@ -91,7 +91,10 @@ export function failure(target: Target, error: unknown) {
   if (Schema.is(EventUnreadable)(error)) {
     return {
       status: "unreadable",
-      message: `${target.url} sent a ${error.event} event this version of mori cannot read. Update mori.`,
+      message:
+        error.event === null
+          ? `${target.url} sent an event that is too large to read.`
+          : `${target.url} sent a ${error.event} event this version of mori cannot read. Update mori.`,
     };
   }
 

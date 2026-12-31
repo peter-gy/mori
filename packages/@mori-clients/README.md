@@ -71,7 +71,7 @@ A stream reconnects after a lost connection, waiting 250 milliseconds at first a
 
 - `NotebookRemoved`, once the host removed the notebook and ended its stream.
 - `StreamRefused`, when the host refuses the stream, such as with a `401`, or answers `408`, `429` or `500` a fourth time in a row. Its `reason` is the problem type or the gateway's code.
-- `EventUnreadable`, when an event this version knows by name does not have its declared shape. The error names the event.
+- `EventUnreadable`, when an event this version knows by name does not have its declared shape, which the error names, or when an event is larger than 64 Mi characters. An output travels in one event, so an image of up to about 48 MB fits.
 
 `session.settled(runId)` waits until a run completes. It rejects with `RunLost` once the stream shows that the host no longer keeps the run, as after a restart, and with `SessionTimeout` when nothing is known in time. When the stream shows nothing of the run for a second, the session asks the host for it on a stream of that run alone. A caller with a condition of its own takes `session.dropped(runId)` when the host accepts the run, and asks it at each state.
 

@@ -91,6 +91,48 @@ describe("events of a newer host", () => {
   );
 });
 
+/** An execution with an image of so many characters. */
+const output = (characters: number) =>
+  frame("execution", {
+    execution: {
+      ...ended("e1", { kind: "succeeded" }),
+      outputs: [{ image: "x".repeat(characters) }],
+    },
+  });
+const mebi = 1024 * 1024;
+
+describe("large events", () => {
+  it.effect("reads an output of many megabytes", () =>
+    Effect.gen(function* () {
+      const { connections, session } = yield* open;
+      const large = output(24 * mebi);
+      connections[0]?.send(large.slice(0, -2), large.slice(-2), ready("1"));
+      yield* flush;
+
+      assert.strictEqual(session.state.phase, "live");
+      assert.isTrue(session.state.executions.has("e1"));
+    }),
+  );
+
+  it.effect("ends the stream at an event above the limit, and says so", () =>
+    Effect.gen(function* () {
+      const { connections, session } = yield* open;
+      connections[0]?.send(...documentOf("a"), ready("1"));
+      yield* flush;
+      const large = output(64 * mebi);
+      connections[0]?.send(large.slice(0, -2), large.slice(-2));
+      yield* flush;
+      yield* pass(60);
+
+      assert.lengthOf(connections, 1);
+      assert.strictEqual(session.state.status, "closed");
+      assert.isTrue(Schema.is(EventUnreadable)(session.error));
+      assert.include(session.error, { event: null });
+      assert.deepStrictEqual(cells(session), ["a"]);
+    }),
+  );
+});
+
 describe("lost connections", () => {
   it.effect("retries an unreachable host with waits that grow to five seconds", () =>
     Effect.gen(function* () {
