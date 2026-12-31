@@ -55,6 +55,7 @@ test-pure = "bun run test:pure"
 test-coverage = "bun run test:coverage"
 test-integration = "bun run test:integration"
 test-browser = "bun run test:browser"
+package = "bun run package"
 build-web = { cmd = "bun run build", cwd = "apps/@mori-web" }
 conformance = "python3 scripts/conformance.py"
 mori = "bun apps/@mori-cli/src/main.ts"

@@ -135,6 +135,40 @@ directly. Before writing a component, read the "Building user interfaces with
 `effect/ui`" section of `apps/@mori-web/node_modules/effect/AGENTS.md`, then the
 basics guide it links and the guide for the task at hand.
 
+## The package for other repositories
+
+Other repositories install the host and client modules as one package named `mori`, from a
+commit of the `package` branch. [docs/package.md](docs/package.md) is its guide and ships
+as its README, so links in it have to be absolute.
+
+```sh
+pixi run package
+```
+
+[package.ts](scripts/package.ts) compiles the modules of `HEAD` and commits the result to
+the local `package` branch, with the source commit in the message. The checkout has to be
+clean. It prints the dependency line for consumers. The commit follows the last one fetched
+from `origin`, and it is that one while the content stays the same. The branch only moves
+forward. When it holds a commit that `origin` lacks, such as a package made to test a
+change, rename or delete it first.
+
+`modules` in that file is the list of public modules. Adding one is a decision about what
+other repositories may depend on. The build refuses an import of a package that consumers
+would lack, so a public module that needs a new dependency also needs a decision that every
+consumer installs it. [package.integration.test.ts](scripts/package.integration.test.ts)
+installs the package with pnpm the way an application does.
+
+To release, wait until the change is merged, and package `main` on top of what is
+published. The fetch fails before the first release, when there is nothing to follow.
+Consumers then move their pin to the new commit. Never force the push, because consumers
+have pinned the earlier commits.
+
+```sh
+git fetch origin package:refs/remotes/origin/package
+pixi run package
+git push origin package
+```
+
 ## Agent toolkit
 
 [@mori/agent](packages/@mori-agent/README.md) serves `mori mcp` (stdio and Streamable HTTP), `mori agent`, and the web app's WebMCP tools from one toolkit, defined in [Tools.ts](packages/@mori-agent/src/Tools.ts) and implemented in [Handlers.ts](packages/@mori-agent/src/Handlers.ts). A tool with several jobs takes one required field tagged on `kind`, and a call does one of them. Each `variant` of that field declares the operations it needs, and that declaration is the only one: it decides when the tool is offered and refused, and it types the operations the handler gets from `permit`. [Operations.ts](packages/@mori-agent/src/Operations.ts) sends them, and nothing else in a handler can reach a host. Loading `Tools.ts` fails when an operation of `ClientApi` has no variant, so give a new operation a variant of the tool with its intent before you consider a new tool.

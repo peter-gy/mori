@@ -55,7 +55,8 @@ export interface Runner {
    * Takes a run and returns while its work goes on in the backend's scope.
    *
    * The run is active at once, so a cancellation that arrives before its work begins
-   * still ends it.
+   * still ends it. {@link Runner.halt} interrupts the work as Effect does. The `signal`
+   * aborts only when the backend aborts the run's {@link Active.controller}.
    */
   readonly accept: (
     runId: Protocol.RunId,

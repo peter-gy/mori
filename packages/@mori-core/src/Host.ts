@@ -16,7 +16,14 @@
  * const program = Effect.gen(function* () {
  *   const host = yield* Host.Service;
  *   yield* host.addProject(
- *     { id: projectId, name: "Scratch", root: null, status: "indexed", message: null },
+ *     {
+ *       id: projectId,
+ *       name: "Scratch",
+ *       root: null,
+ *       status: "indexed",
+ *       message: null,
+ *       operations: ["notebook.create"],
+ *     },
  *     { backend },
  *   );
  *   const notebook = yield* host.registerNotebook({
