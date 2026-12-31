@@ -84,7 +84,12 @@ export default Vite.defineConfig({
   lint: {
     extends: [cloudflare],
     env: cloudflare.env,
-    ignorePatterns: [...cloudflare.ignorePatterns, "packages/*/examples/**"],
+    ignorePatterns: [
+      ...cloudflare.ignorePatterns,
+      "packages/*/examples/**",
+      // An application of its own, which its test installs and checks outside the workspace.
+      "scripts/fixtures/consumer/**",
+    ],
     options: { typeAware: true, typeCheck: true },
     rules: {
       // Modules here are written to be read through a namespace, as Effect's are:

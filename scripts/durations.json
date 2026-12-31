@@ -326,5 +326,6 @@
   "packages/@mori-view/tests/Notebook.test.ts": 4,
   "packages/@mori-view/tests/Snapshot.test.ts": 0,
   "packages/@mori-view/tests/Table.test.ts": 0.5,
+  "scripts/package.integration.test.ts": 27,
   "scripts/verify.integration.test.ts": 50.6
 }

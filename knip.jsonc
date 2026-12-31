@@ -17,6 +17,10 @@
       "ignore": ["examples/**"],
     },
     "apps/*": { "entry": ["specs/*.tla.ts"] },
-    "scripts": { "entry": ["fixtures/*.ts", "verify/worker.ts"] },
+    // The consumer is an application of its own, with dependencies its test installs.
+    "scripts": {
+      "entry": ["fixtures/*.ts", "verify/worker.ts"],
+      "ignore": ["fixtures/consumer/**"],
+    },
   },
 }

@@ -18,6 +18,7 @@
     "test:integration": "vp test run --project integration",
     "test:browser": "vp test run --project browser",
     "test:coverage": "vp test run --project pure --coverage",
+    "package": "bun scripts/package.ts",
     "setup": "bun scripts/setup.ts",
     "verify": "node scripts/verify.ts",
     "verify:drift": "node scripts/verify.ts --drift"
