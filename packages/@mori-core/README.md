@@ -231,10 +231,9 @@ that reconnects is, each record once, or `reset` and a snapshot, and then `ready
 
 Code in the host's process follows a notebook with `host.follow(notebookId, deliver)`. It
 calls `deliver` with every later event, in order and inside the write, until the scope
-closes. `deliver` has to return at once, so an application that stores events puts them
-into a queue of its own. One that throws is detached, and the host logs why. [Keep a
-durable record](../../docs/package.md#keep-a-durable-record) shows such a queue and how to
-empty it at shutdown.
+closes. `deliver` has to return at once. One that throws is detached, and the host logs
+why. [Observe a notebook](../../docs/package.md#observe-a-notebook-in-the-hosts-process)
+shows an example and what is left to an application that stores events.
 
 A project whose root holds an `AGENTS.md` publishes its text as a guide on the catalog
 stream and follows the file. When the file cannot be read, the last guide stays and the

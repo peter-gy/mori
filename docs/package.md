@@ -271,7 +271,7 @@ const limited = (host: Host.Interface): Host.Interface => ({
 });
 ```
 
-An edit with one change of another kind is refused as a whole with `403`. A `replace_cell` carries the code, name, and settings of the cell, so compare its `cell` with `yield* notebook.document` to refuse a new name as well. The operations `mori.cell.try` and `mori.notebook.configure` also change a document, and the example offers neither.
+An edit with one change of another kind is refused as a whole with `403`. A `replace_cell` carries the name and settings of the cell along with its code. To keep those as they are, compare them with values that your program fixes in advance. Decide from the request and such values alone, because the document can change between your check and the edit. The operations `mori.cell.try` and `mori.notebook.configure` also change a document, and the example offers neither.
 
 An operation has to be allowed at the host and at the notebook or project it addresses. A notebook that a client creates takes the `operations` that the project's `create` option returns, or else every notebook operation of the host. Offering `runtime.run` also lets clients interrupt the runtime and cancel runs. List `runtime.interrupt` and `runtime.cancel` along with it for a backend that can end its work early, because clients read from the list what they may do.
 
@@ -295,67 +295,33 @@ The stream carries the current state. A client that reconnects or falls behind i
 
 An output travels in one event, and the client reads events of up to 64 Mi characters, so an image of up to about 48 MB fits. A larger event ends the session with `EventUnreadable`.
 
-### Keep a durable record
+### Observe a notebook in the host's process
 
-An application that needs a record of every step stores it itself. Choose the place by what a client may see.
-
-- The backend writes a step to storage before it reports it. No client then sees a step that was not stored. The record holds what the backend does, and edits are not part of it.
-- The host hands your code every event of a notebook through `host.follow`, edits included, whether or not a client is connected. Clients can see an event before it is stored.
-
-`host.follow` calls its function inside the write, before the event goes to the notebook's stream, and in the order of the writes. The function has to return at once, so let it put the event into a queue and store the events from there. Add this to `host.ts`, which appends one line of JSON for each event.
+`host.follow` hands your code every later event of a notebook, edits included, whether or not a client is connected. It calls your function inside the write, in the order of the writes and before the event goes to the notebook's stream. This `serve` for `host.ts` keeps how each run ended, and prints that on Ctrl+C.
 
 ```ts
-import * as NodeFs from "node:fs/promises";
-import { Fiber, Queue, Stream } from "effect";
-import type { Cause } from "effect";
-import type * as Records from "mori/core/Records";
+import * as Records from "mori/core/Records";
 
-const append = ({ id, event, data }: Records.Written) =>
-  Effect.tryPromise(() =>
-    NodeFs.appendFile("draft.jsonl", `${JSON.stringify({ id, event, data })}\n`, {
-      flush: true,
-    }),
-  );
-
-const record = Effect.fnUntraced(function* (host: Host.Interface, notebookId: string) {
-  const queue = yield* Queue.unbounded<Records.Written, Cause.Done>();
-  yield* host.follow(notebookId, (written) => {
-    Queue.offerUnsafe(queue, written);
-  });
-  const storing = yield* Stream.fromQueue(queue).pipe(
-    Stream.runForEach(append),
-    Effect.forkScoped,
-  );
-  yield* Effect.addFinalizer(() =>
-    Effect.andThen(Queue.end(queue), Fiber.await(storing)),
-  );
-  return storing;
-});
-```
-
-Then `serve` records the notebook from before its runtime starts until after it has stopped.
-
-```ts
 const serve = Effect.gen(function* () {
   const { host, notebook } = yield* open;
-  const storing = yield* record(host, "draft");
-  yield* Effect.addFinalizer(() => Effect.ignore(notebook.stop(null)));
-
+  const ended: Array<string> = [];
+  yield* host.follow("draft", (written) => {
+    const run = Records.recordOf("run", written);
+    if (run?.state.status === "completed") {
+      ended.push(run.state.outcome.kind);
+    }
+  });
   const { runtime } = yield* notebook.start(null);
   yield* notebook.awaitRuntime(runtime.id);
   yield* Http.serve({ host, token: "secret", port: 2718 });
-  yield* Effect.raceFirst(
-    Effect.promise(() => once(process, "SIGINT")),
-    Fiber.join(storing),
-  );
+  yield* Effect.promise(() => once(process, "SIGINT"));
+  console.log(ended);
 });
 ```
 
-The record begins with the first event after `host.follow` has returned. Call it before `notebook.start` and `Http.serve`, and store the cells the notebook began with yourself, from `yield* notebook.document`.
+It delivers what changes after `host.follow` has returned and until the scope closes. The function has to return at once. One that throws receives no more events, and the host logs why.
 
-A scope closes what was added last first. On Ctrl+C the server stops, `notebook.stop` ends the run at work, and the queue then takes no more events. The scope waits until the queued ones are stored, so the record holds how the last run ended. A store that never answers holds up the shutdown, so give `append` a timeout if yours can hang.
-
-When `append` fails, nothing more is stored. `Fiber.join` passes the error on, which closes the scope, and the program ends with it. Events that were queued by then are lost, as they are when the process is killed. The queue has no limit, so a store that is slower than the notebook lets it grow in memory.
+The host stores none of these events. An application that does decides how many may wait in a queue and what happens when it is full, when an event counts as stored, and how a write that fails is noticed, also while the program shuts down. When no client may see a step that was not stored, write it to storage in the backend before you report it.
 
 ## Use a client in a browser
 
