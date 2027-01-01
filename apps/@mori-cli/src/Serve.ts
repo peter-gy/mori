@@ -24,7 +24,6 @@
  * @module
  */
 import * as NodeCrypto from "node:crypto";
-import * as NodeHttp from "node:http";
 import * as Discovery from "@mori/core/Discovery";
 import { BookmarkState } from "@mori/core/FileStore";
 import type * as Host from "@mori/core/Host";
@@ -87,45 +86,11 @@ export const serveHost = Effect.fnUntraced(function* <E>(options: Options<E>) {
     (app) => Effect.promise(() => app.dispose()),
   );
 
-  const api = Http.nodeListener(app);
-
-  const server = yield* Effect.acquireRelease(
-    Effect.tryPromise({
-      try: () =>
-        new Promise<NodeHttp.Server>((resolve, reject) => {
-          const server = NodeHttp.createServer(api);
-          // Event streams stay open between the host's pings.
-          server.requestTimeout = 0;
-          server.once("error", reject);
-          server.listen(options.port ?? 2718, "127.0.0.1", () => resolve(server));
-        }),
-      catch: (cause) =>
-        new ServeError({
-          message: `Could not listen on 127.0.0.1:${options.port ?? 2718}`,
-          cause,
-        }),
-    }),
-    (server) =>
-      Effect.promise(
-        () =>
-          new Promise<void>((resolve) => {
-            server.closeAllConnections();
-            server.close(() => resolve());
-          }),
-      ),
+  const { origin, port } = yield* Http.listen(Http.nodeListener(app), {
+    port: options.port ?? 2718,
+  }).pipe(
+    Effect.mapError((cause) => new ServeError({ message: cause.message, cause })),
   );
-
-  const address = server.address();
-
-  if (address === null || typeof address === "string") {
-    return yield* new ServeError({
-      message: "The server has no TCP address",
-      cause: address,
-    });
-  }
-
-  const { port } = address;
-  const origin = `http://127.0.0.1:${port}`;
   const url = `${origin}${Protocol.basePath}`;
 
   // The host builds on its first request. Building it now surfaces a failing layer at

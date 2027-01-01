@@ -42,12 +42,13 @@
  */
 import * as NodeCrypto from "node:crypto";
 import { once } from "node:events";
-import * as NodeHttp from "node:http";
+import type * as NodeHttp from "node:http";
 import type * as Canvas from "@mori/protocol/Canvas";
 import * as Proxy from "@mori/protocol/Proxy";
 import { exportMediaTypes } from "@mori/protocol/Relations";
 import * as Access from "@mori/core/Access";
 import { stateDir } from "@mori/core/Discovery";
+import * as Http from "@mori/core/Http";
 import type * as LocalHosts from "@mori/core/LocalHosts";
 import type { Context, Tracer } from "effect";
 import { Cause, Effect, Option, Schema } from "effect";
@@ -61,15 +62,6 @@ import * as NotebookLinks from "./NotebookLinks.ts";
 import * as WebFiles from "./WebFiles.ts";
 
 export type { ManagedHost } from "./Connections.ts";
-
-/** The gateway could not start. */
-export class GatewayError extends Schema.TaggedError<GatewayError>()(
-  "@mori/gateway/GatewayError",
-  {
-    message: Schema.String,
-    cause: Schema.Defect(),
-  },
-) {}
 
 /** How to run a gateway. */
 export interface Options {
@@ -968,47 +960,13 @@ export const serve = Effect.fnUntraced(function* (options: Options) {
     (gateway) => Effect.sync(() => gateway.close()),
   );
 
-  const port = options.port ?? 2780;
-
-  const server = yield* Effect.acquireRelease(
-    Effect.tryPromise({
-      try: () =>
-        new Promise<NodeHttp.Server>((resolve, reject) => {
-          const server = NodeHttp.createServer(gateway.handle);
-          // Event streams stay open between the hosts' pings.
-          server.requestTimeout = 0;
-          server.once("error", reject);
-          server.listen(port, "127.0.0.1", () => resolve(server));
-        }),
-      catch: (cause) =>
-        new GatewayError({ message: `Could not listen on 127.0.0.1:${port}`, cause }),
-    }),
-    (server) =>
-      Effect.promise(
-        () =>
-          new Promise<void>((resolve) => {
-            server.closeAllConnections();
-            server.close(() => resolve());
-          }),
-      ),
-  );
-
-  const address = server.address();
-
-  if (address === null || typeof address === "string") {
-    return yield* new GatewayError({
-      message: "The gateway has no TCP address",
-      cause: address,
-    });
-  }
-
-  const bound = address.port;
-  origin = `http://127.0.0.1:${bound}`;
+  const server = yield* Http.listen(gateway.handle, { port: options.port ?? 2780 });
+  ({ origin } = server);
   const fragment = `#key=${encodeURIComponent(gateway.launchKey)}`;
 
   const served: Served = {
     origin,
-    port: bound,
+    port: server.port,
     launchKey: gateway.launchKey,
     open: `${origin}/${fragment}`,
     links: (options.publicOrigins ?? []).map(

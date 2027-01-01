@@ -43,9 +43,11 @@ import {
   Context,
   Effect,
   Exit,
+  Fiber,
   FiberMap,
   Layer,
   Option,
+  Queue,
   Schedule,
   Schema,
   Scope,
@@ -228,6 +230,12 @@ export interface Registration {
   readonly path?: string | null | undefined;
   /** Defaults to every notebook operation the host offers. */
   readonly operations?: ReadonlyArray<string> | undefined;
+  /**
+   * What `notebook.edit` may change. In a `fixed` document clients replace the code of
+   * its cells, and an edit that changes anything else is refused as a whole. Defaults to
+   * `open`, where they also add, delete, move, rename, and configure cells.
+   */
+  readonly structure?: "open" | "fixed" | undefined;
   readonly modifiedAt?: Protocol.Timestamp | null | undefined;
   readonly cells?: ReadonlyArray<Protocol.CellInput> | undefined;
   readonly appConfig?: Readonly<Record<string, Protocol.Json>> | undefined;
@@ -357,6 +365,25 @@ export interface Interface {
     notebookId: string,
     deliver: (written: Records.Written) => void,
   ) => Effect.Effect<void, Protocol.Problems.NotFoundProblem, Scope.Scope>;
+  /**
+   * Hands `store` every later event of a notebook's stream, one after the other, for a
+   * record that outlives the host.
+   *
+   * It follows the notebook once the effect returns. When the scope closes, it stores the
+   * events that were written by then, and the scope waits for it. Stop the runtime first
+   * when the end of its last run belongs in the record, which a finalizer added after
+   * this call does.
+   *
+   * The fiber it answers fails when `store` does, and nothing is stored from then on.
+   */
+  readonly journal: <E, R>(
+    notebookId: string,
+    store: (written: Records.Written) => Effect.Effect<void, E, R>,
+  ) => Effect.Effect<
+    Fiber.Fiber<void, E>,
+    Protocol.Problems.NotFoundProblem,
+    Scope.Scope | R
+  >;
   /**
    * Answers the service under `key` of a project whose record lists `operation`.
    *
@@ -516,6 +543,7 @@ interface Entry {
    */
   readonly updates: Semaphore.Semaphore;
   readonly scope: Scope.Closeable;
+  readonly structure: NonNullable<Registration["structure"]>;
 }
 
 /**
@@ -841,6 +869,7 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
                 handle,
                 updates: yield* Semaphore.make(1),
                 scope: notebookScope,
+                structure: registration.structure ?? "open",
               });
             }),
           );
@@ -1166,6 +1195,23 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
         yield* locked(handle, handle.records.follow(deliver));
         yield* handle.markUsed;
       }),
+    journal: (notebookId, store) =>
+      Effect.gen(function* () {
+        const events = yield* Queue.unbounded<Records.Written, Cause.Done>();
+        yield* host.follow(notebookId, (written) => {
+          Queue.offerUnsafe(events, written);
+        });
+        const storing = yield* Stream.fromQueue(events).pipe(
+          Stream.runForEach(store),
+          Effect.ensuring(Queue.shutdown(events)),
+          Effect.forkScoped,
+        );
+        yield* Effect.addFinalizer(() =>
+          Effect.andThen(Queue.end(events), Fiber.await(storing)),
+        );
+
+        return storing;
+      }),
     check: (operation, notebookId) =>
       Idempotency.check(capabilities, { operation, notebookId }),
     project: (id, operation, key) =>
@@ -1447,7 +1493,19 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
         notebookId,
         key,
         { notebookId, body },
-        withNotebook(notebookId, (handle) => handle.edit(body.changes, key)),
+        Effect.flatMap(entry(notebookId), ({ handle, structure }) =>
+          handle.document.pipe(
+            Effect.filterOrFail(
+              (document) =>
+                structure === "open" || Document.onlyCode(document, body.changes),
+              () =>
+                new Problems.ForbiddenProblem({
+                  detail: `Document ${notebookId} has fixed cells, so an edit may only replace their code`,
+                }),
+            ),
+            Effect.andThen(handle.edit(body.changes, key)),
+          ),
+        ),
         standing(
           notebookId,
           ({ cells, document }, now) =>

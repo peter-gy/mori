@@ -1,7 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import * as NodeHttp from "node:http";
 import { describe, expect, it, onTestFinished } from "@effect/vitest";
-import { Effect, Layer, Schema } from "effect";
+import { Effect, Exit, Layer, Schema, Scope } from "effect";
 import * as Backend from "../src/Backend.ts";
 import * as Host from "../src/Host.ts";
 import * as Http from "../src/Http.ts";
@@ -943,4 +943,64 @@ describe("node listener", () => {
       await served.close();
     }
   }, 30_000);
+});
+
+/** Opens the catalog stream of a served host. */
+const follow = (url: string) =>
+  Effect.promise(() =>
+    fetch(`${url}/events`, { headers: { authorization: `Bearer ${token}` } }),
+  );
+
+/** Waits until a stream ends, however it does. */
+const ended = (stream: Response) =>
+  Effect.promise(() => stream.text().then(String, () => "broken"));
+
+describe("serving a host on a port", () => {
+  it.live("answers its clients until the scope closes, which ends their streams", () =>
+    Effect.gen(function* () {
+      const host = yield* Host.make();
+      const scope = yield* Scope.make();
+      const served = yield* Http.serve({ host, token }).pipe(Scope.provide(scope));
+      const stream = yield* follow(served.url);
+
+      expect(stream.status).toBe(200);
+      yield* Scope.close(scope, Exit.void);
+      yield* ended(stream);
+      expect(
+        yield* Effect.flip(Effect.tryPromise(() => fetch(served.url))),
+      ).toBeDefined();
+      // The host is the caller's, and serves again.
+      const again = yield* Http.serve({ host, token });
+      expect((yield* follow(again.url)).status).toBe(200);
+    }),
+  );
+
+  it.live("takes its clients back after it disconnected them", () =>
+    Effect.gen(function* () {
+      const { url, disconnect } = yield* Http.serve({
+        host: yield* Host.make(),
+        token,
+      });
+      const stream = yield* follow(url);
+      yield* disconnect;
+      yield* ended(stream);
+
+      expect((yield* follow(url)).status).toBe(200);
+    }),
+  );
+
+  it.live("fails when another program has the port", () =>
+    Effect.gen(function* () {
+      const host = yield* Host.make();
+      const { port: taken } = yield* Http.serve({ host, token });
+
+      expect(
+        yield* Effect.flip(Http.serve({ host, token, port: taken })),
+      ).toMatchObject({
+        _tag: "@mori/core/ListenError",
+        port: taken,
+        cause: { code: "EADDRINUSE" },
+      });
+    }),
+  );
 });

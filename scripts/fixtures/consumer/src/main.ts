@@ -116,6 +116,17 @@ const program = Effect.gen(function* () {
   yield* write("query", "a 3");
   const repaired = yield* evaluate;
 
+  // A run of the query alone draws nothing.
+  const before = history.length;
+  const queried = yield* Effect.promise(() => client.run(session, ["query"]));
+  yield* arrival;
+  yield* release;
+  yield* settled(queried);
+  const queryAlone = {
+    drawn: history.slice(before).filter(({ event }) => event === "output").length,
+    shown: yield* shown,
+  };
+
   // Each run evaluates the document it was accepted with, whether an edit comes while it
   // is evaluated or while it waits for another run.
   yield* write("query", "a 4");
@@ -196,6 +207,9 @@ const program = Effect.gen(function* () {
     emit: yield* send("POST", "/notebooks/draft/emit", { type: "app.note", data: 1 }),
     execute: yield* send("POST", "/notebooks/draft/runtime/execute", { code: "a 9" }),
     stop: yield* send("DELETE", "/notebooks/draft/runtime"),
+    addCell: yield* send("POST", "/notebooks/draft/edits", {
+      changes: [{ kind: "create_cell", cell: { id: "note", code: "" } }],
+    }),
     runPublished: yield* send("POST", "/notebooks/published/runtime/runs", { cells }),
     wrongToken: yield* send(
       "POST",
@@ -217,6 +231,7 @@ const program = Effect.gen(function* () {
     unknownMark,
     badRow,
     repaired,
+    queryAlone,
     snapshots: { running, queued },
     cancelled: cancelled.status === "completed" ? cancelled.outcome.kind : null,
     reconnect: { seen, drawn, shown: yield* shown },

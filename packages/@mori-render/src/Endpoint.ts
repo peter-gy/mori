@@ -126,14 +126,10 @@ const read = Effect.fnUntraced(function* (
     });
   }
 
-  return yield* Effect.acquireUseRelease(
-    Effect.sync(() => new Session.NotebookSession(client.notebook(record.id))),
-    (session) =>
-      Effect.tryPromise({
-        try: () => session.waitFor((state) => state.phase === "live", timeout),
-        catch: unread,
-      }),
-    (session) => Effect.sync(() => session.close()),
+  return yield* Session.follow(client.notebook(record.id), { timeout }).pipe(
+    Effect.map(({ state }) => state),
+    Effect.mapError(({ cause }) => unread(cause)),
+    Effect.scoped,
   );
 });
 

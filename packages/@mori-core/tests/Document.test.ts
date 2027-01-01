@@ -123,6 +123,7 @@ describe("apply", () => {
       _tag: "Stale",
       index: 1,
       cell: Document.cellRecord(state, state.cells.get("c3")!),
+      message: "Cell c3 has changed since it was read",
     });
   });
 
@@ -132,7 +133,11 @@ describe("apply", () => {
       { kind: "create_cell", cell: { id: cellId("c1"), code: "again" } },
     ]);
 
-    expect(result).toMatchObject({ _tag: "Stale", index: 1 });
+    expect(result).toMatchObject({
+      _tag: "Stale",
+      index: 1,
+      message: "Cell c1 already exists",
+    });
   });
 
   it("treats a second create of the same id in one batch as stale", () => {
@@ -141,7 +146,7 @@ describe("apply", () => {
       { kind: "create_cell", cell: { id: cellId("n"), code: "" } },
     ]);
 
-    expect(result).toEqual({ _tag: "Stale", index: 1, cell: null });
+    expect(result).toMatchObject({ _tag: "Stale", index: 1, cell: null });
   });
 
   it("reports a stale order with no cell", () => {
@@ -149,7 +154,12 @@ describe("apply", () => {
       { kind: "set_order", base_etag: "0000000000000000", order: [] },
     ]);
 
-    expect(result).toEqual({ _tag: "Stale", index: 0, cell: null });
+    expect(result).toEqual({
+      _tag: "Stale",
+      index: 0,
+      cell: null,
+      message: "The order of the cells has changed since it was read",
+    });
   });
 
   it("rejects an order that is not a permutation of the cells", () => {

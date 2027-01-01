@@ -118,6 +118,60 @@ const firstOf = ({ key, onKey }: Mutation) => {
   };
 };
 
+/** The host answered a request with a problem and did not do what it asked for. */
+export class RequestRefused extends Schema.TaggedError<RequestRefused>()(
+  "@mori/clients/RequestRefused",
+  {
+    status: Schema.Number,
+    problem: Schema.Union([Schemas.Problem, UnknownProblem]),
+    /** The problem's detail, or its title without one. */
+    message: Schema.String,
+  },
+) {}
+
+/** A request got no answer, so the host may or may not have done what it asked for. */
+export class RequestUnanswered extends Schema.TaggedError<RequestUnanswered>()(
+  "@mori/clients/RequestUnanswered",
+  { message: Schema.String, cause: Schema.Defect() },
+) {}
+
+/**
+ * Sends a request as an effect that succeeds with the data of its answer.
+ *
+ * Interrupting it aborts the `signal` it gives to `send`.
+ *
+ * @example
+ * ```ts
+ * const notebook = client.notebook("n1");
+ * const { id } = yield* Client.answer((signal) =>
+ *   notebook.run({ cells: [{ id: "growth" }], signal }),
+ * );
+ * ```
+ */
+export const answer = <A>(
+  send: (signal: AbortSignal) => Promise<Result<A>>,
+): Effect.Effect<A, RequestRefused | RequestUnanswered> =>
+  Effect.tryPromise({
+    try: send,
+    catch: (cause) =>
+      new RequestUnanswered({
+        message: cause instanceof Error ? cause.message : String(cause),
+        cause,
+      }),
+  }).pipe(
+    Effect.flatMap((reply) =>
+      reply.ok
+        ? Effect.succeed(reply.data)
+        : Effect.fail(
+            new RequestRefused({
+              status: reply.status,
+              problem: reply.problem,
+              message: reply.problem.detail ?? reply.problem.title,
+            }),
+          ),
+    ),
+  );
+
 const decodeJsonResult = Schema.decodeUnknownResult(Schema.fromJsonString(Schema.Json));
 const catalog = clientEventNames("catalog");
 const notebook = clientEventNames("notebook");

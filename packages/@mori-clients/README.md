@@ -25,6 +25,22 @@ session.close();
 
 A session talks to its host through the Effect client derived from `@mori/protocol`, so the same code works with a mori host, a stock marimo server, or any other host. It folds the notebook stream into one immutable state with the client's reducers and calls subscribers after every event, which is how `mori watch`, the web app, and `mori audit` share one view of the notebook. A live edit publishes its cell records and ends with the document. The session exposes those cells together with the document revision that orders them. On a fresh attachment, wait for `session.ready` before reading the snapshot. `state.phase` is `live` while the state is complete and current. After a lost connection or a `reset`, it is `replay` until the stream is `ready` again, and the session goes on showing the state it had, so a view stays up while the notebook catches up. Act on a state only in the `live` phase. `Session.analysis` returns the analysis only while it describes the current document.
 
+An Effect program follows a notebook with `Session.follow`, which closes the session with the scope. `Edit.apply` makes changes to what the session shows and succeeds once it shows the result. `Client.answer` turns any other request into an effect that fails with `RequestRefused` when the host answered with a problem, and with `RequestUnanswered` when no answer came.
+
+```ts
+import * as Client from "@mori/clients/Client";
+import * as Edit from "@mori/clients/Edit";
+import * as Session from "@mori/clients/Session";
+
+const session = yield * Session.follow(client.notebook("n1"));
+yield *
+  Edit.apply(session, [
+    { kind: "replace_cell", cell: { id: "growth", code: "growth = 0.09" } },
+  ]);
+const cells = Session.revisions(session.state, ["growth"]);
+const { id } = yield * Client.answer((signal) => session.client.run({ cells, signal }));
+```
+
 `Edit.plan` turns an edit into one request. A caller passes the state it holds, the etags it observed as an `Edit.Read`, and its intent as `Edit.Change` values that name cells by id, and gets back the changes with a `base_etag` on each, or an `InvalidEditError` whose `reason` says why it refused, such as `unread` for a cell the read does not name. The host applies the group atomically or answers `412 precondition-failed` with the document and the cell as they are now. The caller then plans again from a new read, or keeps its change as a draft beside the host's record.
 
 ```ts

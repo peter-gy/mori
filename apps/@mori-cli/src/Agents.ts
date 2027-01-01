@@ -1,5 +1,4 @@
 /** The commands agents use: `mori mcp` and `mori agent`. @module */
-import * as NodeHttp from "node:http";
 import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
 import * as AgentMcp from "@mori/agent/Mcp";
@@ -62,66 +61,46 @@ export const mcp = (
       );
       yield* untilSignal(
         "mcp",
-        Effect.acquireUseRelease(
-          Effect.flatMap(Effect.context<never>(), (context) =>
-            Effect.tryPromise(async () => {
-              const web = HttpRouter.toWebHandler(
+        Effect.gen(function* () {
+          const context = yield* Effect.context<never>();
+          const web = yield* Effect.acquireRelease(
+            Effect.sync(() =>
+              HttpRouter.toWebHandler(
                 AgentMcp.layerHttp(agentOptions).pipe(
                   Layer.provideMerge(Layer.succeedContext(Trace.observers(context))),
                 ),
-              );
-              const server = NodeHttp.createServer(
-                Http.nodeListener(
-                  Http.guard(
-                    {
-                      handler: (request) => web.handler(request),
-                      dispose: web.dispose,
-                    },
-                    credential.token,
-                  ),
-                ),
-              );
-              await new Promise<void>((resolve, reject) => {
-                server.once("error", reject);
-                server.listen(config.port, "127.0.0.1", () => {
-                  resolve();
-                });
-              });
-              const address = server.address();
-              const port =
-                address !== null && typeof address === "object"
-                  ? address.port
-                  : config.port;
-              const url = `http://127.0.0.1:${port}/mcp`;
-              process.stdout.write(
-                [
-                  `mori mcp listening on ${url}`,
-                  "",
-                  `  token file  ${credential.path}`,
-                  ...(config.printToken ? [`  token       ${credential.token}`] : []),
-                  "",
-                  "Clients send the token as `Authorization: Bearer <token>`. To register the server with Claude Code:",
-                  "",
-                  `  claude mcp add --transport http mori ${url} --header "Authorization: Bearer $(cat ${Credentials.quoted(credential.path)})"`,
-                  "",
-                ].join("\n"),
-              );
-              return { server, dispose: web.dispose };
-            }),
-          ),
-          () => Effect.never,
-          ({ server, dispose }) =>
-            Effect.promise(async () => {
-              // A client's event stream would otherwise keep the server open.
-              server.closeAllConnections();
-              await new Promise<void>((resolve) => {
-                server.close(() => {
-                  resolve();
-                });
-              });
-              await dispose();
-            }),
-        ),
+              ),
+            ),
+            ({ dispose }) => Effect.promise(dispose),
+          );
+          const { origin } = yield* Http.listen(
+            Http.nodeListener(
+              Http.guard(
+                {
+                  handler: (request) => web.handler(request),
+                  dispose: web.dispose,
+                },
+                credential.token,
+              ),
+            ),
+            { port: config.port },
+          );
+          const url = `${origin}/mcp`;
+          process.stdout.write(
+            [
+              `mori mcp listening on ${url}`,
+              "",
+              `  token file  ${credential.path}`,
+              ...(config.printToken ? [`  token       ${credential.token}`] : []),
+              "",
+              "Clients send the token as `Authorization: Bearer <token>`. To register the server with Claude Code:",
+              "",
+              `  claude mcp add --transport http mori ${url} --header "Authorization: Bearer $(cat ${Credentials.quoted(credential.path)})"`,
+              "",
+            ].join("\n"),
+          );
+          return yield* Effect.never;
+        }),
       );
       return;
     }

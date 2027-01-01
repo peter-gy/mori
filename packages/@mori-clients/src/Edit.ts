@@ -9,18 +9,15 @@
  * rejects the whole group with `412 precondition-failed` when any part changed since
  * the read. The planner never retries. The caller reads the problem's current document
  * and cell, then plans again from a new read or keeps its draft as a conflict.
+ * {@link apply} plans an edit against a session and sends it.
  *
  * @example
  * ```ts
  * import * as Edit from "@mori/clients/Edit";
- * import { Result } from "effect";
  *
- * const planned = Edit.plan(session.state, Edit.read(session.state), [
+ * const edited = yield* Edit.apply(session, [
  *   { kind: "replace_cell", cell: { id: "growth", code: "growth = 0.09" } },
  * ]);
- * if (Result.isSuccess(planned)) {
- *   const edited = await session.client.edit(planned.success.changes);
- * }
  * ```
  *
  * @module
@@ -28,7 +25,8 @@
 import { Schemas } from "@mori/protocol/Schemas";
 import type { CellOutput, Change as ProtocolChange } from "@mori/protocol/Schemas";
 import * as Syntax from "@mori/protocol/Syntax";
-import { Result, Schema } from "effect";
+import { Effect, Result, Schema } from "effect";
+import * as Client from "./Client.ts";
 import * as Session from "./Session.ts";
 
 /**
@@ -193,6 +191,40 @@ export function plan(
     throw error;
   }
 }
+
+/**
+ * Makes `changes` to the document that `session` shows, and answers once it shows the
+ * result.
+ *
+ * It is {@link plan} with everything that `state` holds as read, so the host refuses the
+ * whole edit when somebody else changed a cell it replaces. `state` defaults to what the
+ * session shows now. Pass the state a decision was made from when that was earlier.
+ *
+ * The host may take as long as it likes to answer. Interrupt it to stop waiting, as
+ * `Effect.timeout` does, and the edit may still be made.
+ */
+export const apply = Effect.fnUntraced(function* (
+  session: Session.NotebookSession,
+  changes: ReadonlyArray<Change>,
+  state: Session.NotebookState = session.state,
+) {
+  const planned = yield* Effect.fromResult(plan(state, read(state), changes));
+  const edited = yield* Client.answer((signal) =>
+    session.client.edit(planned.changes, { signal }),
+  );
+  yield* Session.waitFor(
+    session,
+    // A host that started again counts its versions from the start, so they say nothing
+    // until the session shows what that host has.
+    ({ document, phase }) =>
+      phase === "live" &&
+      document !== null &&
+      (document.etag === edited.document.etag ||
+        document.version >= edited.document.version),
+  );
+
+  return edited;
+});
 
 function compile(
   state: Observed,

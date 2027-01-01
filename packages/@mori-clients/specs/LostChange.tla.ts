@@ -17,7 +17,7 @@
  * @covers packages/@mori-clients/src/Client.ts#already a4bd61ef678de04e
  * @covers packages/@mori-clients/src/Mutations.ts#make.mutate 79b1aa5bfb20cc1a
  * @covers packages/@mori-clients/src/Client.ts#Client.#anew b83881974bd2753b
- * @covers packages/@mori-core/src/Document.ts#apply 76dfb9da20e686f7
+ * @covers packages/@mori-core/src/Document.ts#apply 5036de970b9cdc7a
  * @bounds one cell, two changes by another client, two calls, one lost answer, one restart
  * @omits The order, created and deleted cells, and the app config, which Retries.integration.test.ts sends to a real host.
  * @omits Which key a request goes out under, which `RequestKeys` covers: here the second call has the first one's.

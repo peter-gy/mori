@@ -836,6 +836,19 @@ describe("mori serve", () => {
     expect(await exited).toBe(0);
   }, 60_000);
 
+  it("exits on SIGINT while a client follows a notebook", async () => {
+    const { host, url, token, notebook } = await jsHost();
+    const session = Session.connect({ url, token }).notebook(notebook);
+    const followed = new Session.NotebookSession(session);
+    try {
+      await followed.ready;
+      host.child.kill("SIGINT");
+      expect(await host.exited).toBe(0);
+    } finally {
+      followed.close();
+    }
+  });
+
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
     it(`removes its discovery record and exits cleanly on ${signal}`, async () => {
       const examples = await temporary("mori-js-");

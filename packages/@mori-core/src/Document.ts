@@ -107,6 +107,8 @@ export interface Stale {
   readonly index: number;
   /** The cell that change named, as it now is, or null. */
   readonly cell: Protocol.Cell | null;
+  /** What that change found instead, for a person to read. */
+  readonly message: string;
 }
 
 /** An edit that could not apply to any state, such as an order that skips a cell. */
@@ -348,10 +350,17 @@ export function apply(
   const matches = (base: string, id: string) =>
     base === "*" || state.cells.get(id)?.etag === base;
 
-  const stale = (index: number, id: string | null): Stale => {
-    const cell = id === null ? undefined : state.cells.get(id);
+  const stale = (index: number, id: string): Stale => {
+    const cell = state.cells.get(id);
 
-    return { _tag: "Stale", index, cell: cell ? cellRecord(state, cell) : null };
+    return cell === undefined
+      ? { _tag: "Stale", index, cell: null, message: `The document has no cell ${id}` }
+      : {
+          _tag: "Stale",
+          index,
+          cell: cellRecord(state, cell),
+          message: `Cell ${id} has changed since it was read`,
+        };
   };
 
   for (const [index, change] of changes.entries()) {
@@ -360,7 +369,7 @@ export function apply(
         const id = change.cell.id;
 
         if (state.cells.has(id) || staged.has(id)) {
-          return stale(index, id);
+          return { ...stale(index, id), message: `Cell ${id} already exists` };
         }
         staged.set(id, makeCell(change.cell, state.fingerprint, state.version));
         touched.set(id, true);
@@ -390,7 +399,12 @@ export function apply(
 
       case "set_order": {
         if (change.base_etag !== "*" && change.base_etag !== state.orderEtag) {
-          return stale(index, null);
+          return {
+            _tag: "Stale",
+            index,
+            cell: null,
+            message: "The order of the cells has changed since it was read",
+          };
         }
 
         const order = new Set<string>(change.order);
@@ -429,6 +443,25 @@ export function apply(
 
   return commit(state, [...staged.values()], state.appConfig, touched);
 }
+
+/**
+ * Whether `changes` replace the code of cells and nothing else.
+ *
+ * A change to a cell that `state` lacks counts as one, and {@link apply} finds it stale.
+ */
+export const onlyCode = (state: State, changes: ReadonlyArray<Protocol.Change>) =>
+  changes.every((change) => {
+    if (change.kind !== "replace_cell") {
+      return false;
+    }
+    const cell = state.cells.get(change.cell.id);
+
+    return (
+      cell === undefined ||
+      makeCell({ ...change.cell, code: cell.code }, state.fingerprint, 0).etag ===
+        cell.etag
+    );
+  });
 
 /**
  * Replaces the whole content, as when the store changed or a save rewrote code.
