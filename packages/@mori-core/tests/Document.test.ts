@@ -127,6 +127,23 @@ describe("apply", () => {
     });
   });
 
+  it("treats a change of a cell the document lacks as stale", () => {
+    const result = Document.apply(make(), [
+      {
+        kind: "replace_cell",
+        base_etag: "*",
+        cell: { id: cellId("gone"), code: "x = 0" },
+      },
+    ]);
+
+    expect(result).toEqual({
+      _tag: "Stale",
+      index: 0,
+      cell: null,
+      message: "The document has no cell gone",
+    });
+  });
+
   it("treats re-creating a cell deleted earlier in the batch as stale", () => {
     const result = Document.apply(make(), [
       { kind: "delete_cell", id: cellId("c1"), base_etag: "*" },
