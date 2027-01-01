@@ -511,7 +511,8 @@ export interface Backend<Prepared = void> {
    * none. A restart's replacement prepares with the decisions the runtime it replaces
    * started with. Fail with `DecisionRequiredProblem` to ask the client, which answers
    * `runtime.start` with it and publishes nothing, or with a `BackendError`, which
-   * publishes the runtime and ends it `failed` with the message.
+   * publishes the runtime and ends it `failed` with the message. An interruption that
+   * `prepare` raises itself ends the runtime `failed` too.
    *
    * The notebook calls it outside its control, so a command may run meanwhile, and
    * begins it once the scope of every earlier preparation has closed. Starts that arrive

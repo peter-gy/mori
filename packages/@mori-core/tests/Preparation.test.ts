@@ -1,5 +1,5 @@
 import { describe as group, expect, it } from "@effect/vitest";
-import { Deferred, Effect, Fiber } from "effect";
+import { Cause, Deferred, Effect, Exit, Fiber, Scope } from "effect";
 import * as Backend from "../src/Backend.ts";
 import * as Host from "../src/Host.ts";
 import { Problems, Schemas } from "../src/Protocol.ts";
@@ -71,7 +71,9 @@ const world = Effect.fnUntraced(function* (
 const holding =
   (
     log: Array<string>,
-    work: (nth: number) => Effect.Effect<void, Problems.DecisionRequiredProblem>,
+    work: (
+      nth: number,
+    ) => Effect.Effect<void, Backend.BackendError | Problems.DecisionRequiredProblem>,
     releasing: Effect.Effect<void> = Effect.void,
   ) =>
   (backend: Backend.Backend<unknown>): Backend.Backend<unknown> => {
@@ -94,6 +96,27 @@ const holding =
         }),
     };
   };
+
+/** Fails a wait that a test expects to be short. */
+const soon = Effect.timeout(1000);
+
+/** The ways a preparation interrupts itself. */
+const interruptions = {
+  "its own code": Effect.interrupt,
+  "a dependency": Effect.flatMap(Effect.forkChild(Effect.interrupt), Fiber.join),
+};
+
+const interrupted = {
+  status: "ended",
+  outcome: {
+    kind: "failed",
+    message: "The engine's prepare failed: The preparation was interrupted",
+  },
+};
+
+/** What the stream showed of runtimes, in order. */
+const runtimes = (entries: ReadonlyArray<Records.Entry>) =>
+  entries.flatMap((entry) => (entry.event === "runtime" ? [describe(entry)] : []));
 
 /** A notebook whose replacement, after a restart or a reset, prepares without end. */
 const replacing = Effect.fnUntraced(function* (replaced: "restart" | "reset") {
@@ -463,6 +486,222 @@ group("a runtime's preparation", () => {
         message: "The engine's prepare failed: no kernel today",
       });
     }).pipe(Effect.scoped),
+  );
+
+  it.live.each(["its own code", "a dependency"] as const)(
+    "ends a runtime failed when %s interrupts its preparation",
+    (source) =>
+      Effect.gen(function* () {
+        const log: Array<string> = [];
+        const { host, stream, instance } = yield* world({
+          wrap: holding(log, (nth) =>
+            nth === 1 ? interruptions[source] : Effect.void,
+          ),
+        });
+
+        const first = yield* host.start({ ...call, key: "s1" }).pipe(soon);
+        const failed = yield* stream.until(
+          (entry) => describe(entry) === "runtime:ended:failed",
+        );
+
+        expect(first.started).toBe(true);
+        expect(last<Protocol.Runtime>(failed)).toMatchObject({
+          id: first.runtime.id,
+          state: interrupted,
+        });
+        expect(
+          instance.calls.filter((made) => made.includes(first.runtime.id)),
+        ).toEqual([]);
+
+        const again = yield* host.start({ ...call, key: "s2" }).pipe(soon);
+        const ready = yield* stream.until(
+          (entry) => describe(entry) === "runtime:ready",
+        );
+
+        expect(again.started).toBe(true);
+        expect(last<Protocol.Runtime>(ready).id).toBe(again.runtime.id);
+        expect(runtimes(failed)).toEqual(["runtime:starting", "runtime:ended:failed"]);
+        expect(runtimes(ready)).not.toContain("runtime:ended:failed");
+        expect(log).toEqual(["acquired 1", "released 1", "acquired 2"]);
+      }).pipe(Effect.scoped),
+  );
+
+  it.live("answers every start that shared a preparation that was interrupted", () =>
+    Effect.gen(function* () {
+      const log: Array<string> = [];
+      const { host, handle, stream } = yield* world({
+        wrap: holding(log, () => Effect.andThen(Effect.sleep(50), Effect.interrupt)),
+      });
+
+      const [first, second] = yield* Effect.all(
+        [host.start({ ...call, key: "a" }), host.start({ ...call, key: "b" })],
+        { concurrency: "unbounded" },
+      ).pipe(soon);
+
+      expect(first.runtime.id).toBe(second.runtime.id);
+      expect(first.started).not.toBe(second.started);
+      yield* handle.awaitEnded(first.runtime.id).pipe(soon);
+      expect((yield* handle.runtime)?.state).toMatchObject(interrupted);
+
+      // A second preparation or a second end would show by now.
+      yield* Effect.sleep(50);
+      expect(runtimes(yield* stream.drain)).toEqual([
+        "runtime:starting",
+        "runtime:ended:failed",
+      ]);
+      expect(log).toEqual(["acquired 1", "released 1"]);
+    }).pipe(Effect.scoped),
+  );
+
+  it.live(
+    "ends a restart's replacement failed when its preparation is interrupted",
+    () =>
+      Effect.gen(function* () {
+        const log: Array<string> = [];
+        const { host, handle, stream, instance } = yield* world({
+          wrap: holding(log, (nth) => (nth === 2 ? Effect.interrupt : Effect.void)),
+        });
+        const { runtime } = yield* host.start({ ...call, key: "s1" });
+
+        yield* handle.awaitRuntime(runtime.id).pipe(soon);
+        const replacement = yield* host.restart(call).pipe(soon);
+        const failed = yield* stream
+          .until((entry) => describe(entry) === "runtime:ended:failed")
+          .pipe(soon);
+
+        expect(last<Protocol.Runtime>(failed)).toMatchObject({
+          id: replacement.id,
+          state: interrupted,
+        });
+        expect(instance.calls.filter((made) => made.includes(replacement.id))).toEqual(
+          [],
+        );
+
+        const again = yield* host.start({ ...call, key: "s2" }).pipe(soon);
+
+        yield* handle.awaitRuntime(again.runtime.id).pipe(soon);
+        expect((yield* handle.runtime)?.state.status).toBe("ready");
+        expect(log).toEqual([
+          "acquired 1",
+          "released 1",
+          "acquired 2",
+          "released 2",
+          "acquired 3",
+        ]);
+      }).pipe(Effect.scoped),
+  );
+
+  it.live.each([
+    [
+      "failure",
+      Cause.fail(new Backend.BackendError({ message: "no kernel today" })),
+      "no kernel today",
+    ],
+    ["defect", Cause.die(new Error("the kernel broke")), "the kernel broke"],
+  ] as const)(
+    "names the %s of a preparation that was interrupted as well",
+    ([, cause, message]) =>
+      Effect.gen(function* () {
+        const { host, handle } = yield* world({
+          wrap: holding([], () =>
+            Effect.failCause(Cause.combine(Cause.interrupt(), cause)),
+          ),
+        });
+        const { runtime } = yield* host.start(call).pipe(soon);
+
+        yield* handle.awaitEnded(runtime.id).pipe(soon);
+        expect((yield* handle.runtime)?.state).toMatchObject({
+          status: "ended",
+          outcome: {
+            kind: "failed",
+            message: `The engine's prepare failed: ${message}`,
+          },
+        });
+      }).pipe(Effect.scoped),
+  );
+
+  it.live.each(["start", "restart"] as const)(
+    "keeps the answer of a stop when the preparation of a %s then interrupts itself",
+    (prepares) =>
+      Effect.gen(function* () {
+        const log: Array<string> = [];
+        const entered = yield* Deferred.make<void>();
+        const proceed = yield* Deferred.make<void>();
+        const nth = prepares === "start" ? 1 : 2;
+        const { host, handle, stream } = yield* world({
+          // The stop's interruption is pending when the preparation raises its own.
+          wrap: holding(log, (made) =>
+            made === nth
+              ? Deferred.succeed(entered, undefined).pipe(
+                  Effect.andThen(Deferred.await(proceed)),
+                  Effect.uninterruptible,
+                  Effect.andThen(Effect.interrupt),
+                )
+              : Effect.void,
+          ),
+        });
+        const starting = yield* host
+          .start({ ...call, key: "s1" })
+          .pipe(Effect.exit, Effect.forkChild);
+
+        if (prepares === "restart") {
+          const started = yield* Effect.flatMap(Fiber.join(starting), (exit) => exit);
+
+          yield* handle.awaitRuntime(started.runtime.id).pipe(soon);
+          yield* host.restart(call).pipe(soon);
+        }
+        yield* Deferred.await(entered).pipe(soon);
+        const stopped = yield* host.stop(call).pipe(Effect.exit, soon);
+
+        yield* Deferred.succeed(proceed, undefined);
+        const exit = yield* Fiber.join(starting).pipe(soon);
+
+        if (prepares === "start") {
+          expect(yield* Effect.flip(stopped)).toMatchObject({
+            _tag: "NoRuntimeProblem",
+          });
+          expect(yield* Effect.flip(exit)).toMatchObject({ _tag: "ConflictProblem" });
+        } else {
+          expect(yield* stopped).toMatchObject({
+            state: { status: "ended", outcome: { kind: "stopped" } },
+          });
+        }
+
+        const again = yield* host.start({ ...call, key: "s2" }).pipe(soon);
+
+        yield* handle.awaitRuntime(again.runtime.id).pipe(soon);
+        const shown = runtimes(
+          yield* stream.until(
+            (entry) =>
+              describe(entry) === "runtime:ready" &&
+              body<Protocol.Runtime>(entry).id === again.runtime.id,
+          ),
+        );
+
+        expect(shown).not.toContain("runtime:ended:failed");
+        expect(shown.slice(-2)).toEqual(["runtime:starting", "runtime:ready"]);
+        expect(log.slice(-2)).toEqual([`released ${nth}`, `acquired ${nth + 1}`]);
+      }).pipe(Effect.scoped),
+  );
+
+  it.live("publishes nothing when the host closes during a preparation", () =>
+    Effect.gen(function* () {
+      const scope = yield* Scope.make();
+      const entered = yield* Deferred.make<void>();
+      const { host, handle } = yield* world({
+        wrap: holding([], () =>
+          Effect.andThen(Deferred.succeed(entered, undefined), Effect.never),
+        ),
+      }).pipe(Scope.provide(scope));
+      const starting = yield* host.start(call).pipe(Effect.forkChild);
+
+      yield* Deferred.await(entered).pipe(soon);
+      yield* Scope.close(scope, Exit.void).pipe(soon);
+      const exit = yield* Fiber.await(starting).pipe(soon);
+
+      expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true);
+      expect(yield* handle.runtime).toBeNull();
+    }),
   );
 });
 
