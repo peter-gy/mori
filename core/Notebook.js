@@ -1086,7 +1086,7 @@ export const make = Effect.fnUntraced(function* (options) {
             const previous = yield* Ref.get(document);
             const result = Document.apply(previous, changes);
             if (result._tag === "Stale") {
-                return yield* stale(result.index, result.cell, `Change ${result.index} names a state the document no longer has`);
+                return yield* stale(result.index, result.cell, result.message);
             }
             if (result._tag === "Invalid") {
                 return yield* new Problems.InvalidRequestProblem({

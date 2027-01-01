@@ -24,6 +24,7 @@
     "./core/Protocol": "./core/Protocol.js",
     "./core/Records": "./core/Records.js",
     "./core/Runner": "./core/Runner.js",
+    "./core/Steps": "./core/Steps.js",
     "./protocol/Schemas": "./protocol/Schemas.js"
   },
   "peerDependencies": {

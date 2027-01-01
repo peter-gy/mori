@@ -1,6 +1,6 @@
-import type * as NodeHttp from "node:http";
+import * as NodeHttp from "node:http";
 import type { Duration } from "effect";
-import { Context, Layer, Redacted } from "effect";
+import { Cause, Context, Effect, Layer, Redacted, Schema } from "effect";
 import { HttpRouter } from "effect/http";
 import * as Access from "./Access.js";
 import * as Host from "./Host.js";
@@ -81,3 +81,56 @@ export interface ListenerOptions {
  * as the {@link Connection}, and cancels the response when the client disconnects.
  */
 export declare function nodeListener(web: WebHandler, options?: ListenerOptions): (request: NodeHttp.IncomingMessage, response: NodeHttp.ServerResponse) => void;
+declare const ListenError_base: Schema.Class<ListenError, Schema.TaggedStruct<"@mori/core/ListenError", {
+    readonly port: Schema.Int;
+    readonly message: Schema.String;
+    readonly cause: Schema.Defect;
+}>, Cause.YieldableError>;
+/** The port is taken or may not be used. */
+export declare class ListenError extends ListenError_base {
+}
+/**
+ * Answers requests to a port of 127.0.0.1 until the scope closes.
+ *
+ * `port` defaults to any free one. Closing the scope ends every open connection,
+ * including event streams, before it releases what was acquired earlier.
+ */
+export declare const listen: (listener: NodeHttp.RequestListener<typeof NodeHttp.IncomingMessage, typeof NodeHttp.ServerResponse>, options?: {
+    readonly port?: number | undefined;
+} | undefined) => Effect.Effect<{
+    port: number;
+    origin: string;
+    /**
+     * Ends every open connection. Clients can connect again on Node.js, while Bun also
+     * stops listening.
+     */
+    disconnect: Effect.Effect<void, never, never>;
+}, ListenError, import("effect/Scope").Scope>;
+/**
+ * Serves a host's API on a port of this machine until the scope closes.
+ *
+ * Answers the `url` that clients connect to. The host logs and traces where the calling
+ * program does. Listen after the host and its notebooks are built, and the scope closes
+ * the connections before it stops them.
+ *
+ * @example
+ * ```ts
+ * const host = yield* Host.make();
+ * const { url } = yield* Http.serve({ host, token: "secret" });
+ * ```
+ */
+export declare const serve: (args_0: Options & {
+    readonly host: Host.Interface;
+    /** Defaults to any free port. */
+    readonly port?: number | undefined;
+}) => Effect.Effect<{
+    url: string;
+    port: number;
+    origin: string;
+    /**
+     * Ends every open connection. Clients can connect again on Node.js, while Bun also
+     * stops listening.
+     */
+    disconnect: Effect.Effect<void, never, never>;
+}, ListenError, import("effect/Scope").Scope>;
+export {};

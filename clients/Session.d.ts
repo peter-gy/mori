@@ -39,7 +39,7 @@ import * as Parts from "../protocol/extensions/results.js";
 import { Client } from "./Client.js";
 import type { CatalogStreamEvent, NotebookClient, NotebookStreamEvent, Problem } from "./Client.js";
 import { Effect, Schema } from "effect";
-import type { Clock } from "effect";
+import type { Clock, Scope } from "effect";
 import type { Execution, Run } from "./Events.js";
 import type { Binding } from "../protocol/extensions/bindings.js";
 import type { Composite, Links, Segment } from "../protocol/extensions/composite.js";
@@ -314,6 +314,17 @@ export declare function links(state: NotebookState): typeof Links.Type | null;
 /** The cells in document order. Cells the order does not list yet come last. */
 export declare function cells(state: Pick<NotebookState, "document" | "cells">): ReadonlyArray<CellOutput>;
 /**
+ * The cells of `ids` as the state shows them, each with its `etag`, for a run that is
+ * refused once one of them has changed.
+ *
+ * A cell the state does not show is named without an `etag`, so the host runs it as it
+ * is then.
+ */
+export declare const revisions: (state: Pick<NotebookState, "cells">, ids: Iterable<string>) => ReadonlyArray<{
+    readonly id: string;
+    readonly etag?: string;
+}>;
+/**
  * The ids of the cells a reference names: the cell with that id, else the cells with
  * that name, else the cells whose code defines a variable of that name.
  */
@@ -353,6 +364,36 @@ export interface Results {
 export declare function results(state: NotebookState, executionId: string): Results;
 /** Whether the notebook permits an operation for this client, such as `runtime.run`. */
 export declare function permits(state: NotebookState, operation: string): boolean;
+declare const SessionFailed_base: Schema.Class<SessionFailed, Schema.TaggedStruct<"@mori/clients/SessionFailed", {
+    readonly message: Schema.String;
+    readonly cause: Schema.Defect;
+}>, import("effect/Cause").YieldableError>;
+/**
+ * A session did not show what a caller waited for.
+ *
+ * The `cause` says why, such as a {@link StreamRefused} with status 401 for a wrong
+ * token, or a {@link SessionTimeout} for a host that does not answer.
+ */
+export declare class SessionFailed extends SessionFailed_base {
+}
+/** {@link NotebookSession.waitFor} as an effect, which answers the state. */
+export declare const waitFor: (session: NotebookSession, predicate: (state: NotebookState) => boolean, options?: {
+    /** How many milliseconds to wait. Defaults to 10 seconds. */
+    readonly timeout?: number | undefined;
+}) => Effect.Effect<NotebookState, SessionFailed, never>;
+/**
+ * Follows a notebook until the scope closes, and answers once its state is complete.
+ *
+ * @example
+ * ```ts
+ * const client = Session.connect({ url, token });
+ * const session = yield* Session.follow(client.notebook("n1"));
+ * ```
+ */
+export declare const follow: (client: NotebookClient, options?: {
+    /** How many milliseconds the host may take to show it. Defaults to 10 seconds. */
+    readonly timeout?: number | undefined;
+}) => Effect.Effect<NotebookSession, SessionFailed, Scope.Scope>;
 /** How a caller lets a runtime start and handles decisions the host requests. */
 export interface RuntimeOptions {
     /** Start a missing runtime. Defaults to true. */

@@ -1,4 +1,4 @@
-import { Cause, Context, Effect, Exit, FiberMap, Layer, Option, Schedule, Schema, Scope, Semaphore, Stream, } from "effect";
+import { Cause, Context, Effect, Exit, Fiber, FiberMap, Layer, Option, Queue, Schedule, Schema, Scope, Semaphore, Stream, } from "effect";
 import { objectDefinitions } from "../protocol/Contract.js";
 import * as Backend from "./Backend.js";
 import * as Document from "./Document.js";
@@ -282,6 +282,7 @@ export const make = Effect.fnUntraced(function* (options = {}) {
                         handle,
                         updates: yield* Semaphore.make(1),
                         scope: notebookScope,
+                        structure: registration.structure ?? "open",
                     });
                 }));
                 return handle;
@@ -454,6 +455,15 @@ export const make = Effect.fnUntraced(function* (options = {}) {
             yield* locked(handle, handle.records.follow(deliver));
             yield* handle.markUsed;
         }),
+        journal: (notebookId, store) => Effect.gen(function* () {
+            const events = yield* Queue.unbounded();
+            yield* host.follow(notebookId, (written) => {
+                Queue.offerUnsafe(events, written);
+            });
+            const storing = yield* Stream.fromQueue(events).pipe(Stream.runForEach(store), Effect.ensuring(Queue.shutdown(events)), Effect.forkScoped);
+            yield* Effect.addFinalizer(() => Effect.andThen(Queue.end(events), Fiber.await(storing)));
+            return storing;
+        }),
         check: (operation, notebookId) => Idempotency.check(capabilities, { operation, notebookId }),
         project: (id, operation, key) => Effect.flatMap(project(id), ({ project: target, options: projectOptions }) => {
             const service = Context.getOption(projectOptions.services ?? Context.empty(), key);
@@ -601,7 +611,9 @@ export const make = Effect.fnUntraced(function* (options = {}) {
             }
             return { url: yield* show(record) };
         })),
-        edit: ({ key, notebookId, body }) => mutate("notebook.edit", notebookId, key, { notebookId, body }, withNotebook(notebookId, (handle) => handle.edit(body.changes, key)), standing(notebookId, ({ cells, document }, now) => Object.entries(cells).every(([id, cell]) => now.cells.get(id)?.etag === cell?.etag) &&
+        edit: ({ key, notebookId, body }) => mutate("notebook.edit", notebookId, key, { notebookId, body }, Effect.flatMap(entry(notebookId), ({ handle, structure }) => handle.document.pipe(Effect.filterOrFail((document) => structure === "open" || Document.onlyCode(document, body.changes), () => new Problems.ForbiddenProblem({
+            detail: `Document ${notebookId} has fixed cells, so an edit may only replace their code`,
+        })), Effect.andThen(handle.edit(body.changes, key)))), standing(notebookId, ({ cells, document }, now) => Object.entries(cells).every(([id, cell]) => now.cells.get(id)?.etag === cell?.etag) &&
             (now.orderEtag === document.order_etag ||
                 !body.changes.some(({ kind }) => kind === "set_order")))),
         save: ({ key, notebookId, body }) => mutate("notebook.save", notebookId, key, { notebookId, body }, withNotebook(notebookId, (handle) => handle.save({

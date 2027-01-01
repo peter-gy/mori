@@ -78,6 +78,36 @@ interface Follow {
     /** Called with each refusal, after which the stream may connect again or end. */
     readonly onRefused?: ((refusal: StreamRefused) => void) | undefined;
 }
+declare const RequestRefused_base: Schema.Class<RequestRefused, Schema.TaggedStruct<"@mori/clients/RequestRefused", {
+    readonly status: Schema.Number;
+    readonly problem: Schema.Union<readonly [Schema.Union<readonly [typeof import("../marimo/Problems.js").InvalidRequestProblem, typeof import("../marimo/Problems.js").UnauthorizedProblem, typeof import("../marimo/Problems.js").ForbiddenProblem, typeof import("../marimo/Problems.js").NotFoundProblem, typeof import("../marimo/Problems.js").MethodNotAllowedProblem, typeof import("../marimo/Problems.js").ConflictProblem, typeof import("../marimo/Problems.js").NoRuntimeProblem, typeof import("../marimo/Problems.js").DecisionRequiredProblem, typeof import("../marimo/Problems.js").PreconditionFailedProblem, typeof import("../marimo/Problems.js").InternalProblem, typeof import("../marimo/Problems.js").UnsupportedOperationProblem]>, typeof UnknownProblem]>;
+    /** The problem's detail, or its title without one. */
+    readonly message: Schema.String;
+}>, import("effect/Cause").YieldableError>;
+/** The host answered a request with a problem and did not do what it asked for. */
+export declare class RequestRefused extends RequestRefused_base {
+}
+declare const RequestUnanswered_base: Schema.Class<RequestUnanswered, Schema.TaggedStruct<"@mori/clients/RequestUnanswered", {
+    readonly message: Schema.String;
+    readonly cause: Schema.Defect;
+}>, import("effect/Cause").YieldableError>;
+/** A request got no answer, so the host may or may not have done what it asked for. */
+export declare class RequestUnanswered extends RequestUnanswered_base {
+}
+/**
+ * Sends a request as an effect that succeeds with the data of its answer.
+ *
+ * Interrupting it aborts the `signal` it gives to `send`.
+ *
+ * @example
+ * ```ts
+ * const notebook = client.notebook("n1");
+ * const { id } = yield* Client.answer((signal) =>
+ *   notebook.run({ cells: [{ id: "growth" }], signal }),
+ * );
+ * ```
+ */
+export declare const answer: <A>(send: (signal: AbortSignal) => Promise<Result<A>>) => Effect.Effect<A, RequestRefused | RequestUnanswered>;
 declare const StreamRefused_base: Schema.Class<StreamRefused, Schema.TaggedStruct<"@mori/clients/StreamRefused", {
     readonly status: Schema.Number;
     /**

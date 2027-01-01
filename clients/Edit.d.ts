@@ -1,5 +1,6 @@
 import type { Change as ProtocolChange } from "../protocol/Schemas.js";
-import { Result, Schema } from "effect";
+import { Effect, Result, Schema } from "effect";
+import * as Client from "./Client.js";
 import * as Session from "./Session.js";
 /**
  * The etags a caller observed of one notebook. An edit only replaces what its read
@@ -118,4 +119,79 @@ export declare const cellId: () => string;
  * host's client takes a cell that is there already, with the same content, as created.
  */
 export declare function plan(state: Observed, observed: Read, changes: ReadonlyArray<Change>): Result.Result<Request, InvalidEditError>;
+/**
+ * Makes `changes` to the document that `session` shows, and answers once it shows the
+ * result.
+ *
+ * It is {@link plan} with everything that `state` holds as read, so the host refuses the
+ * whole edit when somebody else changed a cell it replaces. `state` defaults to what the
+ * session shows now. Pass the state a decision was made from when that was earlier.
+ *
+ * The host may take as long as it likes to answer. Interrupt it to stop waiting, as
+ * `Effect.timeout` does, and the edit may still be made.
+ */
+export declare const apply: (session: Session.NotebookSession, changes: readonly ({
+    readonly kind: "create_cell";
+    readonly cell: {
+        readonly code: string;
+        readonly name?: string;
+        readonly id?: string;
+        readonly config?: {
+            readonly column?: number | null;
+            readonly disabled?: boolean;
+            readonly hide_code?: boolean;
+            readonly expand_output?: boolean;
+        };
+    };
+    readonly after?: string;
+    readonly before?: string;
+} | {
+    readonly kind: "replace_cell";
+    readonly cell: {
+        readonly id: string;
+        readonly name?: string;
+        readonly code?: string;
+        readonly config?: {
+            readonly column?: number | null;
+            readonly disabled?: boolean;
+            readonly hide_code?: boolean;
+            readonly expand_output?: boolean;
+        };
+    };
+    readonly base_etag?: string;
+} | {
+    readonly value: string | number | boolean;
+    readonly name: string;
+    readonly kind: "set_parameter";
+    readonly cell: string;
+    readonly base_etag?: string;
+} | {
+    readonly id: string;
+    readonly kind: "delete_cell";
+    readonly base_etag?: string;
+} | {
+    readonly kind: "set_order";
+    readonly order: readonly string[];
+    readonly base_etag?: string;
+})[], state?: Session.NotebookState | undefined) => Effect.Effect<{
+    readonly document: {
+        readonly notebook_id: string & import("effect/Brand").Brand<"NotebookId">;
+        readonly order: readonly (string & import("effect/Brand").Brand<"CellId">)[];
+        readonly app_config: {
+            readonly [x: string]: Schema.Json;
+        };
+        readonly etag: string & import("effect/Brand").Brand<"Etag">;
+        readonly saved_etag: (string & import("effect/Brand").Brand<"Etag">) | null;
+        readonly order_etag: string & import("effect/Brand").Brand<"Etag">;
+        readonly app_config_etag: string & import("effect/Brand").Brand<"Etag">;
+        readonly version: number;
+    };
+    readonly cells: {
+        readonly [x: string]: {
+            readonly etag: string & import("effect/Brand").Brand<"Etag">;
+            readonly code_fingerprint: string & import("effect/Brand").Brand<"CodeFingerprint">;
+            readonly version: number;
+        } | null;
+    };
+}, Client.RequestRefused | Client.RequestUnanswered | Session.SessionFailed | InvalidEditError, never>;
 export {};

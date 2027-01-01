@@ -793,6 +793,17 @@ export function cells(state) {
     return [...listed, ...rest];
 }
 /**
+ * The cells of `ids` as the state shows them, each with its `etag`, for a run that is
+ * refused once one of them has changed.
+ *
+ * A cell the state does not show is named without an `etag`, so the host runs it as it
+ * is then.
+ */
+export const revisions = (state, ids) => Array.from(ids, (id) => {
+    const cell = state.cells.get(id);
+    return cell === undefined ? { id } : { id, etag: cell.etag };
+});
+/**
  * The ids of the cells a reference names: the cell with that id, else the cells with
  * that name, else the cells whose code defines a variable of that name.
  */
@@ -886,6 +897,32 @@ export function results(state, executionId) {
 export function permits(state, operation) {
     return state.notebook?.operations.includes(operation) ?? false;
 }
+/**
+ * A session did not show what a caller waited for.
+ *
+ * The `cause` says why, such as a {@link StreamRefused} with status 401 for a wrong
+ * token, or a {@link SessionTimeout} for a host that does not answer.
+ */
+export class SessionFailed extends Schema.TaggedError()("@mori/clients/SessionFailed", { message: Schema.String, cause: Schema.Defect() }) {
+}
+/** {@link NotebookSession.waitFor} as an effect, which answers the state. */
+export const waitFor = (session, predicate, options = {}) => Effect.tryPromise({
+    try: (signal) => session.waitFor(predicate, options.timeout, signal),
+    catch: (cause) => new SessionFailed({
+        message: cause instanceof Error ? cause.message : String(cause),
+        cause,
+    }),
+});
+/**
+ * Follows a notebook until the scope closes, and answers once its state is complete.
+ *
+ * @example
+ * ```ts
+ * const client = Session.connect({ url, token });
+ * const session = yield* Session.follow(client.notebook("n1"));
+ * ```
+ */
+export const follow = (client, options = {}) => Effect.acquireRelease(Effect.sync(() => new NotebookSession(client)), (session) => Effect.sync(() => session.close())).pipe(Effect.tap((session) => waitFor(session, ({ phase }) => phase === "live", options)));
 /** A runtime request was refused, or the stream could not confirm readiness. */
 export class RuntimeStartFailed extends Schema.TaggedError()("@mori/clients/RuntimeStartFailed", {
     message: Schema.String,

@@ -73,6 +73,8 @@ export interface Stale {
     readonly index: number;
     /** The cell that change named, as it now is, or null. */
     readonly cell: Protocol.Cell | null;
+    /** What that change found instead, for a person to read. */
+    readonly message: string;
 }
 /** An edit that could not apply to any state, such as an order that skips a cell. */
 export interface Invalid {
@@ -104,6 +106,12 @@ export declare const cellInput: (cell: Cell) => Protocol.CellInput;
  * cell exactly once after the earlier changes in the batch.
  */
 export declare function apply(state: State, changes: ReadonlyArray<Protocol.Change>): Applied | Stale | Invalid;
+/**
+ * Whether `changes` replace the code of cells and nothing else.
+ *
+ * A change to a cell that `state` lacks counts as one, and {@link apply} finds it stale.
+ */
+export declare const onlyCode: (state: State, changes: ReadonlyArray<Protocol.Change>) => boolean;
 /**
  * Replaces the whole content, as when the store changed or a save rewrote code.
  *
