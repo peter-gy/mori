@@ -33,13 +33,19 @@ const world = Effect.fnUntraced(function* (
   options: {
     readonly cells?: ReadonlyArray<Protocol.CellInput>;
     readonly mock?: MockBackend.Options;
-    readonly wrap?: (backend: Backend.Backend<unknown>) => Backend.Backend<unknown>;
+    readonly wrap?: (
+      backend: Backend.Backend<unknown>,
+      scope: Scope.Scope,
+    ) => Backend.Backend<unknown>;
   } = {},
 ) {
   const host = yield* Host.make();
   const mock = MockBackend.make(options.mock);
   const wrap = options.wrap ?? ((backend) => backend);
-  const backend: Backend.Make = (context) => Effect.map(mock.backend(context), wrap);
+  const backend: Backend.Make = (context) =>
+    Effect.gen(function* () {
+      return wrap(yield* mock.backend(context), yield* Scope.Scope);
+    });
 
   yield* host.addProject(project, { backend });
   yield* host.registerNotebook({
@@ -684,24 +690,58 @@ group("a runtime's preparation", () => {
       }).pipe(Effect.scoped),
   );
 
-  it.live("publishes nothing when the host closes during a preparation", () =>
+  it.live("asks for the decision of a preparation that was interrupted as well", () =>
     Effect.gen(function* () {
-      const scope = yield* Scope.make();
-      const entered = yield* Deferred.make<void>();
+      const problem = new Problems.DecisionRequiredProblem({
+        detail: "Which kernel?",
+        decisions: [kernel],
+      });
       const { host, handle } = yield* world({
         wrap: holding([], () =>
-          Effect.andThen(Deferred.succeed(entered, undefined), Effect.never),
+          Effect.failCause(Cause.combine(Cause.interrupt(), Cause.fail(problem))),
         ),
-      }).pipe(Scope.provide(scope));
-      const starting = yield* host.start(call).pipe(Effect.forkChild);
+      });
 
-      yield* Deferred.await(entered).pipe(soon);
-      yield* Scope.close(scope, Exit.void).pipe(soon);
-      const exit = yield* Fiber.await(starting).pipe(soon);
-
-      expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true);
+      expect(yield* Effect.flip(host.start(call)).pipe(soon)).toMatchObject({
+        _tag: "DecisionRequiredProblem",
+      });
       expect(yield* handle.runtime).toBeNull();
-    }),
+    }).pipe(Effect.scoped),
+  );
+
+  it.live.each([
+    ["that waits", (work: Effect.Effect<never>) => work],
+    [
+      "that waits for work in the backend's scope",
+      (work: Effect.Effect<never>, scope: Scope.Scope) =>
+        Effect.gen(function* () {
+          // The scope ends the work, then takes its time, and then ends the preparation.
+          yield* Scope.addFinalizer(scope, Effect.sleep(50));
+          yield* work.pipe(Effect.forkIn(scope), Effect.flatMap(Fiber.join));
+        }),
+    ],
+  ] as const)(
+    "publishes nothing when the host closes during a preparation %s",
+    ([, wait]) =>
+      Effect.gen(function* () {
+        const scope = yield* Scope.make();
+        const entered = yield* Deferred.make<void>();
+        const working = Effect.andThen(
+          Deferred.succeed(entered, undefined),
+          Effect.never,
+        );
+        const { host, handle } = yield* world({
+          wrap: (backend, own) => holding([], () => wait(working, own))(backend),
+        }).pipe(Scope.provide(scope));
+        const starting = yield* host.start(call).pipe(Effect.forkChild);
+
+        yield* Deferred.await(entered).pipe(soon);
+        yield* Scope.close(scope, Exit.void).pipe(soon);
+        const exit = yield* Fiber.await(starting).pipe(soon);
+
+        expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true);
+        expect(yield* handle.runtime).toBeNull();
+      }),
   );
 });
 
