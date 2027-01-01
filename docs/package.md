@@ -241,7 +241,7 @@ const program = Effect.gen(function* () {
 await Effect.runPromise(Effect.scoped(program));
 ```
 
-It prints `15` for `prices` and `20` for `total`. `Session.follow` keeps `session.state` current until the scope closes. `Edit.apply` names the revision of each cell that the session shows, and the host refuses the edit when somebody else changed one since. It succeeds once the session shows the edited document. `session.settled` answers the run with its outcome, and the error of a failed cell is in the outcome of its execution in `session.state.executions`.
+It prints `15` for `prices` and `20` for `total`. `Session.follow` keeps `session.state` current until the scope closes. `Edit.apply` names the revision of each cell that the session shows, and the host refuses the edit when somebody else changed one since. It succeeds once the session shows the edited document. `session.settled` answers the run with its outcome, and the error of a failed cell is in the outcome of its execution in `session.state.executions`. It gives up after 30 seconds while the run goes on. Pass the milliseconds to wait as its second argument when your runs take longer.
 
 `Client.answer` turns any request of a client into an effect. It fails with `RequestRefused`, which carries the `status` and the `problem` the host gave, such as `412` for a cell that changed. It fails with `RequestUnanswered` when no answer came, and the host may or may not have done the work. `session.client.interrupt()` ends every run that is queued or at work, and `session.client.cancel({ runId })` ends one.
 
@@ -271,7 +271,7 @@ const limited = (host: Host.Interface): Host.Interface => ({
 });
 ```
 
-An edit with one change of another kind is refused as a whole with `403`. A `replace_cell` carries the name and settings of the cell along with its code. To keep those as they are, compare them with values that your program fixes in advance. Decide from the request and such values alone, because the document can change between your check and the edit. The operations `mori.cell.try` and `mori.notebook.configure` also change a document, and the example offers neither.
+An edit with one change of another kind is refused as a whole with `403`. A `replace_cell` carries the name and settings of the cell along with its code, and what it leaves out returns to its default. To keep them as they are, require the values that your program fixes in advance. Decide from the request and such values alone, because the document can change between your check and the edit. The operations `mori.cell.try` and `mori.notebook.configure` also change a document, and the example offers neither.
 
 An operation has to be allowed at the host and at the notebook or project it addresses. A notebook that a client creates takes the `operations` that the project's `create` option returns, or else every notebook operation of the host. Offering `runtime.run` also lets clients interrupt the runtime and cancel runs. List `runtime.interrupt` and `runtime.cancel` along with it for a backend that can end its work early, because clients read from the list what they may do.
 
@@ -297,7 +297,7 @@ An output travels in one event, and the client reads events of up to 64 Mi chara
 
 ### Observe a notebook in the host's process
 
-`host.follow` hands your code every later event of a notebook, edits included, whether or not a client is connected. It calls your function inside the write, in the order of the writes and before the event goes to the notebook's stream. This `serve` for `host.ts` keeps how each run ended, and prints that on Ctrl+C.
+`host.follow` hands your code every later event of a notebook, edits included, whether or not a client is connected. It calls your function inside the write, in the order of the writes and before the event goes to the notebook's stream. Replace `serve` in `host.ts` with this one, which keeps how each run ended and prints that on Ctrl+C.
 
 ```ts
 import * as Records from "mori/core/Records";
@@ -315,13 +315,14 @@ const serve = Effect.gen(function* () {
   yield* notebook.awaitRuntime(runtime.id);
   yield* Http.serve({ host, token: "secret", port: 2718 });
   yield* Effect.promise(() => once(process, "SIGINT"));
+  yield* Effect.ignore(notebook.stop(null));
   console.log(ended);
 });
 ```
 
-It delivers what changes after `host.follow` has returned and until the scope closes. The function has to return at once. One that throws receives no more events, and the host logs why.
+It delivers what changes after `host.follow` has returned and until the scope closes. Closing the scope also ends a run at work, but reports no end for it. The example therefore stops the runtime first, which cancels the run and waits until that is published. The function has to return at once. One that throws receives no more events, and the host logs why.
 
-The host stores none of these events. An application that does decides how many may wait in a queue and what happens when it is full, when an event counts as stored, and how a write that fails is noticed, also while the program shuts down. When no client may see a step that was not stored, write it to storage in the backend before you report it.
+The host stores none of these events. An application that stores them decides how many may wait in a queue and what happens when it is full, when an event counts as stored, and how a write that fails is noticed, also while the program shuts down. When no client may see a step that was not stored, write it to storage in the backend before you report it.
 
 ## Use a client in a browser
 
