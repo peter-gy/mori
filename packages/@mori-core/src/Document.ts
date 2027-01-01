@@ -445,25 +445,6 @@ export function apply(
 }
 
 /**
- * Whether `changes` replace the code of cells and nothing else.
- *
- * A change to a cell that `state` lacks counts as one, and {@link apply} finds it stale.
- */
-export const onlyCode = (state: State, changes: ReadonlyArray<Protocol.Change>) =>
-  changes.every((change) => {
-    if (change.kind !== "replace_cell") {
-      return false;
-    }
-    const cell = state.cells.get(change.cell.id);
-
-    return (
-      cell === undefined ||
-      makeCell({ ...change.cell, code: cell.code }, state.fingerprint, 0).etag ===
-        cell.etag
-    );
-  });
-
-/**
  * Replaces the whole content, as when the store changed or a save rewrote code.
  *
  * Cells keep their versions when their content is unchanged. With `saved`, the new

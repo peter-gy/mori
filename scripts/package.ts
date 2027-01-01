@@ -46,7 +46,6 @@ const modules = {
     "./Protocol",
     "./Records",
     "./Runner",
-    "./Steps",
   ],
   protocol: ["./Schemas"],
 } as const;
