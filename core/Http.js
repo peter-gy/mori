@@ -621,11 +621,6 @@ export const listen = Effect.fnUntraced(function* (listener, options = {}) {
     return {
         port: address.port,
         origin: `http://127.0.0.1:${address.port}`,
-        /**
-         * Ends every open connection. Clients can connect again on Node.js, while Bun also
-         * stops listening.
-         */
-        disconnect: Effect.sync(() => server.closeAllConnections()),
     };
 });
 /**

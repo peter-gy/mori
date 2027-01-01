@@ -24,42 +24,119 @@ The package contains ES modules for Node.js 24.16 or later in version 24, and 26
 
 ## Serve a notebook
 
-Save this host as `host.ts`. Its document has two cells. The first lists numbers, and the second says what to compute from them.
+Save this program as `host.ts`. Each cell of its document is a list of numbers and ids of earlier cells, and its value is their sum. The first half is the backend, and the second half serves one notebook that uses it.
 
 ```ts
-import { Effect, Schema } from "effect";
+import { once } from "node:events";
+import { Effect, Result, Schema } from "effect";
+import * as Backend from "mori/core/Backend";
 import * as Host from "mori/core/Host";
 import * as Http from "mori/core/Http";
+import * as Ids from "mori/core/Ids";
 import { Schemas } from "mori/core/Protocol";
-import * as Steps from "mori/core/Steps";
+import type * as Protocol from "mori/core/Protocol";
+import * as Runner from "mori/core/Runner";
 
-class InvalidCell extends Schema.TaggedError<InvalidCell>()("InvalidCell", {
+class CellError extends Schema.TaggedError<CellError>()("CellError", {
   message: Schema.String,
 }) {}
 
-const parse = (code: string) =>
-  Effect.forEach(code.split(" "), (word) =>
-    Number.isFinite(Number(word))
-      ? Effect.succeed(Number(word))
-      : Effect.fail(new InvalidCell({ message: `${word} is not a number` })),
-  );
+/** The value of a cell, and the revision under which clients know it. */
+interface Bound {
+  readonly value: number;
+  readonly revision: Protocol.Revision;
+}
 
-const compute = (code: string, numbers: ReadonlyArray<number>) =>
-  code === "sum"
-    ? Effect.succeed(numbers.reduce((total, number) => total + number, 0))
-    : Effect.fail(new InvalidCell({ message: `Unknown function ${code}` }));
+const isNumber = (word: string) => !Number.isNaN(Number(word));
 
-const { backend } = Steps.make(Effect.void)
-  .step("numbers", {
-    binds: "numbers",
-    run: ({ cells }) => parse(cells.numbers.code),
-  })
-  .step("result", {
-    run: ({ cells, values }) => compute(cells.result.code, values.numbers),
-    media: (result) => ({ mimetype: "text/plain", data: String(result) }),
+const add = (words: ReadonlyArray<string>, bound: ReadonlyMap<string, Bound>) =>
+  Effect.forEach(words, (word) => {
+    const value = isNumber(word) ? Number(word) : bound.get(word)?.value;
+    return value === undefined
+      ? Effect.fail(new CellError({ message: `${word} has no value` }))
+      : Effect.succeed(value);
+  }).pipe(Effect.map((values) => values.reduce((sum, value) => sum + value, 0)));
+
+const backend: Backend.Make = Effect.fnUntraced(function* ({ report }) {
+  const runner = yield* Runner.make({ report });
+
+  const evaluate = Effect.fnUntraced(function* (run: Backend.CellRun) {
+    const cells = [...run.document.cells.values()];
+    const last = cells.findLastIndex(({ id }) => run.cellIds.includes(id));
+    const planned = cells
+      .slice(0, last + 1)
+      .map((cell) => ({ cell, executionId: Ids.execution() }));
+    yield* report(
+      Backend.Event.Planned({
+        runId: run.runId,
+        executions: planned.map(({ cell, executionId }) => ({
+          id: executionId,
+          cellId: cell.id,
+          codeFingerprint: cell.code_fingerprint,
+        })),
+      }),
+    );
+
+    const bound = new Map<string, Bound>();
+    let outcome: Runner.Outcome = "succeeded";
+    for (const { cell, executionId } of planned) {
+      const words = cell.code.split(/\s+/);
+      const dependsOn = Object.fromEntries(
+        words
+          .filter((word) => !isNumber(word))
+          .map((name) => [name, bound.get(name)?.revision ?? null]),
+      );
+      const complete = (ended: Protocol.ExecutionOutcome) =>
+        report(Backend.Event.Completed({ executionId, outcome: ended, dependsOn }));
+
+      yield* report(Backend.Event.Started({ executionId }));
+      const result = yield* Effect.result(add(words, bound));
+      if (Result.isFailure(result)) {
+        outcome = "failed";
+        yield* complete({
+          kind: "failed",
+          error: {
+            kind: "exception",
+            name: result.failure.name,
+            message: result.failure.message,
+            severity: "error",
+            source: null,
+            range: null,
+            traceback: null,
+            related: [],
+          },
+        });
+        continue;
+      }
+      const value = result.success;
+      const media = { mimetype: "text/plain", data: String(value) };
+      yield* report(Backend.Event.OutputDisplayed({ executionId, media }));
+      yield* report(Backend.Event.VariableBound({ executionId, name: cell.id }));
+      bound.set(cell.id, {
+        value,
+        revision: { execution_id: executionId, update: 0 },
+      });
+      yield* complete({ kind: "succeeded" });
+    }
+    return outcome;
   });
 
-const serve = Effect.gen(function* () {
+  return {
+    prepare: () => Effect.void,
+    start: (runtimeId) => report(Backend.Event.Running({ runtimeId })),
+    stop: (runtimeId) =>
+      Effect.andThen(runner.halt, report(Backend.Event.Stopped({ runtimeId }))),
+    runCells: (run) => runner.accept(run.runId, () => evaluate(run)),
+    cancel: (runId) =>
+      Effect.suspend(() =>
+        runner.active()?.runId === runId ? runner.halt : Effect.void,
+      ),
+    interrupt: runner.halt,
+    forget: () => Effect.void,
+  };
+});
+
+const open = Effect.gen(function* () {
   const host = yield* Host.make({
     operations: ["notebook.edit", "runtime.run", "runtime.interrupt", "runtime.cancel"],
   });
@@ -79,79 +156,60 @@ const serve = Effect.gen(function* () {
     projectId,
     id: Schemas.NotebookId.make("draft"),
     name: "Draft",
-    structure: "fixed",
     cells: [
-      { id: Schemas.CellId.make("numbers"), code: "1 2 3" },
-      { id: Schemas.CellId.make("result"), code: "sum" },
+      { id: Schemas.CellId.make("prices"), code: "1 2 3" },
+      { id: Schemas.CellId.make("total"), code: "prices 5" },
     ],
     backend,
   });
-  const { runtime } = yield* notebook.start(null);
-  yield* notebook.awaitRuntime(runtime.id);
-
-  yield* Http.serve({ host, token: "secret", port: 2718 });
-  return yield* Effect.never;
+  return { host, notebook };
 });
 
-Effect.runFork(Effect.scoped(serve));
+const serve = Effect.gen(function* () {
+  const { host, notebook } = yield* open;
+  const { runtime } = yield* notebook.start(null);
+  yield* notebook.awaitRuntime(runtime.id);
+  yield* Http.serve({ host, token: "secret", port: 2718 });
+  yield* Effect.promise(() => once(process, "SIGINT"));
+});
+
+await Effect.runPromise(Effect.scoped(serve));
 ```
 
 Start it with `node host.ts`, and replace `secret` with a random token before you run code you care about. The host answers requests that arrive over loopback, name its loopback address, and carry the token, so its clients run on the same machine. `Http.serve` listens until its scope closes, and then ends the connections of its clients. It fails with `ListenError` when the port is taken, and without `port` it takes a free one and answers the `url`.
 
-### Evaluate a chain of cells
-
-`Steps` is for documents whose cells always are the same ones in the same order. Each step evaluates one cell with an effect of yours and can use what the earlier steps of the run bound.
-
-A run evaluates the cells from the first to the last one it names. A run of `numbers` never does the work of `result`, and a run of `result` evaluates both. When `numbers` has run again alone, clients see that the `result` they have is outdated.
-
-| A step receives | Meaning                                                                                                                                 |
-| --------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| `cells`         | Its own cell and the earlier ones, each with `code` and `etag`, as they were when the host accepted the run                             |
-| `values`        | What the earlier steps answered, by the names they bind                                                                                 |
-| `resource`      | What `Steps.make` acquired for the runtime, such as a container. It is released when the runtime stops, restarts, or ends with its host |
-| `runId`         | The id of the run, for your own records                                                                                                 |
-| `print`         | An effect that shows console text with the cell while the step works                                                                    |
-
-An error fails the cell with its `name` and `message`, and the cells after it are skipped. Cancelling a run interrupts the step at work, and clients learn that the run has ended once the step's finalizers are done. A sandbox that runs outside this process therefore has to end in a finalizer of the effect that waits for it. An error while `Steps.make` acquires the resource ends the runtime as `failed`.
+Ctrl+C ends `serve`, which closes the scope. That stops the server first, then ends the run at work, and releases the notebook.
 
 ### Write a backend
 
-Documents with other cells need a backend of their own. A backend describes its work through `report`, and the host turns the reports into the records that clients see. The host waits for `runCells` to return before it sends the backend another run or an interrupt. Hand each run to a runner from `mori/core/Runner`, which returns at once and does the work in the background. In this backend, `evaluate` stands for your own function that takes a run, reports its executions, and answers `"succeeded"` or `"failed"`. The runner reports `RunDone` with that answer, or with `cancelled` when `halt` interrupts the work.
+The host builds one backend for each notebook and hands it one run at a time. The backend describes its work through `report`, and the host turns the reports into the records that clients see. Reporting never waits for a client.
 
-```ts
-import { Effect } from "effect";
-import * as Backend from "mori/core/Backend";
-import * as Runner from "mori/core/Runner";
+| Report            | What the backend says with it                                                                                                                   |
+| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Running`         | The runtime is ready. The host refuses runs until then.                                                                                         |
+| `Planned`         | The cells this run evaluates, each under a new execution id and with the fingerprint of the code it has in the run. Clients see them as queued. |
+| `Started`         | The execution is at work. The host drops an output or console text that is reported before it.                                                  |
+| `OutputDisplayed` | What the cell shows. Another report for the same execution replaces it.                                                                         |
+| `ConsoleAppended` | Text that the cell printed, which clients can show while it works.                                                                              |
+| `VariableBound`   | The execution bound a name that other cells can read. Report it before `Completed`.                                                             |
+| `Completed`       | How the execution ended, and in `dependsOn` the revision of each name it read, or null for a name without a value.                              |
+| `RunDone`         | The run has ended. The runner reports it.                                                                                                       |
 
-const make = (
-  evaluate: (
-    run: Backend.CellRun,
-    report: Backend.Context["report"],
-  ) => Effect.Effect<Runner.Outcome>,
-): Backend.Make =>
-  Effect.fnUntraced(function* ({ report }) {
-    const runner = yield* Runner.make({ report });
-    return {
-      prepare: () => Effect.void,
-      start: (runtimeId) => report(Backend.Event.Running({ runtimeId })),
-      stop: (runtimeId) =>
-        Effect.andThen(runner.halt, report(Backend.Event.Stopped({ runtimeId }))),
-      runCells: (run) => runner.accept(run.runId, () => evaluate(run, report)),
-      cancel: (runId) =>
-        Effect.suspend(() =>
-          runner.active()?.runId === runId ? runner.halt : Effect.void,
-        ),
-      interrupt: runner.halt,
-      forget: () => Effect.void,
-    };
-  });
-```
+Clients compare `dependsOn` with the current revision of each name. When `prices` runs again alone, its value has a new revision, and clients see that the `total` they have is outdated. They see the same after an edit of `prices`.
 
-The [core guide](https://github.com/peter-gy/mori/blob/main/packages/@mori-core/README.md) shows a whole backend and explains what it reports and when.
+The example decides in `evaluate` which cells a run covers. It evaluates the document from the first cell to the last one the run names and keeps no value between runs. A backend that keeps values in its runtime can plan fewer cells, and then reports the revisions of the values it kept.
+
+`total` fails with `prices has no value` when `prices` has failed. The run goes on with the next cell after a failure, and ends as `failed`.
+
+The host waits for a command such as `runCells` to return before it sends the next one, including an interrupt. `runner.accept` therefore returns at once and does the work in the background. The runner reports `RunDone` once for each run it accepted, with the outcome that `evaluate` answers, with `cancelled` when `halt` interrupted the work, or with `failed` and a message when the work threw. Executions that were unfinished when the run ended become `cancelled`.
+
+Put your own work in the place of `add`. `halt` interrupts that effect and waits for its finalizers, so end a process or a request outside this program in a finalizer. What `prepare` acquires, such as a container, reaches `start` as its second argument and is released when the runtime ends. Removing the notebook releases it without waiting for the run at work. So after you acquire something that runs use, call `Effect.addFinalizer(() => runner.halt)` in `prepare`, which ends the work first.
+
+The [core guide](https://github.com/peter-gy/mori/blob/main/packages/@mori-core/README.md) covers the optional commands of a backend, such as those for tables and live inputs.
 
 ## Follow and change it
 
-Save this client as `client.ts`, and run it with `node client.ts` while the host is up. It works with any host of the protocol.
+Save this client as `client.ts`, and run it with `node client.ts` while the host is up. The modules it imports work with any host of the protocol.
 
 ```ts
 import { Effect } from "effect";
@@ -167,10 +225,10 @@ const client = Session.connect({
 const program = Effect.gen(function* () {
   const session = yield* Session.follow(client.notebook("draft"));
   yield* Edit.apply(session, [
-    { kind: "replace_cell", cell: { id: "numbers", code: "4 5 6" } },
+    { kind: "replace_cell", cell: { id: "prices", code: "4 5 6" } },
   ]);
 
-  const cells = Session.revisions(session.state, ["numbers", "result"]);
+  const cells = Session.revisions(session.state, ["prices", "total"]);
   const { id } = yield* Client.answer((signal) =>
     session.client.run({ cells, signal }),
   );
@@ -183,7 +241,7 @@ const program = Effect.gen(function* () {
 await Effect.runPromise(Effect.scoped(program));
 ```
 
-It prints `15`. `Session.follow` keeps `session.state` current until the scope closes. `Edit.apply` names the revision of each cell that the session shows, and the host refuses the edit when somebody else changed one since. It succeeds once the session shows the result.
+It prints `15` for `prices` and `20` for `total`. `Session.follow` keeps `session.state` current until the scope closes. `Edit.apply` names the revision of each cell that the session shows, and the host refuses the edit when somebody else changed one since. It succeeds once the session shows the edited document. `session.settled` answers the run with its outcome, and the error of a failed cell is in the outcome of its execution in `session.state.executions`. It gives up after 30 seconds while the run goes on. Pass the milliseconds to wait as its second argument when your runs take longer.
 
 `Client.answer` turns any request of a client into an effect. It fails with `RequestRefused`, which carries the `status` and the `problem` the host gave, such as `412` for a cell that changed. It fails with `RequestUnanswered` when no answer came, and the host may or may not have done the work. `session.client.interrupt()` ends every run that is queued or at work, and `session.client.cancel({ runId })` ends one.
 
@@ -193,11 +251,27 @@ Every operation has a name, such as `notebook.edit`, and `Host.operations` lists
 
 | Setting                                 | Applies to                                                       | Refusal |
 | --------------------------------------- | ---------------------------------------------------------------- | ------- |
-| `operations` of `Host.layer`            | Every notebook and project of the host                           | `501`   |
+| `operations` of `Host.make`             | Every notebook and project of the host                           | `501`   |
 | `operations` of `host.registerNotebook` | One notebook, which gets every operation of the host by default  | `403`   |
 | `operations` of `host.addProject`       | One project, whose clients create notebooks by `notebook.create` | `403`   |
 
-Allowing `notebook.edit` lets clients change everything in the document. Register the notebook with `structure: "fixed"` to let them replace only the code of its cells. The host then refuses a whole edit with `403` when it adds, deletes, moves, renames or configures a cell. Notebooks that clients create are always open.
+Allowing `notebook.edit` lets clients create, delete, and move cells, and replace the code, name, and settings of each one. To accept only some of these changes, add this to `host.ts` and pass `limited(host)` as the `host` of `Http.serve`. It is the same host, with an `edit` that checks each request first.
+
+```ts
+import { Problems } from "mori/core/Protocol";
+
+const limited = (host: Host.Interface): Host.Interface => ({
+  ...host,
+  edit: (call) =>
+    call.body.changes.every(({ kind }) => kind === "replace_cell")
+      ? host.edit(call)
+      : Effect.fail(
+          new Problems.ForbiddenProblem({ detail: "Clients may only replace cells" }),
+        ),
+});
+```
+
+An edit with one change of another kind is refused as a whole with `403`. A `replace_cell` carries the name and settings of the cell along with its code, and what it leaves out returns to its default. To keep them as they are, require the values that your program fixes in advance. Decide from the request and such values alone, because the document can change between your check and the edit. The operations `mori.cell.try` and `mori.notebook.configure` also change a document, and the example offers neither.
 
 An operation has to be allowed at the host and at the notebook or project it addresses. A notebook that a client creates takes the `operations` that the project's `create` option returns, or else every notebook operation of the host. Offering `runtime.run` also lets clients interrupt the runtime and cancel runs. List `runtime.interrupt` and `runtime.cancel` along with it for a backend that can end its work early, because clients read from the list what they may do.
 
@@ -209,7 +283,7 @@ Code in the host's process is trusted. The methods of the notebook that `host.re
 
 A run evaluates the document as it was when the host accepted the run. The backend receives that document with the run, and an edit made while the run waits leaves it as it is. Runs of one notebook reach its backend one at a time, in the order the host accepted them.
 
-To make sure that a run evaluates the code you read, name every cell that the backend reads for it, each with its `etag`. The host answers `412` when one of them has changed. `Session.revisions` lists cells that way, as in the client above. For a chain of steps, name the earlier cells along with the one you want.
+To make sure that a run evaluates the code you read, name every cell that the backend reads for it, each with its `etag`. The host answers `412` when one of them has changed. `Session.revisions` lists cells that way, as in the client above. The example backend evaluates every cell before the one you want, so name those too.
 
 After an edit, `mori/clients/Freshness` tells which results are outdated.
 
@@ -221,26 +295,34 @@ The stream carries the current state. A client that reconnects or falls behind i
 
 An output travels in one event, and the client reads events of up to 64 Mi characters, so an image of up to about 48 MB fits. A larger event ends the session with `EventUnreadable`.
 
-An application that needs a durable record of every step stores it itself, in one of two places.
+### Observe a notebook in the host's process
 
-- The backend can write a step to storage before it reports it, so no client sees a step that was not stored.
-- `host.journal` hands your code every later event of one notebook, edits included, in the order the host writes them and whether or not a client is connected.
-
-In this program, `append` stands for your own function that stores one event.
+`host.follow` hands your code every later event of a notebook, edits included, whether or not a client is connected. It calls your function inside the write, in the order of the writes and before the event goes to the notebook's stream. Replace `serve` in `host.ts` with this one, which keeps how each run ended and prints that on Ctrl+C.
 
 ```ts
-const recorded = Effect.gen(function* () {
-  const storing = yield* host.journal("draft", append);
-  yield* Effect.addFinalizer(() => Effect.ignore(notebook.stop(null)));
-  yield* notebook.start(null);
-  // Serve the notebook here, as in the example above.
-  return yield* Fiber.join(storing);
+import * as Records from "mori/core/Records";
+
+const serve = Effect.gen(function* () {
+  const { host, notebook } = yield* open;
+  const ended: Array<string> = [];
+  yield* host.follow("draft", (written) => {
+    const run = Records.recordOf("run", written);
+    if (run?.state.status === "completed") {
+      ended.push(run.state.outcome.kind);
+    }
+  });
+  const { runtime } = yield* notebook.start(null);
+  yield* notebook.awaitRuntime(runtime.id);
+  yield* Http.serve({ host, token: "secret", port: 2718 });
+  yield* Effect.promise(() => once(process, "SIGINT"));
+  yield* Effect.ignore(notebook.stop(null));
+  console.log(ended);
 });
 ```
 
-`journal` delivers what changes once it has returned, so call it before `notebook.start` and before the server listens, and store the cells the notebook began with yourself, from `yield* notebook.document`. It calls `append` for one event at a time. When the scope closes, it stores the events that are still queued, and the scope waits for that. Scopes close what was added last first, so the finalizer here stops the runtime before the journal ends, and the record holds how the last run ended.
+It delivers what changes after `host.follow` has returned and until the scope closes. Closing the scope also ends a run at work, but reports no end for it. The example therefore stops the runtime first, which cancels the run and waits until that is published. The function has to return at once. One that throws receives no more events, and the host logs why.
 
-The fiber fails when `append` does. Wait for it in place of `Effect.never`, so the host does not go on without its record. Events that are still queued are lost when the process is killed.
+The host stores none of these events. An application that stores them decides how many may wait in a queue and what happens when it is full, when an event counts as stored, and how a write that fails is noticed, also while the program shuts down. When no client may see a step that was not stored, write it to storage in the backend before you report it.
 
 ## Use a client in a browser
 
@@ -262,7 +344,7 @@ The page has to send the token, so everything that runs in the page can do what 
 
 Module names follow the workspace, so `@mori/core/Host` in its documentation is `mori/core/Host` here. The editor shows the documentation of every module and symbol.
 
-- To write a host, start with `mori/core/Host`, `mori/core/Http` and `mori/core/Steps`, or with `mori/core/Backend` for cells of your own kind. The [core guide](https://github.com/peter-gy/mori/blob/main/packages/@mori-core/README.md) explains what a backend reports and when.
+- To write a host, start with `mori/core/Host` and `mori/core/Http`. To run cells, continue with `mori/core/Backend` and `mori/core/Runner`. The [core guide](https://github.com/peter-gy/mori/blob/main/packages/@mori-core/README.md) explains what a backend reports and when.
 - To write a client, start with `mori/clients/Session`, and make edits with `mori/clients/Edit`. The [client guide](https://github.com/peter-gy/mori/blob/main/packages/@mori-clients/README.md) covers retries, lost connections, and outdated results.
 - To validate records of the protocol, use the Effect schemas in `mori/protocol/Schemas`.
 

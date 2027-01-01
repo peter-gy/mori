@@ -38,7 +38,7 @@
  * @module
  */
 import type { Duration } from "effect";
-import { Context, Effect, Fiber, Layer, Scope, Stream } from "effect";
+import { Context, Effect, Layer, Scope, Stream } from "effect";
 import type * as Bindings from "../protocol/extensions/bindings.js";
 import type * as Config from "../protocol/extensions/config.js";
 import type * as Guide from "../protocol/extensions/guide.js";
@@ -150,12 +150,6 @@ export interface Registration {
     readonly path?: string | null | undefined;
     /** Defaults to every notebook operation the host offers. */
     readonly operations?: ReadonlyArray<string> | undefined;
-    /**
-     * What `notebook.edit` may change. In a `fixed` document clients replace the code of
-     * its cells, and an edit that changes anything else is refused as a whole. Defaults to
-     * `open`, where they also add, delete, move, rename, and configure cells.
-     */
-    readonly structure?: "open" | "fixed" | undefined;
     readonly modifiedAt?: Protocol.Timestamp | null | undefined;
     readonly cells?: ReadonlyArray<Protocol.CellInput> | undefined;
     readonly appConfig?: Readonly<Record<string, Protocol.Json>> | undefined;
@@ -243,18 +237,6 @@ export interface Interface {
      * `deliver` runs under the notebook's lock, so it must only record the event.
      */
     readonly follow: (notebookId: string, deliver: (written: Records.Written) => void) => Effect.Effect<void, Protocol.Problems.NotFoundProblem, Scope.Scope>;
-    /**
-     * Hands `store` every later event of a notebook's stream, one after the other, for a
-     * record that outlives the host.
-     *
-     * It follows the notebook once the effect returns. When the scope closes, it stores the
-     * events that were written by then, and the scope waits for it. Stop the runtime first
-     * when the end of its last run belongs in the record, which a finalizer added after
-     * this call does.
-     *
-     * The fiber it answers fails when `store` does, and nothing is stored from then on.
-     */
-    readonly journal: <E, R>(notebookId: string, store: (written: Records.Written) => Effect.Effect<void, E, R>) => Effect.Effect<Fiber.Fiber<void, E>, Protocol.Problems.NotFoundProblem, Scope.Scope | R>;
     /**
      * Answers the service under `key` of a project whose record lists `operation`.
      *

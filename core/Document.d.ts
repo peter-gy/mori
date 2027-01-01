@@ -107,12 +107,6 @@ export declare const cellInput: (cell: Cell) => Protocol.CellInput;
  */
 export declare function apply(state: State, changes: ReadonlyArray<Protocol.Change>): Applied | Stale | Invalid;
 /**
- * Whether `changes` replace the code of cells and nothing else.
- *
- * A change to a cell that `state` lacks counts as one, and {@link apply} finds it stale.
- */
-export declare const onlyCode: (state: State, changes: ReadonlyArray<Protocol.Change>) => boolean;
-/**
  * Replaces the whole content, as when the store changed or a save rewrote code.
  *
  * Cells keep their versions when their content is unchanged. With `saved`, the new

@@ -100,11 +100,6 @@ export declare const listen: (listener: NodeHttp.RequestListener<typeof NodeHttp
 } | undefined) => Effect.Effect<{
     port: number;
     origin: string;
-    /**
-     * Ends every open connection. Clients can connect again on Node.js, while Bun also
-     * stops listening.
-     */
-    disconnect: Effect.Effect<void, never, never>;
 }, ListenError, import("effect/Scope").Scope>;
 /**
  * Serves a host's API on a port of this machine until the scope closes.
@@ -127,10 +122,5 @@ export declare const serve: (args_0: Options & {
     url: string;
     port: number;
     origin: string;
-    /**
-     * Ends every open connection. Clients can connect again on Node.js, while Bun also
-     * stops listening.
-     */
-    disconnect: Effect.Effect<void, never, never>;
 }, ListenError, import("effect/Scope").Scope>;
 export {};
