@@ -24,7 +24,7 @@
  * @covers packages/@mori-core/src/Notebook.ts#make.handle.stop f50613969dc1b12e
  * @covers packages/@mori-core/src/Notebook.ts#make.faulted 90040e085be920d5
  * @covers packages/@mori-core/src/internal/engine.ts#make.call 4b0d44cdebd6db70
- * @covers packages/@mori-core/src/internal/engine.ts#make.prepare 03192ed76d5d7c17
+ * @covers packages/@mori-core/src/internal/engine.ts#make.prepare 15703aba41b2e7fe
  * @covers packages/@mori-core/src/internal/lifecycle.ts 1e6039aa5f01c798
  * @bounds two starts, one restart, one stop, one removal, three preparations
  * @omits decisions, which end a preparation as a stop does, runs, which `RunDispatch` checks, and a closing host, which answers its starts with an interruption

@@ -101,7 +101,7 @@ export interface Engine {
    * Prepares a runtime. A request for decisions passes through as it is. An interruption
    * that the backend's `prepare` raises itself is a {@link Fault}. Interrupting the
    * calling fiber, which has to be interruptible, stays an interruption, and so does one
-   * that comes while the engine's scope closes.
+   * that comes while the engine's scope, or one that holds it, closes.
    */
   readonly prepare: (
     decisions: Readonly<Record<string, string>> | undefined,
@@ -170,6 +170,10 @@ const describe = (cause: Cause.Cause<unknown>): string => {
 
   return failure instanceof Error ? failure.message : String(failure);
 };
+
+/** Whether a scope, or one that holds it, has begun to close. */
+const closing = (scope: Scope.Scope | undefined): boolean =>
+  scope !== undefined && (scope.state._tag === "Closed" || closing(scope.parent));
 
 /** Logs what a backend call died of, or the failure its notebook did not expect. */
 const logFailure = (operation: string, cause: Cause.Cause<unknown>) =>
@@ -360,11 +364,10 @@ export const make = (
               // Cancelling a preparation interrupts its fiber. Effect skips the handlers of
               // an interrupted fiber where it is interruptible, as it is here, so only an
               // interruption from inside `prepare` reaches this one. A scope that closes
-              // also causes one there, when it ends work of the backend that `prepare`
-              // waits for before it ends the preparation.
+              // also causes one there, when it ends work that `prepare` waits for before it
+              // ends the preparation.
               Effect.catchCauseIf(
-                (cause) =>
-                  Cause.hasInterruptsOnly(cause) && scope.state._tag !== "Closed",
+                (cause) => Cause.hasInterruptsOnly(cause) && !closing(scope),
                 () =>
                   Effect.fail(
                     new Backend.BackendError({
