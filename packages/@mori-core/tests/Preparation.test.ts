@@ -720,6 +720,14 @@ group("a runtime's preparation", () => {
           yield* work.pipe(Effect.forkIn(scope), Effect.flatMap(Fiber.join));
         }),
     ],
+    [
+      "that waits for work in the scope of the host",
+      (work: Effect.Effect<never>, _own: Scope.Scope, outer: Scope.Scope) =>
+        Effect.gen(function* () {
+          yield* Scope.addFinalizer(outer, Effect.sleep(50));
+          yield* work.pipe(Effect.forkIn(outer), Effect.flatMap(Fiber.join));
+        }),
+    ],
   ] as const)(
     "publishes nothing when the host closes during a preparation %s",
     ([, wait]) =>
@@ -731,7 +739,7 @@ group("a runtime's preparation", () => {
           Effect.never,
         );
         const { host, handle } = yield* world({
-          wrap: (backend, own) => holding([], () => wait(working, own))(backend),
+          wrap: (backend, own) => holding([], () => wait(working, own, scope))(backend),
         }).pipe(Scope.provide(scope));
         const starting = yield* host.start(call).pipe(Effect.forkChild);
 
