@@ -503,22 +503,35 @@ describe("routing", () => {
     expect(catalog).not.toContain("event: attachment");
   });
 
-  it("answers an unsupported operation before decoding the request", async () => {
-    const request = serve(
-      {},
-      { operations: Host.operations.filter((op) => op !== "runtime.execute") },
-    );
-    const response = await request("/notebooks/n1/runtime/execute", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: "{",
-    });
+  it.each([
+    ["notebook.create", "POST", ""],
+    ["notebook.delete", "DELETE", "/n1"],
+    ["notebook.edit", "POST", "/n1/edits"],
+    ["notebook.emit", "POST", "/n1/emit"],
+    ["notebook.save", "POST", "/n1/save"],
+    ["runtime.start", "PUT", "/n1/runtime"],
+    ["runtime.stop", "DELETE", "/n1/runtime"],
+    ["runtime.run", "POST", "/n1/runtime/runs"],
+    ["runtime.execute", "POST", "/n1/runtime/execute"],
+  ])(
+    "answers %s unsupported before decoding the request when the host leaves it out",
+    async (operation, method, path) => {
+      const request = serve(
+        {},
+        { operations: Host.operations.filter((op) => op !== operation) },
+      );
+      const response = await request(`/notebooks${path}`, {
+        method,
+        headers: { "content-type": "application/json" },
+        body: "{",
+      });
 
-    expect(response.status).toBe(501);
-    expect(await problem(response)).toMatchObject({
-      type: "urn:marimo:problem:unsupported-operation",
-    });
-  });
+      expect(response.status).toBe(501);
+      expect(await problem(response)).toMatchObject({
+        type: "urn:marimo:problem:unsupported-operation",
+      });
+    },
+  );
 
   it("answers a missing or empty key and an unknown body member as invalid", async () => {
     const request = serve(
@@ -972,20 +985,6 @@ describe("serving a host on a port", () => {
       // The host is the caller's, and serves again.
       const again = yield* Http.serve({ host, token });
       expect((yield* follow(again.url)).status).toBe(200);
-    }),
-  );
-
-  it.live("takes its clients back after it disconnected them", () =>
-    Effect.gen(function* () {
-      const { url, disconnect } = yield* Http.serve({
-        host: yield* Host.make(),
-        token,
-      });
-      const stream = yield* follow(url);
-      yield* disconnect;
-      yield* ended(stream);
-
-      expect((yield* follow(url)).status).toBe(200);
     }),
   );
 

@@ -102,30 +102,6 @@ output and its spans nowhere. Pass that program's context, from
 `yield* Effect.context<never>()`, as `context` for the host to log and trace where the
 program does.
 
-## Evaluate a chain of cells
-
-An application whose documents always have the same cells in the same order needs no
-backend of its own. `Steps` evaluates each cell with a function, and runs the cells from
-the first to the last one a run names.
-
-```ts
-import * as Steps from "@mori/core/Steps";
-
-const { backend } = Steps.make(openSandbox)
-  .step("query", {
-    binds: "rows",
-    run: ({ resource, cells }) => resource.query(cells.query.code),
-  })
-  .step("chart", {
-    run: ({ resource, cells, values }) => resource.draw(cells.chart.code, values.rows),
-    media: (data) => ({ mimetype: "image/svg+xml", data }),
-  });
-```
-
-Register such a notebook with `structure: "fixed"`, so that clients can replace the code
-of its cells and change nothing else about them. The [guide of the
-package](../../docs/package.md#evaluate-a-chain-of-cells) explains what a step receives.
-
 ## Write an engine
 
 An engine teaches mori a language, and its package declares it once as an `Engine`
@@ -178,6 +154,14 @@ the values a ready runtime held, as an engine does when it terminates a worker t
 ignored an interrupt, reports `Reset` with the reason. The notebook ends that runtime
 `failed`, so no result it produced reads current, and calls `start` for a replacement
 without a `stop`.
+
+`runCells` has to return before the notebook sends the next command, so hand longer work
+to a `Runner` from `@mori/core/Runner`. It works on the run in the background, lets a
+cancellation or an interrupt end it, and reports `RunDone` however the work ended. Removing
+a notebook releases what `prepare` acquired without waiting for the run at work, so add
+`runner.halt` as a finalizer in `prepare` after you acquire something that runs use. [Write
+a backend](../../docs/package.md#write-a-backend) shows a backend that fails cells and
+records what each result read.
 
 Some commands are optional, and a notebook lists the operation that needs one only when
 its backend has it: `runtime.execute` with `execute`, `mori.value.read` with
@@ -245,10 +229,12 @@ The stream of a removed notebook sends `notebook.removed` and ends. A reader tha
 1,000 events behind, or `backlog`, keeps its stream. It is sent what it missed as a client
 that reconnects is, each record once, or `reset` and a snapshot, and then `ready` again.
 
-Code in the host's process follows a notebook with `host.follow(notebookId, deliver)`,
-which calls `deliver` with each event as it is written. `host.journal(notebookId, store)`
-runs the `store` effect for one event after the other, and a scope that closes waits until
-every event written by then is stored.
+Code in the host's process follows a notebook with `host.follow(notebookId, deliver)`. It
+calls `deliver` with every later event, in order and inside the write, until the scope
+closes. `deliver` has to return at once, so an application that stores events puts them
+into a queue of its own. One that throws is detached, and the host logs why. [Keep a
+durable record](../../docs/package.md#keep-a-durable-record) shows such a queue and how to
+empty it at shutdown.
 
 A project whose root holds an `AGENTS.md` publishes its text as a guide on the catalog
 stream and follows the file. When the file cannot be read, the last guide stays and the

@@ -348,7 +348,6 @@ describe("an application that installs the package", () => {
       "./core/Protocol",
       "./core/Records",
       "./core/Runner",
-      "./core/Steps",
       "./protocol/Schemas",
     ]);
     expect(manifest).toMatchObject({
