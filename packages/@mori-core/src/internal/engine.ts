@@ -101,7 +101,7 @@ export interface Engine {
    * Prepares a runtime. A request for decisions passes through as it is. An interruption
    * that the backend's `prepare` raises itself is a {@link Fault}. Interrupting the
    * calling fiber, which has to be interruptible, stays an interruption, and so does one
-   * that comes while the engine's scope, or one that holds it, closes.
+   * that comes while the engine's scope, or one it was forked from, closes.
    */
   readonly prepare: (
     decisions: Readonly<Record<string, string>> | undefined,
@@ -171,7 +171,12 @@ const describe = (cause: Cause.Cause<unknown>): string => {
   return failure instanceof Error ? failure.message : String(failure);
 };
 
-/** Whether a scope, or one that holds it, has begun to close. */
+/**
+ * Whether a scope, or one it was forked from, has begun to close.
+ *
+ * A layer is built in a scope without a parent, so the scope that a layer was provided in
+ * is not seen.
+ */
 const closing = (scope: Scope.Scope | undefined): boolean =>
   scope !== undefined && (scope.state._tag === "Closed" || closing(scope.parent));
 
