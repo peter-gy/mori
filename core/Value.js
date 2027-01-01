@@ -1,0 +1,41 @@
+/** Bounded value captures returned by notebook backends.
+ * @module
+ */
+import { Result } from "effect";
+import { mediaTypes } from "../protocol/extensions/values.js";
+import * as Transfer from "./Transfer.js";
+export { mediaTypes };
+/** Maximum bytes per JSON capture. */
+export const jsonLimit = 16 * 1024 * 1024;
+/** Maximum bytes per Arrow IPC stream. */
+export const arrowLimit = 256 * 1024 * 1024;
+/** Serializes a sample under the transfer contract, with a bound on the writer. */
+export function json(value, limit = jsonLimit) {
+    const encoded = Transfer.encode(value, limit);
+    if (Result.isFailure(encoded)) {
+        throw new Error(encoded.failure);
+    }
+    return {
+        encoding: "json",
+        chunks: [new TextEncoder().encode(encoded.success)],
+        mode: "sample",
+        capturedAt: new Date().toISOString(),
+    };
+}
+/** Whether a media range accepts this encoding, honoring the most specific match. */
+export function accepts(header, encoding) {
+    const type = mediaTypes[encoding];
+    let specificity = -1;
+    let quality = 0;
+    for (const entry of (header ?? "*/*").toLowerCase().split(",")) {
+        const [range, ...parameters] = entry.trim().split(/\s*;\s*/);
+        const rank = range === type ? 2 : range === "application/*" ? 1 : range === "*/*" ? 0 : -1;
+        if (rank < 0 || rank < specificity) {
+            continue;
+        }
+        const q = Number(parameters.find((parameter) => parameter.startsWith("q="))?.slice(2) ?? 1);
+        quality = Math.max(rank === specificity ? quality : 0, q >= 0 && q <= 1 ? q : 0);
+        specificity = rank;
+    }
+    return quality > 0;
+}

@@ -1,0 +1,36 @@
+{
+  "name": "mori",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Serve and follow reactive documents over the marimo host protocol",
+  "license": "Apache-2.0",
+  "repository": "github:peter-gy/mori",
+  "type": "module",
+  "sideEffects": false,
+  "engines": {
+    "node": "^24.16.0 || >=26.0.0"
+  },
+  "exports": {
+    "./clients/Client": "./clients/Client.js",
+    "./clients/Edit": "./clients/Edit.js",
+    "./clients/Freshness": "./clients/Freshness.js",
+    "./clients/Session": "./clients/Session.js",
+    "./core/Backend": "./core/Backend.js",
+    "./core/Document": "./core/Document.js",
+    "./core/Host": "./core/Host.js",
+    "./core/Http": "./core/Http.js",
+    "./core/Ids": "./core/Ids.js",
+    "./core/Notebook": "./core/Notebook.js",
+    "./core/Protocol": "./core/Protocol.js",
+    "./core/Records": "./core/Records.js",
+    "./core/Runner": "./core/Runner.js",
+    "./protocol/Schemas": "./protocol/Schemas.js"
+  },
+  "peerDependencies": {
+    "effect": "^4.2.1"
+  },
+  "marimo": {
+    "repository": "https://github.com/marimo-team/marimo.git",
+    "revision": "0daeb3a54395f6cc4841ddf96460097daf1cbf15"
+  }
+}

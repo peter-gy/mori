@@ -1,0 +1,12 @@
+import { Schema } from "effect";
+export declare const ProjectId: Schema.brand<Schema.String, "ProjectId">;
+export declare const NotebookId: Schema.brand<Schema.String, "NotebookId">;
+export declare const RuntimeId: Schema.brand<Schema.String, "RuntimeId">;
+export declare const AttachmentId: Schema.brand<Schema.String, "AttachmentId">;
+export declare const RunId: Schema.brand<Schema.String, "RunId">;
+export declare const ExecutionId: Schema.brand<Schema.String, "ExecutionId">;
+export declare const ItemId: Schema.brand<Schema.String, "ItemId">;
+export declare const CellId: Schema.brand<Schema.String, "CellId">;
+export declare const CodeFingerprint: Schema.brand<Schema.String, "CodeFingerprint">;
+export declare const Etag: Schema.brand<Schema.String, "Etag">;
+export declare const Timestamp: Schema.brand<Schema.String, "Timestamp">;
