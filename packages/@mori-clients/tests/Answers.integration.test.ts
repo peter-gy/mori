@@ -105,7 +105,6 @@ const restarting = Effect.gen(function* () {
 
   return {
     url: first.url,
-    disconnect: first.disconnect,
     restart: (code: string) => Effect.andThen(first.close, start(code, first.port)),
   };
 });
@@ -124,24 +123,43 @@ it.live("shows an edit that a host accepted after it started again", () =>
   }),
 );
 
+/** A `fetch` over a line that can be cut, which ends its streams and its requests. */
+const network = () => {
+  let line = new AbortController();
+  const send: typeof globalThis.fetch = (input, init) => {
+    const signals = [line.signal, ...(init?.signal ? [init.signal] : [])];
+    return fetch(input, { ...init, signal: AbortSignal.any(signals) });
+  };
+  return {
+    fetch: send,
+    cut: () => line.abort(new TypeError("Network away")),
+    restore: () => {
+      line = new AbortController();
+    },
+  };
+};
+
 it.live("shows an edit that outlived the host that accepted it", () =>
   Effect.gen(function* () {
-    const { url, disconnect, restart } = yield* restarting;
+    const { url, restart } = yield* restarting;
     const context = yield* Effect.context<Scope.Scope>();
+    const line = network();
     const session = yield* Session.follow(
       Session.connect({
         url,
         token,
         fetch: async (input, init) => {
-          const last = (await new Response(init?.body).text()).includes("let x = 3");
-          if (last) {
-            await Effect.runPromise(disconnect);
+          const body = await new Response(init?.body).text();
+          if (!body.includes("let x = 3")) {
+            return line.fetch(input, init);
           }
-          const response = await fetch(input, init);
-          if (last) {
-            await Effect.runPromiseWith(context)(restart("let x = 3"));
-          }
-          return response;
+          // The session learns of this edit from its answer and the next host alone.
+          line.cut();
+          const answer = await fetch(input, init);
+          const answered = new Response(await answer.text(), answer);
+          await Effect.runPromiseWith(context)(restart("let x = 3"));
+          line.restore();
+          return answered;
         },
       }).notebook(notebookId),
     );

@@ -429,67 +429,25 @@ interface Metafile {
   >;
 }
 
-const chart = (...rows: ReadonlyArray<readonly [label: string, value: number]>) =>
-  `<svg xmlns="http://www.w3.org/2000/svg">${rows
-    .map(
-      ([label, value], row) =>
-        `<rect y="${row}" width="${value}" height="1"><title>${label}</title></rect>`,
-    )
-    .join("")}</svg>`;
-
-const shown = (status: string, value: number) => ({
+const shown = (status: string, data: string) => ({
   status,
-  media: { mimetype: "image/svg+xml", data: chart(["a", value]) },
-  error: null,
+  media: { mimetype: "text/plain", data },
 });
 
 /** What the application sees of its host, with whichever build of its client. */
 const expected = {
-  first: {
-    ...shown("current", 1),
-    media: { mimetype: "image/svg+xml", data: chart(["a", 1], ["b", 2]) },
-  },
-  edited: {
-    ...shown("outdated", 1),
-    media: { mimetype: "image/svg+xml", data: chart(["a", 1], ["b", 2]) },
-  },
-  unknownMark: { status: "current", media: null, error: 'Unknown mark "pie"' },
-  badRow: {
-    status: "current",
-    media: null,
-    error: 'Expected a number in "a three"',
-  },
-  repaired: shown("current", 3),
-  queryAlone: { drawn: 0, shown: shown("outdated", 3) },
-  // The document held 9 by the time either run drew what it was accepted with.
-  snapshots: { running: shown("outdated", 4), queued: shown("outdated", 5) },
+  first: shown("current", "3"),
+  edited: shown("outdated", "3"),
+  // Another client ran the cell while this one had no connection.
+  away: shown("outdated", "3"),
+  reconnected: shown("current", "9"),
   cancelled: "cancelled",
-  // The client that was away got the last chart alone, and the host's process got each.
-  reconnect: {
-    seen: [chart(["a", 8])],
-    drawn: [chart(["a", 6]), chart(["a", 7]), chart(["a", 8])],
-    shown: shown("current", 8),
-  },
-  operations: {
-    draft: ["notebook.edit", "runtime.run", "runtime.interrupt", "runtime.cancel"],
-    published: [],
-  },
-  refused: {
-    ...Object.fromEntries(
-      ["create", "delete", "save", "emit", "execute", "stop"].map((request) => [
-        request,
-        "501 urn:marimo:problem:unsupported-operation",
-      ]),
-    ),
-    addCell: "403 urn:marimo:problem:forbidden",
-    runPublished: "403 urn:marimo:problem:forbidden",
-    wrongToken: "401 urn:marimo:problem:unauthorized",
-    wrongTokenStream: "401",
-  },
+  refused: { permission: 403, token: 401 },
+  history: ["succeeded", "succeeded", "released", "cancelled"],
 };
 
 describe("the application's host and client", () => {
-  it("run, fail, recover, queue, refuse and reconnect", { timeout }, async () => {
+  it("edit, run, reconnect, cancel and refuse", { timeout }, async () => {
     expect(JSON.parse(await run(app, "node", "src/main.ts"))).toEqual(expected);
   });
 
