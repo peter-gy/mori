@@ -24,8 +24,8 @@ import {
   Exit,
   Option,
   Predicate,
+  Scope,
 } from "effect";
-import type * as Scope from "effect/Scope";
 import * as Backend from "../Backend.ts";
 import type * as Document from "../Document.ts";
 import type * as Protocol from "../Protocol.ts";
@@ -100,7 +100,8 @@ export interface Engine {
   /**
    * Prepares a runtime. A request for decisions passes through as it is. An interruption
    * that the backend's `prepare` raises itself is a {@link Fault}. Interrupting the
-   * calling fiber, which has to be interruptible, stays an interruption.
+   * calling fiber, which has to be interruptible, stays an interruption, and so does one
+   * that comes while the engine's scope closes.
    */
   readonly prepare: (
     decisions: Readonly<Record<string, string>> | undefined,
@@ -207,6 +208,7 @@ export const make = (
   context: Backend.Context,
 ): Effect.Effect<Engine, Backend.BackendError, Scope.Scope> =>
   Effect.gen(function* () {
+    const scope = yield* Scope.Scope;
     const notebook = { notebook_id: context.notebookId };
     const backend = yield* watched(
       "make",
@@ -357,13 +359,18 @@ export const make = (
               Effect.map((value): Prepared => ({ value })),
               // Cancelling a preparation interrupts its fiber. Effect skips the handlers of
               // an interrupted fiber where it is interruptible, as it is here, so only an
-              // interruption that the backend raised itself reaches this one.
-              Effect.catchCauseIf(Cause.hasInterruptsOnly, () =>
-                Effect.fail(
-                  new Backend.BackendError({
-                    message: "The preparation was interrupted",
-                  }),
-                ),
+              // interruption from inside `prepare` reaches this one. A scope that closes
+              // also causes one there, when it ends work of the backend that `prepare`
+              // waits for before it ends the preparation.
+              Effect.catchCauseIf(
+                (cause) =>
+                  Cause.hasInterruptsOnly(cause) && scope.state._tag !== "Closed",
+                () =>
+                  Effect.fail(
+                    new Backend.BackendError({
+                      message: "The preparation was interrupted",
+                    }),
+                  ),
               ),
             ),
           (error): error is Protocol.Problems.DecisionRequiredProblem =>
