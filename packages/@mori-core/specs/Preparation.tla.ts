@@ -12,6 +12,9 @@
  * name. What it acquired is held until its scope has closed, which a fiber of the
  * notebook's does after the step that gave it up.
  *
+ * A `prepare` that fails or interrupts itself answers with a fault, and the runtime it was
+ * for ends `failed`.
+ *
  * @covers packages/@mori-core/src/Notebook.ts#make.release 0cd32f69828f418a
  * @covers packages/@mori-core/src/Notebook.ts#make.preparing 760097e685a169bc
  * @covers packages/@mori-core/src/Notebook.ts#make.launch bfede0dbe9d99b1b
@@ -19,9 +22,12 @@
  * @covers packages/@mori-core/src/Notebook.ts#make.giveUp ae6b00cc8f970f3a
  * @covers packages/@mori-core/src/Notebook.ts#make.handle.start 3e03ff6c0039a4a2
  * @covers packages/@mori-core/src/Notebook.ts#make.handle.stop f50613969dc1b12e
+ * @covers packages/@mori-core/src/Notebook.ts#make.faulted 90040e085be920d5
+ * @covers packages/@mori-core/src/internal/engine.ts#make.call 4b0d44cdebd6db70
+ * @covers packages/@mori-core/src/internal/engine.ts#make.prepare 6edba66e0987ef2d
  * @covers packages/@mori-core/src/internal/lifecycle.ts 1e6039aa5f01c798
  * @bounds two starts, one restart, one stop, one removal, three preparations
- * @omits decisions and failed preparations, which end one as a stop does, and runs, which `RunDispatch` checks
+ * @omits decisions, which end a preparation as a stop does, and runs, which `RunDispatch` checks
  * @mutation overlapsRelease onePreparationHoldsResources a preparation begins while an earlier one still releases
  * @mutation leaksResources everythingHeldHasAnOwner a runtime that ended does not release its preparation
  * @mutation keepsAbandoned someStartWaitsForThePreparation the last start to go away leaves the preparation
@@ -29,6 +35,7 @@
  * @mutation startsUnprepared onlyPreparedRuntimesStart a start does not wait for its preparation
  * @mutation prepareHoldsControl stopIsAnswered a preparation runs under control, so a stop waits for it
  * @mutation releaseWaits removalReleasesEverything closing a preparation waits for `prepare` where it should stop it
+ * @mutation dropsInterruption faultedPreparationEnds an interruption that `prepare` raises itself ends its fiber without an answer
  * @module
  */
 import * as Lifecycle from "../src/internal/lifecycle.ts";
@@ -41,12 +48,13 @@ const variant = "none" as
   | "startsWithdrawn"
   | "startsUnprepared"
   | "prepareHoldsControl"
-  | "releaseWaits";
+  | "releaseWaits"
+  | "dropsInterruption";
 
 type Client = "a" | "b";
 type Id = "p1" | "p2" | "p3";
 /** Where the fiber of a preparation is, from the step that began it. */
-type Stage = "none" | "waiting" | "acquired" | "prepared";
+type Stage = "none" | "waiting" | "acquired" | "prepared" | "faulted";
 
 const ids: ReadonlyArray<Id> = ["p1", "p2", "p3"];
 
@@ -87,7 +95,7 @@ const asked = new Set<Client>();
 const waiting = new Set<Client>();
 
 // The one command that holds control across its backend call.
-let control: "free" | "stop" = "free";
+let control: "free" | "start" | "stop" = "free";
 let restarted = false;
 let stopAsked = false;
 let stopAnswered = false;
@@ -97,6 +105,8 @@ let stopAnswered = false;
 const started = new Set<Id>();
 const withdrawn = new Set<Id>();
 let startedEarly = false;
+// The preparations whose `prepare` ended in a fault.
+const broken = new Set<Id>();
 
 // release(): closes a preparation's scope in a fiber of its own.
 const release = (id: Id) => {
@@ -182,26 +192,71 @@ export const finishPrepare = (id: Id) => {
   }
 };
 
-// adopt(): under control, the first start publishes the runtime and starts it, and the
-// ones that shared the preparation answer with it.
+// The backend's `prepare` fails or interrupts itself. engine.prepare answers with a fault,
+// which `preparing` hands on as it does a value.
+export const faultPrepare = (id: Id) => {
+  if (stages.get(id) !== "acquired") {
+    return;
+  }
+  broken.add(id);
+  stages.set(id, variant === "dropsInterruption" ? "none" : "faulted");
+};
+
+/**
+ * adopt(): under control, the first start publishes the runtime and starts it, and the
+ * ones that shared the preparation answer with it. It keeps control until a fault has
+ * ended the runtime.
+ *
+ * @fair
+ */
 export const adopt = () => {
-  if (
-    control !== "free" ||
-    state._tag !== "Preparing" ||
-    (stages.get(state.preparation) !== "prepared" && variant !== "startsUnprepared")
-  ) {
+  if (control !== "free" || state._tag !== "Preparing") {
     return;
   }
   const id = state.preparation;
+  if (stages.get(id) === "faulted") {
+    advance(Lifecycle.adopt(state, reserved(id), undefined, null));
+    waiting.clear();
+    control = "start";
+    return;
+  }
+  if (stages.get(id) !== "prepared" && variant !== "startsUnprepared") {
+    return;
+  }
   startedEarly = startedEarly || stages.get(id) !== "prepared";
   advance(Lifecycle.adopt(state, reserved(id), undefined, null));
   waiting.clear();
   started.add(id);
 };
 
-// The backend's Running report.
+/**
+ * faulted(): under the lock, ends the runtime a fault was for, unless it is gone. A
+ * start's fiber calls it with control, and a replacement's without.
+ *
+ * @fair
+ */
+export const endFaulted = () => {
+  const live = Lifecycle.live(state);
+  const faulted = live !== null && stages.get(live.resources) === "faulted";
+  if (control !== "start" && !faulted) {
+    return;
+  }
+  if (control === "start") {
+    control = "free";
+  }
+  if (live !== null && faulted) {
+    // @ts-expect-error SAFETY: only the protocol's schemas make a timestamp.
+    advance(Lifecycle.end(live, { kind: "failed" }, "t3"));
+  }
+};
+
+// The backend's Running report, which only a runtime it was sent a `start` for gets.
 export const becomeReady = () => {
-  if (state._tag !== "Starting" || state.owed) {
+  if (
+    state._tag !== "Starting" ||
+    state.owed ||
+    stages.get(state.resources) === "faulted"
+  ) {
     return;
   }
   advance(Lifecycle.ready(state, null, []));
@@ -359,6 +414,25 @@ export const withdrawnRuntimeNeverStarts = () =>
 
 /** The backend is sent the start of a runtime only once it prepared it. */
 export const onlyPreparedRuntimesStart = () => !startedEarly;
+
+const nothingBroken = () => {
+  const live = Lifecycle.live(state);
+  const preparation = Lifecycle.preparation(state);
+
+  return ids.every(
+    (id) =>
+      !broken.has(id) ||
+      (preparation !== id && (live === null || live.resources !== id)),
+  );
+};
+
+/**
+ * A preparation whose `prepare` failed or interrupted itself ends, and with it the runtime
+ * it was for, so no start waits for it and no replacement stays `starting`.
+ *
+ * @leadsTo nothingBroken
+ */
+export const faultedPreparationEnds = () => broken.size > 0;
 
 const answered = () => stopAnswered;
 

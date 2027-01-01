@@ -97,7 +97,11 @@ export interface Engine {
         accept?: string,
       ) => Effect.Effect<ReadResult | null, Fault>)
     | undefined;
-  /** Prepares a runtime. A request for decisions passes through as it is. */
+  /**
+   * Prepares a runtime. A request for decisions passes through as it is. An interruption
+   * that the backend's `prepare` raises itself is a {@link Fault}. Interrupting the
+   * calling fiber, which has to be interruptible, stays an interruption.
+   */
   readonly prepare: (
     decisions: Readonly<Record<string, string>> | undefined,
   ) => Effect.Effect<
@@ -349,7 +353,19 @@ export const make = (
           "prepare",
           {},
           () =>
-            Effect.map(backend.prepare(decisions), (value): Prepared => ({ value })),
+            backend.prepare(decisions).pipe(
+              Effect.map((value): Prepared => ({ value })),
+              // Cancelling a preparation interrupts its fiber. Effect skips the handlers of
+              // an interrupted fiber where it is interruptible, as it is here, so only an
+              // interruption that the backend raised itself reaches this one.
+              Effect.catchCauseIf(Cause.hasInterruptsOnly, () =>
+                Effect.fail(
+                  new Backend.BackendError({
+                    message: "The preparation was interrupted",
+                  }),
+                ),
+              ),
+            ),
           (error): error is Protocol.Problems.DecisionRequiredProblem =>
             Predicate.isTagged(error, "DecisionRequiredProblem"),
         ),
