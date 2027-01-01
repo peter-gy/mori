@@ -15,8 +15,7 @@
 import type * as Results from "../../protocol/extensions/results.js";
 import type * as Relations from "../../protocol/extensions/relations.js";
 import type { ReadResult } from "../Value.js";
-import { Cause, Context as Services, Effect } from "effect";
-import type * as Scope from "effect/Scope";
+import { Cause, Context as Services, Effect, Scope } from "effect";
 import * as Backend from "../Backend.js";
 import type * as Document from "../Document.js";
 import type * as Protocol from "../Protocol.js";
@@ -50,7 +49,12 @@ export interface Engine {
     readonly use: <I, S, A, E>(key: Services.Key<I, S>, f: (service: S) => Effect.Effect<A, E>) => Effect.Effect<A, E | Fault> | undefined;
     readonly commitBinding?: ((id: string, value: Protocol.Json, requestId: string | null) => Effect.Effect<void, Fault | Protocol.Problems.InvalidRequestProblem | Protocol.Problems.NotFoundProblem>) | undefined;
     readonly readValue?: ((name: string, revision: Protocol.Revision, accept?: string) => Effect.Effect<ReadResult | null, Fault>) | undefined;
-    /** Prepares a runtime. A request for decisions passes through as it is. */
+    /**
+     * Prepares a runtime. A request for decisions passes through as it is. An interruption
+     * that the backend's `prepare` raises itself is a {@link Fault}. Interrupting the
+     * calling fiber, which has to be interruptible, stays an interruption, and so does one
+     * that comes while the engine's scope, or one it was forked from, closes.
+     */
     readonly prepare: (decisions: Readonly<Record<string, string>> | undefined) => Effect.Effect<Prepared, Fault | Protocol.Problems.DecisionRequiredProblem, Scope.Scope>;
     readonly start: (runtimeId: Protocol.RuntimeId, prepared: Prepared) => Effect.Effect<void, Fault>;
     readonly stop: (runtimeId: Protocol.RuntimeId) => Effect.Effect<void, Fault>;

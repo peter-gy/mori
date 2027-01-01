@@ -1,4 +1,4 @@
-import { Cause, Context as Services, Data, Deferred, Effect, Exit, Option, Predicate, } from "effect";
+import { Cause, Context as Services, Data, Deferred, Effect, Exit, Option, Predicate, Scope, } from "effect";
 import * as Backend from "../Backend.js";
 import * as Trace from "../Trace.js";
 /** How long a backend call may take before the log names it. */
@@ -13,6 +13,13 @@ const describe = (cause) => {
     const failure = Cause.squash(cause);
     return failure instanceof Error ? failure.message : String(failure);
 };
+/**
+ * Whether a scope, or one it was forked from, has begun to close.
+ *
+ * A layer is built in a scope without a parent, so the scope that a layer was provided in
+ * is not seen.
+ */
+const closing = (scope) => scope !== undefined && (scope.state._tag === "Closed" || closing(scope.parent));
 /** Logs what a backend call died of, or the failure its notebook did not expect. */
 const logFailure = (operation, cause) => (Cause.hasDies(cause) ? Effect.logError : Effect.logWarning)("mori.backend.call_failed", cause).pipe(Effect.annotateLogs({ operation }));
 /**
@@ -27,6 +34,7 @@ const watched = (operation, ids, effect) => Effect.acquireUseRelease(Effect.logW
  * as one that fails does.
  */
 export const make = (make, context) => Effect.gen(function* () {
+    const scope = yield* Scope.Scope;
     const notebook = { notebook_id: context.notebookId };
     const backend = yield* watched("make", notebook, Effect.suspend(() => make(context)).pipe(Effect.catchCause((cause) => Cause.hasInterruptsOnly(cause)
         ? Effect.failCause(cause)
@@ -89,7 +97,15 @@ export const make = (make, context) => Effect.gen(function* () {
                 Predicate.isTagged(error, "NotFoundProblem"))),
         readValue: readValue &&
             ((name, revision, accept) => call("readValue", { execution_id: revision.execution_id }, () => readValue(name, revision, accept))),
-        prepare: (decisions) => call("prepare", {}, () => Effect.map(backend.prepare(decisions), (value) => ({ value })), (error) => Predicate.isTagged(error, "DecisionRequiredProblem")),
+        prepare: (decisions) => call("prepare", {}, () => backend.prepare(decisions).pipe(Effect.map((value) => ({ value })), 
+        // Cancelling a preparation interrupts its fiber. Effect skips the handlers of
+        // an interrupted fiber where it is interruptible, as it is here, so only an
+        // interruption from inside `prepare` reaches this one. A scope that closes
+        // also causes one there, when it ends work that `prepare` waits for before it
+        // ends the preparation.
+        Effect.catchCauseIf((cause) => Cause.hasInterruptsOnly(cause) && !closing(scope), () => Effect.fail(new Backend.BackendError({
+            message: "The preparation was interrupted",
+        })))), (error) => Predicate.isTagged(error, "DecisionRequiredProblem")),
         start: (runtimeId, prepared) => call("start", { runtime_id: runtimeId }, () => backend.start(runtimeId, prepared.value)),
         stop: (runtimeId) => call("stop", { runtime_id: runtimeId }, () => backend.stop(runtimeId)),
         runCells: (run) => call("runCells", { run_id: run.runId }, () => backend.runCells(run)),
