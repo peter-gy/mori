@@ -49,19 +49,35 @@ it.live("says why a document cannot be followed", () =>
   }),
 );
 
-it.live("shows an edit once it is applied, also when others edit at once", () =>
+it.live("shows an edit that another client's edit overtakes before its answer", () =>
   Effect.gen(function* () {
     const { url } = yield* served;
-    const session = yield* Session.follow(connect(url));
     const other = yield* Session.follow(connect(url));
-    const [edited] = yield* Effect.all(
-      [
-        Edit.apply(session, [replace("a", "let x = 2")]),
-        Edit.apply(other, [replace("b", "show x")]),
-      ],
-      { concurrency: "unbounded" },
+    let overtake = Effect.void;
+    const session = yield* Session.follow(
+      Session.connect({
+        url,
+        token,
+        fetch: async (input, init) => {
+          const answer = await fetch(input, init);
+          if ((await new Response(init?.body).text()).includes("let x = 2")) {
+            await Effect.runPromise(overtake);
+          }
+          return answer;
+        },
+      }).notebook(notebookId),
     );
+    overtake = Effect.gen(function* () {
+      yield* Session.waitFor(
+        other,
+        ({ cells }) => cells.get("a")?.code === "let x = 2",
+      );
+      yield* Edit.apply(other, [replace("b", "show x")]);
+      yield* Session.waitFor(session, ({ cells }) => cells.get("b")?.code === "show x");
+    }).pipe(Effect.orDie);
+    const edited = yield* Edit.apply(session, [replace("a", "let x = 2")]);
 
+    expect(session.state.document?.etag).not.toBe(edited.document.etag);
     expect(session.state.cells.get("a")).toMatchObject({
       code: "let x = 2",
       etag: edited.cells["a"]?.etag,
