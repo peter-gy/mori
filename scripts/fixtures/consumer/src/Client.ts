@@ -5,7 +5,8 @@
  *
  * @module
  */
-import { Effect, Result } from "effect";
+import { Effect } from "effect";
+import * as Client from "mori/clients/Client";
 import * as Edit from "mori/clients/Edit";
 import * as Freshness from "mori/clients/Freshness";
 import * as Session from "mori/clients/Session";
@@ -52,36 +53,31 @@ export async function write(
   name: Chart.Cell,
   code: string,
 ): Promise<void> {
-  const { state } = session;
-  const planned = Edit.plan(state, Edit.read(state), [
-    { kind: "replace_cell", cell: { id: Chart.cells[name], code } },
-  ]);
-  if (Result.isFailure(planned)) {
-    throw planned.failure;
-  }
-  const edited = await session.client.edit(planned.success.changes);
-  if (!edited.ok) {
-    throw new Error(edited.problem.title);
-  }
-  const { etag } = edited.data.document;
-  await session.waitFor(({ document }) => document?.etag === etag);
+  await Effect.runPromise(
+    Edit.apply(session, [
+      { kind: "replace_cell", cell: { id: Chart.cells[name], code } },
+    ]),
+  );
 }
 
 /**
- * Queues a run of the document as the session shows it, and answers the run's id.
+ * Queues a run of cells as the session shows them, by default of all, and answers its id.
  *
- * The run evaluates both cells, so it names each with the etag the session read. The host
- * refuses it when either has changed since.
+ * The run names each cell with the etag the session read. The host refuses it when one of
+ * them has changed since.
  */
-export async function run(session: Session.NotebookSession): Promise<string> {
+export async function run(
+  session: Session.NotebookSession,
+  names: ReadonlyArray<Chart.Cell> = ["query", "chart"],
+): Promise<string> {
   await Effect.runPromise(Session.readyRuntime(session, { start: false }));
-  const queued = await session.client.run({
-    cells: Session.cells(session.state).map(({ id, etag }) => ({ id, etag })),
-  });
-  if (!queued.ok) {
-    throw new Error(queued.problem.title);
-  }
-  return queued.data.id;
+  const ids = names.map((name) => Chart.cells[name]);
+  const { id } = await Effect.runPromise(
+    Client.answer((signal) =>
+      session.client.run({ cells: Session.revisions(session.state, ids), signal }),
+    ),
+  );
+  return id;
 }
 
 /** What the document's chart shows now. */

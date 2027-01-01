@@ -396,23 +396,22 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     attachment: { kind: "agent", name },
   });
 
-  const session = yield* Effect.acquireRelease(
-    Effect.sync(() => new Session.NotebookSession(client.notebook(options.notebookId))),
-    (session) => Effect.sync(() => session.close()),
-  );
-
-  yield* attempt("The document stream did not deliver a snapshot", () =>
-    session.waitFor((state) => state.phase === "live", timeout),
+  const session = yield* Session.follow(client.notebook(options.notebookId), {
+    timeout,
+  }).pipe(
+    Effect.mapError(
+      ({ cause }) =>
+        new AuditError({
+          message: "The document stream did not deliver a snapshot",
+          cause,
+        }),
+    ),
   );
   const notebook: NotebookClient = session.client;
 
   /** Runs one pass of stale cells, or answers null when a cell changed first. */
   const pass = Effect.fnUntraced(function* (findings: Findings) {
-    const cells = runOrder(findings).flatMap((id) => {
-      const cell = findings.state.cells.get(id);
-
-      return cell === undefined ? [] : [{ id, etag: cell.etag }];
-    });
+    const cells = Session.revisions(findings.state, runOrder(findings));
 
     if (cells.length === 0) {
       return null;

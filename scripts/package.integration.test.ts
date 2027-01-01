@@ -348,6 +348,7 @@ describe("an application that installs the package", () => {
       "./core/Protocol",
       "./core/Records",
       "./core/Runner",
+      "./core/Steps",
       "./protocol/Schemas",
     ]);
     expect(manifest).toMatchObject({
@@ -459,6 +460,7 @@ const expected = {
     error: 'Expected a number in "a three"',
   },
   repaired: shown("current", 3),
+  queryAlone: { drawn: 0, shown: shown("outdated", 3) },
   // The document held 9 by the time either run drew what it was accepted with.
   snapshots: { running: shown("outdated", 4), queued: shown("outdated", 5) },
   cancelled: "cancelled",
@@ -479,6 +481,7 @@ const expected = {
         "501 urn:marimo:problem:unsupported-operation",
       ]),
     ),
+    addCell: "403 urn:marimo:problem:forbidden",
     runPublished: "403 urn:marimo:problem:forbidden",
     wrongToken: "401 urn:marimo:problem:unauthorized",
     wrongTokenStream: "401",

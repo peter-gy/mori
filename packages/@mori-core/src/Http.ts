@@ -9,8 +9,9 @@
  * `application/problem+json` problem. A host that stops answers `503` to what it did not
  * serve and ends its streams.
  *
- * {@link toWebHandler} turns the layer into a `fetch`-style handler for `Bun.serve`,
- * a Node server through {@link nodeListener}, or requests made in process.
+ * {@link serve} answers a host's clients on a port of this machine. {@link toWebHandler}
+ * turns a host layer into a `fetch`-style handler for `Bun.serve`, a Node server through
+ * {@link nodeListener}, or requests made in process.
  *
  * @example
  * ```ts
@@ -34,10 +35,10 @@
  */
 import * as NodeCrypto from "node:crypto";
 import * as NodeFs from "node:fs";
+import * as NodeHttp from "node:http";
 import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
 import { exportMediaTypes } from "@mori/protocol/Relations";
-import type * as NodeHttp from "node:http";
 import type { Duration } from "effect";
 import {
   Cause,
@@ -975,3 +976,96 @@ export function nodeListener(
       });
   };
 }
+
+/** The port is taken or may not be used. */
+export class ListenError extends Schema.TaggedError<ListenError>()(
+  "@mori/core/ListenError",
+  { port: Schema.Int, message: Schema.String, cause: Schema.Defect() },
+) {}
+
+/**
+ * Answers requests to a port of 127.0.0.1 until the scope closes.
+ *
+ * `port` defaults to any free one. Closing the scope ends every open connection,
+ * including event streams, before it releases what was acquired earlier.
+ */
+export const listen = Effect.fnUntraced(function* (
+  listener: NodeHttp.RequestListener,
+  options: { readonly port?: number | undefined } = {},
+) {
+  const wanted = options.port ?? 0;
+  const server = yield* Effect.acquireRelease(
+    Effect.callback<NodeHttp.Server, ListenError>((resume) => {
+      const opening = NodeHttp.createServer(listener);
+      // Event streams stay open between the host's pings.
+      opening.requestTimeout = 0;
+      opening.once("error", (cause) =>
+        resume(
+          Effect.fail(
+            new ListenError({
+              port: wanted,
+              message: `Could not listen on 127.0.0.1:${wanted}`,
+              cause,
+            }),
+          ),
+        ),
+      );
+      opening.listen(wanted, "127.0.0.1", () => resume(Effect.succeed(opening)));
+    }),
+    (opened) =>
+      Effect.callback<void>((resume) => {
+        // Bun ends no connection of a server that was closed first.
+        opened.closeAllConnections();
+        opened.close(() => resume(Effect.void));
+      }),
+  );
+  const address = server.address();
+
+  if (address === null || typeof address === "string") {
+    return yield* Effect.die(new Error("The server has no TCP address"));
+  }
+
+  return {
+    port: address.port,
+    origin: `http://127.0.0.1:${address.port}`,
+    /**
+     * Ends every open connection. Clients can connect again on Node.js, while Bun also
+     * stops listening.
+     */
+    disconnect: Effect.sync(() => server.closeAllConnections()),
+  };
+});
+
+/**
+ * Serves a host's API on a port of this machine until the scope closes.
+ *
+ * Answers the `url` that clients connect to. The host logs and traces where the calling
+ * program does. Listen after the host and its notebooks are built, and the scope closes
+ * the connections before it stops them.
+ *
+ * @example
+ * ```ts
+ * const host = yield* Host.make();
+ * const { url } = yield* Http.serve({ host, token: "secret" });
+ * ```
+ */
+export const serve = Effect.fnUntraced(function* ({
+  host,
+  port,
+  ...options
+}: Options & {
+  readonly host: Host.Interface;
+  /** Defaults to any free port. */
+  readonly port?: number | undefined;
+}) {
+  const context = yield* Effect.context<never>();
+  const web = yield* Effect.acquireRelease(
+    Effect.sync(() =>
+      toWebHandler(Layer.succeed(Host.Service, host), { ...options, context }),
+    ),
+    ({ dispose }) => Effect.promise(dispose),
+  );
+  const server = yield* listen(nodeListener(web), { port });
+
+  return { ...server, url: `${server.origin}${Protocol.basePath}` };
+});

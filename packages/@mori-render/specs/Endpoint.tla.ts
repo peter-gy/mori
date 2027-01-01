@@ -7,7 +7,7 @@
  * any two of them. An edit and a new notebook count once the host confirmed them, which
  * is when `edit` and `create` run.
  *
- * @covers packages/@mori-render/src/Endpoint.ts#read e248b3b358f1c2a1
+ * @covers packages/@mori-render/src/Endpoint.ts#read 0f5ca5ac63d72fbe
  * @covers packages/@mori-render/src/Endpoint.ts#make b134e037869c1084
  * @bounds two requests, two edits, one new notebook, one stop
  * @omits the catalog stream, which is read anew as the notebook is and only finds its id

@@ -50,7 +50,7 @@ import { Owned } from "./internal/owned.ts";
 import * as Records from "./internal/records.ts";
 import * as MarimoSyntax from "./MarimoSyntax.ts";
 import { Effect, Result as EffectResult, Schema } from "effect";
-import type { Clock } from "effect";
+import type { Clock, Scope } from "effect";
 import type { Execution, Run } from "./Events.ts";
 import { Schemas } from "@mori/protocol/Schemas";
 import type { Binding } from "@mori/protocol/Bindings";
@@ -1164,6 +1164,23 @@ export function cells(
 }
 
 /**
+ * The cells of `ids` as the state shows them, each with its `etag`, for a run that is
+ * refused once one of them has changed.
+ *
+ * A cell the state does not show is named without an `etag`, so the host runs it as it
+ * is then.
+ */
+export const revisions = (
+  state: Pick<NotebookState, "cells">,
+  ids: Iterable<string>,
+): ReadonlyArray<{ readonly id: string; readonly etag?: string }> =>
+  Array.from(ids, (id) => {
+    const cell = state.cells.get(id);
+
+    return cell === undefined ? { id } : { id, etag: cell.etag };
+  });
+
+/**
  * The ids of the cells a reference names: the cell with that id, else the cells with
  * that name, else the cells whose code defines a variable of that name.
  */
@@ -1289,6 +1306,58 @@ export function results(state: NotebookState, executionId: string): Results {
 export function permits(state: NotebookState, operation: string): boolean {
   return state.notebook?.operations.includes(operation) ?? false;
 }
+
+/**
+ * A session did not show what a caller waited for.
+ *
+ * The `cause` says why, such as a {@link StreamRefused} with status 401 for a wrong
+ * token, or a {@link SessionTimeout} for a host that does not answer.
+ */
+export class SessionFailed extends Schema.TaggedError<SessionFailed>()(
+  "@mori/clients/SessionFailed",
+  { message: Schema.String, cause: Schema.Defect() },
+) {}
+
+/** {@link NotebookSession.waitFor} as an effect, which answers the state. */
+export const waitFor = (
+  session: NotebookSession,
+  predicate: (state: NotebookState) => boolean,
+  options: {
+    /** How many milliseconds to wait. Defaults to 10 seconds. */
+    readonly timeout?: number | undefined;
+  } = {},
+) =>
+  Effect.tryPromise({
+    try: (signal) => session.waitFor(predicate, options.timeout, signal),
+    catch: (cause) =>
+      new SessionFailed({
+        message: cause instanceof Error ? cause.message : String(cause),
+        cause,
+      }),
+  });
+
+/**
+ * Follows a notebook until the scope closes, and answers once its state is complete.
+ *
+ * @example
+ * ```ts
+ * const client = Session.connect({ url, token });
+ * const session = yield* Session.follow(client.notebook("n1"));
+ * ```
+ */
+export const follow = (
+  client: NotebookClient,
+  options: {
+    /** How many milliseconds the host may take to show it. Defaults to 10 seconds. */
+    readonly timeout?: number | undefined;
+  } = {},
+): Effect.Effect<NotebookSession, SessionFailed, Scope.Scope> =>
+  Effect.acquireRelease(
+    Effect.sync(() => new NotebookSession(client)),
+    (session) => Effect.sync(() => session.close()),
+  ).pipe(
+    Effect.tap((session) => waitFor(session, ({ phase }) => phase === "live", options)),
+  );
 
 /** How a caller lets a runtime start and handles decisions the host requests. */
 export interface RuntimeOptions {

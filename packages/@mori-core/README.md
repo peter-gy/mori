@@ -92,13 +92,39 @@ curl -N -H "Authorization: Bearer secret" http://127.0.0.1:2718/api/marimo/v1/ev
 
 The stream sends the host, the project, and the notebook, then `ready`, and stays
 open for changes. `idleTimeout: 0` keeps Bun from closing streams between the
-host's pings. The host builds when it receives its first request. Under Node, pass
-`Http.nodeListener(app)` to `http.createServer`.
+host's pings. The host builds when it receives its first request. Under Node, build the
+host in a scope of yours with `Host.make` or `Host.build`, and
+`Http.serve({ host, token: "secret" })` listens until that scope closes. `Http.listen`
+does so for any other request listener.
 
 The handler runs apart from the program that makes it, so its logs go to standard
 output and its spans nowhere. Pass that program's context, from
 `yield* Effect.context<never>()`, as `context` for the host to log and trace where the
 program does.
+
+## Evaluate a chain of cells
+
+An application whose documents always have the same cells in the same order needs no
+backend of its own. `Steps` evaluates each cell with a function, and runs the cells from
+the first to the last one a run names.
+
+```ts
+import * as Steps from "@mori/core/Steps";
+
+const { backend } = Steps.make(openSandbox)
+  .step("query", {
+    binds: "rows",
+    run: ({ resource, cells }) => resource.query(cells.query.code),
+  })
+  .step("chart", {
+    run: ({ resource, cells, values }) => resource.draw(cells.chart.code, values.rows),
+    media: (data) => ({ mimetype: "image/svg+xml", data }),
+  });
+```
+
+Register such a notebook with `structure: "fixed"`, so that clients can replace the code
+of its cells and change nothing else about them. The [guide of the
+package](../../docs/package.md#evaluate-a-chain-of-cells) explains what a step receives.
 
 ## Write an engine
 
@@ -220,7 +246,9 @@ The stream of a removed notebook sends `notebook.removed` and ends. A reader tha
 that reconnects is, each record once, or `reset` and a snapshot, and then `ready` again.
 
 Code in the host's process follows a notebook with `host.follow(notebookId, deliver)`,
-which calls `deliver` with each event as it is written.
+which calls `deliver` with each event as it is written. `host.journal(notebookId, store)`
+runs the `store` effect for one event after the other, and a scope that closes waits until
+every event written by then is stored.
 
 A project whose root holds an `AGENTS.md` publishes its text as a guide on the catalog
 stream and follows the file. When the file cannot be read, the last guide stays and the

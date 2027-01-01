@@ -17,7 +17,7 @@ import * as Session from "@mori/clients/Session";
 import * as Marker from "@mori/protocol/Marker";
 import type { MediaOutput } from "@mori/protocol/Schemas";
 import * as Json from "@mori/relations/Json";
-import { Effect, Result } from "effect";
+import { Effect } from "effect";
 import * as AuditorAgent from "./AuditorAgent.ts";
 import * as Connect from "./Connect.ts";
 import * as Signals from "./Signals.ts";
@@ -486,42 +486,43 @@ async function retain(
   cellId: string,
   code: string,
 ) {
-  const planned = Edit.plan(state, Edit.read(state), [
-    state.cells.has(cellId)
-      ? { kind: "replace_cell", cell: { id: cellId, code } }
-      : { kind: "create_cell", cell: { id: cellId, code } },
-  ]);
-  if (Result.isFailure(planned)) {
-    throw new UsageError(planned.failure.message);
-  }
-  const edited = await session.client.edit(planned.success.changes);
+  const edited = await Effect.runPromise(
+    Edit.apply(
+      session,
+      [
+        state.cells.has(cellId)
+          ? { kind: "replace_cell", cell: { id: cellId, code } }
+          : { kind: "create_cell", cell: { id: cellId, code } },
+      ],
+      state,
+    ).pipe(
+      Effect.mapError((error) => {
+        if (error._tag !== "@mori/clients/RequestRefused") {
+          return new UsageError(error.message);
+        }
+        const { problem } = error;
+        if (problem._tag !== "PreconditionFailedProblem") {
+          return new UsageError(`The host refused the edit: ${problem.title}`);
+        }
+        const current = problem.cell;
 
-  if (!edited.ok) {
-    const { problem } = edited;
-    if (problem._tag === "PreconditionFailedProblem") {
-      const current = problem.cell;
-      throw new UsageError(
-        current === null
-          ? `${cellId} changed while mori wrote it, and the document is now at v${problem.document.version}. Run the query again to write it there.`
-          : [
-              `${cellId} changed while mori wrote it, so mori left it as the host has it at version ${current.version}:`,
-              current.code ?? "(the host withholds its code)",
-              "Run the query again to replace it.",
-            ].join("\n"),
-      );
-    }
-    throw new UsageError(`The host refused the edit: ${problem.title}`);
-  }
-  // The host may normalize or withhold the code it stores, so the cell version the
-  // edit returned says when the stream has caught up.
-  const written = edited.data.cells[cellId];
+        return new UsageError(
+          current === null
+            ? `${cellId} changed while mori wrote it, and the document is now at v${problem.document.version}. Run the query again to write it there.`
+            : [
+                `${cellId} changed while mori wrote it, so mori left it as the host has it at version ${current.version}:`,
+                current.code ?? "(the host withholds its code)",
+                "Run the query again to replace it.",
+              ].join("\n"),
+        );
+      }),
+    ),
+  );
+  const written = edited.cells[cellId];
 
   if (!written) {
     throw new UsageError(`The host did not report ${cellId} after the edit`);
   }
-  await session.waitFor(
-    (current) => (current.cells.get(cellId)?.version ?? 0) >= written.version,
-  );
   return written;
 }
 

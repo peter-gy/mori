@@ -29,7 +29,6 @@
  */
 import * as NodeCrypto from "node:crypto";
 import * as NodeFs from "node:fs/promises";
-import * as NodeHttp from "node:http";
 import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
 import * as NodeTimers from "node:timers/promises";
@@ -39,7 +38,7 @@ import type * as Bindings from "@mori/protocol/Bindings";
 import * as Relations from "@mori/protocol/Relations";
 import * as Results from "@mori/protocol/Results";
 import type * as Trials from "@mori/protocol/Trials";
-import { Effect, Exit, Layer, Schema, Scope } from "effect";
+import { Effect, Exit, Schema, Scope } from "effect";
 import type * as Engine from "../src/Engine.ts";
 import * as Host from "../src/Host.ts";
 import * as Http from "../src/Http.ts";
@@ -290,30 +289,6 @@ export async function greatest(
   }
 }
 
-/** Serves `host` on a free loopback port to `token`, answering its API's URL and a stop. */
-async function listen(host: Host.Interface, token: string) {
-  const app = Http.toWebHandler(Layer.succeed(Host.Service, host), { token });
-  const server = NodeHttp.createServer(Http.nodeListener(app));
-
-  await new Promise<void>((resolve) => {
-    server.listen(0, "127.0.0.1", resolve);
-  });
-  const address = server.address();
-  const stop = async () => {
-    server.closeAllConnections();
-    await new Promise((resolve) => {
-      server.close(resolve);
-    });
-    await app.dispose();
-  };
-
-  if (address === null || typeof address === "string") {
-    await stop();
-    throw new Error("The server has no port");
-  }
-  return { url: `http://127.0.0.1:${address.port}${Protocol.basePath}`, stop };
-}
-
 /**
  * Serves `files` from a fresh root with `engine`'s host, for the stock client.
  *
@@ -327,15 +302,10 @@ export async function open(
   const root = await NodeFs.mkdtemp(NodePath.join(NodeOs.tmpdir(), "mori-test-"));
   const token = "token-" + NodeCrypto.randomUUID();
   const scope = Scope.makeUnsafe();
-  let stop: (() => Promise<void>) | undefined;
 
   const close = async () => {
-    try {
-      await stop?.();
-    } finally {
-      await Effect.runPromise(Scope.close(scope, Exit.void));
-      await NodeFs.rm(root, { recursive: true, force: true });
-    }
+    await Effect.runPromise(Scope.close(scope, Exit.void));
+    await NodeFs.rm(root, { recursive: true, force: true });
   };
 
   try {
@@ -353,9 +323,9 @@ export async function open(
     const host = await Effect.runPromise(
       Host.build(engine.host({ root, ...options })).pipe(Scope.provide(scope)),
     );
-    const served = await listen(host, token);
-
-    stop = served.stop;
+    const served = await Effect.runPromise(
+      Http.serve({ host, token }).pipe(Scope.provide(scope)),
+    );
     const client = new Client(served.url, { token });
     const records: Array<Protocol.NotebookRecord> = [];
     let project: Protocol.Project | undefined;
